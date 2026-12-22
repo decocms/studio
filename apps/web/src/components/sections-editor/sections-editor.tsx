@@ -142,6 +142,7 @@ import { useApplyNamedRule } from "./use-apply-named-rule";
 import { AddSectionModal } from "./add-section-modal";
 import { useSectionPreviewBase } from "./use-section-preview-base";
 import { useContentBackend } from "@/cms/use-content-backend";
+import { editorBackendLabel, reportAfterNextPaint } from "./editor-telemetry";
 import { isProtocolProject } from "./content-backend";
 import { useContentDiscardListener, useContentSyncState } from "./content-sync";
 import type { SectionCatalogEntry } from "./section-catalog";
@@ -2268,6 +2269,10 @@ export function SectionsEditor({
   };
 
   const handleSelectSection = (index: number) => {
+    reportAfterNextPaint("section_open", {
+      source: "list",
+      backend: editorBackendLabel(contentBackend),
+    });
     formRefreshOnLeaveRef.current = false;
     setSelectedSectionIndex(index);
     setActiveSectionVariantIndex(0);

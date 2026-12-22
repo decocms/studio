@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   notifyManager,
   QueryClient,
@@ -18,9 +18,11 @@ import {
 } from "@/cms/content-protocol-api";
 import { decofileWriteScope } from "./decofile-api";
 import { getHeldPreviewRevision } from "./preview-draft-link";
+import { EDITOR_FLOW_EVENT, setEditorFlowSink } from "./editor-telemetry";
 import {
   confirmPreviewReloaded,
   contentSyncScope,
+  externalContentChange,
   getContentSyncState,
   registerContentPreview,
   resetContentSync,
@@ -347,6 +349,144 @@ describe("content-sync pending state", () => {
     expect(getContentSyncState(SCOPE).phase).toBe("reloading");
     unregister();
     expect(getContentSyncState(SCOPE).phase).toBe("idle");
+  });
+});
+
+describe("content-sync content_change timing", () => {
+  let flows: Record<string, unknown>[] = [];
+  beforeEach(() => {
+    flows = [];
+    setEditorFlowSink((event, properties) => {
+      expect(event).toBe(EDITOR_FLOW_EVENT);
+      flows.push(properties);
+    });
+  });
+  afterEach(() => setEditorFlowSink(null));
+
+  it("ends when the preview confirms the change, with the save and preview parts", async () => {
+    const queryClient = new QueryClient();
+    registerContentPreview(SCOPE);
+    await runContentChange(
+      target(queryClient, fakeBackend("sandbox").backend),
+      {
+        kind: "edit",
+        write: async () => "ok",
+      },
+    );
+    expect(getContentSyncState(SCOPE).phase).toBe("reloading");
+    expect(flows).toEqual([]);
+    confirmPreviewReloaded(SCOPE);
+    expect(flows).toEqual([
+      {
+        flow: "content_change",
+        outcome: "ok",
+        kind: "edit",
+        backend: "v8_sandbox",
+        writes: 1,
+        failed_writes: 0,
+        waited_for_preview: true,
+        save_ms: expect.any(Number),
+        preview_ms: expect.any(Number),
+        duration_ms: expect.any(Number),
+      },
+    ]);
+    // A second confirmation is not a second change.
+    confirmPreviewReloaded(SCOPE);
+    expect(flows).toHaveLength(1);
+  });
+
+  it("overlapping writes are one change", async () => {
+    const queryClient = new QueryClient();
+    const t = target(queryClient, { kind: "legacy" });
+    const first = deferred<string>();
+    const a = runContentChange(t, { kind: "edit", write: () => first.promise });
+    const b = runContentChange(t, { kind: "edit", write: async () => "b" });
+    await b;
+    expect(flows).toEqual([]);
+    first.resolve("a");
+    await a;
+    expect(flows).toMatchObject([
+      {
+        outcome: "ok",
+        backend: "v7",
+        writes: 2,
+        waited_for_preview: false,
+        preview_ms: null,
+      },
+    ]);
+  });
+
+  it("a failed write is an error with its kind, never its message", async () => {
+    const queryClient = new QueryClient();
+    registerContentPreview(SCOPE);
+    class SaveRefused extends Error {
+      readonly status = 409;
+      constructor() {
+        super("the block body, which can be site content");
+        this.name = "SaveRefused";
+      }
+    }
+    await expect(
+      runContentChange(target(queryClient, fakeBackend().backend), {
+        kind: "discard",
+        write: async () => {
+          throw new SaveRefused();
+        },
+      }),
+    ).rejects.toBeInstanceOf(SaveRefused);
+    expect(flows).toMatchObject([
+      {
+        outcome: "error",
+        kind: "discard",
+        backend: "v8_github",
+        failed_writes: 1,
+        error_kind: "SaveRefused",
+        error_status: 409,
+      },
+    ]);
+    expect(JSON.stringify(flows)).not.toContain("site content");
+  });
+
+  it("an overlapping write that failed makes the change an error", async () => {
+    const queryClient = new QueryClient();
+    const t = target(queryClient, fakeBackend().backend);
+    const first = deferred<string>();
+    const a = runContentChange(t, { kind: "edit", write: () => first.promise });
+    await expect(
+      runContentChange(t, {
+        kind: "edit",
+        write: async () => {
+          throw new Error("boom");
+        },
+      }),
+    ).rejects.toThrow("boom");
+    first.resolve("a");
+    await a;
+    expect(flows).toMatchObject([
+      { outcome: "error", writes: 2, failed_writes: 1, error_kind: "Error" },
+    ]);
+  });
+
+  it("a preview closed before it showed the change is abandoned", async () => {
+    const queryClient = new QueryClient();
+    const unregister = registerContentPreview(SCOPE);
+    await runContentChange(target(queryClient, fakeBackend().backend), {
+      kind: "publish",
+      write: async () => "ok",
+    });
+    unregister();
+    expect(flows).toMatchObject([
+      { outcome: "abandoned", kind: "publish", waited_for_preview: true },
+    ]);
+  });
+
+  it("someone else's change is not this editor's flow", async () => {
+    const queryClient = new QueryClient();
+    registerContentPreview(SCOPE);
+    externalContentChange(target(queryClient, fakeBackend().backend));
+    await settle();
+    confirmPreviewReloaded(SCOPE);
+    expect(flows).toEqual([]);
   });
 });
 

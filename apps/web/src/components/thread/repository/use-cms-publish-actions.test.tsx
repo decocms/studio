@@ -25,6 +25,7 @@ import {
   ErrorCode,
 } from "@decocms/blocks/protocol";
 import { KEYS } from "@/lib/query-keys";
+import { setEditorFlowSink } from "@/components/sections-editor/editor-telemetry";
 import type {
   ContentBackend,
   ProtocolBackend,
@@ -390,8 +391,12 @@ function render(
 }
 
 const realFetch = globalThis.fetch;
+/** The editor's flow timings (editor-telemetry.ts) each test sent. */
+let flows: Record<string, unknown>[] = [];
 
 beforeEach(async () => {
+  flows = [];
+  setEditorFlowSink((_event, properties) => flows.push(properties));
   queryClient = new QueryClient();
   discardGitFiles.mockClear();
   fetchGitDiff.mockClear();
@@ -403,6 +408,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetContentSync();
+  setEditorFlowSink(null);
   globalThis.fetch = realFetch;
 });
 
@@ -661,6 +667,15 @@ describe("useCmsPublishActions on a hosted v8 site", () => {
     expect(reads.pointer).toBe(before.pointer + 1);
     expect(onPublished).toHaveBeenCalledTimes(1);
     expect(getContentSyncState(SCOPE).phase).toBe("idle");
+    expect(flows.filter((f) => f.flow === "publish")).toEqual([
+      {
+        flow: "publish",
+        outcome: "ok",
+        mode: "hosted",
+        backend: "v8_github",
+        duration_ms: expect.any(Number),
+      },
+    ]);
   });
 
   it("after a publish the frame keeps the same draft pointer, emptied: same address, a new version, never off or the bare site", async () => {
@@ -732,6 +747,17 @@ describe("useCmsPublishActions on a hosted v8 site", () => {
       phase: "idle",
       inFlight: 0,
     });
+    expect(flows.filter((f) => f.flow === "publish")).toEqual([
+      {
+        flow: "publish",
+        outcome: "error",
+        mode: "hosted",
+        backend: "v8_github",
+        error_kind: "HostedPublishError",
+        error_code: "production_moved",
+        duration_ms: expect.any(Number),
+      },
+    ]);
   });
 });
 

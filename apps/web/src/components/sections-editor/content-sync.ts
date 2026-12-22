@@ -40,6 +40,12 @@ import { KEYS } from "@/lib/query-keys";
 import type { ContentBackend } from "./content-backend";
 import { announceContentWrite } from "./content-writes-channel";
 import { decofileWriteMutationKey, decofileWriteScope } from "./decofile-api";
+import {
+  editorBackendLabel,
+  editorFlowError,
+  reportEditorFlow,
+  type EditorFlowOutcome,
+} from "./editor-telemetry";
 import { holdPreviewRevision } from "./preview-draft-link";
 import { sandboxGitStatusQueryPrefix } from "../thread/repository/sandbox-git-api";
 
@@ -79,6 +85,22 @@ const IDLE: ContentSyncState = {
 /** How long `reloading` may wait for the preview before giving up. */
 const PREVIEW_RELOAD_TIMEOUT_MS = 15_000;
 
+/**
+ * One pending period, from the first write to `idle`: the `content_change`
+ * flow (editor-telemetry.ts). Writes that overlap it extend it.
+ */
+interface ChangeSpan {
+  startedAt: number;
+  kind: ContentChangeKind;
+  backend: string;
+  writes: number;
+  failedWrites: number;
+  /** The last write that failed, for its error kind. */
+  error: unknown;
+  /** When the preview was asked to show the change. */
+  reloadingAt: number | null;
+}
+
 interface Store {
   state: ContentSyncState;
   listeners: Set<() => void>;
@@ -87,6 +109,7 @@ interface Store {
   timer: ReturnType<typeof setTimeout> | null;
   /** Editors' armed autosaves, dropped for the blocks a discard reverts. */
   discardListeners: Set<DiscardListener>;
+  span: ChangeSpan | null;
 }
 
 /** Drops the caller's armed (not yet sent) autosaves of these blocks. */
@@ -107,6 +130,7 @@ function storeOf(scope: string): Store {
       previews: 0,
       timer: null,
       discardListeners: new Set(),
+      span: null,
     };
     stores.set(scope, store);
   }
@@ -122,6 +146,36 @@ function set(scope: string, next: Partial<ContentSyncState>) {
 function clearTimer(store: Store) {
   if (store.timer) clearTimeout(store.timer);
   store.timer = null;
+}
+
+/** Back to `idle`: the pending period's `content_change` ends here. */
+function toIdle(
+  scope: string,
+  outcome: EditorFlowOutcome,
+  next: Partial<ContentSyncState> = {},
+) {
+  const store = storeOf(scope);
+  const span = store.span;
+  store.span = null;
+  set(scope, { ...next, phase: "idle" });
+  if (!span) return;
+  const now = performance.now();
+  reportEditorFlow(
+    "content_change",
+    span.failedWrites > 0 ? "error" : outcome,
+    span.startedAt,
+    {
+      kind: span.kind,
+      backend: span.backend,
+      writes: span.writes,
+      failed_writes: span.failedWrites,
+      waited_for_preview: span.reloadingAt !== null,
+      save_ms: Math.round((span.reloadingAt ?? now) - span.startedAt),
+      preview_ms:
+        span.reloadingAt === null ? null : Math.round(now - span.reloadingAt),
+      ...(span.failedWrites > 0 ? editorFlowError(span.error) : {}),
+    },
+  );
 }
 
 export function getContentSyncState(scope: string): ContentSyncState {
@@ -156,7 +210,7 @@ export function registerContentPreview(scope: string): () => void {
     store.previews--;
     if (store.previews === 0 && store.state.phase === "reloading") {
       clearTimer(store);
-      set(scope, { phase: "idle" });
+      toIdle(scope, "abandoned");
     }
   };
 }
@@ -166,25 +220,47 @@ export function confirmPreviewReloaded(scope: string) {
   const store = stores.get(scope);
   if (!store || store.state.phase !== "reloading") return;
   clearTimer(store);
-  set(scope, { phase: "idle" });
+  toIdle(scope, "ok");
 }
 
-function begin(scope: string) {
+function begin(target: ContentSyncTarget, kind: ContentChangeKind) {
+  const scope = contentSyncScope(target.orgSlug, target.virtualMcpId);
   const store = storeOf(scope);
   clearTimer(store);
+  store.span ??= {
+    startedAt: performance.now(),
+    kind,
+    backend: editorBackendLabel(target.backend),
+    writes: 0,
+    failedWrites: 0,
+    error: null,
+    reloadingAt: null,
+  };
+  store.span.writes++;
   set(scope, { phase: "saving", inFlight: store.state.inFlight + 1 });
 }
 
 /** A write and its refresh ended; the last one hands over to the preview. */
-function end(scope: string, outcome: { ok: boolean; navigates: boolean }) {
+function end(
+  scope: string,
+  outcome: { ok: true; navigates: boolean } | { ok: false; error: unknown },
+) {
   const store = storeOf(scope);
+  if (!outcome.ok && store.span) {
+    store.span.failedWrites++;
+    store.span.error = outcome.error;
+  }
   const inFlight = Math.max(0, store.state.inFlight - 1);
   if (inFlight > 0) {
     set(scope, { inFlight });
     return;
   }
-  if (!outcome.ok || store.previews === 0) {
-    set(scope, { phase: "idle", inFlight });
+  if (!outcome.ok) {
+    toIdle(scope, "error", { inFlight });
+    return;
+  }
+  if (store.previews === 0) {
+    toIdle(scope, "ok", { inFlight });
     return;
   }
   awaitPreview(scope, outcome.navigates, inFlight);
@@ -195,8 +271,9 @@ function awaitPreview(scope: string, navigates: boolean, inFlight = 0) {
   clearTimer(store);
   store.timer = setTimeout(() => {
     store.timer = null;
-    if (store.state.phase === "reloading") set(scope, { phase: "idle" });
+    if (store.state.phase === "reloading") toIdle(scope, "timeout");
   }, PREVIEW_RELOAD_TIMEOUT_MS);
+  if (store.span) store.span.reloadingAt = performance.now();
   set(scope, {
     phase: "reloading",
     inFlight,
@@ -335,7 +412,7 @@ export async function runContentChange<T>(
   target: ContentSyncTarget,
   change: ContentWrite<T>,
 ): Promise<T> {
-  begin(contentSyncScope(target.orgSlug, target.virtualMcpId));
+  begin(target, change.kind);
   return runBegun(target, change);
 }
 
@@ -364,7 +441,7 @@ async function runBegun<T>(
   try {
     result = await change.write();
   } catch (error) {
-    end(scope, { ok: false, navigates: false });
+    end(scope, { ok: false, error });
     if (change.refreshOnError) {
       void contentChanged(target, { kind: change.kind, reread: true }).catch(
         () => {},
@@ -425,7 +502,7 @@ export function runContentDiscard<T>(
   const keys: ReadonlySet<string> = new Set(change.blockKeys);
   for (const listener of [...storeOf(scope).discardListeners]) listener(keys);
   // Pending from the click, while it waits its turn too.
-  begin(scope);
+  begin(target, "discard");
   let started = false;
   const run = () => {
     started = true;
@@ -445,7 +522,7 @@ export function runContentDiscard<T>(
     })
     .execute(undefined)
     .catch((error: unknown) => {
-      if (!started) end(scope, { ok: false, navigates: false });
+      if (!started) end(scope, { ok: false, error });
       throw error;
     });
 }

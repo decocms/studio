@@ -1,6 +1,14 @@
 import { setupComponentTest } from "../../../test/setup";
 setupComponentTest();
-import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+} from "bun:test";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -15,6 +23,7 @@ import { en } from "@/i18n/en/index.ts";
 import type { ProtocolBackend } from "./content-backend";
 import { resetContentSync } from "./content-sync";
 import { BlockConflictError } from "./decofile-api";
+import { setEditorFlowSink } from "./editor-telemetry";
 import * as realBackend from "@/cms/use-content-backend";
 import * as realDecofile from "./use-decofile";
 import * as realSessionRuntime from "@/hooks/use-session-runtime";
@@ -196,7 +205,16 @@ const params = { orgSlug: ORG, virtualMcpId: VM, branch: BRANCH };
 const { useDeleteBlock } = await import("./use-delete-block");
 const { useMoveBlocks } = await import("./use-move-blocks");
 
-afterEach(() => resetContentSync());
+/** The editor's flow timings (editor-telemetry.ts) each test sent. */
+let flows: Record<string, unknown>[] = [];
+beforeEach(() => {
+  flows = [];
+  setEditorFlowSink((_event, properties) => flows.push(properties));
+});
+afterEach(() => {
+  resetContentSync();
+  setEditorFlowSink(null);
+});
 
 /**
  * The version of the editor's copy of Hero in `setup()` (`{ title: "loaded" }`):
@@ -295,6 +313,17 @@ describe("useSaveBlock on the content protocol (v8)", () => {
       en["sectionsEditor.sectionsEditor.blockChangedElsewhere"],
     );
     expect(rejected).toHaveLength(1);
+    // The autosave failed as a conflict; its edit's pending period, too.
+    expect(flows.filter((f) => f.flow === "save")).toEqual([
+      {
+        flow: "save",
+        outcome: "error",
+        backend: expect.stringMatching(/^v8_/),
+        create: false,
+        error_kind: "BlockConflictError",
+        duration_ms: expect.any(Number),
+      },
+    ]);
   });
 
   it("on the hosted draft, a refused form save takes the draft's copy from the refusal: nothing is read", async () => {
@@ -345,6 +374,9 @@ describe("useSaveBlock on the content protocol (v8)", () => {
     });
     expect(applied).toEqual([{ Hero: "h2+" }]);
     expect(heroInCache(queryClient)).toEqual({ title: "mine" });
+    expect(flows.filter((f) => f.flow === "save")).toMatchObject([
+      { outcome: "ok", create: false },
+    ]);
     expect(
       queryClient.getQueryData(KEYS.contentVersions(CACHE_KEY)),
     ).toMatchObject({ Hero: "h2+" });

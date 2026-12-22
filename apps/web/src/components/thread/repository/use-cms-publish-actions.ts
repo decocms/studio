@@ -22,6 +22,11 @@ import {
   runContentDiscard,
 } from "@/components/sections-editor/content-sync.ts";
 import { useContentSyncTarget } from "@/components/sections-editor/use-content-sync.ts";
+import {
+  editorBackendLabel,
+  editorFlowError,
+  reportEditorFlow,
+} from "@/components/sections-editor/editor-telemetry.ts";
 import type { ProtocolBackend } from "@/components/sections-editor/content-backend.ts";
 import {
   discardContentChanges,
@@ -34,6 +39,7 @@ import {
   describePublishFailure,
   notifySubmittedForReview,
   publishNoteParts,
+  PublishStepError,
   runPublishFlow,
   runSubmitForReviewFlow,
   type PublishTarget,
@@ -230,6 +236,23 @@ export function useCmsPublishActions(
     branch: target.branch,
   });
 
+  /** The `publish` flow (editor-telemetry.ts), from the click to its end. */
+  const publishFlow = (mode: "hosted" | "pull_request" | "review") => {
+    const startedAt = performance.now();
+    const props = { mode, backend: editorBackendLabel(content?.backend) };
+    return {
+      ok: () => reportEditorFlow("publish", "ok", startedAt, props),
+      needsInput: () =>
+        reportEditorFlow("publish", "needs_input", startedAt, props),
+      failed: (error: unknown) =>
+        reportEditorFlow("publish", "error", startedAt, {
+          ...props,
+          ...editorFlowError(error),
+          ...(error instanceof PublishStepError ? { step: error.step } : {}),
+        }),
+    };
+  };
+
   /** Published: the popover closes with one toast. */
   const settleHosted = async (result: HostedPublishResult) => {
     notifyHostedPublish(t, result);
@@ -238,6 +261,7 @@ export function useCmsPublishActions(
   };
 
   const publishHosted = async (): Promise<boolean> => {
+    const flow = publishFlow("hosted");
     publishLockRef.current = true;
     setIsPublishing(true);
     setPublishError(undefined);
@@ -265,9 +289,11 @@ export function useCmsPublishActions(
             noteParts().message,
           ),
       });
+      flow.ok();
       await settleHosted(result);
       return true;
     } catch (error) {
+      flow.failed(error);
       const failure = hostedPublishFailure(t, error);
       setPublishError(failure.message);
       setPublishErrorDetail(failure.detail);
@@ -285,12 +311,14 @@ export function useCmsPublishActions(
   const publish = async (
     resolutions?: Record<string, DeletedBlockResolution>,
   ) => {
+    const flow = publishFlow("pull_request");
     publishLockRef.current = true;
     setIsPublishing(true);
     setPublishError(undefined);
     setPublishErrorDetail(null);
     try {
       await runPublishFlow(target, noteParts(), t, resolutions);
+      flow.ok();
       setDeletedBlocks(null);
 
       toastPublished(t, destinationHost);
@@ -299,9 +327,11 @@ export function useCmsPublishActions(
       await Promise.all([quietly(onPullRequestChanged), quietly(onPublished)]);
     } catch (error) {
       if (error instanceof BlocksDeletedOnBaseError) {
+        flow.needsInput();
         setDeletedBlocks(error.blocks);
         return;
       }
+      flow.failed(error);
       setDeletedBlocks(null);
       // One message in the dialog, in plain words (no toast on top of it);
       // the step's own error, and the pull request a failed merge left
@@ -332,17 +362,20 @@ export function useCmsPublishActions(
   };
 
   const submitForReview = async () => {
+    const flow = publishFlow("review");
     publishLockRef.current = true;
     setIsPublishing(true);
     setPublishError(undefined);
     setPublishErrorDetail(null);
     try {
       const pr = await runSubmitForReviewFlow(target, noteParts());
+      flow.ok();
 
       notifySubmittedForReview(pr, t);
       onOpenChange(false);
       await onPullRequestChanged?.();
     } catch (error) {
+      flow.failed(error);
       const failure = describePublishFailure(error, t);
       setPublishError(
         failure.message || t("thread.publishDialog.failedSubmitForReview"),

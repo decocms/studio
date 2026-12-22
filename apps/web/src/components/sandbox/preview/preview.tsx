@@ -156,6 +156,11 @@ import {
   manifestLoaderResolveTypes,
 } from "@/components/sandbox/content/runnable-catalog";
 import { track } from "@/lib/posthog-client";
+import {
+  editorBackendLabel,
+  reportAfterNextPaint,
+  reportEditorFlow,
+} from "@/components/sections-editor/editor-telemetry";
 import { useBlocksPreviewWorkspace } from "@/components/sandbox/blocks/blocks-preview-workspace-context";
 import { BlocksPanel } from "@/components/sandbox/blocks/blocks-panel";
 import {
@@ -457,6 +462,11 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     seq: number;
   } | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  /** When this editor's preview mounted: its first frame load is `preview_load`. */
+  const [openedAt] = useState(() => performance.now());
+  const firstLoadReportedRef = useRef(false);
+  /** When the last in-place render was posted: its end is `preview_render`. */
+  const renderPostedAtRef = useRef<number | null>(null);
   const blocksPanelRef = useRef<PanelImperativeHandle>(null);
   // Raw Page JSON side panel open state; the page it shows follows currentPageKey.
   const [jsonPanelOpen, setJsonPanelOpen] = useState(false);
@@ -805,6 +815,15 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     display.showWakingPill ||
     (hostedDraft && display.mode === "production" && !hostedPointer);
   const previewSurfaceActive = display.mode !== "none";
+  /** Which preview this is, for the editor's flow timings. */
+  const previewSurface = hostedDraft
+    ? "hosted"
+    : localPreviewUrl
+      ? "local"
+      : display.mode === "production" && fastPreviewEnabled
+        ? "fast_preview"
+        : display.mode;
+  const editorBackend = editorBackendLabel(contentBackend);
 
   // Origin of the "production" mode's base — an external, org-owned domain
   // (the published site). `null` outside production mode, or once no
@@ -1249,6 +1268,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       { type: "cms-editor::render", src, body: req.body },
       origin,
     );
+    renderPostedAtRef.current = performance.now();
   };
 
   /** Fire the in-place render on a content edit only — see shouldInPlaceRender. */
@@ -1362,6 +1382,22 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     blocksEditingEnabled,
   });
 
+  const sectionOpenedInFrame = useEffectEvent(() => {
+    reportAfterNextPaint("section_open", {
+      source: "preview",
+      backend: editorBackend,
+    });
+  });
+  const inPlaceRenderEnded = useEffectEvent((outcome: "ok" | "error") => {
+    const startedAt = renderPostedAtRef.current;
+    if (startedAt === null) return;
+    renderPostedAtRef.current = null;
+    reportEditorFlow("preview_render", outcome, startedAt, {
+      surface: previewSurface,
+      backend: editorBackend,
+    });
+  });
+
   // oxlint-disable-next-line ban-use-effect/ban-use-effect — DOM event subscription
   useEffect(() => {
     const allowedOrigin = editorBridgeOrigin;
@@ -1373,15 +1409,18 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
         if (result.success) setVisualElement(result.data);
       } else if (e.data?.type === "cms-editor::section-clicked") {
         const result = CmsEditorPayloadSchema.safeParse(e.data.payload);
-        if (result.success)
+        if (result.success) {
           setCmsSelectedSection({
             index: result.data.sectionIndex,
             seq: result.data.clickSeq,
           });
+          sectionOpenedInFrame();
+        }
       } else if (e.data?.type === "cms-editor::render-start") {
         beginNavigation();
       } else if (e.data?.type === "cms-editor::render-end") {
         endNavigation();
+        inPlaceRenderEnded("ok");
         // The in-place swap keeps stale label/kind/key data; resend it.
         const win = previewIframeRef.current?.contentWindow;
         win?.postMessage(
@@ -1395,6 +1434,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
         );
       } else if (e.data?.type === "cms-editor::render-error") {
         endNavigation();
+        inPlaceRenderEnded("error");
       }
     };
     window.addEventListener("message", handler);
@@ -1592,6 +1632,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const selectFromWireframe = useEffectEvent(
     (sectionIndex: number, clickSeq: number) => {
       setCmsSelectedSection({ index: sectionIndex, seq: clickSeq });
+      sectionOpenedInFrame();
     },
   );
   /** The swap is in the page: what a reload's load would have ended. */
@@ -2548,6 +2589,16 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                           title={t("sandbox.preview.devServerPreviewTitle")}
                           onError={iframeRecovery.handleError}
                           onLoad={(event) => {
+                            if (!firstLoadReportedRef.current) {
+                              firstLoadReportedRef.current = true;
+                              reportEditorFlow("preview_load", "ok", openedAt, {
+                                surface: previewSurface,
+                                backend: editorBackend,
+                                shows_published: showsPublished,
+                                // Small: the editor was the page the browser opened.
+                                page_age_ms: Math.round(openedAt),
+                              });
+                            }
                             // The site's scripts run now and may take focus.
                             guardFrameFocus(event.currentTarget);
                             // A held Fast Preview pointer may go in now.

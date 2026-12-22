@@ -36,6 +36,7 @@ import {
   hostedIfMatch,
 } from "./hosted-reconcile";
 import { runContentChange, useContentDiscardListener } from "./content-sync";
+import { editorBackendLabel, timeEditorFlow } from "./editor-telemetry";
 import { usePackagePath } from "./use-package-path";
 import {
   canonicalBlockJson,
@@ -644,148 +645,159 @@ export function useSaveBlock(
     return { ...result, written: data };
   };
 
-  const mutation = useMutation({
-    mutationKey: decofileWriteMutationKey(orgSlug, virtualMcpId, branch),
-    // Serialize a branch's writes so overlapping autosaves can't land an older payload last, dropping a newer edit.
-    scope: decofileWriteScope(orgSlug, virtualMcpId, branch),
-    mutationFn: async ({
-      blockKey,
-      data,
-      base,
-      rebaseOnConflict = true,
-      guard,
-      create = false,
-      edit,
-    }: SaveBlockVariables) => {
-      if (backend.kind === "pending" || backend.kind === "unavailable") {
-        throw protocolUnavailableError("CMS storage");
+  /** One save of a block, on whichever backend the editor writes to. */
+  const writeBlock = async ({
+    blockKey,
+    data,
+    base,
+    rebaseOnConflict = true,
+    guard,
+    create = false,
+    edit,
+  }: SaveBlockVariables) => {
+    if (backend.kind === "pending" || backend.kind === "unavailable") {
+      throw protocolUnavailableError("CMS storage");
+    }
+    // Fail closed before any write path: a raw secret must never be
+    // persisted. A hosted save checks nothing (the site's CI runs `deco
+    // check`); secrets live in the deploy platform there.
+    if (protocol?.source !== "github") {
+      data = sanitizeSecretsForPersistence(data);
+    }
+    if (protocol) {
+      const params = { orgSlug, virtualMcpId, branch };
+      /** An editor's own confirmed save moves the copy it holds. */
+      const keepShown = (result: HostedSaveResult) => {
+        if (!held || keptTheirVersion(result)) return;
+        if (canonicalBlockJson(result.written) !== canonicalBlockJson(data)) {
+          return;
+        }
+        if (result.versions[blockKey]) held.saved(blockKey, data);
+      };
+      // Every hosted save is guarded by the draft (see saveHostedBlock).
+      if (hosted && !guard) {
+        const result = await saveHostedBlock(
+          params,
+          blockKey,
+          data,
+          base,
+          create,
+          create ? undefined : held?.guardOf(blockKey, edit),
+        );
+        keepShown(result);
+        return result;
       }
-      // Fail closed before any write path: a raw secret must never be
-      // persisted. A hosted save checks nothing (the site's CI runs `deco
-      // check`); secrets live in the deploy platform there.
-      if (protocol?.source !== "github") {
-        data = sanitizeSecretsForPersistence(data);
-      }
-      if (protocol) {
-        const params = { orgSlug, virtualMcpId, branch };
-        /** An editor's own confirmed save moves the copy it holds. */
-        const keepShown = (result: HostedSaveResult) => {
-          if (!held || keptTheirVersion(result)) return;
-          if (canonicalBlockJson(result.written) !== canonicalBlockJson(data)) {
-            return;
-          }
-          if (result.versions[blockKey]) held.saved(blockKey, data);
-        };
-        // Every hosted save is guarded by the draft (see saveHostedBlock).
-        if (hosted && !guard) {
+      // An editor's own guard that isn't a form's (Settings' create-only
+      // `CMS` guard): its "must not exist" makes the save a create, and no
+      // guard of its own means the draft's version. Either way a refusal
+      // opens the reconcile flow rather than failing.
+      if (hosted && guard && !guard.reloadOnConflict) {
+        const own = await guard.ifMatch(blockKey);
+        const creates = create || (!!own && own[blockKey] === null);
+        try {
           const result = await saveHostedBlock(
             params,
             blockKey,
             data,
             base,
-            create,
-            create ? undefined : held?.guardOf(blockKey, edit),
+            creates,
+            creates ? undefined : held?.guardOf(blockKey, edit),
           );
           keepShown(result);
-          return result;
-        }
-        // An editor's own guard that isn't a form's (Settings' create-only
-        // `CMS` guard): its "must not exist" makes the save a create, and no
-        // guard of its own means the draft's version. Either way a refusal
-        // opens the reconcile flow rather than failing.
-        if (hosted && guard && !guard.reloadOnConflict) {
-          const own = await guard.ifMatch(blockKey);
-          const creates = create || (!!own && own[blockKey] === null);
-          try {
-            const result = await saveHostedBlock(
-              params,
-              blockKey,
-              data,
-              base,
-              creates,
-              creates ? undefined : held?.guardOf(blockKey, edit),
-            );
-            keepShown(result);
-            guard.onApplied?.(keptTheirVersion(result) ? {} : result.versions);
-            return result;
-          } catch (error) {
-            guard.onRejected?.(error);
-            throw error;
-          }
-        }
-        let ifMatch = await guard?.ifMatch(blockKey);
-        if (guard && !ifMatch && hosted) {
-          // Every hosted save carries its precondition: an unknown version
-          // is read first (the draft's changes come with the content).
-          await rereadProtocolContent(
-            queryClient,
-            protocol,
-            params,
-            cacheKey,
-          ).catch(() => {
-            throw new HostedDraftUnreadError();
-          });
-          ifMatch = await guard.ifMatch(blockKey);
-          // Still unknown: fail rather than write unguarded.
-          if (!ifMatch) throw new HostedDraftUnreadError();
-        }
-        try {
-          const result = await applyProtocolPatch(
-            queryClient,
-            protocol,
-            params,
-            cacheKey,
-            { set: { [blockKey]: data } },
-            ifMatch,
-          );
-          if (ifMatch) guard?.onApplied?.(result.versions);
+          guard.onApplied?.(keptTheirVersion(result) ? {} : result.versions);
           return result;
         } catch (error) {
-          if (ifMatch) guard?.onRejected?.(error);
-          if (ifMatch && guard?.reloadOnConflict && isSaveConflict(error)) {
-            // As a legacy 409: what is stored now replaces the outdated copy
-            // before anything reacts to the refusal.
-            const carried = await reloadProtocolBlock(
-              queryClient,
-              protocol,
-              params,
-              cacheKey,
-              blockKey,
-              error,
-            );
-            if (hosted) {
-              try {
-                const kept = await keepOverDeletion(
-                  params,
-                  blockKey,
-                  data,
-                  guard,
-                  base,
-                );
-                if (kept) return kept;
-              } catch (retryError) {
-                if (!isSaveConflict(retryError)) throw retryError;
-              }
-            }
-            throw new BlockConflictError(
-              [blockKey],
-              t("sectionsEditor.sectionsEditor.blockChangedElsewhere"),
-              [],
-              carried,
-            );
-          }
+          guard.onRejected?.(error);
           throw error;
         }
       }
-      // Every other backend: the same pending state, with its own refresh.
-      return runContentChange(
-        { queryClient, orgSlug, virtualMcpId, branch, backend, cacheKey },
+      let ifMatch = await guard?.ifMatch(blockKey);
+      if (guard && !ifMatch && hosted) {
+        // Every hosted save carries its precondition: an unknown version
+        // is read first (the draft's changes come with the content).
+        await rereadProtocolContent(
+          queryClient,
+          protocol,
+          params,
+          cacheKey,
+        ).catch(() => {
+          throw new HostedDraftUnreadError();
+        });
+        ifMatch = await guard.ifMatch(blockKey);
+        // Still unknown: fail rather than write unguarded.
+        if (!ifMatch) throw new HostedDraftUnreadError();
+      }
+      try {
+        const result = await applyProtocolPatch(
+          queryClient,
+          protocol,
+          params,
+          cacheKey,
+          { set: { [blockKey]: data } },
+          ifMatch,
+        );
+        if (ifMatch) guard?.onApplied?.(result.versions);
+        return result;
+      } catch (error) {
+        if (ifMatch) guard?.onRejected?.(error);
+        if (ifMatch && guard?.reloadOnConflict && isSaveConflict(error)) {
+          // As a legacy 409: what is stored now replaces the outdated copy
+          // before anything reacts to the refusal.
+          const carried = await reloadProtocolBlock(
+            queryClient,
+            protocol,
+            params,
+            cacheKey,
+            blockKey,
+            error,
+          );
+          if (hosted) {
+            try {
+              const kept = await keepOverDeletion(
+                params,
+                blockKey,
+                data,
+                guard,
+                base,
+              );
+              if (kept) return kept;
+            } catch (retryError) {
+              if (!isSaveConflict(retryError)) throw retryError;
+            }
+          }
+          throw new BlockConflictError(
+            [blockKey],
+            t("sectionsEditor.sectionsEditor.blockChangedElsewhere"),
+            [],
+            carried,
+          );
+        }
+        throw error;
+      }
+    }
+    // Every other backend: the same pending state, with its own refresh.
+    return runContentChange(
+      { queryClient, orgSlug, virtualMcpId, branch, backend, cacheKey },
+      {
+        kind: "edit",
+        write: () => writeLegacy(blockKey, data, base, rebaseOnConflict),
+      },
+    );
+  };
+
+  const mutation = useMutation({
+    mutationKey: decofileWriteMutationKey(orgSlug, virtualMcpId, branch),
+    // Serialize a branch's writes so overlapping autosaves can't land an older payload last, dropping a newer edit.
+    scope: decofileWriteScope(orgSlug, virtualMcpId, branch),
+    mutationFn: (variables: SaveBlockVariables) =>
+      timeEditorFlow(
+        "save",
         {
-          kind: "edit",
-          write: () => writeLegacy(blockKey, data, base, rebaseOnConflict),
+          backend: editorBackendLabel(backend),
+          create: variables.create ?? false,
         },
-      );
-    },
+        () => writeBlock(variables),
+      ),
     onMutate: async ({ blockKey, data }) => {
       const queryKey = KEYS.decofile(cacheKey);
       await queryClient.cancelQueries({ queryKey });
