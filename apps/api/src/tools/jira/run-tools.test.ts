@@ -268,7 +268,7 @@ describe("JIRA_ISSUE_CREATE", () => {
       run(() =>
         JIRA_ISSUE_CREATE.handler(input({ relatesTo: ["OTHER-3"] }), ctx),
       ),
-    ).rejects.toThrow("OTHER-3 is not on the connected Jira board");
+    ).rejects.toThrow("OTHER-3 is not on a selected Jira board");
     expect(writes()).toEqual([]);
     expect(recordJiraIssueCreated).not.toHaveBeenCalled();
   });
@@ -434,7 +434,7 @@ describe("the board boundary on the other run tools", () => {
           ctx,
         ),
       ),
-    ).rejects.toThrow("HR-4 is not on the connected Jira board");
+    ).rejects.toThrow("HR-4 is not on a selected Jira board");
     expect(jira.calls.some((c) => c.path.includes("/transitions"))).toBe(false);
   });
 
@@ -537,7 +537,7 @@ describe("outside a Jira run (a chat)", () => {
         { issueKey: "HR-4", toStatus: "Doing" },
         ctx,
       ),
-    ).rejects.toThrow("HR-4 is not on the connected Jira board");
+    ).rejects.toThrow("HR-4 is not on a selected Jira board");
     expect(jira.calls.some((c) => c.path.includes("/transitions"))).toBe(false);
   });
 
