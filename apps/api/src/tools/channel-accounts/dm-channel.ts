@@ -388,8 +388,14 @@ export const GRANT_DENY = "Agora não";
  *  Dex's words there. Any other request is decided in the browser. */
 export const TAP_PERMISSIONS: readonly string[] = ["CHANGE_REQUEST_MERGE"];
 
+/** What granting `TAP_PERMISSIONS` means, in the founder's language. A tap
+ *  approves only a message with this on a line of its own, whatever else
+ *  Dex wrote there. Update it with the list. */
+export const TAP_CONSENT =
+  "Isso dá ao Dex permissão permanente para publicar mudanças no seu site.";
+
 /** How Dex asks the founder for a permission in the chat. */
-const DM_GRANT_NOTE = `To ask the founder for a permission you lack (PERMISSION_REQUEST_CREATE, role_grant), send one message that says in plain words what it lets you do, why, and that you keep it from then on, with the returned url unchanged, as plain text on a line of its own (not "[link]"), and no other request's url. Only when the request asks for nothing but ${TAP_PERMISSIONS.join(", ")} under "self", end that message with exactly "[opção] ${GRANT_APPROVE}" and "[opção] ${GRANT_DENY}": a tap on either decides it, and the url stays for deciding it in the browser. Ask for that permission in a request of its own. For any other permission offer no such choices, since a tap decides nothing there: say to open the url and decide it in the browser. When the founder answers, read it with PERMISSION_REQUEST_GET before going on; if they tapped and it is still pending, read it once more, then ask them to use the url.`;
+const DM_GRANT_NOTE = `To ask the founder for a permission you lack (PERMISSION_REQUEST_CREATE, role_grant), send one message (no "---" in it) that says in plain words what it lets you do, why, and that you keep it from then on, with the returned url unchanged, as plain text on a line of its own (not "[link]"), and no other request's url. Only when the request asks for nothing but ${TAP_PERMISSIONS.join(", ")} under "self", also put this sentence in it word for word, on a line of its own, "${TAP_CONSENT}", and end that message with exactly "[opção] ${GRANT_APPROVE}" and "[opção] ${GRANT_DENY}": a tap on either decides it (without that sentence, a tap on "${GRANT_APPROVE}" doesn't), and the url stays for deciding it in the browser. Ask for that permission in a request of its own. For any other permission offer no such choices, since a tap decides nothing there: say to open the url and decide it in the browser. When the founder answers, read it with PERMISSION_REQUEST_GET before going on; if they tapped and it is still pending, read it once more, then ask them to use the url.`;
 
 /** What a founder's chat on Dex's built-in is told on each turn, as stored
  *  messages: the built-in keeps one prompt for every channel. */

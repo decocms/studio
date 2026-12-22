@@ -20,7 +20,9 @@ import {
   DM_SOURCE_CONNECTION_ENV,
   GRANT_APPROVE,
   GRANT_DENY,
+  TAP_CONSENT,
 } from "@/tools/channel-accounts/dm-channel";
+import { keepSentGrantMessage } from "@/tools/channels/sent-grant-message";
 import { decideGrantTaps } from "./grant-tap";
 
 const SOURCE_ORG = "org_1";
@@ -171,13 +173,14 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
     conversation: string,
     requestId: string,
     link = `${BASE_URL}/permission-request/${ORG}/${requestId}`,
+    consent = TAP_CONSENT,
   ) => {
     const id = `out-${++seq}`;
     await ingest(source, SOURCE_ORG, [
       {
         id,
         conversation_id: conversation,
-        text: `Posso fazer o merge?\n${link}\n\n1. ${GRANT_APPROVE}\n2. ${GRANT_DENY}`,
+        text: `Posso fazer o merge?\n${consent}\n${link}\n\n1. ${GRANT_APPROVE}\n2. ${GRANT_DENY}`,
       },
     ]);
     return id;
@@ -454,6 +457,95 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
     // Once: the same copy again is not offered.
     await channels.markOffered(late);
     expect(await ingest(source, SOURCE_ORG, [b.pushed])).toEqual([]);
+  });
+
+  it("approves only a message with the fixed sentence saying what is granted", async () => {
+    const id = await request();
+    const link = `${BASE_URL}/permission-request/${ORG}/${id}`;
+    for (const consent of [
+      "Posso trocar a cor do botão?",
+      `Não é verdade que ${TAP_CONSENT}`,
+      TAP_CONSENT.replace("permanente ", ""),
+    ]) {
+      const quoted = await offer(chat(PHONES.owner), id, link, consent);
+      expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+        { skipped: "consent_not_shown" },
+      ]);
+    }
+    expect(await statusOf(id)).toBe("pending");
+    const spaced = `  ${TAP_CONSENT.replaceAll(" ", "  ")} `;
+    const quoted = await offer(chat(PHONES.owner), id, link, spaced);
+    expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+      { decided: "approve", requestId: id },
+    ]);
+    // Denying grants nothing, so it doesn't need the sentence.
+    const denied = await request();
+    const plain = await offer(
+      chat(PHONES.owner),
+      denied,
+      `${BASE_URL}/permission-request/${ORG}/${denied}`,
+      "Posso?",
+    );
+    expect(await tap(chat(PHONES.owner), GRANT_DENY, plain)).toEqual([
+      { decided: "deny", requestId: denied },
+    ]);
+  });
+
+  it("decides a tap that comes before the hub's copy of the message it quotes", async () => {
+    const id = await request();
+    const waId = `out-${++seq}`;
+    const text = `Posso fazer o merge?\n${TAP_CONSENT}\n${BASE_URL}/permission-request/${ORG}/${id}\n\n1. ${GRANT_APPROVE}\n2. ${GRANT_DENY}`;
+    const row = {
+      id: 7,
+      bot: "number",
+      group_jid: chat(PHONES.owner),
+      text,
+      status: "sent",
+      wa_id: waId,
+      sent_at: new Date().toISOString(),
+    };
+    await keepSentGrantMessage(
+      channels,
+      async () => ({
+        items: [
+          // Another chat's, another number's and an earlier message.
+          { ...row, id: 9, group_jid: chat(PHONES.admin), wa_id: "x-1" },
+          { ...row, id: 8, bot: "other", wa_id: "x-2" },
+          row,
+          { ...row, id: 6, wa_id: "x-3" },
+        ],
+      }),
+      {
+        organizationId: SOURCE_ORG,
+        connectionId: source,
+        account: "number",
+        conversationId: chat(PHONES.owner),
+        tool: "send_message",
+        text,
+        result: { id: 7, status: "sent" },
+      },
+    );
+    const kept = () =>
+      database.db
+        .selectFrom("channels.messages")
+        .select(["external_id", "text", "author_id", "addressed"])
+        .where("connection_id", "=", source)
+        .where("external_id", "in", [waId, "x-1", "x-2", "x-3"])
+        .execute();
+    const stored = [
+      { external_id: waId, text, author_id: null, addressed: null },
+    ];
+    expect(await kept()).toEqual(stored);
+    expect(await tap(chat(PHONES.owner), GRANT_APPROVE, waId)).toEqual([
+      { decided: "approve", requestId: id },
+    ]);
+    // The hub's copy, later: the same row, offered to nothing.
+    expect(
+      await ingest(source, SOURCE_ORG, [
+        { id: waId, conversation_id: chat(PHONES.owner), text, kind: "text" },
+      ]),
+    ).toEqual([]);
+    expect(await kept()).toEqual(stored);
   });
 
   it("never replaces what a copy says with what is stored", async () => {

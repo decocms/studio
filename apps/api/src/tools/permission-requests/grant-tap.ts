@@ -19,7 +19,9 @@
  *   what the number itself sent (through a share key, Dex's own, or from
  *   the number's phone), and it has an author;
  * - its text is one of the two choices, and it quotes a message the number
- *   sent in that same chat that offered that choice;
+ *   sent in that same chat that offered that choice. To approve, that
+ *   message also has `TAP_CONSENT`, the fixed sentence that says what is
+ *   granted, on a line of its own;
  * - the phone is a channel account (`channel_accounts`) whose org holds the
  *   number's direct chats as a virtual connection, and whose user is an
  *   owner or admin there (who may approve any role_grant: `mayApprove`);
@@ -33,6 +35,8 @@
  * The worker can send two copies of a tap, one without `reply_to`: what a
  * copy lacks is read from the stored message (see also `addressedBy` in
  * `storage/channels.ts`, which offers a tap again once its quote arrives).
+ * Dex's message is stored when it is sent (`channels/sent-grant-message.ts`):
+ * the hub's copy comes a minute or more later, after most taps.
  *
  * What the message says only picks a request; who may decide comes from the
  * verified phone and the org. Anything else decides nothing and the message
@@ -50,12 +54,16 @@ import {
   dmSourceConnectionId,
   GRANT_APPROVE,
   GRANT_DENY,
+  TAP_CONSENT,
   TAP_PERMISSIONS,
 } from "@/tools/channel-accounts/dm-channel";
 import { isOwnAuthor } from "@/tools/channels/virtual";
 import { applyDecision, requestLink } from "./index";
 
 const choice = (text: string) => text.normalize("NFC").trim().toLowerCase();
+
+const spaced = (text: string) =>
+  text.normalize("NFC").replace(/\s+/g, " ").trim();
 
 const DECISIONS = new Map<string, "approve" | "deny">([
   [choice(GRANT_APPROVE), "approve"],
@@ -208,6 +216,12 @@ async function decideOne(
     return !!option && DECISIONS.get(choice(option)) === decision;
   });
   if (!offered) return { skipped: "choice_not_offered" };
+  if (
+    decision === "approve" &&
+    !quoted.text.split("\n").some((line) => spaced(line) === TAP_CONSENT)
+  ) {
+    return { skipped: "consent_not_shown" };
+  }
 
   const account = await new ChannelAccountStorage(db).get({
     channel: "whatsapp",
