@@ -20,8 +20,10 @@ import {
   requireOrganization,
 } from "@/core/studio-context";
 import { parseIssueKeys } from "@decocms/shared/jira/issue-key";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { JiraClient } from "@/jira/client";
 import { issueUrl } from "@/jira/issue-prompt";
+import { ISSUE_TRANSITIONED_EVENT } from "@/jira/transition-trigger";
 
 /** Generous — the input accepts a pasted column of issue URLs. */
 const MAX_ISSUE_INPUT_LENGTH = 8_000;
@@ -143,7 +145,9 @@ export const JIRA_RUN_START = defineTool({
     // A manual fire is listed under the automation's Jira trigger when it has one.
     const triggerId =
       (await ctx.storage.automations.listTriggers(automation.id)).find(
-        (trigger) => trigger.type === "jira_transition",
+        (trigger) =>
+          trigger.type === CHANNEL_TRIGGER &&
+          trigger.event_type === ISSUE_TRANSITIONED_EVENT,
       )?.id ?? null;
     const runs = input.together ? [readable] : readable.map((key) => [key]);
     const started: Array<{ issueKey: string; issueUrl: string }> = [];

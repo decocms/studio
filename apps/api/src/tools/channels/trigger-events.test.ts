@@ -11,8 +11,13 @@ import {
   CONVERSATIONAL_EVENT_TYPES,
   conversationalEvent,
   DECLARED_EVENTS,
+  declaredEvent,
+  JIRA_COMMENT_EVENT,
   JIRA_EVENTS,
+  JIRA_ISSUE_CREATED_EVENT,
+  JIRA_ISSUE_TRANSITIONED_EVENT,
   MESSAGE_EVENT,
+  MESSAGE_EVENT_TYPES,
   MESSAGE_EVENTS,
 } from "./trigger-events";
 import { chatProvider } from "./native/chat";
@@ -23,17 +28,21 @@ const types = (events: readonly { type: string }[]) =>
   events.map((e) => e.type);
 
 describe("the events each provider declares", () => {
-  test("every source emits messages; Jira's are its comments", () => {
+  test("every source emits messages; Jira names its own events", () => {
     for (const source of CHANNEL_WORKER_SOURCES) {
       expect(types(providerOf(source).events)).toEqual(["message"]);
     }
     expect(chatProvider.events).toBe(MESSAGE_EVENTS);
     expect(jiraProvider.events).toBe(JIRA_EVENTS);
-    expect(types(jiraProvider.events)).toEqual(["message"]);
+    expect(types(jiraProvider.events)).toEqual([
+      "comment_created",
+      "issue_created",
+      "issue_transitioned",
+    ]);
     expect(jiraProvider.events[0]?.label).toBe("New comment");
   });
 
-  test("each provider declares one of the lists the conversational types come from", () => {
+  test("each provider declares one of the lists the dispatched types come from", () => {
     for (const source of [...CHANNEL_SOURCES, "a-worker-not-configured"]) {
       expect(DECLARED_EVENTS).toContain(providerOf(source).events);
     }
@@ -48,18 +57,72 @@ describe("the events each provider declares", () => {
         ),
       ),
     );
-    expect(CONVERSATIONAL_EVENT_TYPES).toEqual(new Set(["message"]));
+    expect(CONVERSATIONAL_EVENT_TYPES).toEqual(
+      new Set(["message", "comment_created"]),
+    );
+    // A stored batch is offered to the events that are a message; a status
+    // change is not one.
+    expect(MESSAGE_EVENT_TYPES).toEqual(
+      new Set(["message", "comment_created", "issue_created"]),
+    );
   });
 
-  test("messages and Jira comments carry a conversation, which their params switch", () => {
-    for (const events of [MESSAGE_EVENTS, JIRA_EVENTS]) {
-      expect(conversationalEvent(events)?.type).toBe("message");
+  test("an event type means one event, whichever provider declares it", () => {
+    const all = DECLARED_EVENTS.flat();
+    for (const event of all) {
+      expect(declaredEvent(event.type)).toBe(event);
+      expect(all.filter((e) => e.type === event.type)).toEqual(
+        all.filter((e) => e === event),
+      );
     }
+    expect(declaredEvent("issue.transitioned")).toBeUndefined();
+    expect(declaredEvent(null)).toBeUndefined();
+  });
+
+  test("messages and Jira comments carry a conversation, which their params switch off where allowed", () => {
+    expect(conversationalEvent(MESSAGE_EVENTS)).toBe(MESSAGE_EVENT);
+    expect(conversationalEvent(JIRA_EVENTS)).toBe(JIRA_COMMENT_EVENT);
     expect(conversationalEvent([])).toBeUndefined();
-    for (const conversation of [true, false]) {
-      expect(
-        MESSAGE_EVENT.paramsSchema.safeParse({ conversation }).success,
-      ).toBe(true);
+    for (const event of [MESSAGE_EVENT, JIRA_COMMENT_EVENT]) {
+      expect(event.conversationOptional).toBe(true);
+      for (const conversation of [true, false]) {
+        expect(event.paramsSchema.safeParse({ conversation }).success).toBe(
+          true,
+        );
+      }
+    }
+    expect(JIRA_COMMENT_EVENT.messageKinds).toEqual(["comment"]);
+    expect(MESSAGE_EVENT.messageKinds).toBe("any");
+  });
+
+  test("Jira's issue events: a new issue is its root message, a status change no message", () => {
+    expect(JIRA_ISSUE_CREATED_EVENT.messageKinds).toEqual(["issue"]);
+    expect(
+      JIRA_ISSUE_CREATED_EVENT.paramsSchema.safeParse({
+        conversation_ids: ["board:42"],
+      }).success,
+    ).toBe(true);
+    expect(
+      JIRA_ISSUE_CREATED_EVENT.paramsSchema.safeParse({ addressed: "any" })
+        .success,
+    ).toBe(false);
+    expect(JIRA_ISSUE_TRANSITIONED_EVENT.messageKinds).toBeNull();
+    const transition = JIRA_ISSUE_TRANSITIONED_EVENT.paramsSchema;
+    for (const params of [
+      {},
+      { to_status: "Doing" },
+      { from: { kind: "later" } },
+      { to_status: "Doing", from: { kind: "statuses", statuses: ["QA"] } },
+    ]) {
+      expect(transition.safeParse(params).success).toBe(true);
+    }
+    for (const params of [
+      { to_status: "" },
+      { from: { kind: "statuses", statuses: [] } },
+      { from: { kind: "sideways" } },
+      { column_key: "Doing" },
+    ]) {
+      expect(transition.safeParse(params).success).toBe(false);
     }
   });
 
@@ -121,8 +184,17 @@ describe("CHANNELS_EVENT_LIST", () => {
       { connection_id: "chan_jira" },
       ctx,
     );
-    expect(events.map((e) => [e.type, e.label, e.conversational])).toEqual([
-      ["message", "New comment", true],
+    expect(
+      events.map((e) => [
+        e.type,
+        e.label,
+        e.conversational,
+        e.conversation_optional,
+      ]),
+    ).toEqual([
+      ["comment_created", "New comment", true, true],
+      ["issue_created", "Issue created", false, false],
+      ["issue_transitioned", "Issue moved to a status", false, false],
     ]);
     const message = events[0]?.params_schema as {
       properties: Record<string, unknown>;

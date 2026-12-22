@@ -10,6 +10,9 @@ export const AutomationTriggerTypeSchema = z.enum([
   "board_pr_merged",
   "chat_pr_opened",
   "card_mention",
+  // Taken as input only: AUTOMATION_TRIGGER_ADD stores it as a
+  // `channel_trigger` on Jira's `issue_transitioned` (migration 324 moved
+  // the stored ones).
   "jira_transition",
   "github_pull_request",
   "alert_opened",

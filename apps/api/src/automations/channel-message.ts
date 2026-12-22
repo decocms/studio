@@ -2,14 +2,20 @@
  * Message starters, after a batch is stored: every source writes through
  * the same ingestion (a worker's route, Jira, the hub forwarder), and the
  * messages a batch stored for the first time are offered to the org's
- * conversation triggers: `channel_trigger`s on a conversational event with
- * `params.conversation` on, each on one connection
- * (`conversationTriggerConfig`). A message a trigger's filter accepts is
- * claimed once per trigger (`claimTriggerFire`, so the real-time route and
- * the forwarder's later copy never both fire) and placed in its segment
- * (`segmentMessage`, one Studio thread per segment) in one transaction, and
- * the segment's turn is debounced (`channel-segment-turn.ts`), so a burst is
- * one turn on that thread.
+ * `channel_trigger`s on an event that is a message (`MESSAGE_EVENT_TYPES`),
+ * each on one connection, of the message kinds its event stands for
+ * (`messageTrigger`). A message a trigger's filter accepts is claimed once
+ * per trigger (`claimTriggerFire`, so the real-time route and the
+ * forwarder's later copy never both fire it), and then:
+ *
+ * - on a conversation trigger (`params.conversation` on), placed in its
+ *   segment (`segmentMessage`, one Studio thread per segment) in the same
+ *   transaction, and the segment's turn is debounced
+ *   (`channel-segment-turn.ts`), so a burst is one turn on that thread;
+ * - on any other, it starts one plain run of the automation, in a thread of
+ *   its own, with the message as its event (`plainRunContext`), enqueued in
+ *   the claim's transaction under an id derived from the claim, so a retry
+ *   enqueues it once. At most `PLAIN_RUNS_PER_HOUR` per trigger.
  *
  * A message older than its trigger (`triggerStartsAt`), or than the
  * trigger's `max_age_s` when it arrives, starts nothing; neither does one
@@ -18,20 +24,26 @@
  * trigger's `per_conversation_per_minute` or the hourly caps of its
  * automation and organization (`storage/channel-segments.ts`).
  *
- * A trigger with `addressed: "any"` starts nothing for now: it would take
- * every message of a group, the bot's own included, and the own-account
- * check works from the connection's id and name, not from an author kind the
- * workers report. AUTOMATION_TRIGGER_ADD refuses it.
+ * A trigger on a conversational event with `addressed: "any"` starts
+ * nothing for now: it would take every message of a group, the bot's own
+ * included, and the own-account check works from the connection's id and
+ * name, not from an author kind the workers report. AUTOMATION_TRIGGER_ADD
+ * refuses it. A new Jira issue (`issue_created`) is addressed to nobody: its
+ * trigger takes any author's but the connection's own account.
  */
 
 import { createHash } from "node:crypto";
 import {
+  ChannelMessageEventParamsSchema,
   type ChannelMessageTriggerConfig,
   ChannelMessageTriggerConfigSchema,
   channelMessageMatches,
   type DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
-import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
+import {
+  CHANNEL_TRIGGER,
+  type StoredChannelTrigger,
+} from "@decocms/shared/automations/channel-trigger";
 import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
@@ -52,10 +64,17 @@ import {
   isDirect,
   isOwnAccount,
 } from "@/tools/channels/conversation-display";
-import { CONVERSATIONAL_EVENT_TYPES } from "@/tools/channels/trigger-events";
+import {
+  declaredEvent,
+  MESSAGE_EVENT_TYPES,
+} from "@/tools/channels/trigger-events";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
-import type { ContextMessagePart } from "./dbos-workflow";
+import type {
+  ContextMessage,
+  ContextMessagePart,
+  FireAutomationContext,
+} from "./dbos-workflow";
 
 /** A segment's turn, as its debounce hands it over. */
 export interface SegmentTurnInput {
@@ -106,7 +125,10 @@ export function writtenByOwnAccount(
 export interface ChannelMessageDeps {
   automations: Pick<
     AutomationsStorage,
-    "findActiveConversationTriggers" | "claimTriggerFire" | "triggerFired"
+    | "findActiveChannelTriggers"
+    | "claimTriggerFire"
+    | "triggerFired"
+    | "countTriggerFires"
   >;
   segments: Pick<
     ChannelSegmentsStorage,
@@ -120,6 +142,12 @@ export interface ChannelMessageDeps {
   /** Debounce the segment's turn (`debounceSegmentTurn`): a call during a
    *  burst joins the segment's open debouncer. */
   debounceTurn: (call: SegmentDebounce) => Promise<void>;
+  /** Enqueue a plain run (`enqueueAutomationFire`), once per key. Unset, a
+   *  trigger without a conversation starts nothing. */
+  fire?: (
+    fire: FireAutomationContext,
+    opts: { idempotencyKey: string },
+  ) => Promise<void>;
   /** Record messages as offered (`ChannelsStorage.markOffered`), once every
    *  trigger decided them: a later batch with them isn't offered them
    *  again. Unset, they are offered again. */
@@ -141,6 +169,142 @@ type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
 
 type ChannelTrigger = AutomationTrigger & { automation: Automation };
 
+/** Plain runs one trigger may start in an hour: a busy group can't queue
+ *  runs without end. */
+export const PLAIN_RUNS_PER_HOUR = 60;
+
+/** How a `channel_trigger` on a message event takes a message. */
+interface MessageTrigger {
+  /** Its filter, its connection the one entry of `connection_ids`, and
+   *  the kinds its event stands for in `message_kinds`. */
+  config: ChannelMessageTriggerConfig;
+  /** Whether it runs as a conversation; else one plain run per message. */
+  conversation: boolean;
+}
+
+function parseStored(params: string | null): unknown {
+  if (!params) return {};
+  try {
+    return JSON.parse(params);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * How a trigger takes messages: a `channel_trigger` on a declared event
+ * that is a message. Null when it is none, its params don't parse, or a
+ * conversational event's `conversation` isn't stored either way (what
+ * AUTOMATION_TRIGGER_ADD always writes); `"any"` for a conversational
+ * event taking every message, which isn't supported yet.
+ */
+export function messageTrigger(
+  trigger: StoredChannelTrigger,
+): MessageTrigger | "any" | null {
+  const event = declaredEvent(trigger.event_type);
+  if (
+    trigger.type !== CHANNEL_TRIGGER ||
+    !trigger.connection_id ||
+    !event ||
+    event.messageKinds === null
+  ) {
+    return null;
+  }
+  let config: ChannelMessageTriggerConfig;
+  let conversation = false;
+  if (event.conversational) {
+    const parsed = ChannelMessageEventParamsSchema.safeParse(
+      parseStored(trigger.params),
+    );
+    if (!parsed.success) return null;
+    const { conversation: on, ...rest } = parsed.data;
+    if (on === undefined || (!on && !event.conversationOptional)) return null;
+    if (rest.addressed === "any") return "any";
+    conversation = on;
+    config = { ...rest, connection_ids: [trigger.connection_id] };
+  } else {
+    const parsed = event.paramsSchema.safeParse(parseStored(trigger.params));
+    if (!parsed.success || !event.messageFilter) return null;
+    const filter = ChannelMessageTriggerConfigSchema.safeParse({
+      ...event.messageFilter(parsed.data),
+      connection_ids: [trigger.connection_id],
+    });
+    if (!filter.success) return null;
+    config = filter.data;
+  }
+  const kinds = event.messageKinds;
+  if (kinds !== "any") {
+    config = {
+      ...config,
+      message_kinds: config.message_kinds
+        ? config.message_kinds.filter((k) => kinds.includes(k))
+        : [...kinds],
+    };
+  }
+  return { config, conversation };
+}
+
+/**
+ * A plain run's message: what it is about, then the message as untrusted
+ * event data with where a reply goes. The automation's own instruction
+ * follows it (`fireAutomationWorkflow`).
+ */
+function plainRunContext(input: {
+  eventType: string;
+  connectionId: string;
+  message: Pick<
+    InsertedMessage,
+    | "conversationId"
+    | "externalId"
+    | "ts"
+    | "authorId"
+    | "authorName"
+    | "kind"
+    | "text"
+    | "replyTo"
+    | "threadId"
+  >;
+}): ContextMessage[] {
+  const { message } = input;
+  const reply = {
+    connection_id: input.connectionId,
+    conversation_id: message.conversationId,
+    message_id: message.externalId,
+  };
+  const [event] = triggerEventContext({
+    source: "channels",
+    type: `channel.${input.eventType}`,
+    data: {
+      event_type: input.eventType,
+      connection_id: input.connectionId,
+      conversation_id: message.conversationId,
+      // Where a reply goes: CHANNELS_ACTION_SEND send_message with reply_to.
+      reply,
+      message: {
+        id: message.externalId,
+        ts: message.ts.toISOString(),
+        author: message.authorName ?? message.authorId,
+        ...(message.kind ? { kind: message.kind } : {}),
+        text: clip(message.text),
+        ...(message.replyTo ? { reply_to: message.replyTo } : {}),
+        ...(message.threadId ? { thread_id: message.threadId } : {}),
+      },
+    },
+  });
+  return [
+    {
+      role: "user",
+      parts: [
+        {
+          type: "text",
+          text: `A channel event started this run (${input.eventType}). Answer in the conversation with CHANNELS_ACTION_SEND (send_message, with \`reply\` from the event data as its target) when an answer is due; read more of it with CHANNELS_MESSAGE_LIST.`,
+        },
+        ...(event?.parts ?? []),
+      ],
+    },
+  ];
+}
+
 /** A message trigger's stored params with their defaults, or null when
  *  they don't parse. */
 export function channelMessageConfig(
@@ -159,16 +323,17 @@ export function channelMessageConfig(
 }
 
 /**
- * Of these virtual connections, the ids a conversation trigger of their
- * organization is on, read for all their organizations in one query.
+ * Of these virtual connections, the ids a message trigger of their
+ * organization is on (`messageTrigger`, conversation on or off), read for
+ * all their organizations in one query.
  */
 export async function listeningConnections(
-  automations: Pick<AutomationsStorage, "findActiveConversationTriggers">,
+  automations: Pick<AutomationsStorage, "findActiveChannelTriggers">,
   virtuals: { organizationId: string; id: string }[],
 ): Promise<Set<string>> {
-  const triggers = await automations.findActiveConversationTriggers(
+  const triggers = await automations.findActiveChannelTriggers(
     [...new Set(virtuals.map((v) => v.organizationId))],
-    CONVERSATIONAL_EVENT_TYPES,
+    MESSAGE_EVENT_TYPES,
   );
   const heard = new Set<string>();
   for (const virtual of virtuals) {
@@ -177,10 +342,11 @@ export async function listeningConnections(
         if (t.automation.organization_id !== virtual.organizationId) {
           return false;
         }
-        return !!conversationTriggerConfig(
-          t,
-          CONVERSATIONAL_EVENT_TYPES,
-        )?.connection_ids?.includes(virtual.id);
+        const taken = messageTrigger(t);
+        return (
+          typeof taken === "object" &&
+          !!taken?.config.connection_ids?.includes(virtual.id)
+        );
       })
     ) {
       heard.add(virtual.id);
@@ -470,27 +636,21 @@ async function offer(
   placedIn: Map<string, Set<string>>,
 ): Promise<void> {
   if (inserted.length === 0) return;
-  const triggers: {
-    trigger: ChannelTrigger;
-    config: ChannelMessageTriggerConfig;
-  }[] = [];
-  for (const trigger of await deps.automations.findActiveConversationTriggers(
+  const triggers: (MessageTrigger & { trigger: ChannelTrigger })[] = [];
+  for (const trigger of await deps.automations.findActiveChannelTriggers(
     organizationId,
-    CONVERSATIONAL_EVENT_TYPES,
+    MESSAGE_EVENT_TYPES,
   )) {
-    const config = conversationTriggerConfig(
-      trigger,
-      CONVERSATIONAL_EVENT_TYPES,
-    );
-    if (config?.addressed === "any") {
+    const taken = messageTrigger(trigger);
+    if (taken === "any") {
       console.warn(
-        `[automations] conversation trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
+        `[automations] channel trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
       );
-    } else if (config) {
-      triggers.push({ trigger, config });
+    } else if (taken) {
+      triggers.push({ trigger, ...taken });
     } else {
       console.warn(
-        `[automations] conversation trigger ${trigger.id} has a config that doesn't parse; skipped`,
+        `[automations] channel trigger ${trigger.id} has a config that doesn't parse; skipped`,
       );
     }
   }
@@ -516,17 +676,18 @@ async function offer(
       continue;
     }
     const ref = conversationRef(message.conversationId, message.externalId);
-    for (const { trigger, config } of triggers) {
+    for (const { trigger, config, conversation: segmented } of triggers) {
       const took = handover?.only.get(ref);
       if (took !== undefined && took !== trigger.id) continue;
       const dex =
-        took !== undefined ||
-        (!!handover &&
-          isDexDmTrigger(
-            trigger.automation.created_by,
-            config,
-            handover.dexId,
-          ));
+        segmented &&
+        (took !== undefined ||
+          (!!handover &&
+            isDexDmTrigger(
+              trigger.automation.created_by,
+              config,
+              handover.dexId,
+            )));
       if (handover?.dexOnly.has(ref) && !dex) continue;
       const handed = dex && message.handedOver === true;
       const key = claimKey(message);
@@ -548,6 +709,16 @@ async function offer(
         }
         const ts = message.ts.getTime();
         if (ts < triggerStartsAt(trigger.created_at)) continue;
+        if (!segmented) {
+          if (now - ts > config.max_age_s * 1000 || !deps.fire) continue;
+          await startPlainRun(deps, deps.fire, {
+            organizationId,
+            trigger,
+            message,
+            key,
+          });
+          continue;
+        }
         // `again`: a copy of one taken before, which doesn't move the
         // segment's thread (the worker may have reset it since) and was held
         // to the rate and caps when it was taken.
@@ -667,6 +838,60 @@ async function offer(
       }
     }
   }
+}
+
+/**
+ * One plain run for a message: claimed for the trigger, held to
+ * `PLAIN_RUNS_PER_HOUR`, and enqueued in the claim's transaction, under an
+ * id derived from the claim. A failed enqueue rolls the claim back, so the
+ * message is offered again; a claim whose transaction failed after the
+ * enqueue claims and enqueues again, and the id makes that the same run.
+ * A message over the cap stays claimed: it starts nothing later either.
+ */
+async function startPlainRun(
+  deps: ChannelMessageDeps,
+  fire: NonNullable<ChannelMessageDeps["fire"]>,
+  input: {
+    organizationId: string;
+    trigger: ChannelTrigger;
+    message: InsertedMessage;
+    key: string;
+  },
+): Promise<void> {
+  const { trigger, message, key } = input;
+  const decide = async (tx: Store) => {
+    if (!(await tx.automations.claimTriggerFire(trigger.id, key))) return;
+    const since = new Date(Date.now() - 60 * 60_000);
+    if (
+      (await tx.automations.countTriggerFires(trigger.id, since)) >
+      PLAIN_RUNS_PER_HOUR
+    ) {
+      console.warn(
+        `[automations] channel trigger ${trigger.id} started ${PLAIN_RUNS_PER_HOUR} runs in the last hour; a message starts none`,
+      );
+      return;
+    }
+    await fire(
+      {
+        automationId: trigger.automation_id,
+        organizationId: input.organizationId,
+        triggerId: trigger.id,
+        contextMessages: plainRunContext({
+          eventType: trigger.event_type ?? "",
+          connectionId: message.connectionId,
+          message,
+        }),
+      },
+      {
+        idempotencyKey: `channel:${createHash("sha256")
+          .update(`${trigger.id}\u0000${key}`)
+          .digest("hex")
+          .slice(0, 40)}`,
+      },
+    );
+  };
+  if (deps.transaction) await deps.transaction(decide);
+  else await decide(deps);
 }
 
 /** Characters of each message's text in a turn; the tools read more. */

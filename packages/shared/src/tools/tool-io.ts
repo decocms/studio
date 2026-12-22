@@ -1102,6 +1102,7 @@ export interface StudioToolIO {
         label: string;
         description: string;
         conversational: boolean;
+        conversation_optional: boolean;
         params_schema: unknown;
       }[];
     };

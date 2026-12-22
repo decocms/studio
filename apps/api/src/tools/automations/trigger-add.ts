@@ -11,9 +11,9 @@
  *   return the plaintext token + URL. Token is shown only here.
  * - Board column transition triggers: fire when a card settles in a column
  *   of this org's board (`automations/board-column-transition.ts`).
- * - Jira transition triggers: fire when an issue of the org's Jira board
- *   settles in a status (`jira/trigger.ts`). A move answers one of them, so
- *   two on a status may not claim the same origin.
+ * - `jira_transition` is taken as input, as the earlier type was written:
+ *   it is stored as a `channel_trigger` on Jira's `issue_transitioned`, on
+ *   the org's Jira channel connection (see below).
  * - GitHub pull request triggers: fire on a pull request event of one of the
  *   org's GitHub repositories, from the GitHub App webhook
  *   (`automations/github-pull-request.ts`). The repository must be among the
@@ -25,9 +25,12 @@
  *   them. On a conversational event (a message, a Jira comment),
  *   `params.conversation` is stored on when left out: the automation runs
  *   one thread per segment of a conversation
- *   (`automations/channel-message.ts`). Off (one plain run per event) has no
- *   run path yet and is refused, as is `addressed: "any"` until the
- *   dispatcher can tell the bot's own messages by author kind.
+ *   (`automations/channel-message.ts`). Off, where the event allows it,
+ *   each event starts one plain run. `addressed: "any"` is refused until
+ *   the dispatcher can tell the bot's own messages by author kind. Jira's
+ *   `issue_transitioned` runs on the issue once it settles in a status
+ *   (`jira/trigger.ts`); a move answers one trigger, so two on a status
+ *   (or two on any status) may not claim the same origin.
  * - `channel_message` is taken as input, as the earlier type was written:
  *   its config, checked the same way, is stored as one `channel_trigger` on
  *   each named connection's conversational event, conversation on.
@@ -60,10 +63,17 @@ import {
 import {
   JiraStatusNameSchema,
   normalizeFrom,
+  type RuleFrom,
   RuleFromSchema,
-  ruleConflict,
-  ruleFromColumns,
 } from "../../jira/rule-from";
+import {
+  ISSUE_TRANSITIONED_EVENT,
+  type IssueTransitionParams,
+  IssueTransitionParamsSchema,
+  transitionConflict,
+  transitionParams,
+  transitionRuleOf,
+} from "../../jira/transition-trigger";
 import { AutomationTriggerTypeSchema } from "./trigger-schema";
 import { GithubPullRequestEventSchema } from "../../automations/github-pull-request";
 
@@ -175,10 +185,70 @@ const TOOL_CALL_REFUSAL =
   "A tool-call automation can't answer channel messages; they need an agent.";
 
 /**
+ * An `issue_transitioned` trigger's params, as stored: `from` normalized
+ * (left out when any). Refused when another trigger on the connection
+ * answers the same moves.
+ */
+async function transitionParamsChecked(
+  ctx: StudioContext,
+  organizationId: string,
+  connectionId: string,
+  params: IssueTransitionParams,
+): Promise<string> {
+  const rule = {
+    toStatus: params.to_status ?? null,
+    from: normalizeFrom(params.from ?? { kind: "any" }),
+  };
+  const others = (
+    await ctx.storage.automations.listIssueTransitionTriggers(organizationId, {
+      connectionId,
+    })
+  ).flatMap((t) => {
+    const other = transitionRuleOf(t.params);
+    return other ? [other] : [];
+  });
+  const conflict = transitionConflict(rule, others);
+  if (conflict) throw new Error(conflict);
+  return JSON.stringify(transitionParams(rule));
+}
+
+/**
+ * A `jira_transition` input, the earlier type: the `issue_transitioned`
+ * trigger it is stored as, on the org's Jira channel connection.
+ */
+async function jiraTransitionRow(
+  ctx: StudioContext,
+  organizationId: string,
+  input: { jira_status?: string; from?: RuleFrom },
+): Promise<ChannelTriggerRow> {
+  if (!input.jira_status) {
+    throw new Error("jira_status is required for jira_transition triggers");
+  }
+  const integration =
+    await ctx.storage.jiraIntegrations.getByOrg(organizationId);
+  if (!integration?.connectionId) {
+    throw new Error(
+      "This organization has no Jira channel connection: connect a Jira site first",
+    );
+  }
+  return {
+    connection_id: integration.connectionId,
+    event_type: ISSUE_TRANSITIONED_EVENT,
+    params: await transitionParamsChecked(
+      ctx,
+      organizationId,
+      integration.connectionId,
+      { to_status: input.jira_status, from: input.from },
+    ),
+  };
+}
+
+/**
  * A `channel_trigger`, checked: its connection is one of this org's that
  * the caller reads, its provider declares `event_type`, and `params` parse
  * under that event's schema. On a conversational event, the conversation is
- * on unless `params.conversation` says otherwise, which is refused for now.
+ * on unless `params.conversation` turns it off, where the event allows it.
+ * An event that is a message needs an agent to answer it.
  */
 async function checkChannelTrigger(
   ctx: StudioContext,
@@ -221,11 +291,32 @@ async function checkChannelTrigger(
     );
   }
   const written = input.params ?? {};
+  if (event.messageKinds !== null && automation.tool_call) {
+    throw new Error(TOOL_CALL_REFUSAL);
+  }
   if (!event.conversational) {
     if ("conversation" in written) {
       throw new Error(
         `${input.event_type} carries no conversation: it takes no conversation param`,
       );
+    }
+    if (event.type === ISSUE_TRANSITIONED_EVENT) {
+      const parsed = IssueTransitionParamsSchema.safeParse(written);
+      if (!parsed.success) {
+        throw new Error(
+          `Invalid params for ${input.event_type}: ${issuesOf(parsed.error)}`,
+        );
+      }
+      return {
+        connection_id: input.connection_id,
+        event_type: input.event_type,
+        params: await transitionParamsChecked(
+          ctx,
+          organizationId,
+          input.connection_id,
+          parsed.data,
+        ),
+      };
     }
     const parsed = event.paramsSchema.safeParse(written);
     if (!parsed.success) {
@@ -245,26 +336,25 @@ async function checkChannelTrigger(
       `Invalid params for ${input.event_type}: ${issuesOf(parsed.error)}`,
     );
   }
-  assertConversation(parsed.data);
-  if (automation.tool_call) throw new Error(TOOL_CALL_REFUSAL);
+  if (parsed.data.conversation === false && !event.conversationOptional) {
+    throw new Error(
+      `${input.event_type} always runs as a conversation: leave conversation on`,
+    );
+  }
+  assertAddressed(parsed.data.addressed);
   return {
     connection_id: input.connection_id,
     event_type: input.event_type,
-    params: JSON.stringify({ ...written, conversation: true }),
+    params: JSON.stringify({
+      ...written,
+      conversation: parsed.data.conversation ?? true,
+    }),
   };
 }
 
-/** A conversation trigger's settings, refused where it can't run yet. */
-function assertConversation(config: {
-  conversation?: boolean;
-  addressed: string;
-}): void {
-  if (config.conversation === false) {
-    throw new Error(
-      "A channel trigger without a conversation (conversation false, one plain run per event) can't run yet: leave conversation on",
-    );
-  }
-  if (config.addressed === "any") {
+/** Refused until the dispatcher can tell the bot's own messages apart. */
+function assertAddressed(addressed: string): void {
+  if (addressed === "any") {
     throw new Error(
       "A channel trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
     );
@@ -326,13 +416,13 @@ async function channelMessageRows(
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
-    "Add a cron, event, webhook, board column transition, Jira transition " +
+    "Add a cron, event, webhook, board column transition, channel event " +
     "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
     "a few seconds), with the card as the run's task. A jira_transition " +
-    "trigger runs it on each issue of the org's Jira board that enters " +
-    "`jira_status`, with the issue in the run's message. A " +
+    "(`jira_status`, `from`) is added as a channel_trigger on the org's Jira " +
+    "connection's issue_transitioned event with params {to_status, from}. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
     ".ready_for_review, .closed or .merged) of the repository in " +
@@ -346,11 +436,16 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "of one channel connection (`connection_id`): `event_type` is one of " +
     "the events CHANNELS_EVENT_LIST shows for it, and `params` follow that " +
     "event's schema. An event CHANNELS_EVENT_LIST marks conversational " +
-    "(a message, a Jira comment) takes `conversation` (default true; false " +
-    "is not accepted yet): it runs one chat per segment of a conversation " +
+    "(a message, a Jira comment) takes `conversation` (default true): on, " +
+    "it runs one chat per segment of a conversation " +
     "(a platform thread, a reply chain, or messages less than `idle_gap_s` " +
     "apart); a burst becomes one turn, and turns of a segment queue on its " +
-    "chat, never in parallel. Its other " +
+    "chat, never in parallel. Off (where `conversation_optional`), each " +
+    "event starts one run of its own, as an event that isn't " +
+    "conversational does. Jira's issue_transitioned runs on the issue once " +
+    "it settles in `to_status` (any when left out), counted by `from` " +
+    "(where it came from); a move answers one trigger. A conversational " +
+    "event's other " +
     "params (all optional): conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
     '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
@@ -450,18 +545,24 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     if (input.channel_message && input.type !== "channel_message") {
       throw new Error("channel_message is for channel_message triggers");
     }
-    if (input.type === "channel_message" || input.type === CHANNEL_TRIGGER) {
+    if (
+      input.type === "channel_message" ||
+      input.type === "jira_transition" ||
+      input.type === CHANNEL_TRIGGER
+    ) {
       const rows =
         input.type === "channel_message"
           ? await channelMessageRows(ctx, organization.id, input)
-          : [
-              await checkChannelTrigger(
-                ctx,
-                organization.id,
-                input,
-                automation,
-              ),
-            ];
+          : input.type === "jira_transition"
+            ? [await jiraTransitionRow(ctx, organization.id, input)]
+            : [
+                await checkChannelTrigger(
+                  ctx,
+                  organization.id,
+                  input,
+                  automation,
+                ),
+              ];
       const added: AutomationTrigger[] = [];
       try {
         for (const row of rows) {
@@ -625,27 +726,10 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     if (input.type === "board_column_transition" && input.from) {
       BoardTransitionFromSchema.parse(input.from);
     }
-    if (input.type === "jira_transition" && !input.jira_status) {
-      throw new Error("jira_status is required for jira_transition triggers");
-    }
     const from =
-      input.type === "board_column_transition" ||
-      input.type === "jira_transition"
+      input.type === "board_column_transition"
         ? normalizeFrom(input.from ?? { kind: "any" })
         : null;
-    if (input.type === "jira_transition" && input.jira_status && from) {
-      const conflict = ruleConflict(
-        input.jira_status,
-        from,
-        (
-          await ctx.storage.automations.listJiraTransitionTriggers(
-            organization.id,
-            { jiraStatus: input.jira_status },
-          )
-        ).map(ruleFromColumns),
-      );
-      if (conflict) throw new Error(conflict);
-    }
 
     const nextRunAt =
       input.type === "cron" && input.cron_expression
@@ -664,11 +748,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
       params: params ? JSON.stringify(params) : null,
       next_run_at: nextRunAt?.toISOString() ?? null,
       column_key:
-        input.type === "board_column_transition"
-          ? input.column_key
-          : input.type === "jira_transition"
-            ? input.jira_status
-            : null,
+        input.type === "board_column_transition" ? input.column_key : null,
       from_kind: from?.kind ?? null,
       from_statuses: from?.kind === "statuses" ? from.statuses : [],
     });

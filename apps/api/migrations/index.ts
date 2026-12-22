@@ -59,6 +59,7 @@ import * as migration320channelsegmenttake from "./320-channel-segment-take";
 import * as migration321founderdexprtools from "./321-founder-dex-pr-tools";
 import * as migration322automationtoolcall from "./322-automation-tool-call";
 import * as migration323channeltrigger from "./323-channel-trigger";
+import * as migration324jirachannelevents from "./324-jira-channel-events";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -681,6 +682,7 @@ const migrations: Record<string, Migration> = {
   "321-founder-dex-pr-tools": migration321founderdexprtools,
   "322-automation-tool-call": migration322automationtoolcall,
   "323-channel-trigger": migration323channeltrigger,
+  "324-jira-channel-events": migration324jirachannelevents,
 };
 
 export default migrations;

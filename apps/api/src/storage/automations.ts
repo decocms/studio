@@ -17,6 +17,7 @@ import {
 } from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
+import { ISSUE_TRANSITIONED_EVENT } from "@/jira/transition-trigger";
 import type {
   Automation,
   AutomationTrigger,
@@ -150,11 +151,10 @@ export interface AutomationsStorage {
   findActiveAlertOpenedTriggers(
     organizationId: string,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
-  /** Active `channel_trigger`s of the org's automations that run as a
-   *  conversation: on one of `eventTypes` (the conversational ones), with
-   *  `params.conversation` on; never a built-in's. One organization's, or
-   *  several organizations' in one query. */
-  findActiveConversationTriggers(
+  /** Active `channel_trigger`s of the org's automations on one of
+   *  `eventTypes`, conversation on or off; never a built-in's. One
+   *  organization's, or several organizations' in one query. */
+  findActiveChannelTriggers(
     organizationId: string | string[],
     eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
@@ -166,13 +166,18 @@ export interface AutomationsStorage {
     taskBoardItemId: string,
     columnKey: string,
   ): Promise<boolean>;
-  listJiraTransitionTriggers(
+  /** The org's `channel_trigger`s on Jira's `issue_transitioned` with
+   *  their automations, oldest first; on one connection when
+   *  `connectionId` is given. */
+  listIssueTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: { connectionId?: string; activeOnly?: boolean },
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
   /** Whether `claimTriggerFire` took this key for the trigger already. */
   triggerFired(triggerId: string, eventKey: string): Promise<boolean>;
+  /** How many keys `claimTriggerFire` took for the trigger since then. */
+  countTriggerFires(triggerId: string, since: Date): Promise<number>;
   findBuiltinTrigger(
     organizationId: string,
     systemKey: string,
@@ -803,7 +808,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     }));
   }
 
-  async findActiveConversationTriggers(
+  async findActiveChannelTriggers(
     organizationId: string | string[],
     eventTypes: ReadonlySet<string>,
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
@@ -832,12 +837,10 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
-    return rows
-      .filter((row) => conversationOn(row.params))
-      .map((row) => ({
-        ...triggerFromDbRow(row),
-        automation: automationFromAliasedRow(row),
-      }));
+    return rows.map((row) => ({
+      ...triggerFromDbRow(row),
+      automation: automationFromAliasedRow(row),
+    }));
   }
 
   /**
@@ -940,13 +943,9 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     return row ?? null;
   }
 
-  /**
-   * The org's `jira_transition` triggers with their automations, oldest
-   * first; on one status when `jiraStatus` is given (`column_key` holds it).
-   */
-  async listJiraTransitionTriggers(
+  async listIssueTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: { connectionId?: string; activeOnly?: boolean },
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     let query = this.db
       .selectFrom("automation_triggers as t")
@@ -961,16 +960,14 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.params",
         "t.last_run_at",
         "t.api_key_id",
-        "t.column_key",
-        "t.from_kind",
-        "t.from_statuses",
         "t.created_at",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where("t.type", "=", "jira_transition")
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "=", ISSUE_TRANSITIONED_EVENT)
       .where("a.organization_id", "=", organizationId);
-    if (opts?.jiraStatus !== undefined) {
-      query = query.where("t.column_key", "=", opts.jiraStatus);
+    if (opts?.connectionId !== undefined) {
+      query = query.where("t.connection_id", "=", opts.connectionId);
     }
     if (opts?.activeOnly) query = query.where("a.active", "=", true);
     const rows = await query
@@ -1052,6 +1049,16 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("event_key", "=", eventKey)
       .executeTakeFirst();
     return row !== undefined;
+  }
+
+  async countTriggerFires(triggerId: string, since: Date): Promise<number> {
+    const row = await this.db
+      .selectFrom("automation_trigger_fires")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("trigger_id", "=", triggerId)
+      .where("created_at", ">=", since)
+      .executeTakeFirst();
+    return Number(row?.n ?? 0);
   }
 
   async findAllCronTriggers(): Promise<

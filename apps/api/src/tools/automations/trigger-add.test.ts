@@ -146,6 +146,10 @@ function channelContext(
     conversations?: string[];
     /** The share key's narrowing, when the caller holds one. */
     channelsScope?: unknown;
+    /** The params of the issue_transitioned triggers already there. */
+    transitions?: object[];
+    /** The org's Jira integration's channel connection. */
+    jiraConnection?: string | null;
   } = {},
 ) {
   const added: CreateTriggerInput[] = [];
@@ -185,6 +189,17 @@ function channelContext(
             created_at: "2026-01-01T00:00:00.000Z",
           };
         },
+        listIssueTransitionTriggers: async () =>
+          (opts.transitions ?? []).map((params, i) => ({
+            id: `trg_t${i}`,
+            params: JSON.stringify(params),
+          })),
+      },
+      jiraIntegrations: {
+        getByOrg: async () =>
+          opts.jiraConnection === undefined
+            ? null
+            : { connectionId: opts.jiraConnection },
       },
       organizationSettings: {
         get: async () => ({
@@ -407,68 +422,223 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
   it("stores the connection, the event and its params as written, the conversation on when left out", async () => {
     const { ctx, added } = eventContext("jira");
     await add(ctx, {
-      event_type: "message",
+      event_type: "comment_created",
       params: { addressed: "mention_or_reply", text: { contains: ["deploy"] } },
     });
-    await add(ctx, { event_type: "message" });
-    await add(ctx, { event_type: "message", params: { conversation: true } });
+    await add(ctx, { event_type: "comment_created" });
+    await add(ctx, {
+      event_type: "comment_created",
+      params: { conversation: true },
+    });
     expect(added).toEqual([
       expect.objectContaining({
         type: "channel_trigger",
         connection_id: "chan_1",
-        event_type: "message",
+        event_type: "comment_created",
         params:
           '{"addressed":"mention_or_reply","text":{"contains":["deploy"]},"conversation":true}',
       }),
       expect.objectContaining({
-        event_type: "message",
+        event_type: "comment_created",
         params: '{"conversation":true}',
       }),
       expect.objectContaining({
-        event_type: "message",
+        event_type: "comment_created",
         params: '{"conversation":true}',
       }),
     ]);
   });
 
-  it("refuses the conversation off: one plain run per event has no run path yet", async () => {
-    for (const source of ["whatsapp", "jira"]) {
+  it("stores the conversation off, one plain run per event, on a conversational event", async () => {
+    for (const [source, event] of [
+      ["whatsapp", "message"],
+      ["jira", "comment_created"],
+    ] as const) {
       const { ctx, added } = eventContext(source);
+      await add(ctx, {
+        event_type: event,
+        params: { conversation: false, conversation_ids: ["group-1"] },
+      });
+      expect(added).toEqual([
+        expect.objectContaining({
+          event_type: event,
+          params: '{"conversation":false,"conversation_ids":["group-1"]}',
+        }),
+      ]);
       await expect(
-        add(ctx, { event_type: "message", params: { conversation: false } }),
-      ).rejects.toThrow(/without a conversation .* can't run yet/);
+        add(ctx, { event_type: event, params: { conversation: "no" } }),
+      ).rejects.toThrow(/Invalid params for .*: conversation/);
+      // The bot's own messages can't be told apart yet, conversation or not.
       await expect(
-        add(ctx, { event_type: "message", params: { conversation: "no" } }),
-      ).rejects.toThrow(/Invalid params for message: conversation/);
-      expect(added).toHaveLength(0);
+        add(ctx, {
+          event_type: event,
+          params: { conversation: false, addressed: "any" },
+        }),
+      ).rejects.toThrow(/can't take every message yet/);
+      expect(added).toHaveLength(1);
     }
   });
 
   it("refuses an event the connection's provider doesn't declare", async () => {
-    for (const source of ["whatsapp", "jira"]) {
+    for (const [source, declared] of [
+      ["whatsapp", "message"],
+      ["jira", "comment_created, issue_created, issue_transitioned"],
+    ] as const) {
       const { ctx, added } = eventContext(source);
       await expect(
         add(ctx, { event_type: "issue.transitioned" }),
-      ).rejects.toThrow(/has no event 'issue.transitioned': it has message/);
+      ).rejects.toThrow(
+        `has no event 'issue.transitioned': it has ${declared}`,
+      );
       expect(added).toHaveLength(0);
     }
+    // A Jira comment is not a `message`.
+    const { ctx } = eventContext("jira");
+    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+      /has no event 'message'/,
+    );
   });
 
   it("refuses params that don't parse under the event's schema", async () => {
     const { ctx, added } = eventContext("jira");
     await expect(
-      add(ctx, { event_type: "message", params: { sprint: "9" } }),
-    ).rejects.toThrow(/Invalid params for message/);
+      add(ctx, { event_type: "comment_created", params: { sprint: "9" } }),
+    ).rejects.toThrow(/Invalid params for comment_created/);
     await expect(
       add(ctx, {
-        event_type: "message",
+        event_type: "comment_created",
         params: { connection_ids: ["chan_2"] },
       }),
-    ).rejects.toThrow(/Invalid params for message/);
+    ).rejects.toThrow(/Invalid params for comment_created/);
     await expect(
-      add(ctx, { event_type: "message", params: { addressed: "any" } }),
+      add(ctx, { event_type: "comment_created", params: { addressed: "any" } }),
     ).rejects.toThrow(/can't take every message yet/);
+    await expect(
+      add(ctx, { event_type: "issue_created", params: { conversation: true } }),
+    ).rejects.toThrow(/carries no conversation/);
+    await expect(
+      add(ctx, { event_type: "issue_created", params: { addressed: "any" } }),
+    ).rejects.toThrow(/Invalid params for issue_created/);
+    await expect(
+      add(ctx, {
+        event_type: "issue_transitioned",
+        params: { column_key: "Doing" },
+      }),
+    ).rejects.toThrow(/Invalid params for issue_transitioned/);
     expect(added).toHaveLength(0);
+  });
+
+  it("stores a new-issue trigger's params as written", async () => {
+    const { ctx, added } = eventContext("jira");
+    await add(ctx, {
+      event_type: "issue_created",
+      params: { conversation_ids: ["board:42"] },
+    });
+    await add(ctx, { event_type: "issue_created" });
+    expect(added.map((a) => [a.event_type, a.params])).toEqual([
+      ["issue_created", '{"conversation_ids":["board:42"]}'],
+      ["issue_created", "{}"],
+    ]);
+  });
+
+  it("stores an issue_transitioned trigger's origin normalized, refusing one another trigger on its status answers", async () => {
+    const { ctx, added } = eventContext("jira", {
+      transitions: [
+        { to_status: "Doing" },
+        { to_status: "Review", from: { kind: "statuses", statuses: ["QA"] } },
+        {},
+      ],
+    });
+    await add(ctx, {
+      event_type: "issue_transitioned",
+      params: {
+        to_status: "Doing",
+        from: { kind: "statuses", statuses: ["qa", " Backlog", "QA"] },
+      },
+    });
+    await add(ctx, {
+      event_type: "issue_transitioned",
+      params: { to_status: "Review", from: { kind: "any" } },
+    });
+    await add(ctx, {
+      event_type: "issue_transitioned",
+      params: { from: { kind: "later" } },
+    });
+    expect(added.map((a) => JSON.parse(a.params ?? "null"))).toEqual([
+      {
+        to_status: "Doing",
+        from: { kind: "statuses", statuses: ["Backlog", "qa"] },
+      },
+      { to_status: "Review" },
+      { from: { kind: "later" } },
+    ]);
+    // Already answered: Doing from any, Review from QA, any status from any.
+    for (const params of [
+      { to_status: "Doing" },
+      { to_status: "Review", from: { kind: "statuses", statuses: ["qa"] } },
+      {},
+    ]) {
+      await expect(
+        add(ctx, { event_type: "issue_transitioned", params }),
+      ).rejects.toThrow(/Another trigger on/);
+    }
+    expect(added).toHaveLength(3);
+  });
+
+  it("takes a jira_transition as an issue_transitioned trigger on the org's Jira connection", async () => {
+    const { ctx, added } = eventContext("jira", {
+      jiraConnection: "chan_jira",
+      transitions: [{ to_status: "Doing" }],
+    });
+    const added1 = await AUTOMATION_TRIGGER_ADD.handler(
+      {
+        automation_id: "auto_1",
+        type: "jira_transition",
+        jira_status: "Code Review",
+        from: { kind: "earlier" },
+      },
+      ctx,
+    );
+    expect(added1.type).toBe("channel_trigger");
+    expect(added).toEqual([
+      {
+        automation_id: "auto_1",
+        type: "channel_trigger",
+        connection_id: "chan_jira",
+        event_type: "issue_transitioned",
+        params: '{"to_status":"Code Review","from":{"kind":"earlier"}}',
+      },
+    ]);
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        {
+          automation_id: "auto_1",
+          type: "jira_transition",
+          jira_status: "Doing",
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/Another trigger on "Doing"/);
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        { automation_id: "auto_1", type: "jira_transition" },
+        ctx,
+      ),
+    ).rejects.toThrow(/jira_status is required/);
+    for (const jiraConnection of [undefined, null]) {
+      const { ctx: none } = eventContext("jira", { jiraConnection });
+      await expect(
+        AUTOMATION_TRIGGER_ADD.handler(
+          {
+            automation_id: "auto_1",
+            type: "jira_transition",
+            jira_status: "Doing",
+          },
+          none,
+        ),
+      ).rejects.toThrow(/no Jira channel connection/);
+    }
+    expect(added).toHaveLength(1);
   });
 
   it("needs a connection and an event, and takes no channel_message config", async () => {
@@ -504,12 +674,12 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
   it("under a share key, needs conversations the key reads", async () => {
     const scope = { labelValueIds: ["lv_1"] };
     const { ctx, added } = eventContext("jira", { channelsScope: scope });
-    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+    await expect(add(ctx, { event_type: "comment_created" })).rejects.toThrow(
       /name them in params.conversation_ids/,
     );
     await expect(
       add(ctx, {
-        event_type: "message",
+        event_type: "comment_created",
         params: { conversation_ids: ["group-9"] },
       }),
     ).rejects.toThrow(/Channel conversation group-9 not found/);
@@ -521,7 +691,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       }),
     ).rejects.toThrow(/Channel conversation group-9 not found/);
     await add(ctx, {
-      event_type: "message",
+      event_type: "comment_created",
       params: { conversation_ids: ["group-1"] },
     });
     expect(added).toHaveLength(1);
@@ -542,6 +712,9 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
       /tool-call automation can't answer channel messages/,
     );
+    await expect(
+      add(ctx, { event_type: "message", params: { conversation: false } }),
+    ).rejects.toThrow(/tool-call automation can't answer channel messages/);
     await expect(
       add(ctx, {
         type: "channel_message",

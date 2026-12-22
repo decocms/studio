@@ -441,8 +441,19 @@ function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
   const title = [event?.label ?? trigger.event_type, connectionText]
     .filter(Boolean)
     .join(" · ");
+  const transition = trigger.event_type === "issue_transitioned";
   const details = [
+    transition &&
+      (summary.toStatus
+        ? t("automations.triggerCard.channelEntersStatus", {
+            status: summary.toStatus,
+          })
+        : t("automations.triggerCard.channelAnyStatus")),
+    transition && jiraOriginText(trigger.params?.from, t),
     summary.conversation && t("automations.triggerCard.channelConversation"),
+    !summary.conversation &&
+      !transition &&
+      t("automations.triggerCard.channelRunPerEvent"),
     summary.mentionsOnly && t("automations.triggerCard.channelMentionsOnly"),
     summary.conversationCount === 1 &&
       t("automations.triggerCard.channelConversationsOne"),
@@ -500,20 +511,31 @@ function ColumnOrigin({ from }: { from: AutomationTrigger["from"] }) {
   );
 }
 
+/** Where a Jira trigger's issues come from, in words; null for any. */
+function jiraOriginText(
+  from: unknown,
+  t: ReturnType<typeof useT>,
+): string | null {
+  if (!from || typeof from !== "object" || !("kind" in from)) return null;
+  if (from.kind === "earlier") return t("automations.triggerCard.fromEarlier");
+  if (from.kind === "later") return t("automations.triggerCard.fromLater");
+  if (
+    from.kind === "statuses" &&
+    "statuses" in from &&
+    Array.isArray(from.statuses)
+  ) {
+    return t("automations.triggerCard.fromColumns", {
+      columns: from.statuses.join(", "),
+    });
+  }
+  return null;
+}
+
 function JiraOrigin({ from }: { from: AutomationTrigger["from"] }) {
   const t = useT();
-  if (!from || from.kind === "any") return null;
+  const text = jiraOriginText(from, t);
+  if (!text) return null;
   return (
-    <span className="text-xs text-muted-foreground/60 truncate">
-      {from.kind === "earlier"
-        ? t("automations.triggerCard.fromEarlier")
-        : from.kind === "later"
-          ? t("automations.triggerCard.fromLater")
-          : from.kind === "statuses"
-            ? t("automations.triggerCard.fromColumns", {
-                columns: from.statuses.join(", "),
-              })
-            : null}
-    </span>
+    <span className="text-xs text-muted-foreground/60 truncate">{text}</span>
   );
 }

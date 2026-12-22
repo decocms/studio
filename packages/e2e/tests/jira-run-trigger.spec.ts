@@ -161,7 +161,7 @@ test.describe("Jira run trigger", () => {
     });
   });
 
-  test("a rule is an automation with a jira_transition trigger", async ({
+  test("a rule is an automation with an issue_transitioned trigger on the Jira connection", async ({
     authedPage,
   }) => {
     const { page, orgSlug } = authedPage;
@@ -200,17 +200,19 @@ test.describe("Jira run trigger", () => {
         virtual_mcp_id: string;
         triggers: Array<{
           type: string;
-          column_key: string | null;
-          from: unknown;
+          connection_id: string | null;
+          event_type: string | null;
+          params: unknown;
         }>;
       };
     }>(api, orgSlug, "AUTOMATION_GET", { id: automation.automationId });
     expect(detail.virtual_mcp_id).toMatch(/^decopilot_/);
     expect(detail.triggers).toEqual([
       expect.objectContaining({
-        type: "jira_transition",
-        column_key: AUTOMATED_STATUS,
-        from: { kind: "any" },
+        type: "channel_trigger",
+        connection_id: expect.stringMatching(/^chan_/),
+        event_type: "issue_transitioned",
+        params: { to_status: AUTOMATED_STATUS },
       }),
     ]);
 
