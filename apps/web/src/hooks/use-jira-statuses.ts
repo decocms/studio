@@ -23,7 +23,7 @@ interface ListStatusesResult {
 }
 
 /** Each status once, by name, from the boards in order. */
-export function statusOptions(result: ListStatusesResult): JiraStatusOption[] {
+function statusOptions(result: ListStatusesResult): JiraStatusOption[] {
   const seen = new Set<string>();
   const options: JiraStatusOption[] = [];
   for (const board of result.boards) {

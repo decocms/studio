@@ -996,7 +996,7 @@ async function runAction(
  * the body carries the event's time and ids, so the same bytes are the
  * same event: a redelivery joins its run.
  */
-export function jiraDeliveryId(rawBody: string): string {
+function jiraDeliveryId(rawBody: string): string {
   return createHash("sha256").update(rawBody).digest("hex");
 }
 
@@ -1005,7 +1005,7 @@ export function jiraDeliveryId(rawBody: string): string {
  * `secret`: `sha256=<hex HMAC-SHA256>`, compared in constant time. Jira
  * sends it when the webhook was given the integration's signing secret.
  */
-export function verifyJiraSignature(
+function verifyJiraSignature(
   rawBody: string,
   header: string,
   secret: string,
