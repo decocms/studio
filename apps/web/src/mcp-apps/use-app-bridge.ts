@@ -16,6 +16,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { readHostStyles } from "./host-styles";
 import { frameUrlOrigin, OriginPinnedTransport } from "./origin-transport";
+import { handleEditorFlowLog } from "./editor-app-flows";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -171,6 +172,9 @@ interface BridgeStoreConfig {
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;
+  /** Editor v8: the frame is the deco Editor app, whose `perf_editor_flow`
+   *  log messages go to PostHog (`editor-app-flows.ts`). */
+  acceptsEditorFlows?: boolean;
   onMessage?: (params: McpUiMessageRequest["params"]) => void;
   onUpdateModelContext?: (
     params: McpUiUpdateModelContextRequest["params"],
@@ -431,7 +435,15 @@ class BridgeStore {
       }
     };
 
-    bridge.onloggingmessage = ({ level, data }) => {
+    bridge.onloggingmessage = ({ level, logger, data }) => {
+      if (
+        handleEditorFlowLog(
+          { logger, data },
+          this.config.acceptsEditorFlows === true,
+        )
+      ) {
+        return;
+      }
       const method = level === "error" ? "error" : "debug";
       console[method](
         `[MCP App ${this.config.toolInfo?.tool.name ?? "unknown"}]`,
@@ -543,6 +555,8 @@ interface UseAppBridgeOptions {
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;
+  /** See {@link BridgeStoreConfig.acceptsEditorFlows}. */
+  acceptsEditorFlows?: boolean;
   onMessage?: (params: McpUiMessageRequest["params"]) => void;
   onUpdateModelContext?: (
     params: McpUiUpdateModelContextRequest["params"],

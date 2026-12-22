@@ -19,6 +19,7 @@ import {
 import type { McpUiResourceCsp } from "@decocms/shared/mcp-apps/types";
 import { authClient } from "@/lib/auth-client";
 import { type McpHostProject, useAppBridge } from "./use-app-bridge.ts";
+import { acceptsEditorFlows } from "./editor-app-flows.ts";
 import { track } from "../lib/posthog-client";
 import { usePreferences } from "../hooks/use-preferences.ts";
 import { usePublicConfigOptional } from "../hooks/use-public-config.ts";
@@ -180,6 +181,8 @@ function MCPAppFrame({
       }
     : undefined;
 
+  const srcUrl = useAllowedAppUrl(appUrl);
+
   const { height, isLoading, error, iframeRef } = useAppBridge({
     client,
     displayMode,
@@ -192,13 +195,14 @@ function MCPAppFrame({
     toolInfo,
     toolInput,
     toolResult,
+    // Only the Editor app loaded by URL: its transport is pinned to an
+    // allowlisted origin, which a srcdoc frame's is not.
+    acceptsEditorFlows: acceptsEditorFlows(srcUrl, toolInfo?.tool.name),
     onMessage,
     onUpdateModelContext,
     onTeardown,
     onRequestDisplayMode,
   });
-
-  const srcUrl = useAllowedAppUrl(appUrl);
 
   if (!html) return null;
 

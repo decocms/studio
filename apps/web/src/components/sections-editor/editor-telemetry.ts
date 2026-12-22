@@ -89,6 +89,14 @@ export function reportEditorFlow(
   });
 }
 
+/**
+ * A flow timed elsewhere, with its duration already measured: the deco Editor
+ * MCP App's (Editor v8), validated by `mcp-apps/editor-app-flows.ts`.
+ */
+export function forwardEditorFlowEvent(props: EditorFlowProps) {
+  sink(EDITOR_FLOW_EVENT, props);
+}
+
 /** Times `run` as one flow: `ok` when it resolves, `error` when it throws. */
 export async function timeEditorFlow<T>(
   flow: EditorFlow,
