@@ -15,6 +15,10 @@
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { ChannelEvent, ChannelsStorage } from "@/storage/channels";
+import {
+  correctJiraConnectionAccount,
+  jiraConnectionAccount,
+} from "@/storage/jira-integrations";
 import type { Database } from "@/storage/types";
 import {
   type ChannelIngestDeps,
@@ -112,6 +116,34 @@ export function cachedBoardScope(
 
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
+
+/**
+ * The connection's own Jira account, its `external_id`. One that isn't
+ * known to be the credential's account (`jiraConnectionAccount`) is read
+ * from `/myself` and corrected, once. A failed read throws, as any other
+ * read of the issue: a comment mentioning the account is addressed to the
+ * connection, and the triggers tell the connection's own comments by it.
+ */
+export async function ownAccountId(
+  deps: Pick<JiraChannelDeps, "db" | "client">,
+  target: JiraChannelTarget,
+): Promise<string> {
+  const { organizationId, connectionId } = target;
+  const stored = await jiraConnectionAccount(
+    deps.db,
+    organizationId,
+    connectionId,
+  );
+  if (stored?.current) return stored.externalId;
+  const { accountId } = await deps.client.myself();
+  if (stored) {
+    await correctJiraConnectionAccount(deps.db, organizationId, connectionId, {
+      from: stored.externalId,
+      to: accountId,
+    });
+  }
+  return accountId;
+}
 
 /** A 429 or a 5xx: the whole run is retried, not one board skipped. */
 export function rethrowTransient(err: unknown): void {
@@ -269,6 +301,7 @@ export function boardIssueEvents(
   opts: {
     siteUrl: string;
     conversationId: string;
+    ownAccountId: string;
     names: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -300,7 +333,7 @@ export interface JiraChannelPlan extends JiraIngestResult {
   people: boolean;
 }
 
-type PlanDeps = Pick<JiraChannelDeps, "channels" | "client" | "now">;
+type PlanDeps = Pick<JiraChannelDeps, "channels" | "db" | "client" | "now">;
 
 /**
  * Read the issue from Jira and work out what brings every board
@@ -335,6 +368,8 @@ export async function planJiraIssue(
     people: false,
   };
   const parsed = parseJiraIssue(read);
+  // Read only for a board that shows the issue.
+  let own: string | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );
@@ -358,11 +393,13 @@ export async function planJiraIssue(
       parsed.issue.id,
     );
     if (on) {
+      own ??= await ownAccountId(deps, target);
       plan.events.push(
         ...people,
         ...boardIssueEvents(parsed, stored, {
           siteUrl: target.siteUrl,
           conversationId: board.conversationId,
+          ownAccountId: own,
           names,
         }),
       );

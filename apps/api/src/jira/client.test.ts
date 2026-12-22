@@ -1533,32 +1533,6 @@ describe("JiraClient channel reads", () => {
     expect(requests).toBe(2);
   });
 
-  it("reads the site's cloud id, and null when the site doesn't say", async () => {
-    await withFetch(
-      (url) =>
-        url.pathname === "/_edge/tenant_info"
-          ? Response.json({ cloudId: "0B1C2D3E-0000-4000-8000-000000000042" })
-          : new Response("no", { status: 404 }),
-      async () => {
-        expect(await client().tenantCloudId()).toBe(
-          "0b1c2d3e-0000-4000-8000-000000000042",
-        );
-      },
-    );
-    await withFetch(
-      () => new Response("not here", { status: 404 }),
-      async () => {
-        expect(await client().tenantCloudId()).toBeNull();
-      },
-    );
-    await withFetch(
-      () => Response.json({ cloudId: "../../etc" }),
-      async () => {
-        expect(await client().tenantCloudId()).toBeNull();
-      },
-    );
-  });
-
   it("reads several issues' changelogs in bulk, shaped as the issue endpoint's", async () => {
     const bodies: unknown[] = [];
     const originalFetch = globalThis.fetch;

@@ -19,7 +19,7 @@ export interface JiraIssueLink {
  * are that connection's board conversations (`board:<id>`).
  */
 
-/** The site's channel account id: its host, as migration 301 writes it. */
+/** The site's host, as migration 301 wrote it to `external_id`. */
 function siteHost(siteUrl: string): string {
   return new URL(siteUrl).host.toLowerCase();
 }
@@ -39,6 +39,68 @@ type Row = {
   updated_at: Date | string;
   connection_id: string | null;
 };
+
+/** A site's cloud id, which an earlier release wrote to `external_id`. */
+const CLOUD_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * A Jira connection's `external_id`, and whether it is known to be its
+ * credential's account. It isn't when it names the site (its host or cloud
+ * id, as earlier releases wrote it), or when the integration was saved after
+ * the connection: `connectSite` writes both at once, an earlier release's
+ * only the integration, maybe with another account's credential. Null when
+ * the connection has no integration.
+ */
+export async function jiraConnectionAccount(
+  db: Kysely<Database>,
+  organizationId: string,
+  connectionId: string,
+): Promise<{ externalId: string; current: boolean } | null> {
+  const row = await db
+    .selectFrom("channels.connections as c")
+    .innerJoin("org_jira_integrations as j", "j.connection_id", "c.id")
+    .select([
+      "c.external_id",
+      "j.site_url",
+      sql<boolean>`c.updated_at >= j.updated_at`.as("saved"),
+    ])
+    .where("c.organization_id", "=", organizationId)
+    .where("c.id", "=", connectionId)
+    .executeTakeFirst();
+  if (!row) return null;
+  return {
+    externalId: row.external_id,
+    current:
+      row.saved &&
+      row.external_id !== siteHost(row.site_url) &&
+      !CLOUD_ID.test(row.external_id),
+  };
+}
+
+/**
+ * Corrects a Jira connection's `external_id` to its credential's account,
+ * only while it is still `from`: a site connected again meanwhile keeps the
+ * account that wrote.
+ */
+export async function correctJiraConnectionAccount(
+  db: Kysely<Database>,
+  organizationId: string,
+  connectionId: string,
+  { from, to }: { from: string; to: string },
+): Promise<void> {
+  await db
+    .updateTable("channels.connections")
+    .set({
+      external_id: to,
+      updated_at: sql<Date>`greatest(now(), (
+        select j.updated_at from org_jira_integrations j
+        where j.connection_id = ${connectionId}))`,
+    })
+    .where("organization_id", "=", organizationId)
+    .where("id", "=", connectionId)
+    .where("external_id", "=", from)
+    .execute();
+}
 
 export class JiraIntegrationStorage {
   constructor(
@@ -72,9 +134,11 @@ export class JiraIntegrationStorage {
   /**
    * A Jira site connected as a channel: its validated credential on the
    * org's integration, created, or updated in place when the integration is
-   * that same site (its boards stay). Its connection is the one the integration has, else a
-   * new one named `externalId`. Another site already connected is refused:
-   * an org has one integration (`UNIQUE (organization_id)`).
+   * that same site (its boards stay). Its connection is the one the
+   * integration has, else a new one; its `external_id` becomes the
+   * credential's account (`externalId`, from `/myself`). Another site already
+   * connected is refused: an org has one integration
+   * (`UNIQUE (organization_id)`).
    */
   async connectSite(params: {
     organizationId: string;
@@ -115,16 +179,25 @@ export class JiraIntegrationStorage {
             },
           )
         ).id;
+      // One time on both rows: `jiraConnectionAccount` compares them.
+      const now = new Date();
+      await trx
+        .updateTable("channels.connections")
+        .set({ external_id: params.externalId, updated_at: now })
+        .where("organization_id", "=", params.organizationId)
+        .where("id", "=", connectionId)
+        .execute();
       const values = {
         site_url: params.siteUrl,
         email: params.email,
         api_token: encryptedToken,
         connection_id: connectionId,
+        updated_at: now,
       };
       const row = existing
         ? await trx
             .updateTable("org_jira_integrations")
-            .set({ ...values, updated_at: new Date() })
+            .set(values)
             .where("id", "=", existing.id)
             .returningAll()
             .executeTakeFirstOrThrow()

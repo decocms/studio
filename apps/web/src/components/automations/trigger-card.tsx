@@ -467,6 +467,7 @@ function ChannelTriggerSummary({
       !transition &&
       t("automations.triggerCard.channelRunPerEvent"),
     summary.mentionsOnly && t("automations.triggerCard.channelMentionsOnly"),
+    summary.everyMessage && t("automations.triggerCard.channelEveryMessage"),
     summary.conversationCount === 1 &&
       t("automations.triggerCard.channelConversationsOne"),
     summary.conversationCount > 1 &&

@@ -38,9 +38,9 @@ export const CHANNEL_TRIGGER = "channel_trigger";
  * Slack…) still answers what is said to its bot itself (the channels
  * repo's `ask.ts`) until it hands that over to Studio, so turning one on,
  * here or in an org's overrides, answers there twice; a founder's DM has
- * its own trigger (`ensureDmAutomation`). Jira comments are on, though its
- * ingestion marks no comment as addressed yet, so the `addressed` filter
- * takes none.
+ * its own trigger (`ensureDmAutomation`). Jira comments are on: the
+ * `addressed` filter takes one that mentions the connection's account
+ * (`jira/channel-mapper.ts`), never the account's own.
  */
 export const DEX_DEFAULT_EVENTS: Readonly<
   Record<string, Readonly<Record<string, boolean>>>

@@ -48,7 +48,6 @@ const ORG = "org_1";
 const USER = "user_1";
 const KEY = "0".repeat(64);
 const HOST = "example.atlassian.net";
-const CLOUD_ID = "0b1c2d3e-0000-4000-8000-000000000042";
 
 const BOARDS: Record<
   string,
@@ -71,18 +70,12 @@ const BOARDS: Record<
 function fakeJira() {
   const state = {
     token: "good-token",
-    cloudId: CLOUD_ID as string | null,
     unreadableBoard: null as string | null,
   };
   const calls: string[] = [];
   const handle = (url: URL, auth: string | null): unknown => {
     const path = url.pathname;
     const expected = `Basic ${Buffer.from(`bot@example.com:${state.token}`).toString("base64")}`;
-    if (path === "/_edge/tenant_info") {
-      return state.cloudId
-        ? { cloudId: state.cloudId }
-        : new Response("no", { status: 404 });
-    }
     if (auth !== expected) return new Response("Unauthorized", { status: 401 });
     if (path === "/rest/api/3/myself") {
       return { accountId: "acc-bot", displayName: "Bot" };
@@ -255,12 +248,12 @@ describe("Jira as a channel connection (real Postgres)", () => {
   });
 
   describe("connecting a site", () => {
-    it("creates the connection, named by the site's cloud id, and its credential, with no token", async () => {
+    it("creates the connection, named by the credential's account, and its credential, with no token", async () => {
       const out = await connect();
       expect(out.token).toBeUndefined();
       expect(out.connection).toMatchObject({
         source: "jira",
-        external_id: CLOUD_ID,
+        external_id: "acc-bot",
         name: HOST,
         virtual: false,
       });
@@ -290,12 +283,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
       );
       expect(await jiraConnections()).toEqual([]);
       expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
-    });
-
-    it("names the connection by the site's host when the cloud id can't be read", async () => {
-      jira.state.cloudId = null;
-      const out = await connect();
-      expect(out.connection.external_id).toBe(HOST);
     });
 
     it("connecting the same site again updates its credential", async () => {

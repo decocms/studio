@@ -198,11 +198,14 @@ function mentionedIds(body: unknown, into: Set<string>): void {
   }
 }
 
-function mentionsOf(body: unknown): string[] | undefined {
+function mentionsOf(body: unknown): Set<string> {
   const ids = new Set<string>();
   mentionedIds(body, ids);
-  return ids.size ? [...ids].slice(0, MAX_MENTIONS) : undefined;
+  return ids;
 }
+
+const mentionsField = (ids: Set<string>) =>
+  ids.size ? [...ids].slice(0, MAX_MENTIONS) : undefined;
 
 /**
  * Mentioned accounts whose name a body doesn't carry, for one
@@ -307,12 +310,16 @@ function contentEditedAt(parsed: JiraParsedIssue, created: string) {
  * The issue's messages in one board's conversation: root, comments,
  * attachments, tracked changes. Each restores a message deleted when the
  * issue left the board: it is read from Jira just now, so it is current.
+ * A comment someone else wrote that mentions the connection's own account
+ * (`ownAccountId`) is addressed to the connection; Jira has no reply to a
+ * comment, and the root is addressed to nobody.
  */
 export function jiraIssueEvents(
   parsed: JiraParsedIssue,
   opts: {
     siteUrl: string;
     conversationId: string;
+    ownAccountId: string;
     names?: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -346,7 +353,7 @@ export function jiraIssueEvents(
         MAX_TEXT,
       ),
       ...(edited ? { edited_at: edited } : {}),
-      mentions: mentionsOf(fields.description),
+      mentions: mentionsField(mentionsOf(fields.description)),
       raw: {
         key: issue.key,
         url: `${opts.siteUrl}/browse/${encodeURIComponent(issue.key)}`,
@@ -378,15 +385,24 @@ export function jiraIssueEvents(
       restore: true,
     };
     // Restricted to a role or group in Jira: kept as a marker, never its words.
+    if (comment.visibility) {
+      out.push({
+        type: "message.upsert",
+        message: { ...base, addressed: false, raw: { withheld: true } },
+      });
+      continue;
+    }
+    const mentions = mentionsOf(comment.body);
     out.push({
       type: "message.upsert",
-      message: comment.visibility
-        ? { ...base, raw: { withheld: true } }
-        : {
-            ...base,
-            text: clip(render(comment.body), MAX_TEXT),
-            mentions: mentionsOf(comment.body),
-          },
+      message: {
+        ...base,
+        text: clip(render(comment.body), MAX_TEXT),
+        mentions: mentionsField(mentions),
+        addressed:
+          comment.author?.accountId !== opts.ownAccountId &&
+          mentions.has(opts.ownAccountId),
+      },
     });
   }
 

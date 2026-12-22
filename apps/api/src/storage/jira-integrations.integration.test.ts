@@ -8,7 +8,11 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
-import { JiraIntegrationStorage } from "./jira-integrations";
+import {
+  correctJiraConnectionAccount,
+  JiraIntegrationStorage,
+  jiraConnectionAccount,
+} from "./jira-integrations";
 
 const ORG = "org_1";
 const OTHER_ORG = "org_123";
@@ -40,7 +44,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
       ...over,
     });
@@ -76,7 +80,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(connection).toMatchObject({
       organization_id: ORG,
       source: "jira",
-      external_id: "example.atlassian.net",
+      external_id: "acc-bot",
       name: "example.atlassian.net",
       kind: "api_token",
       created_by: "user_1",
@@ -98,6 +102,59 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(await jira.selectedBoardIds(ORG, second.connectionId ?? "")).toEqual(
       ["42"],
     );
+  });
+
+  it("names the connection by the credential's account, and by another's when it is connected again", async () => {
+    const id = (await save()).connectionId ?? "";
+    const account = () => jiraConnectionAccount(database.db, ORG, id);
+    expect(await account()).toEqual({ externalId: "acc-bot", current: true });
+    await save({ email: "other@example.com", externalId: "acc-other" });
+    expect(await account()).toEqual({ externalId: "acc-other", current: true });
+    // Read with the credential just replaced: changes nothing.
+    await correctJiraConnectionAccount(database.db, ORG, id, {
+      from: "acc-bot",
+      to: "acc-late",
+    });
+    expect(await account()).toEqual({ externalId: "acc-other", current: true });
+  });
+
+  it("tells an external_id an earlier release wrote, and corrects it for good", async () => {
+    const id = (await save()).connectionId ?? "";
+    const account = () => jiraConnectionAccount(database.db, ORG, id);
+    const correct = async (from: string) => {
+      await correctJiraConnectionAccount(database.db, ORG, id, {
+        from,
+        to: "712020:00000000-0000-4000-8000-000000000001",
+      });
+      expect(await account()).toEqual({
+        externalId: "712020:00000000-0000-4000-8000-000000000001",
+        current: true,
+      });
+    };
+    for (const site of [
+      "example.atlassian.net",
+      "00000000-0000-4000-8000-000000000042",
+    ]) {
+      await database.db
+        .updateTable("channels.connections")
+        .set({ external_id: site })
+        .where("id", "=", id)
+        .execute();
+      expect(await account()).toEqual({ externalId: site, current: false });
+      await correct(site);
+    }
+    // An earlier release connecting again saves only the integration.
+    await database.db
+      .updateTable("org_jira_integrations")
+      .set({
+        email: "other@example.com",
+        updated_at: new Date(Date.now() + 1000),
+      })
+      .where("connection_id", "=", id)
+      .execute();
+    const stale = await account();
+    expect(stale?.current).toBe(false);
+    await correct(stale?.externalId ?? "");
   });
 
   it("keeps one integration under concurrent first saves", async () => {
@@ -167,8 +224,8 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(
       (await connections()).map((c) => [c.organization_id, c.external_id]),
     ).toEqual([
-      [ORG, "example.atlassian.net"],
-      [OTHER_ORG, "example.atlassian.net"],
+      [ORG, "acc-bot"],
+      [OTHER_ORG, "acc-bot"],
     ]);
   });
 

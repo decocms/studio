@@ -340,7 +340,7 @@ describe("Jira channel bulk reads (real Postgres)", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
     integrationId = integration.id;

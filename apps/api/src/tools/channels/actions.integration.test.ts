@@ -1298,7 +1298,7 @@ describe("CHANNELS_ACTION tools", () => {
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
         apiToken: "token",
-        externalId: "example.atlassian.net",
+        externalId: "acc-bot",
         createdBy: USER_ID,
       });
       if (!integration.connectionId) throw new Error("no connection");

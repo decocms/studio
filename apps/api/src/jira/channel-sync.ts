@@ -26,6 +26,7 @@ import {
   type JiraChannelDeps,
   type JiraChannelTarget,
   loadBoards,
+  ownAccountId,
   projectOnBoard,
   rethrowTransient,
 } from "./channel-ingest";
@@ -192,6 +193,8 @@ export async function syncBoardPage(
     [board.conversationId],
     { threadIds: fresh.map((p) => issueThreadId(p.issue.id)) },
   );
+  // Read only when the page has an issue to write.
+  let account: string | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     fresh.flatMap(unnamedMentionIds),
   );
@@ -199,6 +202,7 @@ export async function syncBoardPage(
   let people = false;
   for (const issue of fresh) {
     const thread = issueThreadId(issue.issue.id);
+    account ??= await ownAccountId(deps, target);
     const own = jiraPeopleEvents(issue);
     people ||= own.length > 0;
     events.push(
@@ -209,6 +213,7 @@ export async function syncBoardPage(
         {
           siteUrl: target.siteUrl,
           conversationId: board.conversationId,
+          ownAccountId: account,
           names,
         },
       ),
