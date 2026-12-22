@@ -392,7 +392,12 @@ describe("Jira issue → channel (real Postgres)", () => {
     };
     await ingestJiraIssue(
       deps,
-      { organizationId: ORG, connectionId, siteUrl: SITE },
+      {
+        organizationId: ORG,
+        connectionId,
+        siteUrl: SITE,
+        credentialSavedAt: new Date().toISOString(),
+      },
       "10001",
     );
     expect(configReads()).toBe(4);

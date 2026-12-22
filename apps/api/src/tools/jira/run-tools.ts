@@ -80,6 +80,7 @@ async function runChannel(
       organizationId: integration.organizationId,
       connectionId: integration.connectionId,
       siteUrl: normalizeSiteUrl(integration.siteUrl),
+      credentialSavedAt: integration.updatedAt,
     };
   } catch (err) {
     console.warn(

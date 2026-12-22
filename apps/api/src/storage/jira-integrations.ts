@@ -55,7 +55,7 @@ export async function jiraConnectionAccount(
   db: Kysely<Database>,
   organizationId: string,
   connectionId: string,
-): Promise<{ externalId: string; current: boolean } | null> {
+): Promise<{ externalId: string; verified: boolean } | null> {
   const row = await db
     .selectFrom("channels.connections as c")
     .innerJoin("org_jira_integrations as j", "j.connection_id", "c.id")
@@ -70,7 +70,7 @@ export async function jiraConnectionAccount(
   if (!row) return null;
   return {
     externalId: row.external_id,
-    current:
+    verified:
       row.saved &&
       row.external_id !== siteHost(row.site_url) &&
       !CLOUD_ID.test(row.external_id),
@@ -78,27 +78,33 @@ export async function jiraConnectionAccount(
 }
 
 /**
- * Corrects a Jira connection's `external_id` to its credential's account,
- * only while it is still `from`: a site connected again meanwhile keeps the
- * account that wrote.
+ * Corrects a Jira connection's `external_id` to the account `to`, read with
+ * the credential saved at `credentialSavedAt`. Changes nothing when the site
+ * was connected again meanwhile: `external_id` is no longer `from`, or, when
+ * an earlier release connected it, only the integration is newer.
  */
 export async function correctJiraConnectionAccount(
   db: Kysely<Database>,
   organizationId: string,
   connectionId: string,
-  { from, to }: { from: string; to: string },
+  params: { from: string; to: string; credentialSavedAt: string },
 ): Promise<void> {
   await db
-    .updateTable("channels.connections")
+    .updateTable("channels.connections as c")
+    .from("org_jira_integrations as j")
     .set({
-      external_id: to,
-      updated_at: sql<Date>`greatest(now(), (
-        select j.updated_at from org_jira_integrations j
-        where j.connection_id = ${connectionId}))`,
+      external_id: params.to,
+      // Not now(): an integration saved during this write stays the newer.
+      updated_at: sql<Date>`greatest(c.updated_at, j.updated_at)`,
     })
-    .where("organization_id", "=", organizationId)
-    .where("id", "=", connectionId)
-    .where("external_id", "=", from)
+    .whereRef("j.connection_id", "=", "c.id")
+    .where("c.organization_id", "=", organizationId)
+    .where("c.id", "=", connectionId)
+    .where("c.external_id", "=", params.from)
+    // `credentialSavedAt` went through a JS Date, which drops microseconds.
+    .where(
+      sql<boolean>`j.updated_at < ${params.credentialSavedAt}::timestamptz + interval '2 milliseconds'`,
+    )
     .execute();
 }
 

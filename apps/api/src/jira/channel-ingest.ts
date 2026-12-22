@@ -75,6 +75,8 @@ export interface JiraChannelTarget {
   connectionId: string;
   /** The site the connection reads, normalized (`https://<host>`). */
   siteUrl: string;
+  /** When the credential the job reads with was saved. */
+  credentialSavedAt: string;
 }
 
 export interface JiraIngestResult {
@@ -134,12 +136,13 @@ export async function ownAccountId(
     organizationId,
     connectionId,
   );
-  if (stored?.current) return stored.externalId;
+  if (stored?.verified) return stored.externalId;
   const { accountId } = await deps.client.myself();
   if (stored) {
     await correctJiraConnectionAccount(deps.db, organizationId, connectionId, {
       from: stored.externalId,
       to: accountId,
+      credentialSavedAt: target.credentialSavedAt,
     });
   }
   return accountId;
