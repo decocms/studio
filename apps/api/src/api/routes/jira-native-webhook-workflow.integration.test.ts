@@ -229,6 +229,8 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       automations,
       segments,
       debounceTurn: debounceSegmentTurn,
+      // No plain trigger here: nothing to enqueue.
+      fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>

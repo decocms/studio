@@ -142,9 +142,8 @@ export interface ChannelMessageDeps {
   /** Debounce the segment's turn (`debounceSegmentTurn`): a call during a
    *  burst joins the segment's open debouncer. */
   debounceTurn: (call: SegmentDebounce) => Promise<void>;
-  /** Enqueue a plain run (`enqueueAutomationFire`), once per key. Unset, a
-   *  trigger without a conversation starts nothing. */
-  fire?: (
+  /** Enqueue a plain run (`enqueueAutomationFire`), once per key. */
+  fire: (
     fire: FireAutomationContext,
     opts: { idempotencyKey: string },
   ) => Promise<void>;
@@ -710,7 +709,7 @@ async function offer(
         const ts = message.ts.getTime();
         if (ts < triggerStartsAt(trigger.created_at)) continue;
         if (!segmented) {
-          if (now - ts > config.max_age_s * 1000 || !deps.fire) continue;
+          if (now - ts > config.max_age_s * 1000) continue;
           await startPlainRun(deps, deps.fire, {
             organizationId,
             trigger,
@@ -840,17 +839,24 @@ async function offer(
   }
 }
 
+/** What a plain run's own claim starts with, beside the message's: the
+ *  hourly cap counts these, not the messages refused over it. */
+const PLAIN_RUN_KEY = "run:";
+
 /**
  * One plain run for a message: claimed for the trigger, held to
- * `PLAIN_RUNS_PER_HOUR`, and enqueued in the claim's transaction, under an
- * id derived from the claim. A failed enqueue rolls the claim back, so the
+ * `PLAIN_RUNS_PER_HOUR` (runs started, each claimed again as
+ * `PLAIN_RUN_KEY`), and enqueued in the claim's transaction, under an id
+ * derived from the claim. A failed enqueue rolls the claims back, so the
  * message is offered again; a claim whose transaction failed after the
  * enqueue claims and enqueues again, and the id makes that the same run.
  * A message over the cap stays claimed: it starts nothing later either.
+ * Two offers at once may each find the cap not reached: a run or two over
+ * it, not a flood.
  */
 async function startPlainRun(
   deps: ChannelMessageDeps,
-  fire: NonNullable<ChannelMessageDeps["fire"]>,
+  fire: ChannelMessageDeps["fire"],
   input: {
     organizationId: string;
     trigger: ChannelTrigger;
@@ -863,14 +869,18 @@ async function startPlainRun(
     if (!(await tx.automations.claimTriggerFire(trigger.id, key))) return;
     const since = new Date(Date.now() - 60 * 60_000);
     if (
-      (await tx.automations.countTriggerFires(trigger.id, since)) >
-      PLAIN_RUNS_PER_HOUR
+      (await tx.automations.countTriggerFires(
+        trigger.id,
+        PLAIN_RUN_KEY,
+        since,
+      )) >= PLAIN_RUNS_PER_HOUR
     ) {
       console.warn(
         `[automations] channel trigger ${trigger.id} started ${PLAIN_RUNS_PER_HOUR} runs in the last hour; a message starts none`,
       );
       return;
     }
+    await tx.automations.claimTriggerFire(trigger.id, `${PLAIN_RUN_KEY}${key}`);
     await fire(
       {
         automationId: trigger.automation_id,

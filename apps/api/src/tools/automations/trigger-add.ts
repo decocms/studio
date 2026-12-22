@@ -301,6 +301,14 @@ async function checkChannelTrigger(
       );
     }
     if (event.type === ISSUE_TRANSITIONED_EVENT) {
+      // The transition path reads the integration's connection only.
+      const integration =
+        await ctx.storage.jiraIntegrations.getByOrg(organizationId);
+      if (integration?.connectionId !== input.connection_id) {
+        throw new Error(
+          `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
+        );
+      }
       const parsed = IssueTransitionParamsSchema.safeParse(written);
       if (!parsed.success) {
         throw new Error(

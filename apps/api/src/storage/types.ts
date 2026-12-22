@@ -2182,8 +2182,8 @@ export type AutomationTriggerType =
   | "chat_pr_opened"
   | "card_mention"
   // Rows migration 324 couldn't move to a `channel_trigger` on Jira's
-  // `issue_transitioned` (their org has no single Jira connection); they
-  // start nothing.
+  // `issue_transitioned` (their org's Jira integration has no channel
+  // connection); they start nothing.
   | "jira_transition"
   | "github_pull_request"
   | "alert_opened"

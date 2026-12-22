@@ -591,14 +591,15 @@ describe("conversation triggers (real Postgres)", () => {
       .values(
         Array.from({ length: PLAIN_RUNS_PER_HOUR }, (_, i) => ({
           trigger_id: off.id,
-          event_key: `earlier-${i}`,
+          event_key: `run:earlier-${i}`,
         })),
       )
       .execute();
     const base = Date.now();
     await dispatch([inserted(connection.id, "m-1", base)], base);
     expect(fires.size).toBe(0);
-    // Older claims don't count.
+    // A message refused over the cap doesn't count toward it: once the runs
+    // age out, the next message starts one. Older runs don't count.
     await sql`UPDATE automation_trigger_fires
       SET created_at = ${new Date(base - 2 * 60 * MINUTE).toISOString()}
       WHERE trigger_id = ${off.id}`.execute(database.db);

@@ -119,6 +119,8 @@ describe("message triggers (real Postgres)", () => {
       debounceTurn: async (pump) => {
         pumps.push(pump);
       },
+      // No plain trigger here: nothing to enqueue.
+      fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
     };
     setChannelMessageDispatcher(deps);
@@ -1047,6 +1049,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
         if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
       },
+      // No plain trigger here: nothing to enqueue.
+      fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
       dexId: async () => {
         if (dexFails) throw new Error("db down");

@@ -500,7 +500,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
   });
 
   it("refuses params that don't parse under the event's schema", async () => {
-    const { ctx, added } = eventContext("jira");
+    const { ctx, added } = eventContext("jira", { jiraConnection: "chan_1" });
     await expect(
       add(ctx, { event_type: "comment_created", params: { sprint: "9" } }),
     ).rejects.toThrow(/Invalid params for comment_created/);
@@ -543,6 +543,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
 
   it("stores an issue_transitioned trigger's origin normalized, refusing one another trigger on its status answers", async () => {
     const { ctx, added } = eventContext("jira", {
+      jiraConnection: "chan_1",
       transitions: [
         { to_status: "Doing" },
         { to_status: "Review", from: { kind: "statuses", statuses: ["QA"] } },
@@ -583,6 +584,19 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       ).rejects.toThrow(/Another trigger on/);
     }
     expect(added).toHaveLength(3);
+  });
+
+  it("refuses an issue_transitioned trigger on a Jira connection the org's integration doesn't point at", async () => {
+    for (const jiraConnection of [undefined, null, "chan_other"]) {
+      const { ctx, added } = eventContext("jira", { jiraConnection });
+      await expect(
+        add(ctx, {
+          event_type: "issue_transitioned",
+          params: { to_status: "Doing" },
+        }),
+      ).rejects.toThrow(/is not this organization's Jira integration/);
+      expect(added).toHaveLength(0);
+    }
   });
 
   it("takes a jira_transition as an issue_transitioned trigger on the org's Jira connection", async () => {

@@ -14,11 +14,15 @@
  *    `{to_status, from}`: `to_status` its `column_key` (a status name, as
  *    it held), `from` its `from_kind`/`from_statuses`, left out when any.
  *    The settle wait and the one run per issue stay those of the transition
- *    path (`jira/trigger.ts`). The connection is the one the org's Jira
- *    integration points at, else the org's one Jira channel connection. A
- *    row of an org with none (or several and no integration naming one), or
+ *    path (`jira/trigger.ts`), which reads the triggers on the connection
+ *    the org's Jira integration points at: that is the connection. A row
+ *    of an org whose integration has none (or with no integration), or
  *    with no status, is left as it is and logged: it starts nothing from
  *    this release on, and shows as before until someone removes it.
+ *
+ * 3. `automation_trigger_fires` gets an index on (trigger_id, created_at):
+ *    a trigger's plain runs are counted by time (`countTriggerFires`), and
+ *    `claimTriggerFire` prunes by it.
  *
  * In place rather than copied: what was recorded under a trigger's id (its
  * runs, its fire claims) stays its own, and no old row is left to list or
@@ -78,32 +82,25 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     column_key: string | null;
     from_kind: string | null;
     from_statuses: string[] | null;
-    integration_connection: string | null;
-    connections: string[] | null;
+    connection_id: string | null;
   }>`
     SELECT t.id, a.organization_id, t.column_key, t.from_kind,
            t.from_statuses,
            (SELECT j.connection_id FROM org_jira_integrations j
              WHERE j.organization_id = a.organization_id
-               AND j.connection_id IS NOT NULL
-             ORDER BY j.created_at LIMIT 1) AS integration_connection,
-           (SELECT array_agg(c.id ORDER BY c.id) FROM channels.connections c
-             WHERE c.organization_id = a.organization_id
-               AND c.source = 'jira') AS connections
+             ORDER BY j.created_at LIMIT 1) AS connection_id
       FROM automation_triggers t
       JOIN automations a ON a.id = t.automation_id
      WHERE t.type = 'jira_transition'
   `.execute(db);
   for (const row of rows) {
-    const connectionId =
-      row.integration_connection ??
-      (row.connections?.length === 1 ? row.connections[0] : null);
+    const connectionId = row.connection_id;
     const params = transitionParamsOf(row);
     if (!connectionId || !params) {
       console.warn(
         `[migration 324] jira_transition trigger ${row.id} (org ${row.organization_id}) left as it is: ${
           params
-            ? "the org has no single Jira channel connection"
+            ? "the org's Jira integration has no channel connection"
             : "it names no status"
         }`,
       );
@@ -117,6 +114,11 @@ export async function up(db: Kysely<unknown>): Promise<void> {
        WHERE id = ${row.id} AND type = 'jira_transition'
     `.execute(db);
   }
+
+  await sql`
+    CREATE INDEX IF NOT EXISTS automation_trigger_fires_trigger_created
+      ON automation_trigger_fires (trigger_id, created_at)
+  `.execute(db);
 }
 
 export async function down(_db: Kysely<unknown>): Promise<void> {

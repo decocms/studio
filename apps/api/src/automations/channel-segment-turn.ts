@@ -39,10 +39,7 @@ import type {
   ChannelMessageTriggerConfig,
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
-import {
-  conversationTriggerConfig,
-  referencedTriggerConfig,
-} from "@decocms/shared/automations/channel-trigger";
+import { referencedTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
@@ -65,13 +62,17 @@ import {
   isDexDmTrigger,
   withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
-import { CONVERSATIONAL_EVENT_TYPES } from "@/tools/channels/trigger-events";
+import {
+  CONVERSATIONAL_EVENT_TYPES,
+  MESSAGE_EVENT_TYPES,
+} from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
   channelMessageDispatch,
+  messageTrigger,
   offerIngestedMessages,
   type SegmentDebounce,
   type SegmentTurnInput,
@@ -750,14 +751,15 @@ async function reofferStep(): Promise<number> {
   const rt = runtime;
   const deps = channelMessageDispatch();
   if (!rt || !deps) return 0;
+  // Conversation triggers and plain ones alike: each takes a message as
+  // news for its own `max_age_s`.
   const maxAgeS = Math.max(
     0,
-    ...(
-      await rt.segments.conversationEventTriggers(CONVERSATIONAL_EVENT_TYPES)
-    ).map(
-      (t) =>
-        conversationTriggerConfig(t, CONVERSATIONAL_EVENT_TYPES)?.max_age_s ??
-        0,
+    ...(await rt.segments.conversationEventTriggers(MESSAGE_EVENT_TYPES)).map(
+      (t) => {
+        const taken = messageTrigger(t);
+        return typeof taken === "object" && taken ? taken.config.max_age_s : 0;
+      },
     ),
   );
   if (maxAgeS === 0) return 0;

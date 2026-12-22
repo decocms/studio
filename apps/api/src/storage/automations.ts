@@ -176,8 +176,13 @@ export interface AutomationsStorage {
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
   /** Whether `claimTriggerFire` took this key for the trigger already. */
   triggerFired(triggerId: string, eventKey: string): Promise<boolean>;
-  /** How many keys `claimTriggerFire` took for the trigger since then. */
-  countTriggerFires(triggerId: string, since: Date): Promise<number>;
+  /** How many keys starting with `keyPrefix` `claimTriggerFire` took for
+   *  the trigger since then. */
+  countTriggerFires(
+    triggerId: string,
+    keyPrefix: string,
+    since: Date,
+  ): Promise<number>;
   findBuiltinTrigger(
     organizationId: string,
     systemKey: string,
@@ -1051,12 +1056,17 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     return row !== undefined;
   }
 
-  async countTriggerFires(triggerId: string, since: Date): Promise<number> {
+  async countTriggerFires(
+    triggerId: string,
+    keyPrefix: string,
+    since: Date,
+  ): Promise<number> {
     const row = await this.db
       .selectFrom("automation_trigger_fires")
       .select((eb) => eb.fn.countAll<string>().as("n"))
       .where("trigger_id", "=", triggerId)
       .where("created_at", ">=", since)
+      .where(sql<boolean>`starts_with(event_key, ${keyPrefix})`)
       .executeTakeFirst();
     return Number(row?.n ?? 0);
   }

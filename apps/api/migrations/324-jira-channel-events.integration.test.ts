@@ -1,8 +1,8 @@
 /**
  * Migration 324 moves Jira `message` triggers to `comment_created`, and turns
  * each `jira_transition` row in place into a `channel_trigger` on
- * `issue_transitioned` of its org's Jira channel connection, leaving a row of
- * an org with no single one as it is.
+ * `issue_transitioned` of the connection its org's Jira integration points
+ * at, leaving a row of an org with none as it is.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { type Kysely, sql } from "kysely";
@@ -226,21 +226,22 @@ describe("migration 324 — Jira's channel events", () => {
     ).toEqual(expect.arrayContaining([any.id, listed.id, earlier.id]));
   });
 
-  it("takes an org's one Jira connection without an integration, and leaves a row of an org with none or several", async () => {
-    const single = await connection("org_123", "jira", "one.example.net");
-    await connection("org_456", "jira", "a.example.net");
-    await connection("org_456", "jira", "b.example.net");
-    const onSingle = await jiraTransition("org_123", "Doing", { kind: "any" });
-    const onSeveral = await jiraTransition("org_456", "Doing", { kind: "any" });
+  it("leaves a row of an org whose integration has no channel connection, or with no integration, even beside a Jira connection", async () => {
+    // A Jira connection but no integration: nothing would read its triggers.
+    await connection("org_123", "jira", "one.example.net");
+    const noIntegration = await jiraTransition("org_123", "Doing", {
+      kind: "any",
+    });
     const onNone = await jiraTransition("org_test", "Doing", { kind: "later" });
+    await database.db
+      .updateTable("org_jira_integrations")
+      .set({ connection_id: null })
+      .where("organization_id", "=", "org_1")
+      .execute();
+    const unlinked = await jiraTransition("org_1", "Doing", { kind: "any" });
     await migrate();
 
-    expect(await row(onSingle.id)).toMatchObject({
-      type: "channel_trigger",
-      connection_id: single,
-      event_type: "issue_transitioned",
-    });
-    for (const left of [onSeveral, onNone]) {
+    for (const left of [noIntegration, onNone, unlinked]) {
       expect(await row(left.id)).toMatchObject({
         type: "jira_transition",
         connection_id: null,
@@ -248,6 +249,15 @@ describe("migration 324 — Jira's channel events", () => {
         column_key: "Doing",
       });
     }
+  });
+
+  it("indexes a trigger's fires by time", async () => {
+    await migrate();
+    const { rows } = await sql<{ indexdef: string }>`
+      SELECT indexdef FROM pg_indexes
+       WHERE indexname = 'automation_trigger_fires_trigger_created'
+    `.execute(database.db);
+    expect(rows[0]?.indexdef).toContain("(trigger_id, created_at)");
   });
 
   it("leaves the built-ins' seeding as it was", async () => {
