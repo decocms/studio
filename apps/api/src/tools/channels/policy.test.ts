@@ -563,33 +563,6 @@ describe("the gate", () => {
     expect(refusals()).toEqual(["unknown_author"]);
   });
 
-  test("one nobody can name yet stays unoffered, then is judged by its person or refused for good", async () => {
-    const policy = {
-      allow: { phones: ["15550000001"], scope: "author" as const },
-    };
-    const line = (minutesAgo: number) =>
-      message({
-        externalId: "1",
-        conversationId: GROUP,
-        authorId: personId("15550000001"),
-        ts: new Date(Date.now() - minutesAgo * 60_000),
-      });
-    const early = deps(policy);
-    expect(await gateChannelMessages(early.gate, [line(1)])).toEqual([]);
-    expect(early.offered).toEqual([]);
-    // A hand-over isn't answered as refused: the source sends it again.
-    await expect(
-      gateChannelMessages(early.gate, [{ ...line(1), handedOver: true }]),
-    ).rejects.toThrow("isn't known yet");
-    // Their person arrived.
-    const known = deps(policy, ["15550000001"]);
-    expect(await gateChannelMessages(known.gate, [line(2)])).toEqual([0]);
-    // It never did.
-    const late = deps(policy);
-    expect(await gateChannelMessages(late.gate, [line(16)])).toEqual([]);
-    expect(late.offered).toEqual(["1"]);
-  });
-
   test("addressed_only lets a 1:1 message through without the mark, and not a group's", async () => {
     const { gate, offered } = deps({ addressed_only: true });
     const batch = [

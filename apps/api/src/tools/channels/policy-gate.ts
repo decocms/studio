@@ -247,18 +247,9 @@ export function storedIdentity(
 }
 
 /**
- * How long after it was sent a message whose people Studio can't name yet
- * stays unoffered instead of refused for good: the hub's copy, which brings
- * the person a minute or two later, or the sweep judges it again.
- */
-const IDENTITY_WAIT_MS = 15 * 60_000;
-
-/**
  * Of a batch's stored messages, the ones its connections' policies let
  * through, by their index in `messages`: an index list, so a workflow step
- * records it as it is. The refused ones are marked offered, except one whose
- * people aren't known yet (`IDENTITY_WAIT_MS`); a hand-over among those
- * throws, so the source is told to send it again. One by the
+ * records it as it is. The refused ones are marked offered. One by the
  * connection's own account passes as it is. One deleted or withheld
  * (`gone`, a hand-over's) is judged like any other: let through, it could be
  * answered "none took it", and the source's agent would answer. Throws when
@@ -337,14 +328,7 @@ export async function gateChannelMessages(
         allowed.push(i);
         return;
       }
-      const waits =
-        !provider?.policyIdentity &&
-        (verdicts[at] === "unknown_author" || verdicts[at] === "unchecked") &&
-        Date.now() - new Date(m.ts).getTime() < IDENTITY_WAIT_MS;
-      if (waits && m.handedOver) {
-        throw new Error("A hand-over's author isn't known yet");
-      }
-      if (!waits) refused.push(m);
+      refused.push(m);
       console.warn(
         JSON.stringify({
           event: "channels_policy_refused",
@@ -352,7 +336,6 @@ export async function gateChannelMessages(
           source: loaded.source,
           scope: policy.allow?.scope ?? "room",
           reason: verdicts[at],
-          ...(waits ? { waits } : {}),
         }),
       );
     });

@@ -904,8 +904,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     type: "person.upsert" as const,
     person: { id, phone },
   });
-  const minutesAgo = (n: number) =>
-    new Date(Date.now() - n * 60_000).toISOString();
 
   /** Which of a connection's messages were decided, and which were placed
    *  in a segment. */
@@ -1018,79 +1016,19 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     });
   }, 60_000);
 
-  it("a group message whose author isn't known yet waits, and a copy with the person decides it", async () => {
-    const { connection, post } = await setup();
-    await channels.setConnectionPolicy(ORG, connection.id, {
-      allow: { phones: ["15550000001"], scope: "author" },
-    });
-    for (const [id, author_id] of [
-      ["m-1", ANA],
-      ["m-2", BIA],
-    ] as const) {
-      await ingest(connection.id, post, batch(id, { author_id }));
-    }
-    expect(await outcomeOf(connection.id)).toEqual({ offered: [], placed: [] });
-    for (const [id, author_id, phone] of [
-      ["m-1", ANA, "15550000001"],
-      ["m-2", BIA, "15550000002"],
-    ] as const) {
-      await ingest(
-        connection.id,
-        post,
-        JSON.stringify({
-          events: [
-            person(author_id, phone),
-            ...JSON.parse(batch(id, { author_id })).events,
-          ],
-        }),
-      );
-    }
-    expect(await outcomeOf(connection.id)).toEqual({
-      offered: ["m-1", "m-2"],
-      placed: ["m-1"],
-    });
-  }, 60_000);
-
-  it("a hand-over whose author isn't known yet is asked for again, then answered by what is known", async () => {
-    const { connection, post } = await setup();
-    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
-    try {
-      await channels.setConnectionPolicy(ORG, connection.id, {
-        block: { phones: ["15550000002"] },
-      });
-      const handOver = (id: string, extra: Record<string, unknown> = {}) =>
-        post(batch(id, { handed_over: true, author_id: ANA, ...extra }));
-      const refused = { accepted: 1, handed: 1, policy_refused: 1 };
-      expect((await handOver("m-1")).status).toBe(503);
-      expect((await outcomeOf(connection.id)).offered).toEqual([]);
-      // Nobody ever says who wrote it.
-      const never = await handOver("m-2", { ts: minutesAgo(20) });
-      expect(never.status).toBe(200);
-      expect(await never.json()).toEqual(refused);
-      // Known and allowed: none took it here, so the worker answers.
-      await channels.ingest(ORG, connection.id, [person(ANA, "15550000001")]);
-      const known = await handOver("m-1");
-      expect(known.status).toBe(200);
-      expect(await known.json()).toEqual({ accepted: 1, handed: 0 });
-    } finally {
-      delete process.env[DM_SOURCE_CONNECTION_ENV];
-    }
-  }, 60_000);
-
-  it("the sweep offers only what the policy lets through, and judges again what waits for its person", async () => {
-    const { connection } = await setup({ max_age_s: 3600 });
+  it("the sweep offers only what the policy lets through, and decides the rest", async () => {
+    const { connection } = await setup();
     await channels.setConnectionPolicy(ORG, connection.id, {
       block: { phones: ["15550000002"] },
     });
-    const CID = "00000000-0000-4000-8000-000000000003";
     await channels.ingest(ORG, connection.id, [
       person(ANA, "15550000001"),
       person(BIA, "15550000002"),
       JSON.parse(batch("m-1", { author_id: ANA })).events[0],
       JSON.parse(batch("m-2", { author_id: BIA })).events[0],
-      JSON.parse(batch("m-3", { author_id: CID })).events[0],
-      JSON.parse(batch("m-4", { author_id: CID, ts: minutesAgo(20) }))
-        .events[0],
+      JSON.parse(
+        batch("m-3", { author_id: "00000000-0000-4000-8000-000000000003" }),
+      ).events[0],
     ]);
     await sql`UPDATE channels.messages SET updated_at = now() - interval '10 minutes'
       WHERE connection_id = ${connection.id}`.execute(database.db);
@@ -1100,18 +1038,9 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       async () => (await outcomeOf(connection.id)).offered.length === 3,
     );
     expect(await outcomeOf(connection.id)).toEqual({
-      offered: ["m-1", "m-2", "m-4"],
+      offered: ["m-1", "m-2", "m-3"],
       placed: ["m-1"],
     });
-    await channels.ingest(ORG, connection.id, [person(CID, "15550000003")]);
-    await sweepChannelSegments();
-    await until(
-      async () => (await outcomeOf(connection.id)).offered.length === 4,
-    );
-    expect((await outcomeOf(connection.id)).placed.sort()).toEqual([
-      "m-1",
-      "m-3",
-    ]);
   }, 60_000);
 
   it("a turn waits while the previous version's pump of its segment runs", async () => {
