@@ -107,35 +107,35 @@ export function JiraTransitionFields({
   } else {
     statusField = (
       <>
-      <Select
-        value={status ?? ANY_STATUS}
-        onValueChange={(v) =>
-          onChange({ ...choice, status: v === ANY_STATUS ? null : v })
-        }
-      >
-        <SelectTrigger className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ANY_STATUS}>
-            {t("automations.jiraTransitionDialog.anyStatus")}
-          </SelectItem>
-          {options.map((o) => (
-            <SelectItem key={o.status} value={o.status}>
-              {o.status}
-              {o.column !== o.status && (
-                <span className="text-muted-foreground">{o.column}</span>
-              )}
+        <Select
+          value={status ?? ANY_STATUS}
+          onValueChange={(v) =>
+            onChange({ ...choice, status: v === ANY_STATUS ? null : v })
+          }
+        >
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY_STATUS}>
+              {t("automations.jiraTransitionDialog.anyStatus")}
             </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {/* With no board selected, or none readable, only "any status". */}
-      {columns.isError || options.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {t("automations.jiraTransitionDialog.noStatuses")}
-        </p>
-      ) : null}
+            {options.map((o) => (
+              <SelectItem key={o.status} value={o.status}>
+                {o.status}
+                {o.column !== o.status && (
+                  <span className="text-muted-foreground">{o.column}</span>
+                )}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {/* With no board selected, or none readable, only "any status". */}
+        {columns.isError || options.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("automations.jiraTransitionDialog.noStatuses")}
+          </p>
+        ) : null}
       </>
     );
   }
