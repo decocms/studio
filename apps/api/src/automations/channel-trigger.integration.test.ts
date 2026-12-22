@@ -34,6 +34,8 @@ import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
 import { MESSAGE_EVENT_TYPES } from "../tools/channels/trigger-events";
+import { ensureDexAutomation } from "./builtin";
+import { findDexCatchAll, setDexOverrides } from "./dex-channels";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
@@ -306,10 +308,267 @@ describe("conversation triggers (real Postgres)", () => {
     await onMessage(heard.id);
     expect(
       await listeningConnections(automations, [
-        { organizationId: ORG, id: heard.id },
-        { organizationId: ORG, id: unheard.id },
+        { organizationId: ORG, id: heard.id, source: "whatsapp" },
+        { organizationId: ORG, id: unheard.id, source: "whatsapp" },
       ]),
     ).toEqual(new Set([heard.id]));
+  });
+
+  /** Dex, a member of the org, and its built-in, seeded twice. */
+  const dexBuiltin = async () => {
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', now(), now())
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    await sql`
+      INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
+      VALUES ('mem_dex', ${ORG}, 'user_dex', 'bot', now())
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    await ensureDexAutomation(database.db);
+    await ensureDexAutomation(database.db, { organizationId: ORG });
+    const rows = await database.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.connection_id",
+        "t.event_type",
+        "a.created_by",
+        "a.name",
+        "a.active",
+      ])
+      .where("a.organization_id", "=", ORG)
+      .where("a.system_key", "=", "dex")
+      .execute();
+    expect(rows).toEqual([
+      {
+        id: expect.any(String),
+        connection_id: null,
+        event_type: "message",
+        created_by: "user_dex",
+        name: "Dex",
+        active: true,
+      },
+    ]);
+    return rows[0]!;
+  };
+
+  const chatRoom = (externalId: string) =>
+    channels.createNativeConnection(ORG, {
+      source: "chat",
+      externalId,
+      name: "Bot",
+      kind: "bot",
+      createdBy: "user_1",
+    });
+
+  /** Sets the org's overrides on Dex's catch-all. */
+  const override = (triggerId: string, overrides: Record<string, unknown>) =>
+    database.db
+      .updateTable("automation_triggers")
+      .set({
+        params: JSON.stringify({
+          conversation: true,
+          addressed: "addressed",
+          overrides,
+        }),
+      })
+      .where("id", "=", triggerId)
+      .execute();
+
+  it("Dex's, on every connection, takes what is said to a native channel, beside any other trigger", async () => {
+    const dex = await dexBuiltin();
+    const free = await chatRoom(`bot-${++n}`);
+    const claimed = await chatRoom(`bot-${++n}`);
+    const person = await onMessage(claimed.id);
+    const worker = await connect();
+    // After the trigger's creation, which starts it.
+    const base = Date.now() + 1000;
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "chat",
+      [
+        inserted(free.id, "c-1", base),
+        inserted(free.id, "c-unaddressed", base + 1, {
+          conversationId: "group-2",
+          addressedConnectionId: null,
+        }),
+        inserted(claimed.id, "t-1", base + 2, { conversationId: "group-3" }),
+      ],
+      base + 10,
+    );
+    await dispatch([inserted(worker.id, "w-1", base + 3)], base + 10);
+    // No precedence: the person's trigger doesn't keep Dex out of its room.
+    expect(await placedFor(dex.id)).toEqual(["c-1", "t-1"]);
+    expect(await placedFor(person.id)).toEqual(["t-1"]);
+    // A virtual connection is heard by its origin's source: deco.chat is on
+    // by default, WhatsApp isn't.
+    expect(
+      await listeningConnections(automations, [
+        { organizationId: ORG, id: free.id, source: "chat" },
+        { organizationId: ORG, id: worker.id, source: "whatsapp" },
+      ]),
+    ).toEqual(new Set([free.id]));
+  });
+
+  it("Dex's takes a Jira comment by default, by its event, not a new issue", async () => {
+    const dex = await dexBuiltin();
+    const site = await channels.createNativeConnection(ORG, {
+      source: "jira",
+      externalId: `site-${++n}`,
+      name: "Jira",
+      kind: "bot",
+      createdBy: "user_1",
+    });
+    const base = Date.now() + 1000;
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "jira",
+      [
+        inserted(site.id, "comment:1", base, {
+          conversationId: "issue-1",
+          kind: "comment",
+        }),
+        inserted(site.id, "issue:2", base + 1, {
+          conversationId: "issue-2",
+          kind: "issue",
+        }),
+      ],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual(["comment:1"]);
+  });
+
+  it("Dex's follows the org's overrides on top of the default: per source, and per connection over that", async () => {
+    const dex = await dexBuiltin();
+    const room = await chatRoom(`bot-${++n}`);
+    const quiet = await chatRoom(`bot-${++n}`);
+    const worker = await connect();
+    const otherWorker = await connect();
+    await override(dex.id, {
+      sources: { whatsapp: { message: true } },
+      connections: { [quiet.id]: false, [otherWorker.id]: false },
+    });
+    const base = Date.now() + 1000;
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "chat",
+      [
+        inserted(room.id, "c-1", base),
+        inserted(quiet.id, "q-1", base + 1, { conversationId: "group-2" }),
+      ],
+      base + 10,
+    );
+    await dispatch(
+      [
+        inserted(worker.id, "w-1", base + 2),
+        inserted(otherWorker.id, "o-1", base + 3, {
+          conversationId: "group-3",
+        }),
+      ],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual(["c-1", "w-1"]);
+    expect(
+      await listeningConnections(automations, [
+        { organizationId: ORG, id: quiet.id, source: "chat" },
+        { organizationId: ORG, id: worker.id, source: "whatsapp" },
+        { organizationId: ORG, id: otherWorker.id, source: "whatsapp" },
+      ]),
+    ).toEqual(new Set([worker.id]));
+    // Off by source, on by connection: deco.chat off but this room on.
+    await override(dex.id, {
+      sources: { chat: { message: false } },
+      connections: { [quiet.id]: true },
+    });
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "chat",
+      [
+        inserted(room.id, "c-2", base + 4),
+        inserted(quiet.id, "q-2", base + 5, { conversationId: "group-2" }),
+      ],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual(["c-1", "q-2", "w-1"]);
+  });
+
+  it("Dex's overrides are set and cleared in its params, which keep the rest", async () => {
+    const dex = await dexBuiltin();
+    const worker = await connect();
+    await setDexOverrides(database.db, ORG, [
+      { source: "whatsapp", event_type: "message", on: true },
+      { connection_id: "chan_elsewhere", on: false },
+    ]);
+    const set = await findDexCatchAll(database.db, ORG);
+    expect(set).toMatchObject({
+      triggerId: dex.id,
+      active: true,
+      overrides: {
+        sources: { whatsapp: { message: true } },
+        connections: { chan_elsewhere: false },
+      },
+      params: { conversation: true, addressed: "addressed" },
+    });
+    const base = Date.now() + 1000;
+    await dispatch([inserted(worker.id, "w-1", base)], base + 10);
+    expect(await placedFor(dex.id)).toEqual(["w-1"]);
+
+    await setDexOverrides(database.db, ORG, [
+      { source: "whatsapp", event_type: "message", on: null },
+      { connection_id: "chan_elsewhere", on: null },
+    ]);
+    const cleared = await findDexCatchAll(database.db, ORG);
+    expect(cleared?.overrides).toEqual({});
+    expect(cleared?.params).toEqual({
+      conversation: true,
+      addressed: "addressed",
+    });
+    await dispatch(
+      [inserted(worker.id, "w-2", base + 1, { conversationId: "group-2" })],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual(["w-1"]);
+
+    // An org without Dex has nothing to set.
+    await expect(
+      setDexOverrides(database.db, "org_without_dex", [
+        { connection_id: "chan_a", on: true },
+      ]),
+    ).rejects.toThrow("no Dex built-in");
+  });
+
+  it("Dex's isn't seeded where Dex isn't a member, and stays off once turned off", async () => {
+    await ensureDexAutomation(database.db);
+    await ensureDexAutomation(database.db, { organizationId: ORG });
+    expect(
+      await database.db
+        .selectFrom("automations")
+        .select("id")
+        .where("system_key", "=", "dex")
+        .execute(),
+    ).toEqual([]);
+    const dex = await dexBuiltin();
+    await sql`UPDATE automations SET active = false WHERE system_key = 'dex'`.execute(
+      database.db,
+    );
+    await ensureDexAutomation(database.db);
+    const free = await chatRoom(`bot-${++n}`);
+    const base = Date.now() + 1000;
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "chat",
+      [inserted(free.id, "c-1", base)],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual([]);
   });
 
   it("name their connection for Dex's DM automation, which then adds none; one with no conversation doesn't", async () => {
@@ -538,8 +797,8 @@ describe("conversation triggers (real Postgres)", () => {
     });
     expect(
       await listeningConnections(automations, [
-        { organizationId: ORG, id: heard.id },
-        { organizationId: ORG, id: unheard.id },
+        { organizationId: ORG, id: heard.id, source: "whatsapp" },
+        { organizationId: ORG, id: unheard.id, source: "whatsapp" },
       ]),
     ).toEqual(new Set([heard.id]));
   });

@@ -113,6 +113,8 @@ describe("migration 308 — direct chat automations", () => {
         "t.params",
       ])
       .where("t.type", "=", "channel_trigger")
+      // Not the trigger Dex's built-in has on every connection.
+      .where("t.connection_id", "is not", null)
       .execute();
 
   it("adds Dex's automation to each such org, once", async () => {

@@ -258,9 +258,10 @@ export async function eventShares(
       | "channelAccountChats"
     >;
     /** Of these virtual connections, the ids a message trigger of
-     *  their organization may take messages from. */
+     *  their organization may take messages from (their `source` is their
+     *  origin's). */
     listening: (
-      virtuals: { organizationId: string; id: string }[],
+      virtuals: { organizationId: string; id: string; source: string }[],
     ) => Promise<Set<string>>;
     context: () => Promise<StudioContext | null>;
   },

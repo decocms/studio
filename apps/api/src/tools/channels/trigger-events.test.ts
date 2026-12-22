@@ -18,6 +18,7 @@ import {
   MESSAGE_EVENT,
   MESSAGE_EVENT_TYPES,
   MESSAGE_EVENTS,
+  sourceEvents,
 } from "./trigger-events";
 import { chatProvider } from "./native/chat";
 import { jiraProvider } from "./native/jira";
@@ -207,5 +208,13 @@ describe("CHANNELS_EVENT_LIST", () => {
     await expect(
       CHANNELS_EVENT_LIST.handler({ connection_id: "chan_other" }, ctx),
     ).rejects.toThrow(/not found/);
+  });
+});
+
+describe("sourceEvents", () => {
+  test("is what each source's provider declares", () => {
+    for (const source of CHANNEL_SOURCES) {
+      expect(sourceEvents(source)).toBe(providerOf(source).events);
+    }
   });
 });

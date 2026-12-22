@@ -10,6 +10,7 @@ import {
   BOT_ROLE_TOOLS,
   type ToolName,
 } from "@decocms/shared/tools/registry-metadata";
+import { ensureDexAutomation } from "../automations/builtin";
 import { isProvisionalUserId } from "../storage/channel-account-takeover";
 import type { Database, Permission } from "../storage/types";
 import {
@@ -102,11 +103,11 @@ export async function dexUserId(db: Kysely<Database>): Promise<string | null> {
 }
 
 /**
- * Adds Dex to an org that was just created, as every org has it. One a
- * channel account's provisional user created is a founder org, whose
- * `bot-extras` starts with `FOUNDER_DEX_TOOLS`. Skipped where Dex doesn't
- * exist or created the org itself. Never throws: an org is created whether or
- * not Dex joins it.
+ * Adds Dex to an org that was just created, as every org has it, with its
+ * built-in automation (`ensureDexAutomation`). One a channel account's
+ * provisional user created is a founder org, whose `bot-extras` starts with
+ * `FOUNDER_DEX_TOOLS`. Skipped where Dex doesn't exist or created the org
+ * itself. Never throws: an org is created whether or not Dex joins it.
  */
 export async function addDexToNewOrg(
   db: Kysely<Database>,
@@ -124,6 +125,7 @@ export async function addDexToNewOrg(
       founderOrg ? FOUNDER_DEX_TOOLS : [],
     );
     await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
+    await ensureDexAutomation(db, { organizationId, dexId });
   } catch (err) {
     console.error("Failed to add Dex to the new organization:", err);
   }

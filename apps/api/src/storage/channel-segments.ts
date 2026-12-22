@@ -30,6 +30,7 @@ import {
 import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
+import { DEX_SYSTEM_KEY } from "@/automations/builtin";
 import type { Database } from "./types";
 
 /** Open segments segmentation reads per conversation, newest first. */
@@ -801,15 +802,23 @@ export class ChannelSegmentsStorage {
     eventTypes: ReadonlySet<string>,
   ): Promise<StoredChannelTrigger[]> {
     if (eventTypes.size === 0) return [];
-    return this.db
-      .selectFrom("automation_triggers as t")
-      .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select(["t.type", "t.connection_id", "t.event_type", "t.params"])
-      .where("t.type", "=", CHANNEL_TRIGGER)
-      .where("t.event_type", "in", [...eventTypes])
-      .where("a.active", "=", true)
-      .where("a.system_key", "is", null)
-      .execute();
+    return (
+      this.db
+        .selectFrom("automation_triggers as t")
+        .innerJoin("automations as a", "a.id", "t.automation_id")
+        .select(["t.type", "t.connection_id", "t.event_type", "t.params"])
+        .where("t.type", "=", CHANNEL_TRIGGER)
+        .where("t.event_type", "in", [...eventTypes])
+        .where("a.active", "=", true)
+        // People's, and the one built-in that takes channel messages.
+        .where((eb) =>
+          eb.or([
+            eb("a.system_key", "is", null),
+            eb("a.system_key", "=", DEX_SYSTEM_KEY),
+          ]),
+        )
+        .execute()
+    );
   }
 
   /** Give the segment its thread unless it has one; returns the thread it

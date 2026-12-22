@@ -130,6 +130,13 @@ export const DECLARED_EVENTS: readonly (readonly ChannelTriggerEvent[])[] = [
   JIRA_EVENTS,
 ];
 
+/** The events `source`'s provider declares (`ChannelProvider.events`):
+ *  Jira's own, and a message for deco.chat and every worker's. Read where
+ *  the providers can't be imported (dispatch); a test holds it to them. */
+export function sourceEvents(source: string): readonly ChannelTriggerEvent[] {
+  return source === "jira" ? JIRA_EVENTS : MESSAGE_EVENTS;
+}
+
 /** Each declared event, by type. */
 const EVENTS_BY_TYPE: ReadonlyMap<string, ChannelTriggerEvent> = new Map(
   DECLARED_EVENTS.flat().map((e) => [e.type, e]),

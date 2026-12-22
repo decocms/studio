@@ -4,6 +4,7 @@ import {
   DEFAULT_CHANNEL_TRIGGER_SETTINGS,
   issueCreatedParams,
   summarizeChannelParams,
+  summarizeDexChannels,
 } from "./channel-trigger-params.ts";
 
 describe("conversationParams", () => {
@@ -144,5 +145,81 @@ describe("issueCreatedParams", () => {
       conversation_ids: ["board:1", "board:2"],
     });
     expect(issueCreatedParams([])).toEqual({});
+  });
+});
+
+describe("summarizeDexChannels", () => {
+  const source = (
+    name: string,
+    event_type: string,
+    on: boolean,
+    override: boolean | null,
+  ) => ({ source: name, event_type, on, default: false, override });
+
+  it("lists where Dex answers and where the org turned it off, marking the org's entries", () => {
+    expect(
+      summarizeDexChannels({
+        automation_id: "auto_dex_org",
+        active: true,
+        sources: [
+          source("chat", "message", true, null),
+          source("jira", "comment_created", false, false),
+          source("whatsapp", "message", true, true),
+          source("slack", "message", false, null),
+        ],
+        connections: [
+          {
+            connection_id: "chan_a",
+            on: false,
+            name: "Ops",
+            source: "chat",
+            virtual: false,
+          },
+          {
+            connection_id: "chan_gone",
+            on: true,
+            name: null,
+            source: null,
+            virtual: null,
+          },
+        ],
+        warnings: [],
+      }),
+    ).toEqual({
+      on: [
+        {
+          source: "chat",
+          eventType: "message",
+          connection: null,
+          overridden: false,
+        },
+        {
+          source: "whatsapp",
+          eventType: "message",
+          connection: null,
+          overridden: true,
+        },
+        {
+          source: null,
+          eventType: null,
+          connection: "chan_gone",
+          overridden: true,
+        },
+      ],
+      off: [
+        {
+          source: "jira",
+          eventType: "comment_created",
+          connection: null,
+          overridden: true,
+        },
+        {
+          source: "chat",
+          eventType: null,
+          connection: "Ops",
+          overridden: true,
+        },
+      ],
+    });
   });
 });

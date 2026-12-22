@@ -15,7 +15,10 @@ import {
 } from "../src/database/test-db-pg";
 import { createAutomationsStorage } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { triggerStartsAt } from "../src/tools/channel-accounts/dm-channel";
+import {
+  dmInstructions,
+  triggerStartsAt,
+} from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
 import { up as up310 } from "./310-dm-automations-again";
 
@@ -145,13 +148,17 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         "a.id",
         "a.active",
         "a.created_by",
-        "a.messages",
+        "a.system_key",
         "t.type",
         "t.connection_id",
         "t.params",
         "t.created_at",
       ])
       .where("a.organization_id", "=", org)
+      // Not the trigger Dex's built-in has on every connection.
+      .where((eb) =>
+        eb.or([eb("t.id", "is", null), eb("t.connection_id", "is not", null)]),
+      )
       .orderBy("a.created_at")
       .execute();
 
@@ -173,6 +180,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX,
+      system_key: "dex",
       type: "channel_trigger",
       connection_id: channel,
     });
@@ -180,7 +188,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       conversation_ids: [chat],
       per_conversation_per_minute: 30,
     });
-    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    // What its turns are told in place of the built-in's prompt.
+    const [system, ...rest] = JSON.parse(dmInstructions(channel, chat));
     expect(rest).toEqual([]);
     expect(system.role).toBe("system");
     expect(system.parts[0].text).toContain(

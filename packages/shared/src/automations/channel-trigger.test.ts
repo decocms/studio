@@ -6,6 +6,11 @@ import {
 import {
   conversationOn,
   conversationTriggerConfig,
+  DEX_DEFAULT_EVENTS,
+  DexOverridesSchema,
+  dexCatchAllOn,
+  dexEventOn,
+  dexOverrides,
 } from "./channel-trigger.ts";
 
 const defaults = ChannelMessageTriggerConfigSchema.parse({});
@@ -112,18 +117,171 @@ describe("conversationTriggerConfig", () => {
     ).toBeNull();
   });
 
-  test("is null for any other trigger", () => {
+  test("reads one with no connection as on every connection of the org", () => {
     expect(
       conversationTriggerConfig(
         { ...conversationTrigger(), connection_id: null },
         CONVERSATIONAL,
       ),
+    ).toEqual(defaults);
+    expect(
+      conversationTriggerConfig(
+        {
+          ...conversationTrigger({ conversation: false }),
+          connection_id: null,
+        },
+        CONVERSATIONAL,
+      ),
     ).toBeNull();
+  });
+
+  test("lets only one with no connection store overrides", () => {
+    const overrides = { sources: { whatsapp: { message: true } } };
+    expect(
+      conversationTriggerConfig(
+        {
+          ...conversationTrigger({ conversation: true, overrides }),
+          connection_id: null,
+        },
+        CONVERSATIONAL,
+      ),
+    ).toEqual(defaults);
+    expect(
+      conversationTriggerConfig(
+        conversationTrigger({ conversation: true, overrides }),
+        CONVERSATIONAL,
+      ),
+    ).toBeNull();
+    expect(
+      conversationTriggerConfig(
+        {
+          ...conversationTrigger({
+            conversation: true,
+            overrides: { sources: { whatsapp: { message: "yes" } } },
+          }),
+          connection_id: null,
+        },
+        CONVERSATIONAL,
+      ),
+    ).toBeNull();
+  });
+
+  test("is null for any other trigger", () => {
     expect(
       conversationTriggerConfig(
         { type: "cron", connection_id: null, event_type: null, params: null },
         CONVERSATIONAL,
       ),
     ).toBeNull();
+  });
+});
+
+describe("DexOverridesSchema", () => {
+  test("takes per source and event, and per connection, on or off", () => {
+    const overrides = {
+      sources: { whatsapp: { message: true }, chat: { message: false } },
+      connections: { chan_a1B2: false, "chan_x-y_z": true },
+    };
+    expect(DexOverridesSchema.parse(overrides)).toEqual(overrides);
+    expect(DexOverridesSchema.parse({})).toEqual({});
+  });
+
+  test("refuses anything else", () => {
+    for (const value of [
+      { sources: { whatsapp: { message: null } } },
+      { sources: { whatsapp: { message: "on" } } },
+      { sources: { whatsapp: true } },
+      { sources: { whatsapp: {} } },
+      { sources: {} },
+      { sources: { WhatsApp: { message: true } } },
+      { sources: { "": { message: true } } },
+      { sources: { whatsapp: { "": true } } },
+      { sources: { __proto__x: { message: true } } },
+      { connections: {} },
+      { connections: { chan_a: "on" } },
+      { connections: { chan_a: null } },
+      { connections: { "": true } },
+      { connections: { "chan a": true } },
+      { connections: { _chan: true } },
+      {
+        connections: Object.fromEntries(
+          Array.from({ length: 501 }, (_, i) => [`chan_${i}`, true]),
+        ),
+      },
+      { whatsapp: { message: true } },
+      ["whatsapp"],
+      null,
+    ]) {
+      expect(DexOverridesSchema.safeParse(value).success).toBe(false);
+    }
+  });
+});
+
+describe("dexEventOn", () => {
+  test("the default with no override: deco.chat and Jira messages, nothing else", () => {
+    expect(DEX_DEFAULT_EVENTS).toEqual({
+      chat: { message: true },
+      jira: { comment_created: true },
+    });
+    expect(dexEventOn({}, "chat", "message")).toBe(true);
+    expect(dexEventOn({}, "jira", "comment_created")).toBe(true);
+    expect(dexEventOn({}, "jira", "message")).toBe(false);
+    expect(dexEventOn({}, "whatsapp", "message")).toBe(false);
+    expect(dexEventOn({}, "slack", "message")).toBe(false);
+    expect(dexEventOn({}, "chat", "reaction")).toBe(false);
+    expect(dexEventOn({}, "toString", "message")).toBe(false);
+  });
+
+  test("a source override wins over the default either way, per event", () => {
+    const overrides = {
+      sources: { whatsapp: { message: true }, chat: { message: false } },
+    };
+    expect(dexEventOn(overrides, "whatsapp", "message")).toBe(true);
+    expect(dexEventOn(overrides, "chat", "message")).toBe(false);
+    expect(dexEventOn(overrides, "jira", "comment_created")).toBe(true);
+    expect(dexEventOn(overrides, "whatsapp", "reaction")).toBe(false);
+    expect(dexEventOn(overrides, "slack", "message")).toBe(false);
+  });
+});
+
+describe("dexCatchAllOn", () => {
+  const event = (connectionId: string, source: string) => ({
+    connectionId,
+    source,
+    eventType: "message",
+  });
+
+  test("a connection's entry wins over its source's, override or default", () => {
+    const overrides = {
+      sources: { whatsapp: { message: true } },
+      connections: { chan_off: false, chan_on: true },
+    };
+    expect(dexCatchAllOn(overrides, event("chan_off", "whatsapp"))).toBe(false);
+    expect(dexCatchAllOn(overrides, event("chan_off", "chat"))).toBe(false);
+    expect(dexCatchAllOn(overrides, event("chan_on", "slack"))).toBe(true);
+    expect(dexCatchAllOn(overrides, event("chan_other", "whatsapp"))).toBe(
+      true,
+    );
+    expect(dexCatchAllOn(overrides, event("chan_other", "slack"))).toBe(false);
+    expect(dexCatchAllOn({}, event("chan_other", "chat"))).toBe(true);
+    expect(dexCatchAllOn({}, event("constructor", "slack"))).toBe(false);
+  });
+});
+
+describe("dexOverrides", () => {
+  test("reads them from stored params, raw or parsed; none when absent or invalid", () => {
+    const overrides = {
+      sources: { whatsapp: { message: true } },
+      connections: { chan_a: false },
+    };
+    const params = { conversation: true, overrides };
+    expect(dexOverrides(JSON.stringify(params))).toEqual(overrides);
+    expect(dexOverrides(params)).toEqual(overrides);
+    expect(dexOverrides('{"conversation":true}')).toEqual({});
+    expect(dexOverrides(null)).toEqual({});
+    expect(dexOverrides("{not json")).toEqual({});
+    expect(dexOverrides({ overrides: { connections: { chan_a: 1 } } })).toEqual(
+      {},
+    );
   });
 });

@@ -73,7 +73,7 @@ import {
   type ResolvedAutomationModel,
 } from "./build-stream-request";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
-import { DEX_ALERTS_SYSTEM_KEY } from "./builtin";
+import { DEX_ALERTS_SYSTEM_KEY, DEX_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
 import { parseToolCall } from "@/tools/automations/trigger-schema";
@@ -182,14 +182,16 @@ async function withRunner(
 }
 
 /** The context a fire runs with: the creator's, or the org's for a built-in
- *  (Dex: alerts runs as Dex, put in `created_by` by `withRunner`). */
+ *  (Dex: alerts runs as Dex, put in `created_by` by `withRunner`; Dex is
+ *  made by Dex). */
 async function fireContext(
   rt: AutomationRuntime,
   automation: Automation,
 ): Promise<StudioContext | null> {
   if (
     automation.system_key &&
-    automation.system_key !== DEX_ALERTS_SYSTEM_KEY
+    automation.system_key !== DEX_ALERTS_SYSTEM_KEY &&
+    automation.system_key !== DEX_SYSTEM_KEY
   ) {
     return (await rt.orgContextFactory?.(automation.organization_id)) ?? null;
   }

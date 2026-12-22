@@ -506,6 +506,7 @@ describe("the chat provider", () => {
       "disconnect_reader",
       "save_settings",
       "send_message",
+      "open_thread",
       "ack",
     ]);
     expect(
@@ -522,6 +523,7 @@ describe("the chat provider", () => {
       ["disconnect_reader", "channels:manage"],
       ["save_settings", "channels:manage"],
       ["send_message", "channels:send"],
+      ["open_thread", "channels:send"],
       ["ack", "channels:send"],
     ]);
   });
@@ -552,6 +554,23 @@ describe("the chat provider", () => {
         { share: true },
       ),
     ).toThrow("can't set 'client_id'");
+    expect(
+      bindAction(
+        "chat",
+        "open_thread",
+        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
+        "bot-x",
+      ),
+    ).toMatchObject({ conversationId: ROOM, messageId: null });
+    expect(() =>
+      bindAction(
+        "chat",
+        "open_thread",
+        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
+        "bot-x",
+        { share: true },
+      ),
+    ).toThrow("not run 'open_thread'");
     // The ack names a line Studio stored: the one sent to the bot.
     expect(
       bindAction(
@@ -666,6 +685,91 @@ describe("the chat provider", () => {
     });
     await expect(sent).rejects.toBeInstanceOf(ChannelRefusal);
     await expect(sent).rejects.toThrow("HTTP 429: rate limited");
+  });
+
+  test("open_thread opens a thread from the bot's line and returns its id", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json({ ok: true, thread: "0a1b2c3d", created: true, id: 9 }),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    expect(
+      await call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "  A task  ",
+        text: "first line",
+        client_id: "task-0001",
+      }),
+    ).toEqual({ ok: true, thread: "0a1b2c3d", created: true, id: "9" });
+    expect(seen[0]).toMatchObject({
+      url: `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/thread`,
+      method: "POST",
+      auth: "Bearer t-example",
+      body: JSON.stringify({
+        from_message_id: 7,
+        title: "A task",
+        text: "first line",
+        client_id: "task-0001",
+      }),
+    });
+  });
+
+  test("open_thread returns the thread a line already has", async () => {
+    fakeDecoChat(() =>
+      Response.json({ ok: true, thread: "0a1b2c3d", id: null }),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    expect(
+      await call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "A task",
+      }),
+    ).toEqual({ ok: true, thread: "0a1b2c3d", created: false });
+  });
+
+  test("open_thread refuses bad input and passes on deco.chat's refusal", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json(
+        { error: "not the bot's line", code: "not_own" },
+        { status: 403 },
+      ),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "x".repeat(201),
+      }),
+    ).rejects.toThrow("title");
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "   ",
+      }),
+    ).rejects.toThrow("title");
+    expect(seen).toHaveLength(0);
+    const opened = call(ctx, "open_thread", {
+      conversation_id: ROOM,
+      from_message_id: "7",
+      title: "A task",
+    });
+    await expect(opened).rejects.toBeInstanceOf(ChannelRefusal);
+    await expect(opened).rejects.toThrow("HTTP 403: not the bot's line");
+  });
+
+  test("open_thread refuses an answer without a thread id", async () => {
+    fakeDecoChat(() => Response.json({ ok: true }));
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "A task",
+      }),
+    ).rejects.toThrow("gave no id");
   });
 
   test("ack marks the line", async () => {

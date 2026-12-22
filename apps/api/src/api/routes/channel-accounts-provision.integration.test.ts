@@ -26,6 +26,7 @@ import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
   DM_SOURCE_CONNECTION_ENV,
+  dmInstructions,
   dmThreadId,
   triggerStartsAt,
 } from "../../tools/channel-accounts/dm-channel";
@@ -538,7 +539,8 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         SELECT count(*)::int AS n FROM apikey WHERE "userId" = ${DEX_ID}
       `.execute(database.db)
     ).rows[0]?.n;
-  /** The org's automations on channel messages, with their triggers. */
+  /** The org's automations on a channel's messages, with their triggers:
+   *  not the one Dex's built-in has on every connection. */
   const automations = (orgId: string) =>
     database.db
       .selectFrom("automations as a")
@@ -547,7 +549,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         "a.active",
         "a.created_by",
         "a.virtual_mcp_id",
-        "a.messages",
+        "a.system_key",
         "t.type",
         "t.connection_id",
         "t.event_type",
@@ -556,6 +558,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       ])
       .where("a.organization_id", "=", orgId)
       .where("t.type", "=", "channel_trigger")
+      .where("t.connection_id", "is not", null)
       .execute();
   const labelValues = async () =>
     Number(
@@ -785,10 +788,12 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     const [channel] = await virtualConnections(founder.org_id);
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);
+    // A trigger of the org's Dex built-in.
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX_ID,
       virtual_mcp_id: `decopilot_${founder.org_id}`,
+      system_key: "dex",
       type: "channel_trigger",
       connection_id: channel?.id,
       event_type: "message",
@@ -806,7 +811,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       per_conversation_per_minute: 30,
     });
     // Sent with every turn: how the channel shows an answer, and where it goes.
-    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    const [system, ...rest] = JSON.parse(dmInstructions(channel!.id, DM));
     expect(rest).toEqual([]);
     expect(system).toMatchObject({ role: "system" });
     expect(system.parts[0].text).toContain(
@@ -890,32 +895,35 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
   it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
     const founder = await provision();
     const [channel] = await virtualConnections(founder.org_id);
-    // As a pod of the release before Dex's made it: the account's user's,
-    // off, no messages, its trigger with no rate of its own.
-    const asEarlier = async () => {
-      await sql`
-        UPDATE automations SET created_by = ${founder.user_id},
-          active = false, messages = '[]', updated_at = created_at
-        WHERE organization_id = ${founder.org_id}
-      `.execute(database.db);
-      await sql`
-        UPDATE automation_triggers t
-        SET params = (t.params::jsonb - 'per_conversation_per_minute')::text
-        FROM automations a
-        WHERE a.id = t.automation_id AND a.organization_id = ${founder.org_id}
-      `.execute(database.db);
-    };
-    await asEarlier();
+    // As a pod of the release before Dex's made it: an automation of its
+    // own, the account's user's, off, no messages, holding the chat's
+    // trigger with no rate of its own.
+    const earlier = "auto_earlier_dm";
+    await sql`
+      INSERT INTO automations (id, organization_id, name, active, created_by,
+        messages, models, virtual_mcp_id, created_at, updated_at)
+      VALUES (${earlier}, ${founder.org_id}, 'Dex on WhatsApp', false,
+        ${founder.user_id}, '[]', '{"tier":"smart"}',
+        ${`decopilot_${founder.org_id}`}, now(), now())
+    `.execute(database.db);
+    await sql`
+      UPDATE automation_triggers
+      SET automation_id = ${earlier},
+        params = (params::jsonb - 'per_conversation_per_minute')::text
+      WHERE connection_id = ${channel!.id}
+    `.execute(database.db);
     // Changed since in any way (an edit stamps `updated_at`): it stands.
     await sql`
-      UPDATE automations SET updated_at = now()
-      WHERE organization_id = ${founder.org_id}
+      UPDATE automations SET updated_at = now() + interval '1 second'
+      WHERE id = ${earlier}
     `.execute(database.db);
     await provision();
     expect(await automations(founder.org_id)).toMatchObject([
       { active: false, created_by: founder.user_id },
     ]);
-    await asEarlier();
+    await sql`
+      UPDATE automations SET updated_at = created_at WHERE id = ${earlier}
+    `.execute(database.db);
     await provision();
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);

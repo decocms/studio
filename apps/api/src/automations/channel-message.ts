@@ -30,6 +30,13 @@
  * name, not from an author kind the workers report. AUTOMATION_TRIGGER_ADD
  * refuses it. A new Jira issue (`issue_created`) is addressed to nobody: its
  * trigger takes any author's but the connection's own account.
+ *
+ * The built-in Dex's trigger has no connection: it is on every connection of
+ * its org, virtual ones included, as a conversation. Its stored `event_type`
+ * (`message`) only gets it selected; which messages it takes is decided per
+ * message by `catchAllOffered`: the source's conversational events the
+ * message's kind stands for, on in `DEX_DEFAULT_EVENTS` or the org's
+ * `overrides`. It takes a message beside any other trigger that takes it.
  */
 
 import { createHash } from "node:crypto";
@@ -42,8 +49,12 @@ import {
 } from "@decocms/shared/automations/channel-message";
 import {
   CHANNEL_TRIGGER,
+  conversationTriggerConfig,
+  dexCatchAllOn,
+  dexOverrides,
   type StoredChannelTrigger,
 } from "@decocms/shared/automations/channel-trigger";
+import { DEX_SYSTEM_KEY } from "@/automations/builtin";
 import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
@@ -60,8 +71,10 @@ import {
   isOwnAccount,
 } from "@/tools/channels/conversation-display";
 import {
+  CONVERSATIONAL_EVENT_TYPES,
   declaredEvent,
   MESSAGE_EVENT_TYPES,
+  sourceEvents,
 } from "@/tools/channels/trigger-events";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
@@ -187,6 +200,17 @@ function parseStored(params: string | null): unknown {
 export function messageTrigger(
   trigger: StoredChannelTrigger,
 ): MessageTrigger | "any" | null {
+  if (trigger.type === CHANNEL_TRIGGER && !trigger.connection_id) {
+    // The built-in Dex's, on every connection: a conversation, whose events
+    // are decided per message (`catchAllOffered`).
+    const config = conversationTriggerConfig(
+      trigger,
+      CONVERSATIONAL_EVENT_TYPES,
+    );
+    if (!config) return null;
+    if (config.addressed === "any") return "any";
+    return { config, conversation: true };
+  }
   const event = declaredEvent(trigger.event_type);
   if (
     trigger.type !== CHANNEL_TRIGGER ||
@@ -311,11 +335,13 @@ export function channelMessageConfig(
 /**
  * Of these virtual connections, the ids a message trigger of their
  * organization is on (`messageTrigger`, conversation on or off), read for
- * all their organizations in one query.
+ * all their organizations in one query: one that names the connection, or
+ * the org's Dex catch-all where it is on for the connection or for one of
+ * its source's conversational events (its origin's, `catchAllOffered`).
  */
 export async function listeningConnections(
   automations: Pick<AutomationsStorage, "findActiveChannelTriggers">,
-  virtuals: { organizationId: string; id: string }[],
+  virtuals: { organizationId: string; id: string; source: string }[],
 ): Promise<Set<string>> {
   const triggers = await automations.findActiveChannelTriggers(
     [...new Set(virtuals.map((v) => v.organizationId))],
@@ -329,16 +355,50 @@ export async function listeningConnections(
           return false;
         }
         const taken = messageTrigger(t);
-        return (
-          typeof taken === "object" &&
-          !!taken?.config.connection_ids?.includes(virtual.id)
-        );
+        if (typeof taken !== "object" || !taken) return false;
+        return t.connection_id
+          ? !!taken.config.connection_ids?.includes(virtual.id)
+          : catchAllOffered(t, {
+              source: virtual.source,
+              connectionId: virtual.id,
+            });
       })
     ) {
       heard.add(virtual.id);
     }
   }
   return heard;
+}
+
+/**
+ * Whether the built-in Dex's trigger (no connection) takes a message of
+ * `source` on `connectionId` (through a share: the virtual connection, and
+ * its origin's source). The message's events are the source's
+ * conversational ones its `kind` stands for; with no `kind`, any of them.
+ * It takes the message when one is on: the connection's entry in its
+ * params' `overrides`, else the source and event's entry, else
+ * `DEX_DEFAULT_EVENTS` (`dexCatchAllOn`). No other trigger is one.
+ */
+export function catchAllOffered(
+  trigger: Pick<AutomationTrigger, "params"> & {
+    automation: Pick<Automation, "system_key">;
+  },
+  message: { source: string; connectionId: string; kind?: string | null },
+): boolean {
+  if (trigger.automation.system_key !== DEX_SYSTEM_KEY) return false;
+  const overrides = dexOverrides(trigger.params);
+  return sourceEvents(message.source).some(
+    (event) =>
+      event.conversational &&
+      (message.kind === undefined ||
+        event.messageKinds === "any" ||
+        (!!message.kind && event.messageKinds.includes(message.kind))) &&
+      dexCatchAllOn(overrides, {
+        connectionId: message.connectionId,
+        source: message.source,
+        eventType: event.type,
+      }),
+  );
 }
 
 const conversationRef = (connectionId: string, conversationId: string) =>
@@ -513,8 +573,21 @@ async function offer(
       console.warn(
         `[automations] channel trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
       );
-    } else if (taken) {
+    } else if (
+      taken &&
+      (trigger.connection_id ||
+        // Dex's, when it takes some message of these; each is checked below.
+        inserted.some((m) =>
+          catchAllOffered(trigger, {
+            source,
+            connectionId: m.connectionId,
+            kind: m.kind,
+          }),
+        ))
+    ) {
       triggers.push({ trigger, ...taken });
+    } else if (taken) {
+      continue;
     } else {
       console.warn(
         `[automations] channel trigger ${trigger.id} has a config that doesn't parse; skipped`,
@@ -544,6 +617,16 @@ async function offer(
     }
     const ref = conversationRef(message.conversationId, message.externalId);
     for (const { trigger, config, conversation: segmented } of triggers) {
+      if (
+        !trigger.connection_id &&
+        !catchAllOffered(trigger, {
+          source,
+          connectionId: message.connectionId,
+          kind: message.kind,
+        })
+      ) {
+        continue;
+      }
       const key = claimKey(message);
       try {
         if (

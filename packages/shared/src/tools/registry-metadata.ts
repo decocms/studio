@@ -209,6 +209,8 @@ const ALL_TOOL_NAMES = [
   "AUTOMATION_TRIGGER_ROTATE_TOKEN",
   "AUTOMATION_RUN",
   "AUTOMATION_RUN_STATS",
+  "AUTOMATION_DEX_CHANNELS_GET",
+  "AUTOMATION_DEX_CHANNELS_SET",
   // Virtual MCP plugin config and pinned views tools
   "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
   "VIRTUAL_MCP_LAST_USED_LIST",
@@ -1216,6 +1218,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "AUTOMATION_RUN_STATS",
     description: "View aggregated run counts and token/cost for an automation",
+    category: "Automations",
+  },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_GET",
+    description: "View where the built-in Dex automation answers",
+    category: "Automations",
+  },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_SET",
+    description: "Turn the built-in Dex automation on or off per channel",
     category: "Automations",
   },
   // Virtual MCP plugin config and pinned views tools
@@ -2326,6 +2338,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_GET",
       "AUTOMATION_LIST",
       "AUTOMATION_RUN_STATS",
+      "AUTOMATION_DEX_CHANNELS_GET",
       // View AI providers (read-only — every member needs to know which
       // providers are configured so chat / agents can use them). KEY_LIST
       // returns metadata only (no secret material); CREDITS is the balance
@@ -2698,6 +2711,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_TRIGGER_REMOVE",
       "AUTOMATION_TRIGGER_ROTATE_TOKEN",
       "AUTOMATION_RUN",
+      "AUTOMATION_DEX_CHANNELS_SET",
     ],
     dangerous: true,
   },

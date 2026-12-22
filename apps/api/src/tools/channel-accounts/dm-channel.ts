@@ -12,6 +12,7 @@ import {
   conversationTriggerConfig,
 } from "@decocms/shared/automations/channel-trigger";
 import { dexUserId } from "@/auth/bot-role";
+import { ensureDexAutomation } from "@/automations/builtin";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
@@ -350,6 +351,11 @@ export const withFinalTextAnswer = (
 const DM_TEMPLATES_NOTE =
   'More than 24 hours after the founder\'s last message, WhatsApp delivers only an approved template: send_message then takes "template", the one that fits what you are saying: "dex_daily" for the day\'s idea or improvement for their site, "dex_update" for news about something already done for them (a change went live, a PR was merged, a build finished), "dex_follow_up" only to pick up something you both agreed on that is still open. "text" is then only the middle of the message, one paragraph: no greeting ("Bom dia", "Oi", their name), no sign-off and no closing question or choices, since the template already opens and closes it. Sent without one there, nothing goes and the error says which fits: send it again with that template, once.';
 
+/** What a founder's chat on Dex's built-in is told on each turn, as stored
+ *  messages: the built-in keeps one prompt for every channel. */
+export const dmInstructions = (connectionId: string, chat: string) =>
+  JSON.stringify([dmSystemMessage(connectionId, chat, onlyToolsSpeak)]);
+
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
@@ -438,18 +444,24 @@ export async function dropEarlierDmAutomation(
 }
 
 /**
- * The automation that answers the direct chat in the account's org: the
- * org's Decopilot on a `channel_trigger` on the message event of the chat's
- * virtual connection, conversation on, acting as Dex, whose turns continue
- * the thread the worker already keeps for the chat as Dex (`thread_id`,
- * `dmThreadId`) and never split it (`idle_gap_s: null`).
+ * What answers the direct chat in the account's org: a trigger of the org's
+ * Dex built-in (`ensureDexAutomation`, made here when the org has none), a
+ * `channel_trigger` on the message event of the chat's virtual connection,
+ * conversation on, whose turns continue the thread the worker already keeps
+ * for the chat as Dex (`thread_id`, `dmThreadId`) and never split it
+ * (`idle_gap_s: null`). Its turns are told the chat's instructions
+ * (`dmInstructions`) in place of the built-in's prompt. The built-in's own
+ * trigger, on every connection, is off for WhatsApp by default
+ * (`DEX_DEFAULT_EVENTS`).
  *
- * Active, and takes every message of the chat from when it is made.
+ * Active, and takes every message of the chat from when it is made. The
+ * built-in is left on or off as the org set it.
  *
  * Done when any conversation trigger of the org already names the
- * connection, so a repeat call adds nothing. Checked under a lock on the
- * org and connection, so concurrent calls add one: two would each answer
- * every message.
+ * connection (an automation an earlier release made, Dex's, or a person's),
+ * so a repeat call adds nothing. Checked under a lock on the org and
+ * connection, so concurrent calls add one: two would each answer every
+ * message.
  */
 export async function ensureDmAutomation(
   db: Kysely<Database>,
@@ -487,20 +499,13 @@ export async function ensureDmAutomation(
     if (named.some((t) => conversationOn(t.params))) {
       return "present" as const;
     }
-    const automations = createAutomationsStorage(trx);
-    const automation = await automations.create({
-      organization_id: input.organizationId,
-      name: "Dex on WhatsApp",
-      active: true,
-      created_by: input.dexId,
-      messages: JSON.stringify([
-        dmSystemMessage(input.connectionId, chat, onlyToolsSpeak),
-      ]),
-      models: JSON.stringify({ tier: "smart" }),
-      virtual_mcp_id: getDecopilotId(input.organizationId),
+    const dex = await ensureDexAutomation(trx, {
+      organizationId: input.organizationId,
+      dexId: input.dexId,
     });
-    await automations.addTrigger({
-      automation_id: automation.id,
+    if (!dex) throw new Error("Dex's automation was not created.");
+    await createAutomationsStorage(trx).addTrigger({
+      automation_id: dex,
       type: CHANNEL_TRIGGER,
       connection_id: input.connectionId,
       // A WhatsApp chat: its worker's message event.
