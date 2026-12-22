@@ -171,5 +171,11 @@
  * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
  * sweep reads what it would have. v23 `channelEventWorkflow` runs are
  * started again under v24 by the segment sweep, as for v22.
+ *
+ * Version 25 drops the DM hand-over from `channelEventWorkflow`: a batch
+ * that handed a founder's DM over no longer records its `handed` step. A
+ * v24 hand-over run recovered on a v25 pod would replay a missing step, so
+ * the bump keeps it on v24 pods; v24 runs left are started again under v25
+ * by the segment sweep, as for v22.
  */
-export const DBOS_WORKFLOW_VERSION = "24";
+export const DBOS_WORKFLOW_VERSION = "25";

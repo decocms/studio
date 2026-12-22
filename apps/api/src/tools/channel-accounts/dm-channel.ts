@@ -261,7 +261,7 @@ export function triggerStartsAt(createdAt: string): number {
 
 /** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`).
  *  Null when unset. */
-export const dmSourceConnectionId = () =>
+const dmSourceConnectionId = () =>
   process.env[DM_SOURCE_CONNECTION_ENV]?.trim() || null;
 
 /** Past this a "typing…" is the next one's to show. */
