@@ -1037,10 +1037,9 @@ export const jiraProvider: ChannelProvider = {
       target.connectionId,
     );
     if (!integration) return null;
-    const secret =
-      await ctx.storage.jiraIntegrations.getWebhookSigningSecret(
-        integration.id,
-      );
+    const secret = await ctx.storage.jiraIntegrations.getWebhookSigningSecret(
+      integration.id,
+    );
     return secret ? { webhook_secret: secret } : null;
   },
   // The path names no secret, so only a signed delivery is taken in.

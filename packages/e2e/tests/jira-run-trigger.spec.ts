@@ -430,9 +430,9 @@ test.describe("Jira run trigger", () => {
     await moveInJira(api, "9201", AUTOMATED_STATUS, Date.now() - 10 * 60_000);
     // …when someone drops it in review by mistake and drags it straight back.
     await moveInJira(api, "9202", "Code Review");
-    expect(
-      (await jira.hook(statusChange("9202", "Code Review"))).ok(),
-    ).toBe(true);
+    expect((await jira.hook(statusChange("9202", "Code Review"))).ok()).toBe(
+      true,
+    );
     await moveInJira(api, "9203", AUTOMATED_STATUS);
     expect((await jira.hook(statusChange("9203"))).ok()).toBe(true);
     await page.waitForTimeout(SETTLED_MS);
