@@ -162,6 +162,7 @@ export const monitor = {
   "monitor.alerts.what.cancelSpike": "Cancelamentos acima do normal",
   "monitor.alerts.what.checkoutFailures": "Checkouts com falha acima do normal",
   "monitor.alerts.what.cardFailures": "Pagamentos no cartão falhando",
+  "monitor.alerts.what.memoryOverflow": "Estouros de memória do Worker",
   "monitor.alerts.kind.orders_drop": "Queda de pedidos",
   "monitor.alerts.kind.visitors_drop": "Queda de visitantes",
   "monitor.alerts.kind.pageviews_drop": "Queda de pageviews",
@@ -169,6 +170,9 @@ export const monitor = {
   "monitor.alerts.kind.cancel_spike": "Cancelamentos",
   "monitor.alerts.kind.checkout_failures": "Checkouts com falha",
   "monitor.alerts.kind.card_failures": "Falhas no cartão",
+  "monitor.alerts.kind.memory_overflow": "Estouros de memória",
+  "monitor.alerts.kind.memory_overflow_critical":
+    "Estouros de memória (crítico)",
   "monitor.alerts.severity.critical": "Crítico",
   "monitor.alerts.severity.warning": "Atenção",
   "monitor.alerts.live.ongoing": "Ainda acontecendo",
@@ -239,6 +243,11 @@ export const monitor = {
     "{observed} {unit} em uma hora desde {from}; o normal seria {expected}",
   "monitor.alerts.numbersSpikeWindow":
     "{observed} {unit} das {from} às {to}; o normal seria {expected}",
+  "monitor.alerts.ofRequests": "{unit} em {expected} requisições",
+  "monitor.alerts.numbersCount":
+    "{observed} {unit} em {expected} requisições desde {from}",
+  "monitor.alerts.numbersCountWindow":
+    "{observed} {unit} em {expected} requisições, das {from} às {to}",
   "monitor.alerts.rules.firedOne": "Disparou 1 vez nos últimos 30 dias",
   "monitor.alerts.kpi.title": "Resumo",
   "monitor.alerts.kpi.openNow": "Abertos agora",

@@ -64,7 +64,7 @@ mock.module("@/hooks/use-members", () => ({
   useMembersQuery: () => ({ data: undefined }),
 }));
 
-const { AlertsView } = await import("./alerts-view");
+const { AlertsView, targetOf } = await import("./alerts-view");
 
 const alert: Alert = {
   id: "alert-1",
@@ -170,5 +170,22 @@ describe("AlertsView when the open alerts can't be read", () => {
     await refresh();
     await view.findByText(en["monitor.read.plan.title"]);
     expect(view.queryByText(ACK)).toBeNull();
+  });
+});
+
+describe("targetOf a memory alert", () => {
+  test("opens the site's day from the alert's link", () => {
+    expect(
+      targetOf(
+        {
+          ...alert,
+          source: "worker_memory",
+          subjectId: "site-1",
+          rule: "memory_overflow_critical",
+          link: "/acme/monitoring?date=2026-12-10",
+        },
+        new Map(),
+      ),
+    ).toEqual({ date: "2026-12-10" });
   });
 });

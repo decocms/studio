@@ -79,3 +79,35 @@ describe("belowPct", () => {
     expect(belowPct({ ...f, observed: 0, expected: 0 })).toBe(100);
   });
 });
+
+describe("readAlert memory overflows", () => {
+  test("warning: the site's name, overflows against requests, the hour", () => {
+    expect(
+      readAlert(
+        "1,234 memory overflows on Loja Exemplo since 09:00",
+        "1,234 memory overflows between 09:00 and 10:00, over 50,000 requests.",
+      ),
+    ).toEqual({
+      place: "Loja Exemplo",
+      observed: 1234,
+      expected: 50000,
+      from: "09:00",
+      to: "10:00",
+    });
+  });
+
+  test("critical", () => {
+    expect(
+      readAlert(
+        "60 critical memory overflows on shop-01 since 23:00",
+        "60 memory overflows between 23:00 and 00:00, over 20,000 requests.",
+      ),
+    ).toEqual({
+      place: "shop-01",
+      observed: 60,
+      expected: 20000,
+      from: "23:00",
+      to: "00:00",
+    });
+  });
+});

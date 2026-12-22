@@ -34,6 +34,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import {
   type AlertSeverity,
   SITE_TRAFFIC_ALERT_SOURCE,
+  WORKER_MEMORY_ALERT_SOURCE,
   alertSeverity,
 } from "@decocms/shared/alerts";
 import { taskKey } from "@decocms/shared/task-key";
@@ -129,6 +130,8 @@ const UNIT_KEY: Partial<Record<string, TranslationKey>> = {
   card_failures: "monitor.alerts.rules.unitCardCustomers",
   visitors_drop: "monitor.alerts.rules.unitVisitors",
   pageviews_drop: "monitor.alerts.rules.unitPageviews",
+  memory_overflow: "monitor.alerts.rules.unitOverflows",
+  memory_overflow_critical: "monitor.alerts.rules.unitOverflows",
 };
 
 function ruleWhat(rule: string, facts: AlertFacts | null, t: TFunction) {
@@ -154,6 +157,9 @@ function ruleWhat(rule: string, facts: AlertFacts | null, t: TFunction) {
       return t("monitor.alerts.what.checkoutFailures");
     case "card_failures":
       return t("monitor.alerts.what.cardFailures");
+    case "memory_overflow":
+    case "memory_overflow_critical":
+      return t("monitor.alerts.what.memoryOverflow");
     default:
       return rule;
   }
@@ -169,6 +175,8 @@ function kindLabel(rule: string, t: TFunction) {
     case "cancel_spike":
     case "checkout_failures":
     case "card_failures":
+    case "memory_overflow":
+    case "memory_overflow_critical":
       return t(`monitor.alerts.kind.${rule}`);
     default:
       return rule;
@@ -196,20 +204,28 @@ function read(
 /** Rules that alert on too many, read as "N in an hour, normal is M". */
 const SPIKES = new Set(["denied_spike", "cancel_spike", "checkout_failures"]);
 
+/** Rules that count against the requests served, read as "N in M requests". */
+const COUNTS = new Set(["memory_overflow", "memory_overflow_critical"]);
+
 /** The numbers, in words: "0 pedidos de 28 esperados, das 17:00 às 18:00". */
 function numbersLine(r: Reading, t: TFunction, language: string) {
   if (!r.facts) return null;
   const n = new Intl.NumberFormat(language);
   const unit = UNIT_KEY[r.alert.rule];
   const spike = SPIKES.has(r.alert.rule);
+  const count = COUNTS.has(r.alert.rule);
   return t(
-    spike
+    count
       ? r.facts.to
-        ? "monitor.alerts.numbersSpikeWindow"
-        : "monitor.alerts.numbersSpike"
-      : r.facts.to
-        ? "monitor.alerts.numbersWindow"
-        : "monitor.alerts.numbers",
+        ? "monitor.alerts.numbersCountWindow"
+        : "monitor.alerts.numbersCount"
+      : spike
+        ? r.facts.to
+          ? "monitor.alerts.numbersSpikeWindow"
+          : "monitor.alerts.numbersSpike"
+        : r.facts.to
+          ? "monitor.alerts.numbersWindow"
+          : "monitor.alerts.numbers",
     {
       observed: n.format(r.facts.observed),
       expected: n.format(r.facts.expected),
@@ -221,10 +237,10 @@ function numbersLine(r: Reading, t: TFunction, language: string) {
 }
 
 /**
- * The local day a site traffic alert is about: its link's `date`, or, for an
- * alert opened before links carried one, the day its hour started here.
+ * The local day a site alert (traffic or memory) is about: its link's `date`,
+ * or, for an alert opened before links carried one, the day its hour started here.
  */
-function trafficDay(a: Alert): string {
+function siteDay(a: Alert): string {
   const linked = a.link
     ? new URLSearchParams(a.link.split("?")[1] ?? "").get("date")
     : null;
@@ -234,7 +250,7 @@ function trafficDay(a: Alert): string {
 }
 
 /** Where the alert's moment is: the store's chart at the hour, or the site's day. */
-function targetOf(
+export function targetOf(
   a: Alert,
   stores: ReadonlyMap<string, MonitoredStore>,
 ): AlertTarget | null {
@@ -249,7 +265,12 @@ function targetOf(
     });
     return at ? { store: a.subjectId, date, at } : { store: a.subjectId, date };
   }
-  if (a.source === SITE_TRAFFIC_ALERT_SOURCE) return { date: trafficDay(a) };
+  if (
+    a.source === SITE_TRAFFIC_ALERT_SOURCE ||
+    a.source === WORKER_MEMORY_ALERT_SOURCE
+  ) {
+    return { date: siteDay(a) };
+  }
   return null;
 }
 
@@ -754,9 +775,11 @@ function OpenAlertCard({
                 </span>
                 <span className="text-sm text-muted-foreground">
                   {t(
-                    SPIKES.has(alert.rule)
-                      ? "monitor.alerts.ofNormal"
-                      : "monitor.alerts.ofExpected",
+                    COUNTS.has(alert.rule)
+                      ? "monitor.alerts.ofRequests"
+                      : SPIKES.has(alert.rule)
+                        ? "monitor.alerts.ofNormal"
+                        : "monitor.alerts.ofExpected",
                     {
                       expected: n.format(facts.expected),
                       unit: UNIT_KEY[alert.rule]

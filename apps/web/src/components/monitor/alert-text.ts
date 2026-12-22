@@ -2,14 +2,16 @@
  * Reads an alert's English title and body back into their parts (where, how
  * many, against how many, when), so the tab can say it in the viewer's
  * language and set the numbers apart. The server writes them from fixed
- * templates (`order-alerts.ts`, `traffic-alerts.ts`); an alert that matches
- * none is shown as written.
+ * templates (`order-alerts.ts`, `traffic-alerts.ts`, `worker-memory-alerts.ts`);
+ * an alert that matches none is shown as written.
  */
 
 export interface AlertFacts {
   /** The store's or site's name as the alert named it. */
   place: string;
   observed: number;
+  /** What `observed` is judged against: the expected count, or for a memory
+   *  alert the requests the site served in the window. */
   expected: number;
   /** `HH:MM`, the start of the judged window. */
   from: string;
@@ -61,6 +63,13 @@ const TITLES: {
     ),
     read: (m) => ({ place: m[1], from: m[2] }),
   },
+  {
+    // 1,234 critical memory overflows on site since 09:00
+    re: new RegExp(
+      `^${NUM} (?:critical )?memory overflows on (.+) since ${TIME}$`,
+    ),
+    read: (m) => ({ place: m[2], observed: num(m[1]!), from: m[3] }),
+  },
 ];
 
 const BODIES: RegExp[] = [
@@ -70,6 +79,10 @@ const BODIES: RegExp[] = [
   ),
 ];
 // Card payments: 3 of 40 customers who paid by card between 14:00 and 15:00 had an order not declined.
+// 72 memory overflows between 23:00 and 00:00, over 12,345 requests.
+const MEMORY_BODY = new RegExp(
+  `^${NUM} memory overflows between ${TIME} and ${TIME}, over ${NUM} requests\\.$`,
+);
 const CARD_BODY = new RegExp(
   `^Card payments: ${NUM} of ${NUM} customers who paid by card between ${TIME} and ${TIME} had`,
 );
@@ -85,7 +98,13 @@ export function readAlert(title: string, body: string): AlertFacts | null {
   }
   if (!facts?.place || !facts.from) return null;
   const card = body.match(CARD_BODY);
-  if (card) {
+  const memory = body.match(MEMORY_BODY);
+  if (memory) {
+    facts.observed = num(memory[1]!);
+    facts.from = memory[2];
+    facts.to = memory[3];
+    facts.expected = num(memory[4]!);
+  } else if (card) {
     facts.observed = num(card[1]!);
     facts.expected = num(card[2]!);
     facts.from = card[3];
