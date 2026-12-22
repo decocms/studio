@@ -999,6 +999,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     await sql`UPDATE channels.messages SET updated_at = now() - interval '10 minutes'
       WHERE connection_id = ${connection.id}`.execute(database.db);
     await sweepChannelSegments();
+    // The sweep runs on after it is started.
+    await until(
+      async () => (await outcomeOf(connection.id)).offered.length === 3,
+    );
     expect(await outcomeOf(connection.id)).toEqual({
       offered: ["m-1", "m-2", "m-3"],
       placed: ["m-1"],
