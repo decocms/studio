@@ -510,6 +510,8 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
+  /** Migration 327: whose messages are offered (`tools/channels/policy.ts`); null until set. */
+  policy: ChannelsJsonb;
 }
 
 export interface ChannelsConversationTable {

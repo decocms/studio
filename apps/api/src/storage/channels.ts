@@ -1447,6 +1447,84 @@ export class ChannelsStorage {
   }
 
   /**
+   * A connection's policy as stored (`policy`, null until set), with what
+   * reading it needs: its organization, source and account. Null when there
+   * is no such connection.
+   */
+  async connectionPolicy(connectionId: string): Promise<{
+    organizationId: string;
+    source: string;
+    externalId: string;
+    virtual: boolean;
+    policy: unknown;
+  } | null> {
+    const row = await this.db
+      .selectFrom("channels.connections")
+      .select([
+        "organization_id",
+        "source",
+        "external_id",
+        "virtual_origin_id",
+        "policy",
+      ])
+      .where("id", "=", connectionId)
+      .executeTakeFirst();
+    return row
+      ? {
+          organizationId: row.organization_id,
+          source: row.source,
+          externalId: row.external_id,
+          virtual: row.virtual_origin_id !== null,
+          policy: row.policy ?? null,
+        }
+      : null;
+  }
+
+  /** Saves a connection's policy; false when the org has no such connection. */
+  async setConnectionPolicy(
+    organizationId: string,
+    connectionId: string,
+    policy: Record<string, unknown>,
+  ): Promise<boolean> {
+    const result = await this.db
+      .updateTable("channels.connections")
+      .set({ policy: JSON.stringify(policy) })
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", connectionId)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows ?? 0) > 0;
+  }
+
+  /**
+   * Of these messages' conversations, the ones holding a message other than
+   * these: a conversation outside it is one the connection hears from for
+   * the first time.
+   */
+  async conversationsWithOtherMessages(
+    organizationId: string,
+    connectionId: string,
+    messages: { conversationId: string; externalId: string }[],
+  ): Promise<Set<string>> {
+    if (messages.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select("conversation_id")
+      .distinct()
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "in", [
+        ...new Set(messages.map((m) => m.conversationId)),
+      ])
+      .where(
+        "external_id",
+        "not in",
+        messages.map((m) => m.externalId),
+      )
+      .execute();
+    return new Set(rows.map((r) => r.conversation_id));
+  }
+
+  /**
    * A conversation the source hasn't sent yet, stored empty so it can be
    * labeled now. The source's first event for it fills it in (an upsert
    * keeps visibility and labels). One already stored is left as it is.

@@ -56,7 +56,7 @@ import type {
   TurnSegment,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
-import type { ChannelsStorage } from "@/storage/channels";
+import type { ChannelsStorage, InsertedMessage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
 import {
   dmInstructions,
@@ -797,13 +797,24 @@ async function reofferStep(): Promise<number> {
   for (const batch of batches.values()) {
     const [first] = batch;
     if (!first) continue;
+    let allowed: InsertedMessage[];
+    try {
+      // What the connections' policies refuse is marked offered here.
+      allowed = deps.policy ? await deps.policy(batch) : batch;
+    } catch (err) {
+      console.error(
+        `[automations] channel sweep: the policy of ${batch.length} messages was not applied; they wait for the next sweep`,
+        err,
+      );
+      continue;
+    }
     // Never throws: a failure is logged and leaves what it didn't decide
     // unoffered, for the next sweep.
     await offerIngestedMessages(
       deps,
       first.organizationId,
       first.source,
-      batch,
+      allowed,
       now,
     );
   }

@@ -372,7 +372,7 @@ const conversationKey = (c: { connectionId: string; conversationId: string }) =>
 
 /** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
  *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
-function whatsappPhone(id: string): string | null {
+export function whatsappPhone(id: string): string | null {
   const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
     id.trim(),
   );

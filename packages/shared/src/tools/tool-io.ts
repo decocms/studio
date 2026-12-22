@@ -1177,6 +1177,72 @@ export interface StudioToolIO {
     input: { connection_id: string; conversation_id: string; enabled: boolean };
     output: { dispatcher_enabled: boolean };
   };
+  CHANNELS_CONNECTION_POLICY_GET: {
+    input: { id: string };
+    output: {
+      policy: {
+        allow?:
+          | {
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+              scope?: "room" | "author" | undefined;
+            }
+          | undefined;
+        addressed_only?: boolean | undefined;
+        block?:
+          | {
+              emails?: string[] | undefined;
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+            }
+          | undefined;
+        welcome_message?: string | undefined;
+      };
+    };
+  };
+  CHANNELS_CONNECTION_POLICY_SET: {
+    input: {
+      id: string;
+      policy: {
+        allow?:
+          | {
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+              scope?: "room" | "author" | undefined;
+            }
+          | undefined;
+        addressed_only?: boolean | undefined;
+        block?:
+          | {
+              emails?: string[] | undefined;
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+            }
+          | undefined;
+        welcome_message?: string | undefined;
+      } | null;
+    };
+    output: {
+      policy: {
+        allow?:
+          | {
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+              scope?: "room" | "author" | undefined;
+            }
+          | undefined;
+        addressed_only?: boolean | undefined;
+        block?:
+          | {
+              emails?: string[] | undefined;
+              email_domains?: string[] | undefined;
+              phones?: string[] | undefined;
+            }
+          | undefined;
+        welcome_message?: string | undefined;
+      };
+    };
+  };
   CHANNELS_SHARE_KEY_CREATE: {
     input: {
       name: string;

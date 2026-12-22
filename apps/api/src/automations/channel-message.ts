@@ -175,6 +175,13 @@ export interface ChannelMessageDeps {
   dexId?: () => Promise<string | null>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
+  /**
+   * The messages the connections' policies let through, marking the rest
+   * offered (`allowedMessages`), for the offers that don't run the
+   * `channelEvent` workflow's own `policy` step: the in-place ingestion and
+   * the sweep. Unset, every message is offered.
+   */
+  policy?: (messages: InsertedMessage[]) => Promise<InsertedMessage[]>;
 }
 
 type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
@@ -1142,20 +1149,24 @@ export async function offerIngestedMessages(
   };
 }
 
-/** `offerIngestedMessages` with the wired dispatch, now: the in-place
- *  ingestion (Jira, the hub forwarder, the native webhooks). */
+/** `offerIngestedMessages` with the wired dispatch, now, of what the
+ *  connections' policies let through (`policy`): the in-place ingestion
+ *  (the hub forwarder, the routes before DBOS is up). */
 export async function dispatchIngestedMessages(
   organizationId: string,
   source: string,
   result: IngestResult,
 ): Promise<number | null> {
   if (!wired) return 0;
+  const messages = wired.policy
+    ? await wired.policy(result.inserted)
+    : result.inserted;
   return (
     await offerIngestedMessages(
       wired,
       organizationId,
       source,
-      result.inserted,
+      messages,
       Date.now(),
     )
   ).handed;
