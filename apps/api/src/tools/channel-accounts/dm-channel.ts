@@ -18,6 +18,7 @@ import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
+import type { InstructionFileRef } from "@/automations/turn-instructions";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
 import {
@@ -342,9 +343,53 @@ export function isDexDmTrigger(
 }
 
 /** Dex's instructions for founders, which deco's team edits in Studio's
- *  Library: the file the channels worker reads for this number. */
+ *  Library: files of deco's organization, shared by link. The prompt names
+ *  the other two. */
+const DEX_LIBRARY = {
+  orgSlug: "decocms",
+  paths: [
+    "dex-startups/prompt.md",
+    "dex-startups/skill.md",
+    "dex-startups/design.md",
+  ],
+} as const;
+
+/** Where a run reads the prompt when Studio hasn't put it in the
+ *  conversation: a deployment without deco's organization. */
 const DM_PROMPT_URL =
   "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
+
+/**
+ * The files of Dex's instructions, for Studio to put in a founder's turn
+ * when they change (`turn-instructions.ts`). None where deco's
+ * organization doesn't exist.
+ */
+export async function dexLibraryFiles(
+  db: Kysely<Database>,
+): Promise<InstructionFileRef[]> {
+  const org = await db
+    .selectFrom("organization")
+    .select("id")
+    .where("slug", "=", DEX_LIBRARY.orgSlug)
+    .executeTakeFirst();
+  return org
+    ? DEX_LIBRARY.paths.map((path) => ({
+        organizationId: org.id,
+        path,
+        publicOnly: true,
+      }))
+    : [];
+}
+
+/** How a turn is told to follow Dex's instructions. Studio puts them in the
+ *  conversation (`dexLibraryFiles`); the model reads them only where it
+ *  didn't. */
+const HOW_TO_BEHAVE = `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. Studio puts their current text in this conversation whenever they change, in a message that starts with "Current instructions": follow the latest one. Only when the conversation has none, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`;
+
+/** What Dex's DM automations stored until Studio put the instructions in
+ *  the conversation: the model chose when to read them again, by the day,
+ *  and long threads kept answering from old copies. */
+const EARLIER_DAY_RULE = `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`;
 
 /** How a run on the chat sends it a message. */
 const dmSendCall = (connectionId: string, chat: string) =>
@@ -360,19 +405,20 @@ const onlyToolsSpeak = (connectionId: string, chat: string) =>
 const finalTextSpeaks = (connectionId: string, chat: string) =>
   `Your final text is what the founder receives: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. So don't send the answer with send_message: use it only for an image, or for a short note before long work, with ${dmSendCall(connectionId, chat)}. When there is nothing more to say, end with "[sem-dados]".`;
 
-/** The instructions of Dex's DM automation as its turn is told them now: one
- *  stored while Studio sent the final text says that only tools speak.
- *  Anything a person changed there stays.
- *  ponytail: the name is kept, channel-segment-turn.ts calls it and a change
- *  there is a workflow version bump. */
-export const withFinalTextAnswer = (
+/** The instructions of Dex's DM automation as its turn is told them now:
+ *  one stored while Studio sent the final text says that only tools speak,
+ *  and one stored while the model chose when to read Dex's instructions
+ *  says Studio sends them. Anything a person changed there stays. */
+export const currentDmInstructions = (
   text: string,
   connectionId: string,
   chat: string,
 ) =>
   text
     .split(finalTextSpeaks(connectionId, chat))
-    .join(onlyToolsSpeak(connectionId, chat));
+    .join(onlyToolsSpeak(connectionId, chat))
+    .split(EARLIER_DAY_RULE)
+    .join(HOW_TO_BEHAVE);
 
 /** How Dex reaches a founder more than 24 hours after their last message:
  *  only in one of the number's templates, which send_message takes. */
@@ -387,7 +433,8 @@ export const dmInstructions = (connectionId: string, chat: string) =>
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
- * instructions are named, not copied, so the team's edits still apply.
+ * instructions are named, not copied: Studio puts their current text in the
+ * conversation when they change.
  * `howToAnswer`: whether the run's final text reaches the founder.
  */
 function dmSystemMessage(
@@ -397,7 +444,7 @@ function dmSystemMessage(
 ) {
   const text = [
     "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
-    `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
+    HOW_TO_BEHAVE,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
     DM_TEMPLATES_NOTE,

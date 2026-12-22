@@ -207,6 +207,27 @@ describe("deliverToThread (real Postgres, real DBOS)", () => {
     expect(await gateWorkflows(thread.id)).toHaveLength(1);
   });
 
+  test("what a queued turn adds is asked once; a resend is queued as it was stored", async () => {
+    const thread = await newThread();
+    const message = userMessage("words");
+    let asked = 0;
+    const whenQueued = async (m: Message): Promise<Message> => ({
+      ...m,
+      parts: [{ type: "text", text: `added ${++asked}` }, ...m.parts],
+      metadata: { ...m.metadata, added: asked },
+    });
+
+    const first = await deliver(thread, message, { whenQueued });
+    const again = await deliver(thread, message, { whenQueued });
+
+    expect(asked).toBe(1);
+    const stored = await storedRows(thread.id, message.id);
+    expect(storedText(stored)).toEqual(["added 1", "words"]);
+    expect(again.built).toEqual(first.built);
+    expect(again.built[0]?.metadata?.added).toBe(1);
+    expect(await gateWorkflows(thread.id)).toHaveLength(1);
+  });
+
   test("an assistant continuation round replaces its snapshot and gets its own gate workflow", async () => {
     const thread = await newThread();
     const round = (text: string): Message => ({

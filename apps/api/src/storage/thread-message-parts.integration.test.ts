@@ -59,6 +59,42 @@ describe("SqlThreadMessagePartStorage", () => {
   });
   afterAll(async () => closeTestPgDatabase(database));
 
+  it("tells which messages carried instruction files, in the window, and which were read", async () => {
+    const thread = await threads.create({
+      organization_id: ORG,
+      created_by: "user_1",
+    });
+    const finish = (n: number, metadata: unknown) =>
+      mk({
+        id: `${thread.id}:m-${n}:0`,
+        thread_id: thread.id,
+        run_id: thread.id,
+        message_id: `m-${n}`,
+        role: "user",
+        kind: "finish",
+        seq: 0,
+        payload: {},
+        metadata,
+        created_at: new Date(1700000000000 + n * 1000).toISOString(),
+      });
+    await parts.appendParts([
+      finish(1, { instructionsHash: "v1" }),
+      finish(2, { instructionsHash: "v2" }),
+      finish(3, null),
+      finish(4, { subtaskJobId: "job" }),
+    ]);
+    await parts.markInstructionsRead(thread.id, "m-1");
+    await parts.markInstructionsRead(thread.id, "m-3");
+
+    const newer = { messageId: "m-2", hash: "v2", read: false };
+    expect(await parts.instructionCarriers(thread.id)).toEqual([
+      newer,
+      { messageId: "m-1", hash: "v1", read: true },
+    ]);
+    expect(await parts.instructionCarriers(thread.id, 2)).toEqual([newer]);
+    expect(await parts.instructionCarriers(thread.id, 1)).toEqual([]);
+  });
+
   const mk = (
     p: Partial<ThreadMessagePart> & { id: string; seq: number },
   ): ThreadMessagePart => ({
