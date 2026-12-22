@@ -16,7 +16,10 @@
  * `channelEvent` workflow, on the worker pods' queue, before the 200
  * (`automations/channel-event-workflow.ts`), which stores and offers it; a
  * resend is another run, which applies only what the first didn't. A
- * hand-over waits for its answer (`handed`, below).
+ * hand-over waits for its answer: `handed`, how many of its messages the
+ * worker must not answer, and `policy_refused`, how many of those the
+ * connection's policy refused, which nobody answers. With `handed: 0` the
+ * worker answers.
  *   POST /api/channels/ingest/uploads
  *
  * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
@@ -219,7 +222,11 @@ function answerHandOver(c: Ctx, accepted: number, answer: HandedAnswer | null) {
       ? c.json(ORG_BLOCKED_BODY, 403)
       : unauthorized(c);
   }
-  return c.json({ accepted, handed: answer.handed });
+  return c.json({
+    accepted,
+    handed: answer.handed,
+    ...(answer.policyRefused ? { policy_refused: answer.policyRefused } : {}),
+  });
 }
 
 async function ingestEvents(c: Ctx) {
@@ -252,6 +259,7 @@ async function ingestEvents(c: Ctx) {
     accepted: parsed.data.events.length,
     // The source's agent answers what it handed over and nothing took.
     ...(result.handed !== undefined ? { handed: result.handed } : {}),
+    ...(result.policyRefused ? { policy_refused: result.policyRefused } : {}),
     ...(named > 0
       ? { media: { copied: result.copied, pending: result.pending } }
       : {}),

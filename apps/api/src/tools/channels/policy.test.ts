@@ -123,6 +123,57 @@ describe("a policy", () => {
     expect(personAllowed(null, phone("15550000003"))).toBe(true);
     expect(personAllowed({}, { emails: [], phones: [] })).toBe(true);
   });
+
+  test("with a block list, allows nobody it can't identify", () => {
+    const policy = { block: { phones: ["15550000002"] } };
+    for (const phones of [[], [""], ["123"]]) {
+      expect(personAllowed(policy, { emails: [], phones })).toBe(false);
+    }
+    expect(personAllowed(policy, { emails: [], phones: ["15550000003"] })).toBe(
+      true,
+    );
+    // Known in part: checked on that part.
+    expect(
+      personAllowed(policy, { emails: ["ana@example.com"], phones: [] }),
+    ).toBe(true);
+  });
+
+  test("a Brazilian mobile is the same with and without its ninth digit, on both lists", () => {
+    const who = (phone: string) => ({ emails: [], phones: [phone] });
+    const with9 = "5511980000000";
+    const without9 = "551180000000";
+    for (const [listed, author] of [
+      [with9, without9],
+      [without9, with9],
+      [with9, with9],
+      [without9, without9],
+    ] as const) {
+      expect(personAllowed({ allow: { phones: [listed] } }, who(author))).toBe(
+        true,
+      );
+      expect(personAllowed({ block: { phones: [listed] } }, who(author))).toBe(
+        false,
+      );
+    }
+  });
+
+  test("a landline, and another country's number, match only as they are", () => {
+    for (const [listed, author] of [
+      // A landline (it starts with 2 to 5) is not that mobile.
+      ["551130000000", "5511930000000"],
+      ["5511930000000", "551130000000"],
+      ["15580000000", "155980000000"],
+      ["351180000000", "3511980000000"],
+    ] as const) {
+      expect(
+        personAllowed(
+          { allow: { phones: [listed] } },
+          { emails: [], phones: [author] },
+        ),
+        `${listed} ${author}`,
+      ).toBe(false);
+    }
+  });
 });
 
 describe("the verdict on a message", () => {
@@ -164,6 +215,23 @@ describe("the verdict on a message", () => {
       ),
     ).toBe("allowed");
     expect(s.asked).toEqual([]);
+  });
+
+  test("addressed_only takes what someone writes in a 1:1 conversation as addressed", async () => {
+    const policy = { addressed_only: true };
+    const hubCopy = message({ externalId: "1", addressedConnectionId: null });
+    expect(await judgeMessage(policy, hubCopy, source(who), true)).toBe(
+      "allowed",
+    );
+    // The account's own sends can come without an author.
+    expect(
+      await judgeMessage(
+        policy,
+        { ...hubCopy, authorId: null },
+        source(who),
+        true,
+      ),
+    ).toBe("not_addressed");
   });
 
   test("author scope: only the author must match; one nobody can name is unchecked", async () => {
@@ -213,7 +281,7 @@ describe("the verdict on a message", () => {
     }
   });
 
-  test("the block list wins over the allowlist; an author nobody can name isn't blocked", async () => {
+  test("the block list wins over the allowlist; an author nobody can name is refused", async () => {
     const policy = tidyPolicy({
       allow: { phones: ["15550000002"], scope: "author" },
       block: { phones: ["15550000002"] },
@@ -231,7 +299,7 @@ describe("the verdict on a message", () => {
         message({ externalId: "2", authorId: "unknown@lid" }),
         source(who),
       ),
-    ).toBe("allowed");
+    ).toBe("unknown_author");
   });
 });
 
@@ -266,6 +334,7 @@ describe("who people are, from what Studio stored", () => {
     id: CONNECTION,
     source,
     externalId: ACCOUNT,
+    name: "Support Bot",
   });
 
   test("a WhatsApp author by the phone in their id and the email stored for them", async () => {
@@ -316,7 +385,28 @@ describe("who people are, from what Studio stored", () => {
     expect(await room([own, ana, bia])).toBe(true);
     expect(await room([own, ana, cid])).toBe(false);
     expect(await room([own, ana, lid])).toBeNull();
-    expect(await room([own])).toBe(false);
+    // Nobody but the author, who matches.
+    expect(await room([own])).toBe(true);
+    // The account's lines under an id that names no phone, by its name.
+    const lidOwn = participant("own@lid", { name: "support bot" });
+    expect(await room([own, lidOwn, ana])).toBe(true);
+  });
+
+  test("in room scope the message's own author must match, whatever they call themselves", async () => {
+    const ana = participant("15550000001@s.whatsapp.net");
+    const posing = participant("15550000003@s.whatsapp.net", {
+      name: "Support Bot",
+    });
+    const room = (authorId: string | null) =>
+      storedIdentity(channels([ana, posing]), connection("whatsapp")).room(
+        message({ externalId: "1", authorId }),
+        { phones: ["15550000001"] },
+      );
+    expect(await room(ana.id)).toBe(true);
+    expect(await room(posing.id)).toBe(false);
+    expect(await room(null)).toBeNull();
+    // One no longer among the newest messages is still asked for.
+    expect(await room("15550000004@s.whatsapp.net")).toBe(false);
   });
 });
 
@@ -363,11 +453,14 @@ describe("the gate", () => {
                 organizationId: ORG,
                 source: "whatsapp",
                 externalId: ACCOUNT,
+                name: null,
                 virtual: false,
                 policy,
               }
             : null,
         holdsConversation: async () => true,
+        conversationKinds: async (_org, _connection, ids) =>
+          new Map(ids.map((id) => [id, id === GROUP ? "group" : "direct"])),
         conversationParticipants: async (_org, conversations) =>
           new Map(
             conversations.map((c) => [
@@ -422,13 +515,36 @@ describe("the gate", () => {
       dm("3", "15550000003"),
       // The account's own line passes as it is.
       dm("4", ACCOUNT),
-      // So does a deleted or withheld hand-over.
-      { ...dm("5", "15550000003"), gone: true },
+      // A deleted or withheld hand-over is judged like any other.
+      { ...dm("5", "15550000002"), handedOver: true, gone: true },
     ];
-    expect(await gateChannelMessages(gate, batch)).toEqual([0, 3, 4]);
-    expect(offered).toEqual(["2", "3"]);
+    expect(await gateChannelMessages(gate, batch)).toEqual([0, 3]);
+    expect(offered).toEqual(["2", "3", "5"]);
     // Logged by reason, never by who.
-    expect(refusals()).toEqual(["blocked", "not_allowed"]);
+    expect(refusals()).toEqual(["blocked", "not_allowed", "blocked"]);
+  });
+
+  test("with a block list, an author nobody can name is refused for good", async () => {
+    const { gate, offered } = deps({ block: { phones: ["15550000002"] } });
+    const line = message({ externalId: "1", authorId: "unknown@lid" });
+    expect(await gateChannelMessages(gate, [line])).toEqual([]);
+    // Marked offered: no sweep or later copy tries it again.
+    expect(offered).toEqual(["1"]);
+    expect(refusals()).toEqual(["unknown_author"]);
+  });
+
+  test("addressed_only lets a 1:1 message through without the mark, and not a group's", async () => {
+    const { gate, offered } = deps({ addressed_only: true });
+    const batch = [
+      { ...dm("1", "15550000001"), addressedConnectionId: null },
+      message({
+        externalId: "2",
+        conversationId: GROUP,
+        addressedConnectionId: null,
+      }),
+    ];
+    expect(await gateChannelMessages(gate, batch)).toEqual([0]);
+    expect(offered).toEqual(["2"]);
   });
 
   test("in a group, room scope needs everyone to match, author scope only the author", async () => {
@@ -478,5 +594,7 @@ describe("the gate", () => {
       }),
     ).toBe(false);
     expect(await personAllowedOn(deps(null).gate, CONNECTION, {})).toBe(true);
+    const blocking = deps({ block: { phones: ["15550000002"] } }).gate;
+    expect(await personAllowedOn(blocking, CONNECTION, {})).toBe(false);
   });
 });

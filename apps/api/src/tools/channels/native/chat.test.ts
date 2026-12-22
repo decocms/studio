@@ -1350,11 +1350,12 @@ describe("the reply settings", () => {
     await expect(
       call(ctx, "save_settings", { welcome_message: "" }),
     ).rejects.toThrow("arguments");
-    // The bot's own credential is untouched.
-    expect(store.credential).toEqual(bot);
+    // The bot's own credential is untouched; the scope stays beside it, for
+    // the previous release.
+    expect(store.credential).toEqual({ ...bot, allowlist_mode: "author" });
   });
 
-  test("save_settings moves a credential's settings to the policy and keeps what it isn't given", async () => {
+  test("save_settings starts from a credential's settings, and keeps both the policy and them", async () => {
     const { ctx, store } = fakeContext({
       ...bot,
       welcome_message: "Hi, room!",
@@ -1373,8 +1374,42 @@ describe("the reply settings", () => {
       allow: { email_domains: ["example.com"], scope: "author" },
       welcome_message: "Hello!",
     });
-    // The credential keeps only the bot's secrets.
-    expect(store.credential).toEqual(bot);
+    // The previous release reads these: without them it answers everyone.
+    expect(store.credential).toEqual({
+      ...bot,
+      welcome_message: "Hello!",
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+    });
+  });
+
+  test("a policy set on the connection is kept in the credential's settings, as far as they can say it", async () => {
+    const { ctx, store } = fakeContext({
+      ...bot,
+      ...reader,
+      welcome_message: "Old line",
+      allowlist_mode: "author",
+    });
+    const policy: ChannelPolicy = {
+      allow: {
+        email_domains: ["example.com", "example.org"],
+        phones: ["15550000001"],
+      },
+      addressed_only: true,
+      block: { emails: ["someone@example.org"] },
+    };
+    await chatProvider.policySaved?.(ctx, TARGET, policy);
+    expect(store.credential).toEqual({
+      ...bot,
+      ...reader,
+      allowed_email_domains: "example.com,example.org",
+    });
+    expect(legacyChatPolicy(store.credential)).toEqual({
+      allow: { email_domains: ["example.com", "example.org"] },
+    });
+    // Cleared: nothing is left for the previous release either.
+    await chatProvider.policySaved?.(ctx, TARGET, {});
+    expect(store.credential).toEqual({ ...bot, ...reader });
   });
 
   test("a policy saved on the connection wins over a credential's settings", async () => {
@@ -1532,6 +1567,17 @@ describe("the reply settings", () => {
         policy: { block: { email_domains: ["example.org"] } },
       }),
     ).toBe("blocked");
+    expect(posts(seen)).toHaveLength(0);
+  });
+
+  test("with a block list, a line whose author can't be read is refused, and nobody is told", async () => {
+    const seen = roomWith("someone@example.org");
+    // No reader: nobody can say who wrote it.
+    expect(
+      await judged(bot, nextRoom(), {
+        policy: { block: { email_domains: ["example.net"] } },
+      }),
+    ).toBe("unknown_author");
     expect(posts(seen)).toHaveLength(0);
   });
 

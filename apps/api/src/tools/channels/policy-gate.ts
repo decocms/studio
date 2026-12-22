@@ -15,6 +15,7 @@ import type {
   ChannelsStorage,
   InsertedMessage,
 } from "@/storage/channels";
+import { isDirect, isOwnAccount } from "./conversation-display";
 import { webhookScope } from "./native/webhook";
 import {
   allowedBy,
@@ -30,13 +31,15 @@ import {
   storedPolicy,
 } from "./policy";
 import type { ChannelProvider, PolicyContext, PolicyOutcome } from "./provider";
-import { isOwnAuthor, whatsappPhone } from "./virtual";
+import { isOwnAuthor } from "./virtual";
+import { whatsappPhone } from "./whatsapp-phone";
 
 export interface PolicyGateDeps {
   channels: Pick<
     ChannelsStorage,
     | "connectionPolicy"
     | "holdsConversation"
+    | "conversationKinds"
     | "conversationParticipants"
     | "conversationsWithOtherMessages"
     | "markOffered"
@@ -58,6 +61,7 @@ interface LoadedPolicy {
   organizationId: string;
   source: string;
   externalId: string;
+  name: string | null;
   policy: ChannelPolicy | null;
   provider: ChannelProvider | undefined;
   credential: NativeCredential | null;
@@ -93,6 +97,7 @@ async function loadPolicy(
     organizationId: row.organizationId,
     source: row.source,
     externalId: row.externalId,
+    name: row.name,
     policy:
       storedPolicy(row.policy) ?? provider?.legacyPolicy?.(credential) ?? null,
     provider,
@@ -114,7 +119,8 @@ export async function effectivePolicy(
 /**
  * Whether one person may be answered on a connection: not blocked, and on
  * its allowlist when it has one, whatever the allowlist's scope (a DM's room
- * is that person). For a step that acts on one author before any offer,
+ * is that person). With a block list, someone with no usable phone or email
+ * may not. For a step that acts on one author before any offer,
  * such as provisioning a founder's organization on a first DM. A
  * connection with no policy, or none at all, allows everyone.
  */
@@ -140,7 +146,9 @@ const PHONE_IDS: Record<string, (id: string) => string | null> = {
  * source sent (`channels.people`: email, phone) and, on WhatsApp, the phone
  * in the author's id. A conversation's people are the authors among its
  * newest messages (`conversationParticipants`): someone who never wrote
- * there is not seen. The connection's own account is not one of them.
+ * there is not seen. The connection's own account, by its id or its name,
+ * is not one of them; since anyone can take that name, the message's own
+ * author must match too, which also refuses a message with no author.
  */
 export function storedIdentity(
   channels: Pick<ChannelsStorage, "conversationParticipants">,
@@ -149,6 +157,7 @@ export function storedIdentity(
     id: string;
     source: string;
     externalId: string;
+    name: string | null;
   },
 ): PolicyIdentitySource {
   const read = new Map<string, Promise<ChannelParticipant[]>>();
@@ -184,22 +193,27 @@ export function storedIdentity(
     ];
     return emails.length > 0 || phones.length > 0 ? { emails, phones } : null;
   };
+  const authorOf = async (message: InsertedMessage) => {
+    if (!message.authorId) return null;
+    const person = (await peopleIn(message.conversationId)).find(
+      (p) => p.id === message.authorId,
+    );
+    return identityOf(
+      person ?? { id: message.authorId, email: null, phone: null },
+    );
+  };
   return {
-    author: async (message) => {
-      if (!message.authorId) return null;
-      const person = (await peopleIn(message.conversationId)).find(
-        (p) => p.id === message.authorId,
-      );
-      return identityOf(
-        person ?? { id: message.authorId, email: null, phone: null },
-      );
-    },
+    author: authorOf,
     room: async (message, allow) => {
+      const author = await authorOf(message);
+      if (author && !allowedBy(allow, author)) return false;
       const people = (await peopleIn(message.conversationId)).filter(
-        (p) => !isOwnAuthor(connection.source, connection.externalId, p.id),
+        (p) =>
+          p.id === message.authorId ||
+          (!isOwnAuthor(connection.source, connection.externalId, p.id) &&
+            !isOwnAccount(connection, p)),
       );
-      if (people.length === 0) return false;
-      let unknown = false;
+      let unknown = !author;
       for (const person of people) {
         const who = identityOf(person);
         if (!who) unknown = true;
@@ -213,11 +227,12 @@ export function storedIdentity(
 /**
  * Of a batch's stored messages, the ones its connections' policies let
  * through, by their index in `messages`: an index list, so a workflow step
- * records it as it is. The refused ones are marked offered. A message
- * deleted or withheld (`gone`, a hand-over's) and one by the connection's
- * own account pass as they are. Throws when a policy can't be read (the
- * messages stay unoffered); a lookup that fails is the provider's to bound,
- * and leaves the message `unchecked`.
+ * records it as it is. The refused ones are marked offered. One by the
+ * connection's own account passes as it is. One deleted or withheld
+ * (`gone`, a hand-over's) is judged like any other: let through, it could be
+ * answered "none took it", and the source's agent would answer. Throws when
+ * a policy can't be read (the messages stay unoffered); a lookup that fails
+ * is the provider's to bound, and refuses the message.
  */
 export async function gateChannelMessages(
   deps: PolicyGateDeps,
@@ -257,17 +272,30 @@ export async function gateChannelMessages(
     const who =
       (context && provider?.policyIdentity?.(context)) ??
       storedIdentity(deps.channels, { ...loaded, id: connectionId });
+    // Read only for the messages `addressed_only` would otherwise refuse.
+    const unaddressed = policy.addressed_only
+      ? indexes.flatMap((i) => {
+          const m = messages[i];
+          return m && !m.addressedConnectionId ? [m.conversationId] : [];
+        })
+      : [];
+    const kinds = await deps.channels.conversationKinds(
+      loaded.organizationId,
+      connectionId,
+      unaddressed,
+    );
     const verdicts = await Promise.all(
       indexes.map(async (i): Promise<PolicyVerdict> => {
         const m = messages[i];
-        if (
-          !m ||
-          m.gone ||
-          isOwnAuthor(loaded.source, loaded.externalId, m.authorId)
-        ) {
+        if (!m || isOwnAuthor(loaded.source, loaded.externalId, m.authorId)) {
           return "allowed";
         }
-        return judgeMessage(policy, m, who);
+        return judgeMessage(
+          policy,
+          m,
+          who,
+          isDirect(kinds.get(m.conversationId) ?? null),
+        );
       }),
     );
     const refused: InsertedMessage[] = [];

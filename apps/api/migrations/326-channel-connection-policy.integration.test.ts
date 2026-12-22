@@ -1,5 +1,5 @@
 /**
- * Migration 327 gives the two policy tools to custom roles holding every
+ * Migration 326 gives the two policy tools to custom roles holding every
  * `channels:manage` tool, once, and leaves any other role as it is. Run
  * again over the migrated schema, it changes nothing.
  */
@@ -12,7 +12,7 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../src/database/test-db-pg";
-import { up as up327 } from "./327-channel-connection-policy";
+import { up as up326 } from "./326-channel-connection-policy";
 
 const ORG = "org_1";
 const MANAGE = [
@@ -28,7 +28,7 @@ const MANAGE = [
 const GET = "CHANNELS_CONNECTION_POLICY_GET";
 const SET = "CHANNELS_CONNECTION_POLICY_SET";
 
-describe("migration 327 — the policy tools in custom roles", () => {
+describe("migration 326 — the policy tools in custom roles", () => {
   let database: StudioDatabase;
 
   beforeEach(async () => {
@@ -41,7 +41,7 @@ describe("migration 327 — the policy tools in custom roles", () => {
     await closeTestPgDatabase(database);
   });
 
-  const migrate = () => up327(database.db as unknown as Kysely<unknown>);
+  const migrate = () => up326(database.db as unknown as Kysely<unknown>);
 
   const role = async (id: string, permission: unknown) => {
     await sql`

@@ -172,6 +172,15 @@ export interface ChannelProvider {
    */
   legacyPolicy?(credential: NativeCredential | null): ChannelPolicy | null;
   /**
+   * After a policy is stored on the connection: deco.chat keeps what its
+   * credential's old settings can say of it, for the previous release.
+   */
+  policySaved?(
+    ctx: NativeWebhookScope,
+    target: ChannelTarget,
+    policy: ChannelPolicy,
+  ): Promise<void>;
+  /**
    * What the provider does with a batch's verdicts, in the same step,
    * after they are recorded: deco.chat says its welcome on a room's first
    * answered line and, in `room` scope, why it doesn't answer. A retry of

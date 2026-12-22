@@ -1473,6 +1473,7 @@ export class ChannelsStorage {
     organizationId: string;
     source: string;
     externalId: string;
+    name: string | null;
     virtual: boolean;
     policy: ConnectionPolicyRecord | null;
   } | null> {
@@ -1483,6 +1484,7 @@ export class ChannelsStorage {
         "c.organization_id",
         "c.source",
         "c.external_id",
+        "c.name",
         "c.virtual_origin_id",
         "p.connection_id as policy_connection_id",
         "p.allow_scope",
@@ -1533,6 +1535,7 @@ export class ChannelsStorage {
       organizationId: row.organization_id,
       source: row.source,
       externalId: row.external_id,
+      name: row.name,
       virtual: row.virtual_origin_id !== null,
       policy,
     };
@@ -1615,6 +1618,25 @@ export class ChannelsStorage {
       }
       return true;
     });
+  }
+
+  /** The kinds of these conversations of a connection, by their id. */
+  async conversationKinds(
+    organizationId: string,
+    connectionId: string,
+    conversationIds: string[],
+  ): Promise<Map<string, string>> {
+    if (conversationIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "kind"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", [...new Set(conversationIds)])
+      .execute();
+    return new Map(
+      rows.flatMap((r) => (r.kind ? [[r.external_id, r.kind] as const] : [])),
+    );
   }
 
   /**

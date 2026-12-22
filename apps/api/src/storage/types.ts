@@ -574,7 +574,7 @@ export interface ChannelsConnectionCredentialTable {
   updated_at: ChannelsStamp;
 }
 
-/** Migration 327: a connection's policy (`tools/channels/policy.ts`); no row until set. */
+/** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
 export interface ChannelsConnectionPolicyTable {
   connection_id: string;
   allow_scope: ChannelsOptional<"room" | "author">;
@@ -584,7 +584,7 @@ export interface ChannelsConnectionPolicyTable {
   updated_at: ChannelsStamp;
 }
 
-/** Migration 327: one normalized entry of a connection policy's allow or block list. */
+/** Migration 326: one normalized entry of a connection policy's allow or block list. */
 export interface ChannelsConnectionPolicyEntryTable {
   id: ColumnType<string, never, never>;
   connection_id: string;

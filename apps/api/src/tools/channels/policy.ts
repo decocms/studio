@@ -5,7 +5,7 @@
  * whatever the source, and it is applied once, after a batch is stored and
  * before it is offered (`policy-gate.ts`): a message it refuses is stored
  * like any other but offered to no automation, and a founder's DM it
- * refuses is handed over to none.
+ * refuses is answered by nobody.
  *
  * - `allow`: only people matching one of `email_domains` (exact, no
  *   subdomains) or `phones` (digits with the country code) are answered;
@@ -14,7 +14,9 @@
  * - `addressed_only`: only messages addressed to the connection's account
  *   (a DM, a mention, a reply to it) are offered. With `allow` in `author`
  *   scope it reads "only mentions from people at these domains".
- * - `block`: a message whose author matches is never offered.
+ * - `block`: a message whose author matches is never offered, nor one whose
+ *   author can't be identified at all. An author known only in part is
+ *   checked on that part: a block by email misses one known only by phone.
  * - `welcome_message`: what the account says on first contact, where its
  *   provider can say it (deco.chat: when the bot is added to a room, and on
  *   a room's first answered line).
@@ -97,7 +99,7 @@ export const ChannelPolicySchema = z
       .strict()
       .optional()
       .describe(
-        "A message whose author matches one of these is never answered.",
+        "A message whose author matches one of these is never answered, nor one whose author the channel can't identify. An author known only by phone isn't caught by an email or a domain here, nor one known only by email by a phone.",
       ),
     welcome_message: z
       .string()
@@ -196,16 +198,33 @@ export function emailAtDomains(
   return domains.includes(address.slice(at + 1));
 }
 
+/**
+ * A phone as it is compared. Brazilian mobiles got a ninth digit, a 9 after
+ * the area code, and WhatsApp still names many without it: both are the same
+ * number. Without it, a mobile starts with 6 to 9; a landline starts with 2
+ * to 5 and never has it.
+ */
+const phoneKey = (phone: string) =>
+  normalizePhone(phone).replace(/^(55[1-9][1-9])(?=[6-9]\d{7}$)/, "$&9");
+
 const phonesOf = (identity: PolicyIdentity) =>
-  identity.phones.map(normalizePhone).filter((p) => PHONE.test(p));
+  identity.phones.filter((p) => PHONE.test(normalizePhone(p))).map(phoneKey);
+
+const listsPhone = (list: string[] | undefined, who: PolicyIdentity) => {
+  const phones = new Set((list ?? []).map(phoneKey));
+  return phonesOf(who).some((p) => phones.has(p));
+};
+
+/** Whether anything a list could match is known of someone. */
+const identified = (who: PolicyIdentity) =>
+  who.emails.some((e) => e.trim()) || phonesOf(who).length > 0;
 
 /** Whether someone matches the allowlist: an email at a domain, or a phone. */
 export function allowedBy(allow: PolicyAllow, who: PolicyIdentity): boolean {
   const domains = allow.email_domains ?? [];
-  const phones = allow.phones ?? [];
   return (
     who.emails.some((e) => emailAtDomains(e, domains)) ||
-    phonesOf(who).some((p) => phones.includes(p))
+    listsPhone(allow.phones, who)
   );
 }
 
@@ -215,22 +234,25 @@ function blockedBy(block: PolicyBlock, who: PolicyIdentity): boolean {
   return (
     who.emails.some((e) => emails.includes(normalizeEmail(e))) ||
     who.emails.some((e) => emailAtDomains(e, block.email_domains ?? [])) ||
-    phonesOf(who).some((p) => (block.phones ?? []).includes(p))
+    listsPhone(block.phones, who)
   );
 }
 
 /**
  * Whether one person may be answered on a connection with this policy:
- * not blocked, and on the allowlist when it is on, whatever its scope (for
- * one person's DM, the room is that person). `addressed_only` is not about
- * the person. No policy allows everyone.
+ * not blocked (nor unidentified, with a block list), and on the allowlist
+ * when it is on, whatever its scope (for one person's DM, the room is that
+ * person). `addressed_only` is not about the person. No policy allows
+ * everyone.
  */
 export function personAllowed(
   policy: ChannelPolicy | null,
   who: PolicyIdentity,
 ): boolean {
   if (!policy) return true;
-  if (policy.block && blockedBy(policy.block, who)) return false;
+  if (policy.block && (!identified(who) || blockedBy(policy.block, who))) {
+    return false;
+  }
   return !allowOn(policy.allow) || allowedBy(policy.allow, who);
 }
 
@@ -240,7 +262,9 @@ export type PolicyVerdict =
   | "not_addressed"
   | "blocked"
   | "not_allowed"
-  /** The provider couldn't say who wrote it, or who is in the room. */
+  /** With a block list on, nobody could say who wrote it. */
+  | "unknown_author"
+  /** With an allowlist on, the provider couldn't say who wrote it, or who is in the room. */
   | "unchecked";
 
 /** How a provider says who people are, for one connection and batch. */
@@ -256,27 +280,32 @@ export interface PolicyIdentitySource {
 }
 
 /**
- * The verdict on one message. `addressed_only` first (it needs no lookup),
- * then the block list on its author (an author nobody can name is not
- * blocked), then the allowlist, which fails closed: an author or a room
- * the provider can't name is `unchecked`, and not offered.
+ * The verdict on one message. `addressed_only` first (it needs no lookup; a
+ * message somebody wrote in a 1:1 conversation, `direct`, is addressed: the
+ * hub's copy of one doesn't say so), then the block list on its author, then
+ * the allowlist. Both fail closed: an author nobody can name may be one
+ * blocked (`unknown_author`), and an author or a room the provider can't
+ * name may be one not allowed (`unchecked`). Neither is offered.
  */
 export async function judgeMessage(
   policy: ChannelPolicy,
   message: InsertedMessage,
   who: PolicyIdentitySource,
+  direct = false,
 ): Promise<PolicyVerdict> {
   if (
     policy.addressed_only &&
     !message.addressedConnectionId &&
-    !message.handedOver
+    !message.handedOver &&
+    !(direct && message.authorId)
   ) {
     return "not_addressed";
   }
   let author: PolicyIdentity | null | undefined;
   if (policy.block) {
     author = await who.author(message);
-    if (author && blockedBy(policy.block, author)) return "blocked";
+    if (!author || !identified(author)) return "unknown_author";
+    if (blockedBy(policy.block, author)) return "blocked";
   }
   const allow = policy.allow;
   if (!allowOn(allow)) return "allowed";

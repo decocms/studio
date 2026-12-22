@@ -1743,6 +1743,7 @@ describe("ChannelsStorage", () => {
         organizationId: orgId,
         source: "whatsapp",
         externalId: expect.any(String),
+        name: "Support line",
         virtual: false,
         policy,
       });

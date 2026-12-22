@@ -133,8 +133,8 @@ const KEY = {
   connectedAt: "reader_connected_at",
   /**
    * The reply settings `save_settings` kept here before they were the
-   * connection's policy: read while it has none (`legacyChatPolicy`),
-   * removed by the next `save_settings`.
+   * connection's policy: read while it has none (`legacyChatPolicy`), and
+   * still written with each policy (`keepLegacySettings`).
    */
   welcome: "welcome_message",
   allowedDomains: "allowed_email_domains",
@@ -238,19 +238,12 @@ function botOf(credential: NativeCredential): { id: string; token: string } {
 // The reply settings: the connection's policy (`../policy.ts`).
 // ---------------------------------------------------------------------------
 
-/** The legacy keys `save_settings` wrote before the policy was the connection's. */
-const LEGACY_SETTINGS = [
-  KEY.welcome,
-  KEY.allowedDomains,
-  KEY.allowlistMode,
-] as const;
-
 /**
  * The reply settings a credential kept before the policy was the
  * connection's (`channels.connection_policies`): a welcome line, and an
  * allowlist of email domains checked on the room (no mode saved) or on
- * each line's author. Read while the connection has no policy stored; the
- * next `save_settings` moves them there. Null when it kept none.
+ * each line's author. Read while the connection has no policy stored. Null
+ * when it kept none.
  */
 export function legacyChatPolicy(
   credential: NativeCredential | null,
@@ -270,6 +263,34 @@ export function legacyChatPolicy(
     ...(welcome ? { welcome_message: welcome } : {}),
   });
   return Object.keys(policy).length > 0 ? policy : null;
+}
+
+/**
+ * Writes a connection's new policy over the settings its credential keeps,
+ * as far as they can say it: the welcome, and the allowed domains with their
+ * scope. The previous release (a rollback, or a pod of it during a rollout)
+ * reads only those, and would answer everyone without them. It has no phones,
+ * block list or `addressed_only`. The stored policy wins on read. To be
+ * removed, with the keys, one release after `channels.connection_policies`.
+ */
+async function keepLegacySettings(
+  ctx: NativeWebhookScope,
+  target: ChannelTarget,
+  policy: ChannelPolicy,
+): Promise<void> {
+  const settings: Record<string, string | null> = {
+    [KEY.welcome]: policy.welcome_message ?? null,
+    [KEY.allowedDomains]: policy.allow?.email_domains?.join(",") || null,
+    [KEY.allowlistMode]: policy.allow?.scope === "author" ? "author" : null,
+  };
+  const credential = await credentialOf(ctx, target);
+  if (
+    Object.entries(settings).some(
+      ([name, value]) => (credential[name] ?? null) !== value,
+    )
+  ) {
+    await updateCredential(ctx, target, settings);
+  }
 }
 
 /** The connection's policy: stored, else its credential's legacy settings. */
@@ -1460,10 +1481,7 @@ const ACTIONS: Record<string, ChatAction> = {
       ) {
         throw new Error("Channel connection not found");
       }
-      // Moved to the policy: the credential keeps only secrets.
-      if (LEGACY_SETTINGS.some((name) => credential[name] !== undefined)) {
-        await updateCredential(ctx, target, removing(LEGACY_SETTINGS));
-      }
+      await keepLegacySettings(ctx, target, policy);
       const settings = chatSettingsOf(policy);
       return {
         saved: true,
@@ -1610,6 +1628,7 @@ export const chatProvider: ChannelProvider = {
   readMessages: readRoom,
   policyIdentity: chatIdentity,
   legacyPolicy: legacyChatPolicy,
+  policySaved: keepLegacySettings,
   policyApplied: chatPolicyApplied,
 };
 

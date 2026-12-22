@@ -2683,7 +2683,7 @@ const VIRTUAL_POLICY =
 export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
   name: "CHANNELS_CONNECTION_POLICY_GET",
   description:
-    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is handed over to none. A deco.chat connection with no policy saved shows the reply settings it kept before.",
+    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is answered by nobody. A deco.chat connection with no policy saved shows the reply settings it kept before.",
   annotations: {
     title: "Get Channel Connection Policy",
     readOnlyHint: true,
@@ -2712,7 +2712,7 @@ export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
 export const CHANNELS_CONNECTION_POLICY_SET = defineTool({
   name: "CHANNELS_CONNECTION_POLICY_SET",
   description:
-    "Replace a channel connection's policy (null clears it: every message is offered). `allow`: only people matching one of `email_domains` (exact, no subdomains) or `phones` (with the country code, as +15550000000) are answered; `scope` `room` (the default) needs everyone in the conversation to match, `author` only each message's author. `addressed_only`: only messages addressed to the account (a DM, a mention, a reply to it); with `allow` in `author` scope, only mentions from those people. `block`: authors never answered, by email, email domain or phone. `welcome_message`: said on first contact where the channel can (deco.chat today). Who people are comes from the channel: deco.chat by email; WhatsApp by phone (from the author's id) and by the email Studio stored for them. In `room` scope a WhatsApp conversation's people are those who wrote among its newest messages. An allowlist fails closed: someone the channel can't name is not answered. Messages are checked as they arrive; one already offered is not checked again.",
+    "Replace a channel connection's policy (null clears it: every message is offered). `allow`: only people matching one of `email_domains` (exact, no subdomains) or `phones` (with the country code, as +15550000000) are answered; `scope` `room` (the default) needs everyone in the conversation to match, `author` only each message's author. `addressed_only`: only messages addressed to the account (a 1:1 conversation, a mention, a reply to it); with `allow` in `author` scope, only mentions from those people. `block`: authors never answered, by email, email domain or phone; with it on, an author the channel can't identify isn't answered either, but one it knows only by phone isn't caught by a blocked email or domain, nor one it knows only by email by a blocked phone. A Brazilian mobile matches with or without its ninth digit. `welcome_message`: said on first contact where the channel can (deco.chat today). Who people are comes from the channel: deco.chat by email; WhatsApp by phone (from the author's id) and by the email Studio stored for them. In `room` scope a WhatsApp conversation's people are those who wrote among its newest messages. An allowlist fails closed: someone the channel can't name is not answered. Messages are checked as they arrive; one already offered is not checked again. It covers messages only: a Jira issue changing status still starts the automations on that event.",
   annotations: {
     title: "Set Channel Connection Policy",
     readOnlyHint: false,
@@ -2735,6 +2735,14 @@ export const CHANNELS_CONNECTION_POLICY_SET = defineTool({
       policy,
     );
     if (!set) throw new Error(NOT_FOUND);
+    const saved = await ctx.storage.channels.connectionPolicy(input.id);
+    if (saved) {
+      await nativeProviderOf(saved.source)?.policySaved?.(
+        ctx,
+        { organizationId: org.id, connectionId: input.id },
+        policy,
+      );
+    }
     return { policy };
   },
 });

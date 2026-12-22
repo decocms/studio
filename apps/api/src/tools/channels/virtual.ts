@@ -370,15 +370,6 @@ export async function eventShares(
 const conversationKey = (c: { connectionId: string; conversationId: string }) =>
   `${c.connectionId}\u0000${c.conversationId}`;
 
-/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
- *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
-export function whatsappPhone(id: string): string | null {
-  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
-    id.trim(),
-  );
-  return match?.[1] ?? null;
-}
-
 /**
  * Whether a message was written by the connection's own account: its id is
  * the account's (or ends with it), or, on WhatsApp, both are the same phone

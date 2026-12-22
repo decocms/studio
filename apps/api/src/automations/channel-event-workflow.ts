@@ -23,8 +23,10 @@
  *      the messages they refuse from the offer, and mark them offered; a
  *      provider may post here too (deco.chat's welcome and notice,
  *      idempotent by `client_id`). The step records the indexes it lets
- *      through. Tried 3 times; a policy that can't be read leaves the
- *      batch unoffered, for the sweep, and a hand-over unsettled.
+ *      through. A refused hand-over is answered so that the source's agent
+ *      stays silent too (`handOverAnswer`). Tried 3 times; a policy that
+ *      can't be read leaves the batch unoffered, for the sweep, and a
+ *      hand-over unsettled.
  *   3. `offer`: those to the org's message triggers, each claim and
  *      placement in one transaction (`offerIngestedMessages`): a
  *      conversation trigger places each in its segment, any other enqueues
@@ -73,7 +75,10 @@ import {
 import type { InsertedMessage } from "@/storage/channels";
 import {
   channelMessageDispatch,
+  handOverAnswer,
+  type HandOverAnswer,
   offerIngestedMessages,
+  refusedHandOvers,
   type SegmentDebounce,
 } from "./channel-message";
 import { debounceSegmentTurn } from "./channel-segment-turn";
@@ -115,9 +120,7 @@ function queueOf(input: ChannelEventInput) {
 const HANDED_EVENT = "handed";
 
 export type HandedAnswer =
-  /** Taken by this many of Dex's DM automations; null when not settled
-   *  (the source sends it again). */
-  | { handed: number | null }
+  | HandOverAnswer
   | { refused: "blocked" | "gone" }
   | {
       refused: "invalid";
@@ -151,7 +154,7 @@ type Stored =
       files: BatchFiles;
       handsOver: boolean;
     }
-  | Exclude<HandedAnswer, { handed: number | null }>;
+  | Exclude<HandedAnswer, HandOverAnswer>;
 
 async function storeStep(
   connectionId: string,
@@ -442,15 +445,18 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     if (stored.handsOver) {
       await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: null });
     }
-  } else if (allowed.length > 0) {
-    await offer(
-      { ...stored, messages: allowed.flatMap((i) => stored.messages[i] ?? []) },
-      input.receivedAt,
-    );
-  }
-  // Nothing of it left to offer: none of it is taken now.
-  else if (stored.handsOver) {
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
+  } else {
+    const messages = allowed.flatMap((i) => stored.messages[i] ?? []);
+    const refused = refusedHandOvers(stored.messages, messages);
+    if (messages.length > 0) {
+      await offer({ ...stored, messages }, input.receivedAt, refused);
+    } else if (stored.handsOver) {
+      // Nothing of it left to offer: none of it is taken now.
+      await DBOS.setEvent<HandedAnswer>(
+        HANDED_EVENT,
+        handOverAnswer(0, refused),
+      );
+    }
   }
   await tidy(input.connectionId, stored.files);
   if (input.native) {
@@ -623,6 +629,8 @@ const OFFER_ROUNDS = 3;
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
+  /** Hand-overs of the batch its policy refused, for the answer. */
+  refused: number,
 ): Promise<void> {
   for (let round = 1; ; round++) {
     let offered: Offered;
@@ -638,9 +646,10 @@ async function offer(
       turns = [];
     }
     if (stored.handsOver) {
-      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, {
-        handed: offered.handed,
-      });
+      await DBOS.setEvent<HandedAnswer>(
+        HANDED_EVENT,
+        handOverAnswer(offered.handed, refused),
+      );
     }
     for (const turn of turns) {
       try {
