@@ -24,7 +24,8 @@
  * - the phone is a channel account (`channel_accounts`) whose org holds the
  *   number's direct chats as a virtual connection, and whose user is an
  *   owner or admin there (who may approve any role_grant: `mayApprove`);
- * - the request is in that org, pending, a role_grant, and Dex asked for it.
+ * - the request is in that org, pending, a role_grant, and Dex asked for it;
+ * - it names tools, not a whole connection (`whole_connections`).
  *
  * What the message says only picks a request; who may decide comes from the
  * verified phone and the org. Anything else decides nothing and the message
@@ -180,6 +181,15 @@ async function decideOne(
     request.requester.id === account.userId
   ) {
     return { skipped: "not_dex_role_grant" };
+  }
+  // A whole connection (`["*"]`, every tool, those added later too) is
+  // approved only on the request page, where the approver sees it listed.
+  if (
+    Object.values(request.permissions as Record<string, string[]>).some(
+      (tools) => tools.includes("*"),
+    )
+  ) {
+    return { skipped: "whole_connection" };
   }
   await applyDecision(
     { storage },

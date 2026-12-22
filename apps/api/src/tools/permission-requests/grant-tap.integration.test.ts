@@ -128,13 +128,18 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
   });
 
   const request = (
-    input: { org?: string; requester?: string; kind?: "role_grant" } = {},
+    input: {
+      org?: string;
+      requester?: string;
+      kind?: "role_grant";
+      permissions?: Record<string, string[]>;
+    } = {},
   ) =>
     requests.create({
       organizationId: input.org ?? ORG,
       requesterUserId: input.requester ?? DEX,
       kind: input.kind ?? "role_grant",
-      permissions: MERGE,
+      permissions: input.permissions ?? MERGE,
       reason: "Merge the pull request",
       durationSeconds: null,
       targetRole: BOT_EXTRAS_ROLE,
@@ -332,5 +337,14 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
       { skipped: "not_dex_role_grant" },
     ]);
     expect(await statusOf(someoneElses)).toBe("pending");
+  });
+
+  it("leaves a whole connection to the request page", async () => {
+    const whole = await request({ permissions: { conn_whole: ["*"] } });
+    const quoted = await offer(chat(PHONES.owner), whole);
+    expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+      { skipped: "whole_connection" },
+    ]);
+    expect(await statusOf(whole)).toBe("pending");
   });
 });
