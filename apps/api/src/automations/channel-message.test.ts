@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { DEX_DEFAULT_EVENTS } from "@decocms/shared/automations/channel-trigger";
+import { NATIVE_SOURCES } from "@/storage/channels";
+import { sourceEvents } from "@/tools/channels/trigger-events";
 import {
+  catchAllOffered,
   channelMessageConfig,
   channelMessageEventKey,
   segmentTurnParts,
@@ -36,6 +40,82 @@ describe("topLevelThreads", () => {
     expect(topLevelThreads("slack", "im")).toBe(false);
     expect(topLevelThreads("slack", null)).toBe(false);
     expect(topLevelThreads("whatsapp", "group")).toBe(false);
+  });
+});
+
+describe("catchAllOffered", () => {
+  const catchAll = (
+    params: Record<string, unknown> = { conversation: true },
+    system_key: string | null = "dex",
+  ) => ({ params: JSON.stringify(params), automation: { system_key } });
+  const on = (
+    trigger: ReturnType<typeof catchAll>,
+    source: string,
+    kind?: string | null,
+    connectionId = "chan_a",
+  ) => catchAllOffered(trigger, { source, connectionId, kind });
+
+  it("by default deco.chat messages and Jira comments, on any connection, virtual ones too", () => {
+    expect(on(catchAll(), "chat", "text")).toBe(true);
+    expect(on(catchAll(), "jira", "comment")).toBe(true);
+    // A new issue is no comment: Jira's conversational event is comments.
+    expect(on(catchAll(), "jira", "issue")).toBe(false);
+    expect(on(catchAll(), "whatsapp", "text")).toBe(false);
+    expect(on(catchAll(), "slack", "text")).toBe(false);
+    // With no kind (a virtual connection's listening): any of its events.
+    expect(on(catchAll(), "jira")).toBe(true);
+    expect(on(catchAll(), "whatsapp")).toBe(false);
+  });
+
+  it("with the org's overrides on top: a connection's entry, then the source and event's", () => {
+    const overridden = catchAll({
+      conversation: true,
+      overrides: {
+        sources: {
+          whatsapp: { message: true },
+          chat: { message: false },
+          // Not an event Jira declares: changes nothing.
+          jira: { message: false },
+        },
+        connections: { chan_quiet: false, chan_slack: true },
+      },
+    });
+    expect(on(overridden, "whatsapp", "text")).toBe(true);
+    expect(on(overridden, "chat", "text")).toBe(false);
+    expect(on(overridden, "jira", "comment")).toBe(true);
+    expect(on(overridden, "slack", "text")).toBe(false);
+    expect(on(overridden, "slack", "text", "chan_slack")).toBe(true);
+    expect(on(overridden, "jira", "comment", "chan_quiet")).toBe(false);
+    // A connection on takes only what is one of its source's conversational
+    // events: not a new Jira issue.
+    expect(
+      on(
+        catchAll({
+          conversation: true,
+          overrides: { connections: { chan_a: true } },
+        }),
+        "jira",
+        "issue",
+      ),
+    ).toBe(false);
+  });
+
+  it("only the built-in Dex's", () => {
+    expect(on(catchAll(undefined, null), "chat", "text")).toBe(false);
+    expect(on(catchAll(undefined, "dex_alerts"), "chat", "text")).toBe(false);
+  });
+
+  it("defaults name real sources and their conversational events, and no worker's", () => {
+    for (const [source, events] of Object.entries(DEX_DEFAULT_EVENTS)) {
+      expect(NATIVE_SOURCES as readonly string[]).toContain(source);
+      for (const eventType of Object.keys(events)) {
+        expect(
+          sourceEvents(source).some(
+            (e) => e.type === eventType && e.conversational,
+          ),
+        ).toBe(true);
+      }
+    }
   });
 });
 

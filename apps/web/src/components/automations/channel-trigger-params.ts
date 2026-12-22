@@ -5,6 +5,12 @@
  * it (AUTOMATION_TRIGGER_ADD stores params as written).
  */
 
+import {
+  type DexEvent,
+  dexEvents,
+  dexOverrides,
+} from "@decocms/shared/automations/channel-trigger";
+
 export type Addressed = "addressed" | "mention_or_reply";
 
 /** The message settings of a conversational event, as typed. */
@@ -142,5 +148,25 @@ export function summarizeChannelParams(
     mentionsOnly: params?.addressed === "mention_or_reply",
     conversationCount: Array.isArray(ids) ? ids.length : 0,
     toStatus: typeof params?.to_status === "string" ? params.to_status : null,
+  };
+}
+
+/** What the card says about the built-in Dex's catch-all (no connection):
+ *  the sources and events it takes, those the org turned off, and the
+ *  connections the org turned on or off by id. */
+export function summarizeDexEvents(params: Record<string, unknown> | null): {
+  on: DexEvent[];
+  offByOverride: DexEvent[];
+  connectionsOn: string[];
+  connectionsOff: string[];
+} {
+  const overrides = dexOverrides(params);
+  const events = dexEvents(overrides);
+  const connections = Object.entries(overrides.connections ?? {});
+  return {
+    on: events.filter((e) => e.on),
+    offByOverride: events.filter((e) => !e.on && e.overridden),
+    connectionsOn: connections.filter(([, on]) => on).map(([id]) => id),
+    connectionsOff: connections.filter(([, on]) => !on).map(([id]) => id),
   };
 }

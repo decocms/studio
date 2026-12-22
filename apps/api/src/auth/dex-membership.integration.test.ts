@@ -19,7 +19,7 @@ import { auth, authOrganizationApi } from "./index";
 
 /**
  * Dex joins every org as it is created, with Dex: alerts on like every
- * built-in, and nobody can take it out: through Studio's own Better Auth
+ * built-in and its own Dex built-in, and nobody can take it out: through Studio's own Better Auth
  * config against real Postgres.
  */
 
@@ -121,6 +121,22 @@ describe("Dex in every org", () => {
       .execute();
     expect(roles).toEqual([{ role: "bot-extras", permission: "{}" }]);
     expect(await dexAlerts(orgId)).toEqual([{ active: true }]);
+    // Dex's own built-in, made by Dex, on every channel of the org.
+    const dex = await database.db
+      .selectFrom("automations as a")
+      .innerJoin("automation_triggers as t", "t.automation_id", "a.id")
+      .select(["a.active", "a.created_by", "t.type", "t.connection_id"])
+      .where("a.organization_id", "=", orgId)
+      .where("a.system_key", "=", "dex")
+      .execute();
+    expect(dex).toEqual([
+      {
+        active: true,
+        created_by: DEX_ID,
+        type: "channel_trigger",
+        connection_id: null,
+      },
+    ]);
   });
 
   it("skips an org Dex created itself", async () => {

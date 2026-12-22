@@ -4,6 +4,7 @@ import {
   DEFAULT_CHANNEL_TRIGGER_SETTINGS,
   issueCreatedParams,
   summarizeChannelParams,
+  summarizeDexEvents,
 } from "./channel-trigger-params.ts";
 
 describe("conversationParams", () => {
@@ -144,5 +145,56 @@ describe("issueCreatedParams", () => {
       conversation_ids: ["board:1", "board:2"],
     });
     expect(issueCreatedParams([])).toEqual({});
+  });
+});
+
+describe("summarizeDexEvents", () => {
+  it("the defaults, with the org's overrides marked", () => {
+    expect(summarizeDexEvents({ conversation: true })).toEqual({
+      on: [
+        { source: "chat", event_type: "message", on: true, overridden: false },
+        {
+          source: "jira",
+          event_type: "comment_created",
+          on: true,
+          overridden: false,
+        },
+      ],
+      offByOverride: [],
+      connectionsOn: [],
+      connectionsOff: [],
+    });
+    expect(
+      summarizeDexEvents({
+        conversation: true,
+        overrides: {
+          sources: {
+            jira: { comment_created: false },
+            whatsapp: { message: true },
+          },
+          connections: { chan_a: true, chan_b: false },
+        },
+      }),
+    ).toEqual({
+      on: [
+        { source: "chat", event_type: "message", on: true, overridden: false },
+        {
+          source: "whatsapp",
+          event_type: "message",
+          on: true,
+          overridden: true,
+        },
+      ],
+      offByOverride: [
+        {
+          source: "jira",
+          event_type: "comment_created",
+          on: false,
+          overridden: true,
+        },
+      ],
+      connectionsOn: ["chan_a"],
+      connectionsOff: ["chan_b"],
+    });
   });
 });

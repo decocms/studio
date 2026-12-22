@@ -36,8 +36,21 @@
  * - Super Agent mentions: its starter is a comment (`tools/task-board/mention-runs.ts`), and its card step starts the run without claiming the card and ties it to the comment (`card-run.ts`).
  * - Dex: alerts runs as Dex, not with the org's context, and only in an org
  *   Dex is a member of; elsewhere its fires skip (`withRunner`,
- *   `fireContext`). It is the one built-in with its own prompt, and its
- *   starter, `alert_opened`, stays open to people.
+ *   `fireContext`). Its prompt is its own, and its starter,
+ *   `alert_opened`, stays open to people.
+ * - Dex (`ensureDexAutomation`) is made by Dex, only in an org Dex is a
+ *   member of, and runs as Dex like any automation runs as its creator. Its
+ *   starter is a `channel_trigger` with no connection: every message
+ *   addressed to the org's channels, virtual ones included, where
+ *   `DEX_DEFAULT_EVENTS` turns it on, with the org's `overrides` in its
+ *   params on top, per connection or per source and event
+ *   (`catchAllOffered`, `channel-message.ts`). Its stored `event_type`
+ *   (`message`) only gets it selected: the map decides each message's
+ *   events, any source's. Seeding stores no override, so a change of the
+ *   default reaches every org. It is the one
+ *   built-in whose conversation triggers dispatch reads, and whose channel
+ *   turns run (`channel-segment-turn.ts`). A founder's direct chat is one
+ *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`).
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -47,11 +60,14 @@
  * never turns one on or off.
  */
 
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import { LANES, reviewerEnabled } from "@decocms/shared/task-board";
 import { sql, type Kysely } from "kysely";
 import type { StudioContext } from "@/core/studio-context";
 import type { Database } from "@/storage/types";
+import { MESSAGE_EVENT } from "@/tools/channels/trigger-events";
 
 /** The board's implementer: picks up an unassigned card that lands in In
  *  Progress. */
@@ -79,6 +95,10 @@ export const MENTIONS_SYSTEM_KEY = "agent_mentions";
 /** Dex looks into each Monitor alert; what it does lives in the `dex`
  *  skill's Alerts section. */
 export const DEX_ALERTS_SYSTEM_KEY = "dex_alerts";
+
+/** Dex answers what is addressed to it in the org's channels, and a
+ *  founder's direct chat (`ensureDexAutomation`). */
+export const DEX_SYSTEM_KEY = "dex";
 
 const DEX_ALERTS_PROMPT =
   "A Monitor alert opened; it is in the event below. " +
@@ -149,7 +169,8 @@ const SUPER_AGENT_PREFIX = getDecopilotId("");
 /**
  * Seed the built-ins an org lacks: `org`'s, with its creator, or every org's
  * when omitted. A row needs a creator; across orgs the earliest member
- * stands in, and an org with no member yet is seeded on the next boot.
+ * stands in, and an org with no member yet is seeded on the next boot. Dex
+ * is Dex's own, where Dex is a member (`ensureDexAutomation`).
  */
 export async function ensureBuiltinAutomations(
   db: Kysely<Database>,
@@ -188,6 +209,76 @@ export async function ensureBuiltinAutomations(
         from seeded
     `.execute(db);
   }
+  await ensureDexAutomation(db, org ? { organizationId: org.id } : null);
+}
+
+const DEX_NAME = "Dex";
+
+const DEX_PROMPT =
+  "Someone addressed you in one of this organization's channels; the " +
+  "conversation's new messages are below. You are Dex: follow the `dex` " +
+  "skill for who you are and how you talk.";
+
+/** Its starter: every message addressed to a connection of the org
+ *  (a direct message, a mention, a reply), as one conversation each. It
+ *  takes none sent before it was made (its `created_at`, as ISO). */
+const DEX_TRIGGER_PARAMS = JSON.stringify({
+  conversation: true,
+  addressed: "addressed",
+});
+
+/**
+ * Seed Dex, the built-in that answers as Dex in the org's channels: one per
+ * org, made by Dex, on with its catch-all starter. `scope` with `dexId`:
+ * that org, as that user (the caller knows Dex is, or is becoming, a member
+ * there); without: that org if Dex is a member; null: every org Dex is a
+ * member of. Never turns one on or off, and a second call adds nothing.
+ * Returns the id of the org's Dex when `scope` names one org and it exists.
+ */
+export async function ensureDexAutomation(
+  db: Kysely<Database>,
+  scope: { organizationId: string; dexId?: string } | null = null,
+): Promise<string | null> {
+  const dexMembers = sql`
+    select m."organizationId" as org_id, m."userId" as user_id
+      from member m
+      join "user" u on u.id = m."userId"
+     where lower(u.email) = ${DEX_EMAIL} and u."emailVerified" is true`;
+  const owners = scope?.dexId
+    ? sql`select ${scope.organizationId}::text as org_id, ${scope.dexId}::text as user_id`
+    : scope
+      ? sql`select * from (${dexMembers}) d where d.org_id = ${scope.organizationId}`
+      : dexMembers;
+  const messages = JSON.stringify([
+    { role: "user", parts: [{ type: "text", text: DEX_PROMPT }] },
+  ]);
+  await sql`
+    with owners as (${owners}), seeded as (
+      insert into automations
+        (id, organization_id, name, active, created_by, messages, models,
+         virtual_mcp_id, system_key)
+      select 'auto_' || ${DEX_SYSTEM_KEY} || '_' || org_id, org_id,
+             ${DEX_NAME}, true, user_id, ${messages}, '{"tier":"smart"}',
+             ${SUPER_AGENT_PREFIX} || org_id, ${DEX_SYSTEM_KEY}
+        from owners
+      on conflict (organization_id, system_key)
+        where system_key is not null do nothing
+      returning id
+    )
+    insert into automation_triggers
+      (id, automation_id, type, event_type, params, created_at)
+    select 'trg_' || id, id, ${CHANNEL_TRIGGER}, ${MESSAGE_EVENT.type},
+           ${DEX_TRIGGER_PARAMS}, ${new Date().toISOString()}
+      from seeded
+  `.execute(db);
+  if (!scope) return null;
+  const row = await db
+    .selectFrom("automations")
+    .select("id")
+    .where("organization_id", "=", scope.organizationId)
+    .where("system_key", "=", DEX_SYSTEM_KEY)
+    .executeTakeFirst();
+  return row?.id ?? null;
 }
 
 /** The built-in a starter type belongs to, by name; people's automations

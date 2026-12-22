@@ -202,6 +202,8 @@ export const automations = {
     "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
   "automations.builtin.dexAlertsDescription":
     "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and posts it in the organization's WhatsApp groups (or where its alerts skill says). It runs as Dex, with Dex's role in this organization, and only while Dex is a member here. Off, alerts wait for someone to acknowledge them.",
+  "automations.builtin.dexDescription":
+    "Dex answers what is said to it in this organization's channels: a direct message, a mention or a reply, one chat per conversation. It runs as Dex, with Dex's role in this organization. By default it answers on deco.chat and Jira, shared channels included, and not yet on WhatsApp or Slack, whose bots still answer themselves; another automation on the same channel answers beside it; a founder's direct chat with Dex's WhatsApp number is one of its starters too. Off, Dex answers none of them.",
   "automations.builtin.description":
     "Studio runs this automation for the board. It follows the board's column instructions and skills; change them there.",
   "automations.columnTransitionDialog.title": "When a card enters a column",
@@ -315,4 +317,10 @@ export const automations = {
   "automations.triggerCard.channelRunPerEvent": "One run per event",
   "automations.triggerCard.channelEntersStatus": "Into {status}",
   "automations.triggerCard.channelAnyStatus": "Into any status",
+  "automations.triggerCard.channelEveryConnection": "Every channel",
+  "automations.triggerCard.dexEventsOn": "Answers on {list}",
+  "automations.triggerCard.dexEventsOff": "Off on {list}",
+  "automations.triggerCard.dexEventsNone": "Answers on no channel",
+  "automations.triggerCard.dexEventOverridden":
+    "{name} (set for this organization)",
 } as const;

@@ -58,6 +58,7 @@ import {
   shareKeyMetadata,
 } from "../tools/channels/virtual";
 import { defaultKeyHasher } from "@better-auth/api-key";
+import { ensureDexAutomation } from "./builtin";
 import {
   deliverTurn,
   setChannelSegmentTurnRuntime,
@@ -1259,6 +1260,95 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     ).toEqual(["m-in"]);
   });
 
+  /** The Dex built-in of `org`, with these overrides on its catch-all;
+   *  the catch-all's id. */
+  const dexCatchAll = async (
+    org: string,
+    overrides?: Record<string, unknown>,
+  ) => {
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    const automationId = await ensureDexAutomation(database.db, {
+      organizationId: org,
+      dexId: "user_dex",
+    });
+    if (!automationId) throw new Error("Dex built-in not seeded");
+    const { id } = await database.db
+      .selectFrom("automation_triggers")
+      .select("id")
+      .where("automation_id", "=", automationId)
+      .where("connection_id", "is", null)
+      .executeTakeFirstOrThrow();
+    if (overrides) {
+      await database.db
+        .updateTable("automation_triggers")
+        .set({
+          params: JSON.stringify({
+            conversation: true,
+            addressed: "addressed",
+            overrides,
+          }),
+        })
+        .where("id", "=", id)
+        .execute();
+    }
+    return id;
+  };
+
+  it("a sharing org's Dex built-in takes a shared conversation as on its own channel, by the origin's source", async () => {
+    const { connection, labelValueId } = await source();
+    const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
+    // WhatsApp is off by default: the share isn't even opened.
+    await dexCatchAll(SHARED_ORG);
+    await ingest(connection.id, [["m-off", "group-1"]]);
+    expect(pumps).toEqual([]);
+    expect(verified).not.toContain(shared.plain);
+    // The org turns it on.
+    const dex = await dexCatchAll(SHARED_ORG, {
+      sources: { whatsapp: { message: true } },
+    });
+    await ingest(connection.id, [["m-on", "group-1"]]);
+    expect(pumps).toHaveLength(1);
+    expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
+      organizationId: SHARED_ORG,
+      connectionId: shared.connectionId,
+      conversationId: "group-1",
+    });
+    const placed = await database.db
+      .selectFrom("channel_segments")
+      .select("trigger_id")
+      .where("id", "=", pumps[0]!.segmentId)
+      .executeTakeFirstOrThrow();
+    expect(placed.trigger_id).toBe(dex);
+  });
+
+  it("a sharing org's Dex built-in takes a shared connection the org turned on by id, and leaves one turned off", async () => {
+    const { connection, labelValueId } = await source();
+    const on = await share(SHARED_ORG, connection.id, labelValueId, true);
+    const off = await share(THIRD_ORG, connection.id, labelValueId, true);
+    const dex = await dexCatchAll(SHARED_ORG, {
+      connections: { [on.connectionId]: true },
+    });
+    await dexCatchAll(THIRD_ORG, {
+      sources: { whatsapp: { message: true } },
+      connections: { [off.connectionId]: false },
+    });
+    await ingest(connection.id, [["m-1", "group-1"]]);
+    expect(pumps).toHaveLength(1);
+    expect(pumps[0]!.organizationId).toBe(SHARED_ORG);
+    const placed = await database.db
+      .selectFrom("channel_segments")
+      .select("trigger_id")
+      .where("id", "=", pumps[0]!.segmentId)
+      .executeTakeFirstOrThrow();
+    expect(placed.trigger_id).toBe(dex);
+    expect(verified).not.toContain(off.plain);
+  });
+
   it("the source org's own triggers still fire, once each, beside the shared one", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
@@ -1653,6 +1743,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
         ])
         .where("a.organization_id", "=", org)
         .where("a.created_by", "=", DEX)
+        // The chat's, not the Dex built-in's on every connection.
+        .where("t.connection_id", "is not", null)
         .executeTakeFirstOrThrow();
     return {
       DEX,

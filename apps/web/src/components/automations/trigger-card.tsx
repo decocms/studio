@@ -45,9 +45,13 @@ import {
   useChannelConnections,
   useChannelEvents,
 } from "@/hooks/use-channel-triggers";
-import { channelConnectionLabel } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { ChannelMark } from "@/views/channels/channel-mark.tsx";
-import { summarizeChannelParams } from "./channel-trigger-params.ts";
+import type { DexEvent } from "@decocms/shared/automations/channel-trigger";
+import {
+  summarizeChannelParams,
+  summarizeDexEvents,
+} from "./channel-trigger-params.ts";
 
 /**
  * Cron triggers have no update endpoint: a new schedule is added, then the
@@ -423,12 +427,20 @@ function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
   const event = events.data?.find((e) => e.type === trigger.event_type);
   const summary = summarizeChannelParams(trigger.params);
 
-  const connectionText = connection
-    ? channelConnectionLabel(connection)
-    : connections.isSuccess
-      ? t("automations.triggerCard.channelConnectionMissing")
-      : null;
-  const title = [event?.label ?? trigger.event_type, connectionText]
+  // None: every connection of the org (the built-in Dex's).
+  const connectionText = !trigger.connection_id
+    ? t("automations.triggerCard.channelEveryConnection")
+    : connection
+      ? channelConnectionLabel(connection)
+      : connections.isSuccess
+        ? t("automations.triggerCard.channelConnectionMissing")
+        : null;
+  // The built-in Dex's stored event only selects it: its events are listed
+  // below (`DexEventsSummary`).
+  const title = [
+    trigger.connection_id ? (event?.label ?? trigger.event_type) : null,
+    connectionText,
+  ]
     .filter(Boolean)
     .join(" · ");
   const transition = trigger.event_type === "issue_transitioned";
@@ -469,7 +481,57 @@ function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
             {details}
           </span>
         )}
+        {!trigger.connection_id && <DexEventsSummary trigger={trigger} />}
       </div>
+    </>
+  );
+}
+
+/**
+ * The built-in Dex's catch-all: the channels it answers on (the default in
+ * code with the org's overrides on top) and those the org turned off, each
+ * one the org set marked; a connection set by id by its name. Read-only: a
+ * built-in's starters can't be edited yet.
+ */
+function DexEventsSummary({ trigger }: { trigger: AutomationTrigger }) {
+  const t = useT();
+  const connections = useChannelConnections();
+  const { on, offByOverride, connectionsOn, connectionsOff } =
+    summarizeDexEvents(trigger.params);
+  const overridden = (name: string) =>
+    t("automations.triggerCard.dexEventOverridden", { name });
+  const event = (e: DexEvent) => {
+    const name =
+      e.event_type === trigger.event_type
+        ? channelName(e.source)
+        : `${channelName(e.source)} (${e.event_type})`;
+    return e.overridden ? overridden(name) : name;
+  };
+  const connection = (id: string) => {
+    const found = connections.data?.find((c) => c.id === id);
+    return overridden(found ? channelConnectionLabel(found) : id);
+  };
+  const onList = [...on.map(event), ...connectionsOn.map(connection)];
+  const offList = [
+    ...offByOverride.map(event),
+    ...connectionsOff.map(connection),
+  ];
+  return (
+    <>
+      <span className="text-xs text-muted-foreground/60 truncate">
+        {onList.length > 0
+          ? t("automations.triggerCard.dexEventsOn", {
+              list: onList.join(", "),
+            })
+          : t("automations.triggerCard.dexEventsNone")}
+      </span>
+      {offList.length > 0 && (
+        <span className="text-xs text-muted-foreground/60 truncate">
+          {t("automations.triggerCard.dexEventsOff", {
+            list: offList.join(", "),
+          })}
+        </span>
+      )}
     </>
   );
 }

@@ -123,11 +123,22 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
     return (await automations.findById(row.id, ORG)) as Automation;
   };
 
+  /** The DM's trigger: on the chat's connection, beside the built-in's own
+   *  on every connection. */
   const triggerOf = (automation: Automation) =>
     database.db
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "=", automation.id)
+      .where("connection_id", "is not", null)
+      .executeTakeFirstOrThrow();
+
+  const catchAllOf = (automation: Automation) =>
+    database.db
+      .selectFrom("automation_triggers")
+      .selectAll()
+      .where("automation_id", "=", automation.id)
+      .where("connection_id", "is", null)
       .executeTakeFirstOrThrow();
 
   /** An automation as a person or Dex makes it through the tools. */
@@ -199,15 +210,21 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
     return candidates.map((c) => c.id);
   };
 
-  const dm = () => named("Dex on WhatsApp");
+  const dm = () => named("Dex");
   const morning = () => named("Melhoria da manhã (9h)");
 
   test("a turn of the DM automation and the morning run reach the org's connections", async () => {
     const dexDm = await dm();
+    expect(dexDm.system_key).toBe("dex");
     expect(await reaches(dexDm, (await triggerOf(dexDm)).id)).toEqual([
       connection,
     ]);
     expect(await reaches(await morning(), null)).toEqual([connection]);
+  });
+
+  test("a turn of Dex's trigger on every channel reaches none", async () => {
+    const dex = await dm();
+    expect(await reaches(dex, (await catchAllOf(dex)).id)).toEqual([]);
   });
 
   test("still do after a person renamed and edited them, and never an excluded connection", async () => {
