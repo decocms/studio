@@ -2357,7 +2357,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
-    decideTaps: (messages) => decideGrantTaps(database.db, messages),
+    decideTaps: (messages) =>
+      decideGrantTaps(database.db, messages, getSettings().baseUrl),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({

@@ -37,6 +37,7 @@ const PHONES = {
   member: "5500100000003",
   other: "5500100000004",
 } as const;
+const BASE_URL = "https://studio.example.com";
 const chat = (phone: string) => `${phone}@s.whatsapp.net`;
 const MERGE: Permission = { self: ["CHANGE_REQUEST_MERGE"] };
 
@@ -169,15 +170,14 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
   const offer = async (
     conversation: string,
     requestId: string,
-    extra: Record<string, unknown> = {},
+    link = `${BASE_URL}/permission-request/${ORG}/${requestId}`,
   ) => {
     const id = `out-${++seq}`;
     await ingest(source, SOURCE_ORG, [
       {
         id,
         conversation_id: conversation,
-        text: `Posso fazer o merge?\nhttps://studio.example.com/permission-request/${ORG}/${requestId}\n\n1. ${GRANT_APPROVE}\n2. ${GRANT_DENY}`,
-        ...extra,
+        text: `Posso fazer o merge?\n${link}\n\n1. ${GRANT_APPROVE}\n2. ${GRANT_DENY}`,
       },
     ]);
     return id;
@@ -206,7 +206,7 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
         },
       ],
     );
-    return decideGrantTaps(database.db, inserted);
+    return decideGrantTaps(database.db, inserted, BASE_URL);
   };
 
   const statusOf = async (id: string, org = ORG) =>
@@ -258,8 +258,17 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
     expect(await tap(chat(PHONES.member), GRANT_APPROVE, member)).toEqual([
       { skipped: "not_admin" },
     ]);
-    // Another org's owner, quoting a message that links this org's request.
-    const other = await offer(chat(PHONES.other), id);
+    // Another org's owner, quoting a message that links this org's request,
+    // under this org or their own.
+    const linked = await offer(chat(PHONES.other), id);
+    expect(await tap(chat(PHONES.other), GRANT_APPROVE, linked)).toEqual([
+      { skipped: "no_single_request" },
+    ]);
+    const other = await offer(
+      chat(PHONES.other),
+      id,
+      `${BASE_URL}/permission-request/${OTHER_ORG}/${id}`,
+    );
     expect(await tap(chat(PHONES.other), GRANT_APPROVE, other)).toEqual([
       { skipped: "no_request" },
     ]);
@@ -339,12 +348,133 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
     expect(await statusOf(someoneElses)).toBe("pending");
   });
 
-  it("leaves a whole connection to the request page", async () => {
-    const whole = await request({ permissions: { conn_whole: ["*"] } });
-    const quoted = await offer(chat(PHONES.owner), whole);
-    expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
-      { skipped: "whole_connection" },
+  it("leaves any permission off the allowlist to the request page", async () => {
+    for (const permissions of [
+      { self: ["API_KEY_CREATE"] },
+      { self: ["CHANGE_REQUEST_MERGE", "API_KEY_CREATE"] },
+      { conn_store: ["CHANGE_REQUEST_MERGE"] },
+      { self: ["CHANGE_REQUEST_MERGE"], conn_store: ["LIST_ORDERS"] },
+      { conn_store: ["*"] },
+      { self: ["*"] },
+      { self: [] },
+    ]) {
+      const id = await request({ permissions });
+      const quoted = await offer(chat(PHONES.owner), id);
+      for (const text of [GRANT_APPROVE, GRANT_DENY]) {
+        expect(await tap(chat(PHONES.owner), text, quoted)).toEqual([
+          { skipped: "needs_browser" },
+        ]);
+      }
+      expect(await statusOf(id)).toBe("pending");
+    }
+  });
+
+  it("takes only links to the request's page on this Studio, in the phone's org", async () => {
+    const slug = "example-shop";
+    await sql`UPDATE "organization" SET slug = ${slug} WHERE id = ${ORG}`.execute(
+      database.db,
+    );
+    const id = await request();
+    const path = `/permission-request/${slug}/${id}`;
+    const good = `${BASE_URL}${path}`;
+    for (const link of [
+      `https://studio.example.com.example.net${path}`,
+      `https://studio.example.com@example.net${path}`,
+      `http://studio.example.com${path}`,
+      `studio.example.com${path}`,
+      `${BASE_URL}/permission-request/${OTHER_ORG}/${id}`,
+      // The right link beside a foreign one, or another request's.
+      `${good}\nhttps://example.net${path}`,
+      `${good}\n${BASE_URL}/permission-request/${slug}/prq_other`,
+      "sem link",
+    ]) {
+      const quoted = await offer(chat(PHONES.owner), id, link);
+      expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+        { skipped: "no_single_request" },
+      ]);
+    }
+    // Studio's own URL unknown: nothing is decided.
+    const quoted = await offer(chat(PHONES.owner), id, good);
+    const unread = await ingest(source, SOURCE_ORG, [
+      {
+        id: `in-${++seq}`,
+        conversation_id: chat(PHONES.owner),
+        author_id: crypto.randomUUID(),
+        text: GRANT_APPROVE,
+        addressed: true,
+        reply_to: quoted,
+      },
     ]);
-    expect(await statusOf(whole)).toBe("pending");
+    expect(await decideGrantTaps(database.db, unread, undefined)).toEqual([
+      { skipped: "no_base_url" },
+    ]);
+    expect(await statusOf(id)).toBe("pending");
+    // By the org's slug; the other tests link by its id.
+    expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+      { decided: "approve", requestId: id },
+    ]);
+  });
+
+  it("decides a tap whichever of the worker's two copies is stored first", async () => {
+    const copies = async (id: string) => {
+      const pushed = {
+        id: `in-${++seq}`,
+        conversation_id: chat(PHONES.owner),
+        ts: new Date().toISOString(),
+        author_id: crypto.randomUUID(),
+        text: GRANT_APPROVE,
+        addressed: true,
+        reply_to: await offer(chat(PHONES.owner), id),
+      };
+      const { reply_to: _, ...rest } = pushed;
+      return { pushed, handedOver: { ...rest, handed_over: true } };
+    };
+    const decide = (inserted: Awaited<ReturnType<typeof ingest>>) =>
+      decideGrantTaps(database.db, inserted, BASE_URL);
+
+    // The hand-over is offered after the other copy was stored.
+    const first = await request();
+    const a = await copies(first);
+    await ingest(source, SOURCE_ORG, [a.pushed]);
+    expect(
+      await decide(await ingest(source, SOURCE_ORG, [a.handedOver])),
+    ).toEqual([{ decided: "approve", requestId: first }]);
+
+    // The hand-over is stored and offered first, with nothing it quotes.
+    const second = await request();
+    const b = await copies(second);
+    const early = await ingest(source, SOURCE_ORG, [b.handedOver]);
+    expect(await decide(early)).toEqual([{ skipped: "not_a_tap" }]);
+    await channels.markOffered(early);
+    const late = await ingest(source, SOURCE_ORG, [b.pushed]);
+    expect(await decide(late)).toEqual([
+      { decided: "approve", requestId: second },
+    ]);
+    // Once: the same copy again is not offered.
+    await channels.markOffered(late);
+    expect(await ingest(source, SOURCE_ORG, [b.pushed])).toEqual([]);
+  });
+
+  it("never replaces what a copy says with what is stored", async () => {
+    const id = await request();
+    const quoted = await offer(chat(PHONES.owner), id);
+    const message = {
+      id: `in-${++seq}`,
+      conversation_id: chat(PHONES.owner),
+      author_id: crypto.randomUUID(),
+      text: GRANT_APPROVE,
+      addressed: true,
+      reply_to: quoted,
+    };
+    const [stored] = await ingest(source, SOURCE_ORG, [message]);
+    if (!stored) throw new Error("message not stored");
+    expect(
+      await decideGrantTaps(
+        database.db,
+        [{ ...stored, replyTo: "out-unknown" }],
+        BASE_URL,
+      ),
+    ).toEqual([{ skipped: "quoted_not_found" }]);
+    expect(await statusOf(id)).toBe("pending");
   });
 });

@@ -19,13 +19,20 @@
  *   what the number itself sent (through a share key, Dex's own, or from
  *   the number's phone), and it has an author;
  * - its text is one of the two choices, and it quotes a message the number
- *   sent in that same chat that offered that choice and links exactly one
- *   request;
+ *   sent in that same chat that offered that choice;
  * - the phone is a channel account (`channel_accounts`) whose org holds the
  *   number's direct chats as a virtual connection, and whose user is an
  *   owner or admin there (who may approve any role_grant: `mayApprove`);
+ * - every permission-request link in the quoted message is the page of one
+ *   same request, on this Studio (`baseUrl`) and in that org;
  * - the request is in that org, pending, a role_grant, and Dex asked for it;
- * - it names tools, not a whole connection (`whole_connections`).
+ * - it asks only for Studio tools in `TAP_PERMISSIONS`. The founder reads
+ *   Dex's words, not the permissions, and the grant is permanent, so any
+ *   other request is approved or denied on its page, which lists them.
+ *
+ * The worker can send two copies of a tap, one without `reply_to`: what a
+ * copy lacks is read from the stored message (see also `addressedBy` in
+ * `storage/channels.ts`, which offers a tap again once its quote arrives).
  *
  * What the message says only picks a request; who may decide comes from the
  * verified phone and the org. Anything else decides nothing and the message
@@ -43,9 +50,10 @@ import {
   dmSourceConnectionId,
   GRANT_APPROVE,
   GRANT_DENY,
+  TAP_PERMISSIONS,
 } from "@/tools/channel-accounts/dm-channel";
 import { isOwnAuthor } from "@/tools/channels/virtual";
-import { applyDecision } from "./index";
+import { applyDecision, requestLink } from "./index";
 
 const choice = (text: string) => text.normalize("NFC").trim().toLowerCase();
 
@@ -54,8 +62,47 @@ const DECISIONS = new Map<string, "approve" | "deny">([
   [choice(GRANT_DENY), "deny"],
 ]);
 
-/** A request's page in Studio: `/permission-request/<org>/<id>`. */
-const REQUEST_LINK = /\/permission-request\/[^/\s]+\/(prq_[\w-]+)/g;
+/**
+ * The one request the text links: null when it links none, several, or
+ * anything that looks like a request's link but isn't exactly its page on
+ * this Studio under one of the org's names (its slug or id).
+ */
+function linkedRequest(
+  text: string,
+  baseUrl: string,
+  orgNames: string[],
+): string | null {
+  const ids = new Set<string>();
+  for (const word of text.split(/\s+/)) {
+    if (!/permission-request|prq_/i.test(word)) continue;
+    // Punctuation around a link isn't part of it.
+    const link = word.replace(/^[<("'*]+|[>)"'*.,;:!?]+$/g, "");
+    if (!URL.canParse(link)) return null;
+    const url = new URL(link);
+    const id = url.pathname.split("/").pop() ?? "";
+    if (
+      !id.startsWith("prq_") ||
+      !orgNames.some(
+        (org) => new URL(requestLink(baseUrl, org, id)).href === url.href,
+      )
+    ) {
+      return null;
+    }
+    ids.add(id);
+  }
+  const [id] = ids;
+  return ids.size === 1 && id ? id : null;
+}
+
+/** Whether a tap may decide it: only `self` tools in `TAP_PERMISSIONS`. */
+function tapMayDecide(permissions: Record<string, string[]>): boolean {
+  const { self, ...others } = permissions;
+  return (
+    !!self?.length &&
+    Object.keys(others).length === 0 &&
+    self.every((tool) => TAP_PERMISSIONS.includes(tool))
+  );
+}
 
 /** A direct chat with a phone, as the WhatsApp worker names it. */
 const DIRECT_CHAT = /^(\d+)@s\.whatsapp\.net$/;
@@ -72,6 +119,9 @@ export type GrantTapOutcome =
 export async function decideGrantTaps(
   db: Kysely<Database>,
   messages: InsertedMessage[],
+  /** Studio's own URL, which its links start with. Unset, nothing is
+   *  decided. */
+  baseUrl: string | undefined,
 ): Promise<GrantTapOutcome[]> {
   const source = dmSourceConnectionId();
   const outcomes: GrantTapOutcome[] = [];
@@ -81,7 +131,7 @@ export async function decideGrantTaps(
     if (!decision || !source || m.connectionId !== source) continue;
     let outcome: GrantTapOutcome;
     try {
-      outcome = await decideOne(db, source, m, decision);
+      outcome = await decideOne(db, source, m, decision, baseUrl);
     } catch (err) {
       console.error("[permission-requests] a tap in WhatsApp failed", err);
       outcome = { skipped: "failed" };
@@ -103,10 +153,26 @@ async function decideOne(
   sourceId: string,
   m: InsertedMessage,
   decision: "approve" | "deny",
+  baseUrl: string | undefined,
 ): Promise<GrantTapOutcome> {
+  if (!baseUrl || !URL.canParse(baseUrl)) return { skipped: "no_base_url" };
   const phone = DIRECT_CHAT.exec(m.conversationId)?.[1];
   if (!phone) return { skipped: "not_direct" };
-  if (m.gone || !m.authorId || !m.replyTo) return { skipped: "not_a_tap" };
+  // What this copy lacks, another may have stored; what it says stands.
+  const stored =
+    m.authorId && m.replyTo
+      ? undefined
+      : await db
+          .selectFrom("channels.messages")
+          .select(["author_id", "reply_to"])
+          .where("connection_id", "=", sourceId)
+          .where("conversation_id", "=", m.conversationId)
+          .where("external_id", "=", m.externalId)
+          .where("deleted_at", "is", null)
+          .executeTakeFirst();
+  const authorId = m.authorId ?? stored?.author_id;
+  const replyTo = m.replyTo ?? stored?.reply_to;
+  if (m.gone || !authorId || !replyTo) return { skipped: "not_a_tap" };
   if (m.addressedConnectionId !== sourceId) {
     return { skipped: "not_addressed" };
   }
@@ -119,7 +185,7 @@ async function decideOne(
     .executeTakeFirst();
   if (!source) return { skipped: "no_source" };
   // The number's own send, through a share key or Dex: not the founder.
-  if (isOwnAuthor("whatsapp", source.external_id, m.authorId)) {
+  if (isOwnAuthor("whatsapp", source.external_id, authorId)) {
     return { skipped: "own_message" };
   }
 
@@ -130,7 +196,7 @@ async function decideOne(
     .where("connection_id", "=", sourceId)
     .where("organization_id", "=", source.organization_id)
     .where("conversation_id", "=", m.conversationId)
-    .where("external_id", "=", m.replyTo)
+    .where("external_id", "=", replyTo)
     .where("deleted_at", "is", null)
     .executeTakeFirst();
   if (!quoted?.text || quoted.author_id !== null) {
@@ -142,11 +208,6 @@ async function decideOne(
     return !!option && DECISIONS.get(choice(option)) === decision;
   });
   if (!offered) return { skipped: "choice_not_offered" };
-  const ids = new Set(
-    [...quoted.text.matchAll(REQUEST_LINK)].map((match) => match[1]),
-  );
-  const [requestId] = ids;
-  if (ids.size !== 1 || !requestId) return { skipped: "no_single_request" };
 
   const account = await new ChannelAccountStorage(db).get({
     channel: "whatsapp",
@@ -162,6 +223,17 @@ async function decideOne(
     .where("virtual_origin_id", "=", sourceId)
     .executeTakeFirst();
   if (!shared) return { skipped: "not_shared" };
+
+  const org = await db
+    .selectFrom("organization")
+    .select("slug")
+    .where("id", "=", organizationId)
+    .executeTakeFirst();
+  const requestId = linkedRequest(quoted.text, baseUrl, [
+    organizationId,
+    ...(org?.slug ? [org.slug] : []),
+  ]);
+  if (!requestId) return { skipped: "no_single_request" };
 
   const storage = new PermissionRequestStorage(db);
   if (
@@ -182,14 +254,8 @@ async function decideOne(
   ) {
     return { skipped: "not_dex_role_grant" };
   }
-  // A whole connection (`["*"]`, every tool, those added later too) is
-  // approved only on the request page, where the approver sees it listed.
-  if (
-    Object.values(request.permissions as Record<string, string[]>).some(
-      (tools) => tools.includes("*"),
-    )
-  ) {
-    return { skipped: "whole_connection" };
+  if (!tapMayDecide(request.permissions as Record<string, string[]>)) {
+    return { skipped: "needs_browser" };
   }
   await applyDecision(
     { storage },

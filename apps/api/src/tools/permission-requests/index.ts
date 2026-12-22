@@ -9,9 +9,12 @@
  * - `role_grant`: the permissions are added to the requester's custom role.
  *
  * Whoever approves must already hold the permissions (no escalation) and do
- * it in their own browser session, never through an agent or a key. That can
- * be the requester for a temporary grant: their agent asks, and they approve
- * a key they could have created themselves.
+ * it themselves, never through an agent or a key: in their own browser
+ * session, or, for Dex's role_grant of the few tools in `TAP_PERMISSIONS`,
+ * an owner or admin by tapping a button in their WhatsApp chat with the
+ * deployment's number (`grant-tap.ts`). In the browser it can be the
+ * requester for a temporary grant: their agent asks, and they approve a key
+ * they could have created themselves.
  */
 
 import {
@@ -181,8 +184,8 @@ async function caller(ctx: StudioContext) {
 }
 
 /** The page where someone decides: a plain id, no secret in it. */
-const linkOf = (ctx: StudioContext, orgSlug: string, id: string) =>
-  `${ctx.baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
+export const requestLink = (baseUrl: string, orgSlug: string, id: string) =>
+  `${baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
 
 function audit(event: string, props: Record<string, unknown>) {
   console.info(
@@ -264,7 +267,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     });
     return {
       id,
-      url: linkOf(ctx, org.slug ?? org.id, id),
+      url: requestLink(ctx.baseUrl, org.slug ?? org.id, id),
       expires_at: expiresAt.toISOString(),
     };
   },
