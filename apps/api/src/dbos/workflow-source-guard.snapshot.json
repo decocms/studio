@@ -14,6 +14,7 @@
   "jira/dbos-jira-channel.ts": "24b071de51a8d1285f764bfe030bd7d7a68bab13a267c8295b4fdea0ece39ffa",
   "jira/dbos-jira-trigger-sweep.ts": "649651ee57fde683050a71158bf0248162323875ffb705b39d7a549bddd8f20a",
   "monitoring/dbos-alert-emails.ts": "95ddf77513315a7b11cc577126780be58d8d321057f6d9209a64146b1581a81d",
+  "monitoring/dbos-memory-monitor.ts": "630a18280020912a18596981fd06bc4aecea135eb90f09d46f2c8698a65d728b",
   "monitoring/dbos-order-ingest-backfill.ts": "d0f42eaeed0728a259415985d7bfec5616e77459da3d2c2a091d2afbd1aa6b04",
   "monitoring/dbos-order-monitor.ts": "8a7361c8e5c824f3931d60ae3409dc61d27206a76f174151a5b7ff786757ea58",
   "monitoring/dbos-retention-workflow.ts": "757e9999af900d9395c6629d4966b84c723512d0a5a8e488f70b7ba634752bd8",
