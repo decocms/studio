@@ -18,6 +18,12 @@ import { Glob } from "bun";
 const CROSS_TREE =
   /from\s+["'](?:\.\.\/)+(?:api\/routes\/decopilot|ai-providers|shared)\//;
 
+// Each test reads every .ts file under this directory (~190 files). In CI one
+// scan took 1.1s and the other 8.4s under `bun test --parallel`, past bun's 5s
+// default. Nothing here depends on timing, so a generous budget only absorbs
+// runner load.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe("harness tree is cross-tree-free", () => {
   it("has no portable source reaching the cluster tree", async () => {
     const root = new URL("./", import.meta.url).pathname;
@@ -30,7 +36,7 @@ describe("harness tree is cross-tree-free", () => {
       if (CROSS_TREE.test(src)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 });
 
 // Option-b sandbox decoupling: the portable harness was extracted to
@@ -61,5 +67,5 @@ describe("harness tree is @decocms/sandbox-free", () => {
       if (SANDBOX_IMPORT.test(src)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 });

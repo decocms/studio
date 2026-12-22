@@ -13,6 +13,9 @@ import { Glob } from "bun";
 const BANNED =
   /from\s+["'](?:@\/|(?:\.\.\/)+(?:apps\/[^/]+|app\/)|@decocms\/sandbox)/;
 
+// The test reads every .ts file in the lib. The same kind of scan in
+// ../cross-tree-guard.test.ts took 8.4s under `bun test --parallel` in CI, past
+// bun's 5s default, so it gets a budget that only absorbs runner load.
 describe("harness lib is cross-tree-free", () => {
   it("has no `@/`, apps/*, or @decocms/sandbox imports", async () => {
     const root = new URL("./", import.meta.url).pathname;
@@ -22,5 +25,5 @@ describe("harness lib is cross-tree-free", () => {
       if (BANNED.test(src)) offenders.push(rel);
     }
     expect(offenders).toEqual([]);
-  });
+  }, 60_000);
 });
