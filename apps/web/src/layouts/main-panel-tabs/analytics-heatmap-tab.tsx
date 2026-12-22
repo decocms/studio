@@ -513,6 +513,8 @@ function Viewer({
   const [rankBy, setRankBy] = useState<"clicks" | "ctr">("clicks");
   const [avail, setAvail] = useState({ w: 1000, h: 640 });
   const [canInteract, setCanInteract] = useState(false);
+  // The page draws its own interact switch: in a window the reader is there, not here.
+  const [ownSwitch, setOwnSwitch] = useState(false);
   const [interact, setInteract] = useState(false);
 
   // Lives as long as this document (the Viewer is keyed by it); talks to the frame or the window.
@@ -545,6 +547,7 @@ function Viewer({
         peer = e.origin;
         window.clearInterval(timer);
         setCanInteract(m.features.includes("interact"));
+        setOwnSwitch(!!popup && m.features.includes("controls"));
         setStatus("ready");
         if (!popup) remember(false);
       } else if (m.t === "placed") {
@@ -564,6 +567,8 @@ function Viewer({
                 reach: m.reach,
               },
         );
+      } else if (m.t === "interact") {
+        setInteract(m.on);
       } else if (m.t === "leave") {
         // A window gives no load event to read: the runtime says the page went.
         setInteract(false);
@@ -717,6 +722,12 @@ function Viewer({
     if (status === "ready" && canInteract)
       post({ t: "interact", on: interact });
   }, [status, canInteract, interact, post]);
+  const switchLabel = t(k("interact"));
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system): a window shows the switch itself, labelled in the reader's language
+  useEffect(() => {
+    if (status === "ready" && ownSwitch)
+      post({ t: "controls", interact: switchLabel });
+  }, [status, ownSwitch, switchLabel, post]);
 
   const highlight = (key: string | null, scroll: boolean) =>
     post({ t: "highlight", key, scroll });
@@ -1100,7 +1111,7 @@ function Viewer({
                 <span>{legend[1]}</span>
               </div>
             </div>
-            {status === "ready" && canInteract && (
+            {status === "ready" && canInteract && !ownSwitch && (
               <Toggle
                 size="sm"
                 pressed={interact}
