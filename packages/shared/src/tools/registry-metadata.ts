@@ -276,15 +276,7 @@ const ALL_TOOL_NAMES = [
   "ORG_REPO_SYNC_DELETE",
   "ORG_REPO_SYNC_RUN",
 
-  // Per-org Jira integration (pull sync into the task board)
-  "JIRA_INTEGRATION_GET",
-  "JIRA_INTEGRATION_UPSERT",
-  "JIRA_INTEGRATION_DELETE",
-  "JIRA_BOARDS_LIST",
-  "JIRA_BOARD_COLUMNS_LIST",
-  "JIRA_AUTOMATION_LIST",
-  "JIRA_AUTOMATION_UPSERT",
-  "JIRA_RUN_START",
+  // Jira: what a run reaches the org's Jira site with
   "JIRA_ISSUE_GET",
   "JIRA_COMMENT_ADD",
   "JIRA_ISSUE_TRANSITION",
@@ -1458,46 +1450,6 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "File Configs",
   },
   {
-    name: "JIRA_INTEGRATION_GET",
-    description: "Get the org's Jira integration config",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_UPSERT",
-    description: "Connect or update the org's Jira integration",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_DELETE",
-    description: "Disconnect Jira (already-synced cards are kept)",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARDS_LIST",
-    description: "List Jira boards visible to the connected credentials",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARD_COLUMNS_LIST",
-    description: "List a Jira board's columns and statuses for the mapping",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_LIST",
-    description: "List the automations Jira status changes fire",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_UPSERT",
-    description: "Fire an automation on issues entering a Jira status",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_RUN_START",
-    description: "Fire an automation on Jira issues now",
-    category: "Jira",
-  },
-  {
     name: "JIRA_ISSUE_GET",
     description: "Read a Jira issue on the board from a run",
     category: "Jira",
@@ -2589,14 +2541,6 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_DOMAIN_UPDATE",
       "ORGANIZATION_DOMAIN_VERIFY",
       "ORGANIZATION_DOMAIN_REMOVE",
-      "JIRA_INTEGRATION_GET",
-      "JIRA_INTEGRATION_UPSERT",
-      "JIRA_INTEGRATION_DELETE",
-      "JIRA_BOARDS_LIST",
-      "JIRA_BOARD_COLUMNS_LIST",
-      "JIRA_AUTOMATION_LIST",
-      "JIRA_AUTOMATION_UPSERT",
-      "JIRA_RUN_START",
     ],
   },
   {

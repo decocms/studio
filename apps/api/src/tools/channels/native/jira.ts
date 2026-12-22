@@ -15,6 +15,8 @@
  * run tools, so each Jira operation has one implementation.
  */
 import { createHash } from "node:crypto";
+import { hasAdminRole } from "@decocms/shared/auth/roles";
+import { mapBounded } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
 import { z } from "zod";
 import type { StudioContext } from "@/core/studio-context";
@@ -220,6 +222,40 @@ async function backfillBoard(
 ) {
   const integration = await integrationOf(ctx, target);
   return startBackfill(target, integration.id, conversationId, days);
+}
+
+/** Where Jira sends this connection's deliveries, and what it signs them
+ *  with: the secret for an owner or admin only, since it lets its holder
+ *  sign deliveries. */
+async function webhookSetup(ctx: StudioContext, target: ChannelTarget) {
+  await integrationOf(ctx, target);
+  const signingSecret = hasAdminRole(ctx.access.getRole())
+    ? await ctx.storage.jiraIntegrations.ensureWebhookSigningSecret(
+        target.organizationId,
+      )
+    : null;
+  return {
+    webhook_url: `${ctx.baseUrl.replace(/\/+$/, "")}/api/_channels/native/jira/${encodeURIComponent(target.connectionId)}/webhook`,
+    signing_secret: signingSecret,
+  };
+}
+
+/** Status reads in flight at once: a board's columns name each status by id. */
+const STATUS_READS = 4;
+
+/** The selected boards' columns with the status names each groups, left
+ *  to right: what an `issue_transitioned` trigger names. */
+async function listStatuses(ctx: StudioContext, site: JiraSite) {
+  const boardIds = await ctx.storage.jiraIntegrations.selectedBoardIds(
+    site.channel.organizationId,
+    site.channel.connectionId,
+  );
+  return {
+    boards: await mapBounded(boardIds, STATUS_READS, async (id) => ({
+      conversation_id: `board:${id}`,
+      columns: await site.client.getBoardColumns(id),
+    })),
+  };
 }
 
 async function disconnect(ctx: StudioContext, target: ChannelTarget) {
@@ -669,6 +705,12 @@ const SETUP_ACTIONS: Record<string, JiraAction<ChannelTarget>> = {
     (ctx, target, args) =>
       backfillBoard(ctx, target, args.conversation_id, args.days),
   ),
+  webhook_setup: action(
+    { scope: "channels:manage", args: [] },
+    "The webhook to register in Jira (Settings → System → WebHooks) so Studio hears of a change at once: its URL, and the secret to paste in its Secret field (null for anyone but an owner or admin). Jira's deliveries are taken only signed with that secret.",
+    z.object({}).strict(),
+    (ctx, target) => webhookSetup(ctx, target),
+  ),
   disconnect: action(
     { scope: "channels:manage", args: ["confirm"] },
     "Disconnect the Jira site: its credential and this channel, with everything it brought in, are deleted. Remove the webhook in Jira afterwards.",
@@ -866,6 +908,12 @@ const ISSUE_ACTIONS: Record<string, JiraAction<JiraSite>> = {
       };
     },
   ),
+  list_statuses: action(
+    { scope: "channels:read", args: [] },
+    "The columns of each selected board, left to right, with the status names each groups: the statuses an issue_transitioned trigger names in `to_status` and `from`.",
+    z.object({}).strict(),
+    (ctx, site) => listStatuses(ctx, site),
+  ),
   search_issues: action(
     {
       scope: "channels:read",
@@ -980,22 +1028,22 @@ export const jiraProvider: ChannelProvider = {
   listTools: async () => TOOLS,
   callTool: ({ ctx, target, tool, args, actor }) =>
     refusing(() => runAction(ctx, target, tool, args, actor)),
-  // The webhook at `/api/_channels/native/jira/<connection>/webhook`, and
-  // the old per-org URL (`/api/_jira/webhook/:secret`, an alias that hands
-  // the same delivery over). Jira signs no send time: a delivery is named
-  // by its signed body (`jiraDeliveryId`).
+  // The webhook at `/api/_channels/native/jira/<connection>/webhook`
+  // (`webhook_setup`). Jira signs no send time: a delivery is named by its
+  // signed body (`jiraDeliveryId`).
   webhookCredential: async (ctx, target) => {
     const integration = await ctx.storage.jiraIntegrations.getByConnection(
       target.organizationId,
       target.connectionId,
     );
     if (!integration) return null;
-    const { secret } = await ctx.storage.jiraIntegrations.getWebhookSigning(
-      integration.id,
-    );
+    const secret =
+      await ctx.storage.jiraIntegrations.getWebhookSigningSecret(
+        integration.id,
+      );
     return secret ? { webhook_secret: secret } : null;
   },
-  // Here the path names no secret, so only a signed delivery is taken in.
+  // The path names no secret, so only a signed delivery is taken in.
   verifyWebhook: async ({ rawBody, headers }, credential) => {
     const secret = credential?.webhook_secret;
     const signature = headers.get("x-hub-signature");

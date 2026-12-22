@@ -37,7 +37,7 @@ export function JiraPanel({ connection }: { connection: Connection }) {
   return (
     <>
       <Backfill connection={connection} />
-      <Webhook />
+      <Webhook connectionId={connection.id} />
     </>
   );
 }
@@ -154,18 +154,31 @@ const EVENTS = [
   "channels.jira.webhook.eventsAttachment",
 ] as const;
 
-function Webhook() {
+/** What `webhook_setup` answers. */
+interface WebhookSetup {
+  webhook_url: string;
+  /** Null for anyone but an owner or admin. */
+  signing_secret: string | null;
+}
+
+function Webhook({ connectionId }: { connectionId: string }) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [open, setOpen] = useState(false);
   const webhook = useQuery({
-    queryKey: KEYS.jiraWebhook(org.id),
-    queryFn: () => studio.call("JIRA_INTEGRATION_GET", {}),
+    queryKey: KEYS.channelsJiraWebhook(org.id, connectionId),
+    queryFn: async () => {
+      const { result } = await studio.call("CHANNELS_ACTION_CALL", {
+        connection_id: connectionId,
+        tool: "webhook_setup",
+        arguments: {},
+      });
+      return result as WebhookSetup;
+    },
     enabled: open,
   });
-  const integration = webhook.data?.integration;
-  const secret = webhook.data?.webhookSigningSecret ?? null;
+  const secret = webhook.data?.signing_secret ?? null;
 
   return (
     <Collapsible
@@ -193,11 +206,11 @@ function Webhook() {
             <Skeleton className="h-16 w-full" />
           ) : webhook.isError ? (
             <p className="text-destructive">{webhook.error.message}</p>
-          ) : integration ? (
+          ) : (
             <div className="flex flex-col divide-y rounded-lg border">
               <CopySnippet
                 label={t("channels.jira.webhook.url")}
-                code={`${window.location.origin}/api/_jira/webhook/${integration.webhookSecret}`}
+                code={webhook.data.webhook_url}
               />
               {secret ? (
                 <CopySnippet
@@ -206,12 +219,8 @@ function Webhook() {
                 />
               ) : null}
             </div>
-          ) : (
-            <p className="text-muted-foreground">
-              {t("channels.jira.webhook.noIntegration")}
-            </p>
           )}
-          {integration && !secret ? (
+          {webhook.isSuccess && !secret ? (
             <p className="text-xs text-muted-foreground">
               {t("channels.jira.webhook.secretAdmins")}
             </p>

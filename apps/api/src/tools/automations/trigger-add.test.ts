@@ -196,10 +196,10 @@ function channelContext(
           })),
       },
       jiraIntegrations: {
-        getByOrg: async () =>
-          opts.jiraConnection === undefined
-            ? null
-            : { connectionId: opts.jiraConnection },
+        getByConnection: async (_org: string, connectionId: string) =>
+          opts.jiraConnection && opts.jiraConnection === connectionId
+            ? { connectionId }
+            : null,
       },
       organizationSettings: {
         get: async () => ({
@@ -232,162 +232,6 @@ function channelContext(
   } as unknown as StudioContext;
   return { ctx, added, holds };
 }
-
-describe("AUTOMATION_TRIGGER_ADD channel_message", () => {
-  const add = (ctx: StudioContext, extra: Record<string, unknown> = {}) =>
-    AUTOMATION_TRIGGER_ADD.handler(
-      {
-        automation_id: "auto_1",
-        type: "channel_message",
-        ...extra,
-      } as Parameters<typeof AUTOMATION_TRIGGER_ADD.handler>[0],
-      ctx,
-    );
-
-  it("stores a channel_trigger per connection on its conversational event, the rest of the config as written, conversation on", async () => {
-    const { ctx, added } = channelContext({
-      connections: { chan_1: ORG, chan_2: ORG },
-    });
-    const one = await add(ctx, {
-      channel_message: { connection_ids: ["chan_1"] },
-    });
-    expect(one).toMatchObject({ type: "channel_trigger" });
-    expect(one.trigger_ids).toBeUndefined();
-    const two = await add(ctx, {
-      channel_message: {
-        connection_ids: ["chan_1", "chan_2"],
-        addressed: "mention_or_reply",
-        segmentation: { idle_gap_s: null },
-      },
-    });
-    expect(two.trigger_ids).toHaveLength(2);
-    const rest = JSON.stringify({
-      addressed: "mention_or_reply",
-      segmentation: { idle_gap_s: null },
-      conversation: true,
-    });
-    expect(added).toEqual([
-      {
-        automation_id: "auto_1",
-        type: "channel_trigger",
-        connection_id: "chan_1",
-        event_type: "message",
-        params: '{"conversation":true}',
-      },
-      {
-        automation_id: "auto_1",
-        type: "channel_trigger",
-        connection_id: "chan_1",
-        event_type: "message",
-        params: rest,
-      },
-      {
-        automation_id: "auto_1",
-        type: "channel_trigger",
-        connection_id: "chan_2",
-        event_type: "message",
-        params: rest,
-      },
-    ]);
-  });
-
-  it("refuses a conversation switch in the channel_message config: it is always on there", async () => {
-    const { ctx, added } = channelContext();
-    await expect(
-      add(ctx, {
-        channel_message: { connection_ids: ["chan_1"], conversation: false },
-      }),
-    ).rejects.toThrow(/Invalid channel_message config/);
-    expect(added).toHaveLength(0);
-  });
-
-  it("refuses a config naming no connection: a message trigger is on one", async () => {
-    const { ctx, added } = channelContext();
-    await expect(add(ctx)).rejects.toThrow(
-      /names its connections in connection_ids/,
-    );
-    await expect(
-      add(ctx, { channel_message: { conversation_ids: ["group-1"] } }),
-    ).rejects.toThrow(/names its connections in connection_ids/);
-    expect(added).toHaveLength(0);
-  });
-
-  it("refuses a config that doesn't parse, and params or event_type beside it", async () => {
-    const { ctx, added } = channelContext();
-    await expect(
-      add(ctx, { channel_message: { addressed: "never" } }),
-    ).rejects.toThrow(/Invalid channel_message config: addressed/);
-    await expect(add(ctx, { channel_message: { regex: "x" } })).rejects.toThrow(
-      /Invalid channel_message config/,
-    );
-    await expect(add(ctx, { params: { text: "x" } })).rejects.toThrow(
-      /takes its config in `channel_message`/,
-    );
-    await expect(
-      AUTOMATION_TRIGGER_ADD.handler(
-        {
-          automation_id: "auto_1",
-          type: "alert_opened",
-          channel_message: {},
-        },
-        ctx,
-      ),
-    ).rejects.toThrow(/channel_message is for channel_message triggers/);
-    expect(added).toHaveLength(0);
-  });
-
-  it("refuses a trigger on every message until the bot's own can be told apart", async () => {
-    const { ctx, added } = channelContext();
-    await expect(
-      add(ctx, { channel_message: { addressed: "any" } }),
-    ).rejects.toThrow(/can't take every message yet/);
-    expect(added).toHaveLength(0);
-  });
-
-  it("refuses a caller who can't read the channels it names", async () => {
-    for (const [opts, error] of [
-      [{ canRead: false }, /can't read channel messages/],
-      [{ channelsEnabled: false }, /Channels are not enabled/],
-      [{ connections: {} }, /Channel connection chan_1 not found/],
-      [
-        { connections: { chan_1: "org_other" } },
-        /Channel connection chan_1 not found/,
-      ],
-    ] as const) {
-      const { ctx, added } = channelContext(opts);
-      await expect(
-        add(ctx, { channel_message: { connection_ids: ["chan_1"] } }),
-      ).rejects.toThrow(error);
-      expect(added).toHaveLength(0);
-    }
-  });
-
-  it("under a share key narrowed to some conversations, needs ones it reads", async () => {
-    const scope = { labelValueIds: ["lv_1"], visibility: "external" };
-    const { ctx, added, holds } = channelContext({ channelsScope: scope });
-    await expect(
-      add(ctx, { channel_message: { connection_ids: ["chan_1"] } }),
-    ).rejects.toThrow(/name them in connection_ids and conversation_ids/);
-    await expect(
-      add(ctx, {
-        channel_message: {
-          connection_ids: ["chan_1"],
-          conversation_ids: ["group-9"],
-        },
-      }),
-    ).rejects.toThrow(/Channel conversation group-9 not found/);
-    await add(ctx, {
-      channel_message: {
-        connection_ids: ["chan_1"],
-        conversation_ids: ["group-1"],
-      },
-    });
-    expect(holds.at(-1)).toEqual({
-      scope: { labelValueIds: ["lv_1"], canSend: false },
-    });
-    expect(added).toHaveLength(1);
-  });
-});
 
 describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
   /** `channelContext`, with chan_1 a connection of `source`. */
@@ -599,63 +443,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     }
   });
 
-  it("takes a jira_transition as an issue_transitioned trigger on the org's Jira connection", async () => {
-    const { ctx, added } = eventContext("jira", {
-      jiraConnection: "chan_jira",
-      transitions: [{ to_status: "Doing" }],
-    });
-    const added1 = await AUTOMATION_TRIGGER_ADD.handler(
-      {
-        automation_id: "auto_1",
-        type: "jira_transition",
-        jira_status: "Code Review",
-        from: { kind: "earlier" },
-      },
-      ctx,
-    );
-    expect(added1.type).toBe("channel_trigger");
-    expect(added).toEqual([
-      {
-        automation_id: "auto_1",
-        type: "channel_trigger",
-        connection_id: "chan_jira",
-        event_type: "issue_transitioned",
-        params: '{"to_status":"Code Review","from":{"kind":"earlier"}}',
-      },
-    ]);
-    await expect(
-      AUTOMATION_TRIGGER_ADD.handler(
-        {
-          automation_id: "auto_1",
-          type: "jira_transition",
-          jira_status: "Doing",
-        },
-        ctx,
-      ),
-    ).rejects.toThrow(/Another trigger on "Doing"/);
-    await expect(
-      AUTOMATION_TRIGGER_ADD.handler(
-        { automation_id: "auto_1", type: "jira_transition" },
-        ctx,
-      ),
-    ).rejects.toThrow(/jira_status is required/);
-    for (const jiraConnection of [undefined, null]) {
-      const { ctx: none } = eventContext("jira", { jiraConnection });
-      await expect(
-        AUTOMATION_TRIGGER_ADD.handler(
-          {
-            automation_id: "auto_1",
-            type: "jira_transition",
-            jira_status: "Doing",
-          },
-          none,
-        ),
-      ).rejects.toThrow(/no Jira channel connection/);
-    }
-    expect(added).toHaveLength(1);
-  });
-
-  it("needs a connection and an event, and takes no channel_message config", async () => {
+  it("needs a connection and an event", async () => {
     const { ctx, added } = eventContext("whatsapp");
     await expect(
       add(ctx, { connection_id: undefined, event_type: "message" }),
@@ -663,9 +451,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     await expect(add(ctx, {})).rejects.toThrow(
       /needs connection_id and event_type/,
     );
-    await expect(
-      add(ctx, { event_type: "message", channel_message: {} }),
-    ).rejects.toThrow(/channel_message is for channel_message triggers/);
     expect(added).toHaveLength(0);
   });
 
@@ -711,7 +496,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     expect(added).toHaveLength(1);
   });
 
-  it("refuses a message trigger on a tool-call automation, channel_message input included", async () => {
+  it("refuses a message trigger on a tool-call automation", async () => {
     const { ctx, added } = eventContext("whatsapp");
     const automations = (
       ctx.storage as unknown as {
@@ -729,13 +514,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
     await expect(
       add(ctx, { event_type: "message", params: { conversation: false } }),
     ).rejects.toThrow(/tool-call automation can't answer channel messages/);
-    await expect(
-      add(ctx, {
-        type: "channel_message",
-        connection_id: undefined,
-        channel_message: { connection_ids: ["chan_1"] },
-      }),
-    ).rejects.toThrow(/tool-call automation can't answer channel messages/);
     expect(added).toHaveLength(0);
   });
 
@@ -751,16 +529,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
         ctx,
       ),
     ).rejects.toThrow(/alert_opened trigger params take text values/);
-    await expect(
-      AUTOMATION_TRIGGER_ADD.handler(
-        {
-          automation_id: "auto_1",
-          type: "channel_message",
-          params: { segmentation: { idle_gap_s: null } },
-        },
-        ctx,
-      ),
-    ).rejects.toThrow(/takes its config in `channel_message`/);
     expect(added).toHaveLength(0);
   });
 });

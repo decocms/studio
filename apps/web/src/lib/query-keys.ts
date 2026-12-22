@@ -653,16 +653,6 @@ export const KEYS = {
   providerRepoSearch: (orgId: string, accountId: string, query: string) =>
     ["provider-repo-search-pages", orgId, accountId, query] as const,
 
-  // Jira integration (Settings → Jira)
-  jiraIntegration: (orgId: string) => ["jira-integration", orgId] as const,
-  // The whole JIRA_INTEGRATION_GET answer (the webhook's secrets); under the
-  // integration, so refreshing it refreshes this.
-  jiraWebhook: (orgId: string) =>
-    ["jira-integration", orgId, "webhook"] as const,
-  jiraBoards: (orgId: string) => ["jira-boards", orgId] as const,
-  jiraBoardColumns: (orgId: string, boardId: string | null) =>
-    ["jira-board-columns", orgId, boardId] as const,
-  jiraAutomations: (orgId: string) => ["jira-automations", orgId] as const,
   // Cross-volume recent-files feed (Library home). Separate root key so a
   // volume named like the segment can never collide; mutations invalidate it
   // explicitly alongside the volume prefix.
@@ -762,6 +752,19 @@ export const KEYS = {
   // A Jira connection's boards (its `board:` conversations), for backfills.
   channelsJiraBoards: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
+  // A Jira connection's webhook URL and signing secret (`webhook_setup`).
+  channelsJiraWebhook: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "jira-webhook"] as const,
+  // The statuses of a Jira connection's selected boards (`list_statuses`):
+  // under its conversations, so a new board selection reads them again.
+  channelsJiraStatuses: (orgId: string, connectionId: string | null) =>
+    [
+      "channels",
+      orgId,
+      "conversations",
+      connectionId,
+      "jira-statuses",
+    ] as const,
   // A connection's conversations a channel_trigger may be narrowed to.
   channelsTriggerConversations: (orgId: string, connectionId: string) =>
     [

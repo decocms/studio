@@ -70,8 +70,6 @@ export const channels = {
     "Opcional. Sem ele, o Studio pega as mudanças na próxima varredura; com ele, elas chegam em segundos.",
   "channels.jira.webhook.url": "URL do webhook",
   "channels.jira.webhook.secret": "Secret",
-  "channels.jira.webhook.noIntegration":
-    "Este site do Jira não tem mais credencial: conecte-o de novo.",
   "channels.jira.webhook.secretAdmins":
     "Só um owner ou admin desta organização vê o secret.",
   "channels.jira.webhook.step1":
@@ -84,7 +82,7 @@ export const channels = {
   "channels.jira.webhook.eventsComment": "Comment: created, updated, deleted",
   "channels.jira.webhook.eventsAttachment": "Attachment: created, deleted",
   "channels.jira.webhook.step5":
-    "Salve. Depois da primeira entrega assinada, o Studio recusa as que vierem sem assinatura.",
+    "Salve. O Studio só aceita entregas assinadas com esse secret.",
   "channels.chat.formDescription":
     "O Studio recebe o que é enviado a um bot do deco.chat e lê as salas dele. Em seguida você recebe a URL de webhook para instalar o bot.",
   "channels.chat.setupTitle": "Bot do deco.chat",

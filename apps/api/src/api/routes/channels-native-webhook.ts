@@ -20,8 +20,7 @@
  * delivery (a signature over the exact bytes) against the connection's
  * credential (`channels.connection_credentials`, or the one the provider
  * reads, `webhookCredential`: Jira's signing secret) before the body is
- * parsed. Jira's old per-org URL hands its deliveries to the same
- * recording (`receiveNativeDelivery`, from `jira-webhook.ts`).
+ * parsed.
  *
  * The request only checks the delivery: its signature and age, that it is
  * JSON, and the org's block. It then records it, as it came, as a durable
@@ -106,11 +105,9 @@ interface VerifiedDelivery {
  * Record a verified delivery and answer for it: its signed time is checked,
  * the body must be JSON and the org not blocked, then, unless its provider
  * has no use for it (`acceptsWebhook`), it becomes the connection's
- * `channelEvent` run, named by the delivery. Both this route
- * and Jira's per-org URL (`jira-webhook.ts`), which verifies its own way,
- * end here.
+ * `channelEvent` run, named by the delivery.
  */
-export async function receiveNativeDelivery(
+async function receiveNativeDelivery(
   c: Context,
   deps: NativeDeliveryDeps,
   { connection, rawBody, verdict, receivedAt }: VerifiedDelivery,

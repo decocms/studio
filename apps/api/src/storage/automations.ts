@@ -11,10 +11,7 @@
  */
 
 import { type Kysely, sql } from "kysely";
-import {
-  CHANNEL_TRIGGER,
-  conversationOn,
-} from "@decocms/shared/automations/channel-trigger";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import { ISSUE_TRANSITIONED_EVENT } from "@/jira/transition-trigger";
@@ -320,15 +317,6 @@ function triggerFromDbRow(row: {
 // `automations as a` and need the full automation row reconstructed from
 // aliased columns. Keeping the alias list in one place means new automation
 // columns only need updating here.
-/**
- * `channel_message` rows migration 323 copied to `channel_trigger` and kept
- * for the rolling deploy: listed nowhere, so an automation doesn't show its
- * message starter twice. `findTriggerById` still finds one, for what was
- * stored before the copy (`referencedTriggerConfig`). A later migration
- * deletes them.
- */
-const LEGACY_MESSAGE_TRIGGER = "channel_message";
-
 const TRIGGER_JOIN_AUTOMATION_COLUMNS = [
   "a.id as a_id",
   "a.organization_id as a_organization_id",
@@ -455,11 +443,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
   ): Promise<AutomationWithTriggerInfo[]> {
     let query = this.db
       .selectFrom("automations as a")
-      .leftJoin("automation_triggers as t", (join) =>
-        join
-          .onRef("t.automation_id", "=", "a.id")
-          .on("t.type", "<>", LEGACY_MESSAGE_TRIGGER),
-      )
+      .leftJoin("automation_triggers as t", "t.automation_id", "a.id")
       .select([
         "a.id",
         "a.organization_id",
@@ -607,51 +591,9 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .deleteFrom("automation_triggers")
       .where("id", "=", triggerId)
       .where("automation_id", "=", automationId)
-      .returning(["type", "connection_id", "params"])
+      .returning("id")
       .executeTakeFirst();
-    if (
-      removed?.type === CHANNEL_TRIGGER &&
-      removed.connection_id &&
-      conversationOn(removed.params)
-    ) {
-      await this.removeLegacyMessageTriggers(
-        automationId,
-        removed.connection_id,
-      );
-    }
     return { success: !!removed };
-  }
-
-  /**
-   * A removed conversation trigger takes the `channel_message` rows it was
-   * copied from (migration 323) with it: listed nowhere, they would come back on a
-   * rollback, or with a later copy. Goes with those rows.
-   */
-  private async removeLegacyMessageTriggers(
-    automationId: string,
-    connectionId: string,
-  ): Promise<void> {
-    const legacy = await this.db
-      .selectFrom("automation_triggers")
-      .select(["id", "params"])
-      .where("automation_id", "=", automationId)
-      .where("type", "=", LEGACY_MESSAGE_TRIGGER)
-      .execute();
-    const named = legacy
-      .filter((row) => {
-        try {
-          const ids = JSON.parse(row.params ?? "{}")?.connection_ids;
-          return Array.isArray(ids) && ids.includes(connectionId);
-        } catch {
-          return false;
-        }
-      })
-      .map((row) => row.id);
-    if (named.length === 0) return;
-    await this.db
-      .deleteFrom("automation_triggers")
-      .where("id", "in", named)
-      .execute();
   }
 
   async listTriggers(automationId: string): Promise<AutomationTrigger[]> {
@@ -659,7 +601,6 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "=", automationId)
-      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 
@@ -674,7 +615,6 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .selectFrom("automation_triggers")
       .selectAll()
       .where("automation_id", "in", automationIds)
-      .where("type", "<>", LEGACY_MESSAGE_TRIGGER)
       .orderBy("created_at", "asc")
       .execute();
 

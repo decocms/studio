@@ -210,22 +210,6 @@ describe("connections of Dex's runs in a founder's direct chat", () => {
     expect(await reaches(await morning(), null)).toEqual([connection]);
   });
 
-  test("a turn the channel_message row migration 323 kept started still does", async () => {
-    const dexDm = await dm();
-    const copy = await triggerOf(dexDm);
-    // The old row as it was: no conversation switch.
-    const { conversation: _, ...config } = JSON.parse(copy.params ?? "{}");
-    const legacy = await automations.addTrigger({
-      automation_id: dexDm.id,
-      type: "channel_message",
-      params: JSON.stringify({
-        connection_ids: [copy.connection_id],
-        ...config,
-      }),
-    });
-    expect(await reaches(dexDm, legacy.id)).toEqual([connection]);
-  });
-
   test("still do after a person renamed and edited them, and never an excluded connection", async () => {
     const runs: [Automation, string | null][] = [
       [await dm(), (await triggerOf(await dm())).id],

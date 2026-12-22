@@ -24,7 +24,6 @@ import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
 import {
   copyAttachedMedia,
-  ingestInBatches,
   type JiraChannelDeps,
   type JiraChannelPlan,
   type JiraChannelTarget,
@@ -34,7 +33,7 @@ import {
 } from "./channel-ingest";
 import { copyJiraMedia, type JiraMediaDeps } from "./channel-media";
 import { attachmentMessageId, commentMessageId } from "./channel-mapper";
-import { JiraClient, jiraRetryDelayMs, normalizeSiteUrl } from "./client";
+import { JiraClient, normalizeSiteUrl } from "./client";
 
 /** What a webhook delivery asks the channel to do. */
 export type JiraChannelEvent =
@@ -114,13 +113,6 @@ export function requireJiraChannelRuntime(): JiraChannelRuntime {
   }
   return runtime;
 }
-
-/** One delivery's outcome in place: ids and counts only, never content. */
-export type JiraChannelOutcome =
-  | { status: "done"; on: number; removed: number; errors: string[] }
-  | { status: "skipped"; reason: string }
-  | { status: "retry"; delayMs: number; error: string }
-  | { status: "error"; error: string };
 
 /** What the channel's jobs run with: the connection, its reads and writes. */
 export interface JiraChannelJob {
@@ -295,37 +287,5 @@ export async function afterJiraEventsStored(
   await copyAttachedMedia(deps, events).catch(failed("files"));
   if (events.some((e) => e.type === "person.upsert")) {
     await deps.afterPeople?.().catch(failed("pictures"));
-  }
-}
-
-/**
- * One delivery's channel work in a single call, written in place: what its
- * `channelEvent` run does across `parse`, `store` and `tidy`, folded to an
- * outcome. Never throws.
- */
-export async function runJiraChannelEvent(
-  rt: JiraChannelRuntime,
-  integrationId: string,
-  event: JiraChannelEvent,
-  opts: { avatars?: boolean; media?: boolean } = {},
-): Promise<JiraChannelOutcome> {
-  try {
-    const job = await jiraChannelJob(rt, integrationId, opts);
-    if ("skipped" in job) return { status: "skipped", reason: job.skipped };
-    const plan = await planEvent(job, event);
-    await ingestInBatches(job.deps, job.target, plan.events);
-    if (plan.people) await job.deps.afterPeople?.();
-    return {
-      status: "done",
-      on: plan.on.length,
-      removed: plan.removed.length,
-      errors: plan.errors,
-    };
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    const delayMs = jiraRetryDelayMs(err);
-    return delayMs === null
-      ? { status: "error", error }
-      : { status: "retry", delayMs, error };
   }
 }

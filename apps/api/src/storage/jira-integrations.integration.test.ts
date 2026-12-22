@@ -7,6 +7,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
+import { ChannelsStorage } from "./channels";
 import { JiraIntegrationStorage } from "./jira-integrations";
 
 const ORG = "org_1";
@@ -32,19 +33,25 @@ describe("JiraIntegrationStorage and its channel connection", () => {
   });
 
   const save = (
-    over: Partial<Parameters<JiraIntegrationStorage["upsert"]>[0]> = {},
+    over: Partial<Parameters<JiraIntegrationStorage["connectSite"]>[0]> = {},
   ) =>
-    jira.upsert({
+    jira.connectSite({
       organizationId: ORG,
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      boardId: null,
-      boardName: null,
-      enabled: false,
+      externalId: "example.atlassian.net",
       createdBy: "user_1",
       ...over,
     });
+
+  /** A board picked on the connection (`save_board_selection`). */
+  const pick = (organizationId: string, connectionId: string, id: string) =>
+    new ChannelsStorage(database.db).ensureConversation(
+      organizationId,
+      connectionId,
+      { id: `board:${id}`, kind: "unknown" },
+    );
 
   const connections = () =>
     database.db
@@ -62,15 +69,8 @@ describe("JiraIntegrationStorage and its channel connection", () => {
       .orderBy("organization_id")
       .execute();
 
-  const conversations = () =>
-    database.db
-      .selectFrom("channels.conversations")
-      .select(["connection_id", "external_id", "kind", "title", "visibility"])
-      .orderBy("external_id")
-      .execute();
-
-  it("creates the site's connection, linked, and the board's conversation", async () => {
-    const saved = await save({ boardId: "42", boardName: "Example board" });
+  it("creates the site's connection, linked, with no board", async () => {
+    const saved = await save();
     const [connection, ...rest] = await connections();
     expect(rest).toEqual([]);
     expect(connection).toMatchObject({
@@ -80,35 +80,24 @@ describe("JiraIntegrationStorage and its channel connection", () => {
       name: "example.atlassian.net",
       kind: "api_token",
       created_by: "user_1",
-      source_linked_by: "user_1",
     });
     expect(saved.connectionId).toBe(connection?.id ?? "");
-    expect(await conversations()).toEqual([
-      {
-        connection_id: connection?.id ?? "",
-        external_id: "board:42",
-        kind: "unknown",
-        title: "Example board",
-        visibility: "internal",
-      },
-    ]);
+    expect(await jira.selectedBoardIds(ORG, saved.connectionId ?? "")).toEqual(
+      [],
+    );
   });
 
-  it("updates on a second save instead of duplicating", async () => {
+  it("updates the same site in place, keeping its connection and boards", async () => {
     const first = await save();
-    const second = await save({ boardId: "42", enabled: true });
+    await pick(ORG, first.connectionId ?? "", "42");
+    const second = await save({ apiToken: "token-2" });
     expect(second.id).toBe(first.id);
     expect(second.connectionId).toBe(first.connectionId);
-    expect(second.enabled).toBe(true);
+    expect(second.apiToken).toBe("token-2");
     expect(await connections()).toHaveLength(1);
-    expect((await conversations()).map((c) => c.external_id)).toEqual([
-      "board:42",
-    ]);
-    const rows = await database.db
-      .selectFrom("org_jira_integrations")
-      .select("id")
-      .execute();
-    expect(rows).toHaveLength(1);
+    expect(await jira.selectedBoardIds(ORG, second.connectionId ?? "")).toEqual(
+      ["42"],
+    );
   });
 
   it("keeps one integration under concurrent first saves", async () => {
@@ -117,24 +106,59 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(await connections()).toHaveLength(1);
   });
 
-  it("moves to a new connection when the site changes", async () => {
-    const first = await save({ boardId: "42" });
-    const moved = await save({ siteUrl: "https://other.atlassian.net" });
-    expect(moved.connectionId).not.toBe(first.connectionId);
-    expect((await connections()).map((c) => c.external_id)).toEqual([
-      "other.atlassian.net",
-    ]);
-    // The old site's board went with its connection.
-    expect(await conversations()).toEqual([]);
+  it("refuses another site while one is connected", async () => {
+    await save();
+    await expect(
+      save({ siteUrl: "https://other.atlassian.net" }),
+    ).rejects.toThrow(/already has Jira connected for example.atlassian.net/);
   });
 
-  it("recreates a connection someone deleted", async () => {
-    const first = await save();
-    await database.db.deleteFrom("channels.connections").execute();
-    expect((await jira.getByOrg(ORG))?.connectionId).toBeNull();
-    const again = await save();
-    expect(again.connectionId).not.toBeNull();
-    expect(again.connectionId).not.toBe(first.connectionId);
+  it("reads the boards selected on the connection: not a deleted one, nor another conversation", async () => {
+    const { connectionId } = await save();
+    const id = connectionId ?? "";
+    await pick(ORG, id, "43");
+    await pick(ORG, id, "42");
+    await pick(ORG, id, "7");
+    await new ChannelsStorage(database.db).ensureConversation(ORG, id, {
+      id: "group-1",
+      kind: "group",
+    });
+    await new ChannelsStorage(database.db).setConversationsDeleted(
+      ORG,
+      id,
+      ["board:7"],
+      true,
+    );
+    expect(await jira.selectedBoardIds(ORG, id)).toEqual(["42", "43"]);
+    expect(await jira.selectedBoardIds(OTHER_ORG, id)).toEqual([]);
+  });
+
+  it("lists for the sweep only the integrations whose connection has a board", async () => {
+    const own = await save();
+    const other = await save({ organizationId: OTHER_ORG });
+    expect(await jira.listWithBoardsIds()).toEqual([]);
+    await pick(OTHER_ORG, other.connectionId ?? "", "42");
+    expect(await jira.listWithBoardsIds()).toEqual([other.id]);
+    await pick(ORG, own.connectionId ?? "", "42");
+    expect((await jira.listWithBoardsIds()).sort()).toEqual(
+      [own.id, other.id].sort(),
+    );
+    await new ChannelsStorage(database.db).setConversationsDeleted(
+      OTHER_ORG,
+      other.connectionId ?? "",
+      ["board:42"],
+      true,
+    );
+    expect(await jira.listWithBoardsIds()).toEqual([own.id]);
+  });
+
+  it("makes the webhook's signing secret once, and reads it back", async () => {
+    const saved = await save();
+    expect(await jira.getWebhookSigningSecret(saved.id)).toBeNull();
+    const secret = await jira.ensureWebhookSigningSecret(ORG);
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(await jira.ensureWebhookSigningSecret(ORG)).toBe(secret);
+    expect(await jira.getWebhookSigningSecret(saved.id)).toBe(secret);
   });
 
   it("gives each org its own connection to the same site", async () => {
@@ -161,14 +185,14 @@ describe("JiraIntegrationStorage and its channel connection", () => {
   });
 
   it("deletes its connection with it, and only its own", async () => {
-    await save({ boardId: "42" });
+    const own = await save();
+    await pick(ORG, own.connectionId ?? "", "42");
     await save({ organizationId: OTHER_ORG });
     expect(await jira.delete(ORG)).toBe(true);
     expect(await jira.getByOrg(ORG)).toBeNull();
     expect((await connections()).map((c) => c.organization_id)).toEqual([
       OTHER_ORG,
     ]);
-    expect(await conversations()).toEqual([]);
     expect(await jira.delete(ORG)).toBe(false);
   });
 });

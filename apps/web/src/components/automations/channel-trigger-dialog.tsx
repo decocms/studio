@@ -13,7 +13,6 @@ import {
   useChannelTriggerConversations,
 } from "@/hooks/use-channel-triggers";
 import { useAutomationActions } from "@/hooks/use-automations";
-import { useJiraIntegration } from "@/hooks/use-jira-integration";
 import { useT } from "@/i18n/use-t.ts";
 import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { track } from "@/lib/posthog-client";
@@ -91,10 +90,9 @@ export function ChannelTriggerDialog({
     eventList.find((e) => e.type === picked) ?? eventList[0] ?? null;
   const conversational = event?.conversational ?? false;
   const onTransition = event?.type === ISSUE_TRANSITIONED;
-  // The board the org's Jira integration watches: its statuses.
-  const jiraBoardId = useJiraIntegration().data?.boardId ?? null;
+  // The statuses of the boards selected on the Jira connection.
   const { rule } = useTransitionChoice(
-    open && onTransition ? jiraBoardId : null,
+    open && onTransition ? connectionId : null,
     transition,
     true,
   );
@@ -293,7 +291,7 @@ export function ChannelTriggerDialog({
 
           {connectionId && onTransition && (
             <JiraTransitionFields
-              boardId={open ? jiraBoardId : null}
+              connectionId={open ? connectionId : null}
               choice={transition}
               onChange={setTransition}
               anyStatus

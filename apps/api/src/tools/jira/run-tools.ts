@@ -2,14 +2,14 @@
  * The Jira tools a Jira-triggered run is served instead of the board tools.
  *
  * The run works on an ISSUE — or, when a person started it on a batch, on a
- * SET of issues — and reaches the rest of the integration's board from
- * there: it reads them, searches them, comments on them, moves them, creates
- * them and fetches their files, all through Studio with the integration's
- * own credential, which never reaches the sandbox. `issueKey` on each tool
- * picks the issue; a run on one issue can leave it out. Any issue on the
- * board is fair game, one elsewhere on the Jira site is not: the credential
- * reaches every project the account can see, and the board is what the
- * organization connected.
+ * SET of issues — and reaches the rest of the boards selected on the
+ * integration's channel connection from there: it reads them, searches
+ * them, comments on them, moves them, creates them and fetches their files,
+ * all through Studio with the integration's own credential, which never
+ * reaches the sandbox. `issueKey` on each tool picks the issue; a run on one
+ * issue can leave it out. Any issue on a selected board is fair game, one
+ * elsewhere on the Jira site is not: the credential reaches every project
+ * the account can see, and the boards are what the organization picked.
  *
  * Each Jira operation is the Jira channel's (`tools/channels/native/jira.ts`),
  * reached through the integration's channel connection, so what a run writes
@@ -126,27 +126,43 @@ async function resolveRunIssue(
   const runKeys = runIssueKeys(thread?.metadata);
   if (runKeys.length === 0) {
     const issueKey = requireIssueKey(requestedKey);
-    await assertOnBoard(client, integration, issueKey);
+    await assertOnBoard(ctx, client, integration, issueKey);
     return { integration, client, issueKey };
   }
   const picked = pickIssue(runKeys, requestedKey);
-  if (!picked.inRun) await assertOnBoard(client, integration, picked.key);
+  if (!picked.inRun) await assertOnBoard(ctx, client, integration, picked.key);
   return { integration, client, issueKey: picked.key };
 }
 
+/** The boards selected on the integration's channel connection. */
+async function connectedBoards(
+  ctx: StudioContext,
+  integration: OrgJiraIntegration,
+): Promise<string[]> {
+  return integration.connectionId
+    ? ctx.storage.jiraIntegrations.selectedBoardIds(
+        integration.organizationId,
+        integration.connectionId,
+      )
+    : [];
+}
+
 async function assertOnBoard(
+  ctx: StudioContext,
   client: JiraClient,
   integration: OrgJiraIntegration,
   issueKey: string,
 ): Promise<void> {
-  if (!integration.boardId) {
+  const boardIds = await connectedBoards(ctx, integration);
+  if (boardIds.length === 0) {
     throw new Error(
-      `Jira has no board connected, so ${issueKey} cannot be checked — only this run's issues are reachable`,
+      `Jira has no board selected, so ${issueKey} cannot be checked — only this run's issues are reachable`,
     );
   }
-  if (!(await client.isOnBoard(integration.boardId, issueKey))) {
-    throw new Error(`${issueKey} is not on the connected Jira board`);
+  for (const boardId of boardIds) {
+    if (await client.isOnBoard(boardId, issueKey)) return;
   }
+  throw new Error(`${issueKey} is not on a selected Jira board`);
 }
 
 export const JIRA_ISSUE_GET = defineTool({
@@ -325,19 +341,24 @@ export const JIRA_ISSUE_SEARCH = defineTool({
       organization.id,
     );
     if (!integration) throw new Error("Jira is not connected for this org");
-    if (!integration.boardId) {
-      throw new Error("Jira has no board connected to search");
+    const boardIds = await connectedBoards(ctx, integration);
+    if (boardIds.length === 0) {
+      throw new Error("Jira has no board selected to search");
     }
     const client = new JiraClient(
       integration.siteUrl,
       integration.email,
       integration.apiToken,
     );
-    const scope = await boardScopeJql(
-      client,
-      await runChannel(ctx, integration),
-      integration.boardId,
-    );
+    const channel = await runChannel(ctx, integration);
+    const scopes = [];
+    for (const boardId of boardIds) {
+      scopes.push(await boardScopeJql(client, channel, boardId));
+    }
+    const scope =
+      scopes.length === 1
+        ? scopes[0]!
+        : scopes.map((jql) => `(${jql})`).join(" OR ");
     const { issues, truncated } = await searchIssues(
       client,
       integration.siteUrl,
@@ -372,7 +393,7 @@ export const JIRA_ISSUE_CREATE = defineTool({
   name: "JIRA_ISSUE_CREATE",
   description:
     "Create a Jira issue in the project this run works in (from a chat: the " +
-    "connected board's project) — a release card, " +
+    "selected board's project) — a release card, " +
     "a follow-up found along the way — then comment on it, link it and move " +
     "it with the other Jira tools by its key. If an open issue this " +
     "integration created in the last two weeks already has this exact " +
@@ -449,12 +470,18 @@ export const JIRA_ISSUE_CREATE = defineTool({
         );
       }
     } else {
-      if (!integration.boardId) {
+      const projects = new Set<string>();
+      for (const boardId of await connectedBoards(ctx, integration)) {
+        projects.add(await client.getBoardProjectKey(boardId));
+      }
+      if (projects.size !== 1) {
         throw new Error(
-          "Jira has no board connected, so there is no project to create in",
+          projects.size === 0
+            ? "Jira has no board selected, so there is no project to create in"
+            : `The selected boards are in ${[...projects].join(", ")}: create from a run on an issue of the project`,
         );
       }
-      projectKey = await client.getBoardProjectKey(integration.boardId);
+      [projectKey] = projects;
     }
     if (!projectKey || !PROJECT_KEY.test(projectKey)) {
       throw new Error(`"${projectKey}" is not a Jira project key`);
@@ -467,7 +494,7 @@ export const JIRA_ISSUE_CREATE = defineTool({
         ? pickIssue(runKeys, requested)
         : { key: requireIssueKey(requested), inRun: false };
       if (relatesTo.includes(picked.key)) continue;
-      if (!picked.inRun) await assertOnBoard(client, integration, picked.key);
+      if (!picked.inRun) await assertOnBoard(ctx, client, integration, picked.key);
       relatesTo.push(picked.key);
     }
 
@@ -485,7 +512,6 @@ export const JIRA_ISSUE_CREATE = defineTool({
           `This run already created ${alreadyCreated.length} issues (${alreadyCreated.join(", ")}), the most one run may`,
         );
       }
-      const boardId = integration.boardId;
       const created = await createIssue(client, {
         projectKey,
         issueType: input.issueType,
@@ -502,6 +528,9 @@ export const JIRA_ISSUE_CREATE = defineTool({
             fields[meta.storyPointsFieldId] = input.storyPoints;
           }
           if (input.sprint === "active") {
+            const boardId = meta.sprintFieldId
+              ? await sprintBoard(ctx, client, integration, projectKey)
+              : null;
             if (!boardId || !meta.sprintFieldId) {
               throw new Error(
                 `${meta.issueTypeName} in ${projectKey} cannot go in a sprint — pass sprint: "none"`,
@@ -559,6 +588,22 @@ export const JIRA_ISSUE_CREATE = defineTool({
     };
   },
 });
+
+/** The first selected board of the project: whose running sprint a new
+ *  issue goes in. */
+async function sprintBoard(
+  ctx: StudioContext,
+  client: JiraClient,
+  integration: OrgJiraIntegration,
+  projectKey: string | undefined,
+): Promise<string | null> {
+  for (const boardId of await connectedBoards(ctx, integration)) {
+    if ((await client.getBoardProjectKey(boardId)) === projectKey) {
+      return boardId;
+    }
+  }
+  return null;
+}
 
 /**
  * The issue to return instead of creating one with this summary, or null:

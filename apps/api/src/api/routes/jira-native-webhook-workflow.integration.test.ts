@@ -3,8 +3,9 @@
  * against real Postgres and a real DBOS executor, with Jira faked at its
  * HTTP boundary: a signed delivery is recorded as a run named by its body,
  * whose steps start a status change's settle wait, re-read the issue into
- * the board's conversation (keeping `restore`) and offer what is new. The
- * old per-org URL hands its deliveries to the same run.
+ * the board's conversation (keeping `restore`) and offer what is new. A
+ * status change an `issue_transitioned` trigger answers is claimed once the
+ * issue settles, on a connection with a board selected.
  */
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 // The settle wait sleeps this and 5s; read when settings first load.
@@ -70,11 +71,12 @@ import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { OrgJiraIntegration } from "@/storage/types";
 import fixture from "../../jira/fixtures/channel-issue.json";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
-import { createJiraWebhookRoutes } from "./jira-webhook";
 
 const ORG = "org_1";
 const SITE = "https://example.atlassian.net";
 const ISSUE = "10001";
+/** The changelog entry of the move Jira's history holds. */
+const SETTLED_MOVE = "30011";
 
 /** Jira's answers for one board (42, project EX) and issue 10001. */
 function fakeJira(input: unknown): Response {
@@ -100,6 +102,31 @@ function fakeJira(input: unknown): Response {
   }
   if (path === "/rest/api/3/filter/77") {
     return Response.json({ jql: 'project = "EX" ORDER BY Rank ASC' });
+  }
+  if (path === "/rest/api/3/changelog/bulkfetch") {
+    // Moved to Doing ten minutes ago, from To Do: it rests there.
+    return Response.json({
+      issueChangeLogs: [
+        {
+          issueId: ISSUE,
+          changeHistories: [
+            {
+              id: SETTLED_MOVE,
+              created: Date.now() - 10 * 60_000,
+              items: [
+                {
+                  fieldId: "status",
+                  from: "10000",
+                  fromString: "To Do",
+                  to: "10003",
+                  toString: "Doing",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
   }
   if (path === "/rest/api/3/search/jql") {
     const jql = url.searchParams.get("jql") ?? "";
@@ -176,17 +203,20 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     const webhooks = new ChannelWebhookStorage(database.db);
     const segments = new ChannelSegmentsStorage(database.db);
 
-    integration = await jira.upsert({
+    integration = await jira.connectSite({
       organizationId: ORG,
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token-example",
-      boardId: "42",
-      boardName: "Board 42",
-      enabled: true,
+      externalId: "example.atlassian.net",
       createdBy: "user_1",
     });
     connectionId = integration.connectionId ?? "";
+    await channels.ensureConversation(ORG, connectionId, {
+      id: "board:42",
+      kind: "unknown",
+      title: "Board 42",
+    });
     signingSecret = await jira.ensureWebhookSigningSecret(ORG);
     await new OrganizationSettingsStorage(database.db).upsert(ORG, {
       flags: { channels_enabled: true },
@@ -256,10 +286,6 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       await next();
     });
     app.route("/api/_channels", createNativeChannelWebhookRoutes());
-    app.route(
-      "/api/_jira",
-      createJiraWebhookRoutes({ db: database.db, encryptionKey }),
-    );
   });
 
   afterAll(async () => {
@@ -277,13 +303,6 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
 
   const toNative = (body: string, headers: Record<string, string> = {}) =>
     app.request(`/api/_channels/native/jira/${connectionId}/webhook`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body,
-    });
-
-  const toOldUrl = (body: string, headers: Record<string, string> = {}) =>
-    app.request(`/api/_jira/webhook/${integration.webhookSecret}`, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
       body,
@@ -392,7 +411,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     expect(comment?.deleted_at).toBeNull();
   }, 60_000);
 
-  it("a redelivery, on either URL, joins the delivery's run", async () => {
+  it("a redelivery joins the delivery's run", async () => {
     const body = commentUpdated(4);
     const [a, b] = await Promise.all([
       toNative(body, signed(body)),
@@ -400,7 +419,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     ]);
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    expect(await (await toOldUrl(body, signed(body))).json()).toEqual({
+    expect(await (await toNative(body, signed(body))).json()).toEqual({
       received: true,
       duplicate: true,
     });
@@ -408,28 +427,12 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     expect(await runsFor(body)).toHaveLength(1);
   }, 60_000);
 
-  it("the old URL hands a delivery to the same run; once one came signed, an unsigned one is refused", async () => {
-    const body = commentUpdated(5);
-    const res = await toOldUrl(body, signed(body));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ received: true });
-    const [run] = await runsFor(body);
-    expect(run!.workflowID.startsWith(`native:${connectionId}:`)).toBe(true);
-    await finish(run!.workflowID);
-    expect((await thread()).length).toBeGreaterThan(0);
-    // A signed delivery arrived: an unsigned one is refused from now on.
-    const unsigned = commentUpdated(6);
-    expect((await toOldUrl(unsigned)).status).toBe(401);
-    expect(await runsFor(unsigned)).toEqual([]);
-  }, 60_000);
-
-  it("refuses a bad signature on both URLs, and an unsigned delivery on the native one", async () => {
+  it("refuses a bad signature, and an unsigned delivery", async () => {
     const body = commentUpdated(7);
     const forged = { "x-hub-signature": sign(body, "not-the-secret") };
     expect((await toNative(body, forged)).status).toBe(401);
     expect((await toNative(body)).status).toBe(401);
     expect((await toNative(`${body} `, signed(body))).status).toBe(401);
-    expect((await toOldUrl(body, forged)).status).toBe(401);
     expect(await runsFor(body)).toEqual([]);
     expect(await runsFor(`${body} `)).toEqual([]);
   }, 60_000);
@@ -489,31 +492,71 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     await finishAll(comment);
     expect(await settleWaits()).toEqual([wait]);
 
-    // The wait ends on its own (Jira's history isn't faked: no fire).
+    // The wait ends on its own: Jira's history has a later move, which
+    // decides instead (no fire for this one).
     await finish(wait);
   }, 60_000);
 
-  it("an integration with no channel connection starts no settle wait: its triggers are on the connection", async () => {
-    await database.db
-      .updateTable("org_jira_integrations")
-      .set({ connection_id: null })
-      .where("id", "=", integration.id)
-      .execute();
+  it("fires the trigger the settled move answers, once", async () => {
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "Into Doing",
+      active: true,
+      created_by: "user_1",
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: `decopilot_${ORG}`,
+    });
+    await automations.addTrigger({
+      automation_id: automation.id,
+      type: "channel_trigger",
+      connection_id: connectionId,
+      event_type: "issue_transitioned",
+      params: JSON.stringify({ to_status: "Doing" }),
+    });
+    const claims = () =>
+      database.db
+        .selectFrom("jira_trigger_claims")
+        .select("changelog_id")
+        .where("organization_id", "=", ORG)
+        .where("jira_issue_id", "=", ISSUE)
+        .execute();
+
+    const body = statusChanged(SETTLED_MOVE);
+    expect((await toNative(body, signed(body))).status).toBe(200);
+    await finishAll(body);
+    const wait = `jira-settle:${integration.id}:${SETTLED_MOVE}`;
+    expect(await settleWaits()).toContain(wait);
+    await finish(wait);
+    expect(await claims()).toEqual([{ changelog_id: SETTLED_MOVE }]);
+
+    // Redelivered: the move was claimed, nothing fires again.
+    const again = await toNative(body, signed(body));
+    expect(await again.json()).toMatchObject({ duplicate: true });
+    expect(await claims()).toEqual([{ changelog_id: SETTLED_MOVE }]);
+  }, 60_000);
+
+  it("a connection with no board selected starts no settle wait", async () => {
+    await channels.setConversationsDeleted(
+      ORG,
+      connectionId,
+      ["board:42"],
+      true,
+    );
     try {
-      const body = statusChanged("30010");
-      const res = await toOldUrl(body, signed(body));
-      expect(res.status).toBe(202);
-      expect(await res.json()).toEqual({ received: true, ignored: true });
-      expect(await runsFor(body)).toEqual([]);
+      const body = statusChanged("30012");
+      expect((await toNative(body, signed(body))).status).toBe(200);
+      await finishAll(body);
       expect(await settleWaits()).not.toContain(
-        `jira-settle:${integration.id}:30010`,
+        `jira-settle:${integration.id}:30012`,
       );
     } finally {
-      await database.db
-        .updateTable("org_jira_integrations")
-        .set({ connection_id: connectionId })
-        .where("id", "=", integration.id)
-        .execute();
+      await channels.setConversationsDeleted(
+        ORG,
+        connectionId,
+        ["board:42"],
+        false,
+      );
     }
   }, 60_000);
 });

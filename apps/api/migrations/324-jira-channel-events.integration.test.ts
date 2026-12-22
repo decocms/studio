@@ -42,14 +42,12 @@ describe("migration 324 — Jira's channel events", () => {
     const integration = await new JiraIntegrationStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
-    ).upsert({
+    ).connectSite({
       organizationId: "org_1",
       siteUrl: "https://example.atlassian.net",
       email: "bot@example.com",
       apiToken: "token",
-      boardId: "42",
-      boardName: "Board 42",
-      enabled: true,
+      externalId: "example.atlassian.net",
       createdBy: "user_1",
     });
     jiraConnection = integration.connectionId ?? "";

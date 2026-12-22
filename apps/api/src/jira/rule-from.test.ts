@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  directionAcross,
   directionOf,
   fromKey,
   needsDirection,
@@ -7,7 +8,6 @@ import {
   pickRule,
   type RuleFrom,
   ruleConflict,
-  ruleFromColumns,
   sharedStatuses,
 } from "./rule-from";
 
@@ -129,16 +129,27 @@ describe("ruleConflict", () => {
   });
 });
 
-describe("ruleFromColumns", () => {
-  it("reads a trigger's origin, any when unset", () => {
-    expect(ruleFromColumns({ from_kind: null, from_statuses: [] })).toEqual({
-      kind: "any",
-    });
-    expect(ruleFromColumns({ from_kind: "later", from_statuses: [] })).toEqual({
-      kind: "later",
-    });
-    expect(
-      ruleFromColumns({ from_kind: "statuses", from_statuses: ["QA"] }),
-    ).toEqual({ kind: "statuses", statuses: ["QA"] });
+describe("directionAcross", () => {
+  const todo = ["1"];
+  const doing = ["2"];
+  const done = ["3"];
+
+  it("is the direction of the board that places both statuses", () => {
+    expect(directionAcross([[todo, doing, done]], "1", "2")).toBe("earlier");
+    expect(directionAcross([[["9"]], [todo, doing, done]], "3", "2")).toBe(
+      "later",
+    );
+  });
+
+  it("is the one the boards agree on, null when two disagree", () => {
+    const same = [todo, doing, done];
+    expect(directionAcross([same, same], "1", "3")).toBe("earlier");
+    expect(directionAcross([same, [done, doing, todo]], "1", "3")).toBeNull();
+  });
+
+  it("is null with no board, or none placing both", () => {
+    expect(directionAcross([], "1", "2")).toBeNull();
+    expect(directionAcross([[todo]], "1", "2")).toBeNull();
+    expect(directionAcross([[todo, doing]], null, "2")).toBeNull();
   });
 });

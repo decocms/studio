@@ -1292,15 +1292,13 @@ describe("CHANNELS_ACTION tools", () => {
     const writes = () => jira.calls.filter((c) => c.method !== "GET");
 
     beforeAll(async () => {
-      // Saving the credential creates the site's connection and the board.
-      const integration = await jiraIntegrations.upsert({
+      // Connecting the site creates its connection; the boards come below.
+      const integration = await jiraIntegrations.connectSite({
         organizationId: ORG_ID,
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
         apiToken: "token",
-        boardId: "42",
-        boardName: "Board 42",
-        enabled: true,
+        externalId: "example.atlassian.net",
         createdBy: USER_ID,
       });
       if (!integration.connectionId) throw new Error("no connection");

@@ -4,7 +4,6 @@
  */
 
 import { GitHubIcon } from "@/components/icons/github-icon";
-import { JiraIcon } from "@/components/icons/jira-icon";
 import {
   useAutomationActions,
   type AutomationTrigger,
@@ -143,7 +142,6 @@ export function TriggerCard({
             : trigger.type === "card_mention"
               ? t("automations.triggerCard.cardMention")
               : null;
-  const isJiraTransition = trigger.type === "jira_transition";
   const isGithubPullRequest = trigger.type === "github_pull_request";
   const isAlertOpened = trigger.type === "alert_opened";
   const isChannelTrigger = trigger.type === "channel_trigger";
@@ -220,8 +218,6 @@ export function TriggerCard({
       <div className="flex items-center gap-2.5 px-3 py-2.5 surface group">
         {isChannelTrigger ? null : isCron ? (
           <Clock size={14} className="text-muted-foreground shrink-0" />
-        ) : isJiraTransition ? (
-          <JiraIcon size={14} className="shrink-0" />
         ) : isGithubPullRequest ? (
           <GitHubIcon size={14} className="text-muted-foreground shrink-0" />
         ) : isColumnTransition || prStarter ? (
@@ -288,23 +284,17 @@ export function TriggerCard({
                     })
                   : prStarter
                     ? prStarter
-                    : isJiraTransition
-                      ? t("automations.triggerCard.issueEntersJiraStatus", {
-                          status: trigger.column_key ?? "",
-                        })
-                      : isWebhook
-                        ? t("automations.triggerCard.webhookPostToFire")
-                        : isAlertOpened
-                          ? t("automations.triggerCard.alertOpened")
-                          : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
+                    : isWebhook
+                      ? t("automations.triggerCard.webhookPostToFire")
+                      : isAlertOpened
+                        ? t("automations.triggerCard.alertOpened")
+                        : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
             </span>
             {isColumnTransition && <ColumnOrigin from={trigger.from} />}
-            {isJiraTransition && <JiraOrigin from={trigger.from} />}
             {!isCron &&
               !isWebhook &&
               !isColumnTransition &&
               !prStarter &&
-              !isJiraTransition &&
               trigger.params &&
               Object.keys(trigger.params).length > 0 && (
                 <span className="text-xs text-muted-foreground/60 truncate">
@@ -529,13 +519,4 @@ function jiraOriginText(
     });
   }
   return null;
-}
-
-function JiraOrigin({ from }: { from: AutomationTrigger["from"] }) {
-  const t = useT();
-  const text = jiraOriginText(from, t);
-  if (!text) return null;
-  return (
-    <span className="text-xs text-muted-foreground/60 truncate">{text}</span>
-  );
 }

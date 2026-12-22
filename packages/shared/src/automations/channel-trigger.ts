@@ -13,7 +13,6 @@
 import {
   ChannelMessageEventParamsSchema,
   type ChannelMessageTriggerConfig,
-  ChannelMessageTriggerConfigSchema,
 } from "./channel-message.ts";
 
 export const CHANNEL_TRIGGER = "channel_trigger";
@@ -72,29 +71,4 @@ export function conversationTriggerConfig(
   return conversation === true
     ? { ...config, connection_ids: [trigger.connection_id] }
     : null;
-}
-
-/**
- * The config of a conversation trigger that something stored before names
- * by id: a segment (`channel_segments.trigger_id`), a run, a hand-over.
- *
- * Migration 323 copied every `channel_message` trigger to `channel_trigger`
- * rows and kept the old rows for the rolling deploy. Until a later migration
- * deletes them, an id stored before the copy may still name an old row; it
- * reads from its own params, which name its connections. No query selects
- * those rows by type any more, so they start nothing new; this only lets a
- * turn placed before the deploy finish. Delete the `channel_message` branch
- * with the old rows.
- */
-export function referencedTriggerConfig(
-  trigger: StoredChannelTrigger,
-  conversational: ReadonlySet<string>,
-): ChannelMessageTriggerConfig | null {
-  if (trigger.type === "channel_message") {
-    const parsed = ChannelMessageTriggerConfigSchema.safeParse(
-      parseParams(trigger.params),
-    );
-    return parsed.success ? parsed.data : null;
-  }
-  return conversationTriggerConfig(trigger, conversational);
 }

@@ -184,7 +184,6 @@ import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential
 import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
 import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
-import { createJiraWebhookRoutes } from "./routes/jira-webhook";
 import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
@@ -1701,15 +1700,16 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Git provider OAuth callbacks: the state, not the URL, carries org+user.
   app.route("/api/_git", gitProviderCallbackRoutes);
 
-  // Jira: the issue-event intake that starts runs, and the attachment grant
-  // route those runs download through. Both authenticate by capability
-  // (per-org secret, signed token), not by session.
-  const jiraRouteDeps = {
-    db: database.db,
-    encryptionKey: getSettings().encryptionKey,
-  };
-  app.route("/api/_jira", createJiraWebhookRoutes(jiraRouteDeps));
-  app.route("/api/_jira", createJiraAttachmentRoutes(jiraRouteDeps));
+  // Jira: the attachment grant route runs download through. It
+  // authenticates by a signed token, not by session. Jira's webhook is the
+  // native channel route's (`/api/_channels/native/jira/...`).
+  app.route(
+    "/api/_jira",
+    createJiraAttachmentRoutes({
+      db: database.db,
+      encryptionKey: getSettings().encryptionKey,
+    }),
+  );
 
   // The native channel routes (mounted further down, as they need the
   // context) take requests from anyone: cap them per IP and per connection
@@ -2329,7 +2329,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   setAlertOpenedDispatcher((alert) =>
     automationEventDispatcher.dispatchAlertOpened(alert),
   );
-  // `channel_message` starters: ingestion places matched messages in their
+  // Message triggers: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
   setChannelEventRuntime({
@@ -2960,15 +2960,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Fires now run on the partitioned queue, so these rows are orphaned;
     // deleteQueue is a no-op once they're gone. Stale gate workflows still
     // ENQUEUED from a previous version are cancelled by the reconciler.
-    // `jira-push` carried the retired board→Jira mirror, and `jira-channel`
-    // the retired `jiraChannelWorkflow`; their rows are orphaned the same way.
     await Promise.allSettled(
-      [
-        "automations-gate",
-        "automations-global",
-        "jira-push",
-        "jira-channel",
-      ].map((q) => DBOS.deleteQueue(q)),
+      ["automations-gate", "automations-global"].map((q) =>
+        DBOS.deleteQueue(q),
+      ),
     );
     // MIGRATION: drop the retired per-org `automations-org-<orgId>` queue rows
     // (empty ones only) so DBOS stops launching a dequeue loop for each. Runs

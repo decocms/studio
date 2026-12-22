@@ -1,7 +1,7 @@
 /**
  * Segmentation of a channel conversation: does a new message continue a
  * segment of the conversation or start one? A segment is what a
- * `channel_message` trigger maps to one Studio thread, so a group chat that
+ * message trigger maps to one Studio thread, so a group chat that
  * talks for months doesn't become one endless thread.
  *
  * Pure and deterministic: the caller loads the segments it knows about and

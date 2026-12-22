@@ -109,7 +109,7 @@ describe("resolveThreadToolNames", () => {
   // The Super Agent on Claude Code reaches Studio and Jira directly, not
   // through the connection search/call gateway.
   test("a chat gets the Studio catalog, Jira included", () => {
-    for (const name of [...JIRA_RUN_TOOL_NAMES, "JIRA_BOARDS_LIST"] as const) {
+    for (const name of JIRA_RUN_TOOL_NAMES) {
       expect(THREAD_TOOL_NAMES).toContain(name);
     }
     expect(THREAD_TOOL_NAMES.length).toBe(TOOL_BY_NAME.size - 4);

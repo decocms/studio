@@ -45,7 +45,7 @@ export const GITHUB_READS_QUEUE = "task-board-github-reads";
  *  wait spends its time in a durable sleep, and a cap would let a busy board
  *  hold every slot asleep. */
 export const BOARD_TRANSITIONS_QUEUE = "board-transitions";
-/** Turns of `channel_message` segments (what a segment's debounce starts),
+/** Turns of message-trigger segments (what a segment's debounce starts),
  *  partitioned by segment with concurrency 1: two turns of a segment never
  *  deliver at once. Not "channel-segments": a pump of the old version left
  *  PENDING there holds its segment's partition, whatever the version. */

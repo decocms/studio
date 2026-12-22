@@ -159,9 +159,12 @@ function makeCtx(metadata: Record<string, unknown>) {
           siteUrl: "https://acme.atlassian.net",
           email: "bot@acme.test",
           apiToken: "tok",
-          boardId: "42",
+          connectionId: "chan_jira",
         })),
+        selectedBoardIds: mock(async () => ["42"]),
       },
+      // Channels off: a write is left to the webhook.
+      organizationSettings: { get: mock(async () => null) },
       threads: {
         get: mock(async () => ({ id: THREAD, metadata })),
         recordJiraIssueCreated,
