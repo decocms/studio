@@ -29,6 +29,10 @@
  *   --timeout S      kill a file still running after S seconds (default 600)
  *   --exclude PATH   skip files under this path prefix (repeatable)
  *
+ * A file whose run crashed Bun itself (its crash banner is in the output) runs
+ * once more even with --retries 0: the runtime failed, not a test. A test
+ * failure is never retried beyond --retries.
+ *
  * Exit codes: 0 all passed, 1 at least one file failed, 2 the runner itself
  * could not run (bad arguments, no files, database setup failed).
  */
@@ -65,6 +69,10 @@ if (!baseUrl) {
 }
 
 const inCI = process.env.GITHUB_ACTIONS === "true";
+
+// Bun prints this banner when the runtime itself panics ("oh no: Bun has
+// crashed. This indicates a bug in Bun, not your code.").
+const BUN_CRASH = /Bun has crashed|panic: Segmentation fault/;
 
 async function findFiles(): Promise<string[]> {
   // One scan per root: Bun.Glob's scan does not expand a brace group that
@@ -217,17 +225,33 @@ await Promise.all(
       let attempts = 0;
       let ok = false;
       let output = "";
+      let crashRetried = false;
+      let retryCrash = false;
       do {
         attempts++;
         const run = await runFile(file, databaseUrl, worker, cwd);
         ok = run.ok;
+        const crashed = !ok && BUN_CRASH.test(run.output);
         // Every attempt's output is kept, so a pass on retry still shows the
         // failure it recovered from.
         output +=
           attempts > 1 || !ok
-            ? `--- attempt ${attempts} ---\n${run.output}`
+            ? `--- attempt ${attempts}${crashed ? " (Bun crashed)" : ""} ---\n${run.output}`
             : run.output;
-      } while (!ok && attempts <= retries);
+        // One extra run for a runtime crash, on top of --retries.
+        retryCrash = crashed && !crashRetried && attempts > retries;
+        if (retryCrash) {
+          crashRetried = true;
+          // Printed ungrouped, like a failure, so the crash stays visible even
+          // when the next attempt passes.
+          console.log(
+            `CRASH ${file} (worker ${worker}, attempt ${attempts}), running it once more\n${run.output}`,
+          );
+          if (inCI) {
+            console.log(`::warning file=${file}::Bun crashed running ${file}`);
+          }
+        }
+      } while (!ok && (attempts <= retries || retryCrash));
       const result: Result = {
         file,
         ok,
