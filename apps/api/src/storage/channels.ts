@@ -567,8 +567,15 @@ const addressedBy = (connectionId: string) => {
     // a late copy can't make an old message young for the age gate. A
     // trigger the first offer already started (a shared 1:1 chat counts a
     // message nobody claimed as addressed) takes it once: claimTriggerFire.
-    offered_at: sql<never>`CASE WHEN NOT (${keepStored}) AND excluded.addressed IS TRUE
-      AND messages.addressed IS NULL AND excluded.ts <= messages.ts + interval '1 minute'
+    //
+    // So is a message this connection claimed, by the first copy that says
+    // what it replies to: the WhatsApp worker's hand-over leaves that out,
+    // and stored first it would hide a tap on a permission request
+    // (`permission-requests/grant-tap.ts`).
+    offered_at: sql<never>`CASE WHEN excluded.ts <= messages.ts + interval '1 minute' AND (
+        (NOT (${keepStored}) AND excluded.addressed IS TRUE AND messages.addressed IS NULL)
+        OR (messages.addressed_connection_id = ${connectionId} AND excluded.addressed IS NOT FALSE
+          AND messages.reply_to IS NULL AND excluded.reply_to IS NOT NULL))
       THEN NULL ELSE messages.offered_at END`,
     addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
     addressed_connection_id: sql<never>`CASE WHEN ${keepStored}

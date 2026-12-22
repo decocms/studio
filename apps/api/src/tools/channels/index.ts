@@ -72,6 +72,7 @@ import {
   virtualMessages,
   eventReadSource,
 } from "./virtual";
+import { keepSentGrantMessage } from "./sent-grant-message";
 import { Cron } from "croner";
 import { normalizeMessages } from "../automations/normalize-messages";
 import { followUpInstruction } from "./follow-up-instruction";
@@ -1976,8 +1977,29 @@ async function sendThroughShareKey(
     }
     throw error;
   }
+  await keepSentGrantMessage(
+    ctx.storage.channels,
+    async (args) =>
+      runProviderCall(
+        target.provider,
+        { ctx, target, tool: "list_outbox", args, actor: await key.actor() },
+        SENT_LOOKUP_TIMEOUT_MS,
+      ),
+    {
+      organizationId: key.organizationId,
+      connectionId: key.connectionId,
+      account: target.account,
+      conversationId: bound.conversationId,
+      tool: input.tool,
+      text: input.arguments.text,
+      result,
+    },
+  );
   return { result: shareSendResult(result) };
 }
+
+/** How long a send waits to have its message stored (`keepSentGrantMessage`). */
+const SENT_LOOKUP_TIMEOUT_MS = 10_000;
 
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
 

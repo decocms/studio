@@ -9,9 +9,12 @@
  * - `role_grant`: the permissions are added to the requester's custom role.
  *
  * Whoever approves must already hold the permissions (no escalation) and do
- * it in their own browser session, never through an agent or a key. That can
- * be the requester for a temporary grant: their agent asks, and they approve
- * a key they could have created themselves.
+ * it themselves, never through an agent or a key: in their own browser
+ * session, or, for Dex's role_grant of the few tools in `TAP_PERMISSIONS`,
+ * an owner or admin by tapping a button in their WhatsApp chat with the
+ * deployment's number (`grant-tap.ts`). In the browser it can be the
+ * requester for a temporary grant: their agent asks, and they approve a key
+ * they could have created themselves.
  */
 
 import {
@@ -36,7 +39,10 @@ import { canRefresh } from "@/oauth/token-refresh";
 import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
-import type { PermissionRequestView } from "@/storage/permission-requests";
+import type {
+  PermissionRequestStorage,
+  PermissionRequestView,
+} from "@/storage/permission-requests";
 import { announceConnected } from "@/tools/channels/provider";
 import { grantConnectionToBot } from "./grant-to-bot";
 
@@ -178,8 +184,8 @@ async function caller(ctx: StudioContext) {
 }
 
 /** The page where someone decides: a plain id, no secret in it. */
-const linkOf = (ctx: StudioContext, orgSlug: string, id: string) =>
-  `${ctx.baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
+export const requestLink = (baseUrl: string, orgSlug: string, id: string) =>
+  `${baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
 
 function audit(event: string, props: Record<string, unknown>) {
   console.info(
@@ -261,7 +267,7 @@ export const PERMISSION_REQUEST_CREATE = defineTool({
     });
     return {
       id,
-      url: linkOf(ctx, org.slug ?? org.id, id),
+      url: requestLink(ctx.baseUrl, org.slug ?? org.id, id),
       expires_at: expiresAt.toISOString(),
     };
   },
@@ -377,6 +383,89 @@ async function mayApprove(
   return ctx.access.canGrant(request.permissions);
 }
 
+/**
+ * Records a decision its caller already allowed (`mayApprove` for the tool,
+ * `grant-tap.ts` for a founder's tap in WhatsApp) and applies an approval:
+ * a temporary_grant's key is minted, a role_grant's permissions are added to
+ * its role. Only one decision ever lands; a grant that fails reopens the
+ * request. Throws `ConflictError` when it was decided first, expired, or the
+ * requester no longer has the role a role_grant extends.
+ */
+export async function applyDecision(
+  deps: {
+    storage: Pick<
+      PermissionRequestStorage,
+      "memberRole" | "decide" | "addToRole" | "reopen"
+    >;
+    /** Mints a temporary_grant's key; without it none can be approved. */
+    mintKey?: (request: PermissionRequestView) => Promise<void>;
+  },
+  input: {
+    organizationId: string;
+    request: PermissionRequestView;
+    decision: "approve" | "deny";
+    decidedBy: string;
+    /** Where it was decided, when not from the request's page. */
+    via?: string;
+  },
+): Promise<void> {
+  const { storage } = deps;
+  const { organizationId, request, decision, decidedBy } = input;
+  if (
+    decision === "approve" &&
+    request.kind === "role_grant" &&
+    !rolesOf(
+      await storage.memberRole(organizationId, request.requester.id),
+    ).includes(request.target_role ?? "")
+  ) {
+    throw new ConflictError(
+      "The requester no longer has the role this request would extend. Ask for a new link.",
+    );
+  }
+
+  const decided = await storage.decide(organizationId, request.id, {
+    status: decision === "approve" ? "approved" : "denied",
+    decidedBy,
+  });
+  if (!decided) {
+    throw new ConflictError(
+      "Someone decided this request first, or it expired.",
+    );
+  }
+
+  if (decision === "approve") {
+    try {
+      if (request.kind === "temporary_grant") {
+        if (!deps.mintKey) throw new Error("No key can be minted here.");
+        await deps.mintKey(request);
+      } else if (
+        !request.target_role ||
+        !(await storage.addToRole(
+          organizationId,
+          request.target_role,
+          request.permissions,
+        ))
+      ) {
+        throw new Error(`The role "${request.target_role}" no longer exists.`);
+      }
+    } catch (err) {
+      await storage.reopen(organizationId, request.id);
+      throw err;
+    }
+  }
+
+  audit(decision === "approve" ? "approved" : "denied", {
+    organization_id: organizationId,
+    actor_user_id: decidedBy,
+    request_id: request.id,
+    requester_user_id: request.requester.id,
+    kind: request.kind,
+    permissions: request.permissions,
+    target_role: request.target_role,
+    ...(input.via ? { via: input.via } : {}),
+  });
+}
+
 export const PERMISSION_REQUEST_DECIDE = defineTool({
   name: "PERMISSION_REQUEST_DECIDE",
   description:
@@ -419,66 +508,18 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
             : "You can only grant permissions you hold yourself.",
       );
     }
-    if (
-      input.decision === "approve" &&
-      request.kind === "role_grant" &&
-      !rolesOf(
-        await ctx.storage.permissionRequests.memberRole(
-          org.id,
-          request.requester.id,
-        ),
-      ).includes(request.target_role ?? "")
-    ) {
-      throw new ConflictError(
-        "The requester no longer has the role this request would extend. Ask for a new link.",
-      );
-    }
-
-    const decided = await ctx.storage.permissionRequests.decide(
-      org.id,
-      request.id,
+    await applyDecision(
       {
-        status: input.decision === "approve" ? "approved" : "denied",
+        storage: ctx.storage.permissionRequests,
+        mintKey: (one) => mintKey(ctx, org, one),
+      },
+      {
+        organizationId: org.id,
+        request,
+        decision: input.decision,
         decidedBy: userId,
       },
     );
-    if (!decided) {
-      throw new ConflictError(
-        "Someone decided this request first, or it expired.",
-      );
-    }
-
-    if (input.decision === "approve") {
-      try {
-        if (request.kind === "temporary_grant") {
-          await mintKey(ctx, org, request);
-        } else if (
-          !request.target_role ||
-          !(await ctx.storage.permissionRequests.addToRole(
-            org.id,
-            request.target_role,
-            request.permissions,
-          ))
-        ) {
-          throw new Error(
-            `The role "${request.target_role}" no longer exists.`,
-          );
-        }
-      } catch (err) {
-        await ctx.storage.permissionRequests.reopen(org.id, request.id);
-        throw err;
-      }
-    }
-
-    audit(input.decision === "approve" ? "approved" : "denied", {
-      organization_id: org.id,
-      actor_user_id: userId,
-      request_id: request.id,
-      requester_user_id: request.requester.id,
-      kind: request.kind,
-      permissions: request.permissions,
-      target_role: request.target_role,
-    });
     const updated = await ctx.storage.permissionRequests.get(
       org.id,
       request.id,

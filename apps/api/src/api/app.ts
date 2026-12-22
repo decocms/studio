@@ -299,6 +299,7 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
+import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
 import {
@@ -2366,6 +2367,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
+    decideTaps: (messages) =>
+      decideGrantTaps(database.db, messages, getSettings().baseUrl),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({
