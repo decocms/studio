@@ -1,6 +1,6 @@
 /**
  * Migration 309 makes the automation that answers an account's direct chat
- * Dex's, on, starting at the cutover, in the org the account is mapped to:
+ * Dex's and on, in the org the account is mapped to:
  * those made before as the account's user are made again, a missing one is
  * added, and a second run changes nothing.
  */
@@ -15,12 +15,7 @@ import {
 } from "../src/database/test-db-pg";
 import { createAutomationsStorage } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import {
-  DM_CUTOVER_AT,
-  DM_CUTOVER_PENDING,
-  setDmCutoverForTest,
-  triggerStartsAt,
-} from "../src/tools/channel-accounts/dm-channel";
+import { triggerStartsAt } from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
 import { up as up310 } from "./310-dm-automations-again";
 
@@ -35,8 +30,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   let n = 0;
 
   beforeEach(async () => {
-    // As when the migration ran: before the cutover.
-    setDmCutoverForTest(Date.now() + 60_000);
     database ??= await connectTestPgDatabase();
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
@@ -56,7 +49,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   afterAll(async () => {
-    setDmCutoverForTest(null);
     await closeTestPgDatabase(database);
   });
 
@@ -169,7 +161,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       .transaction()
       .execute((trx) => up309(trx as unknown as Kysely<unknown>));
 
-  it("makes the automation made before Dex's, on, from the cutover, with the chat's context", async () => {
+  it("makes the automation made before Dex's, on, with the chat's context", async () => {
     const { channel, chat } = await provisioned("5511999990000", "org_456");
     const old = await before("org_456", channel, chat);
 
@@ -183,7 +175,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       created_by: DEX,
       type: "channel_trigger",
       connection_id: channel,
-      created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
       conversation_ids: [chat],
@@ -299,7 +290,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX,
-      created_at: DM_CUTOVER_PENDING,
     });
 
     // One a person deleted since stays deleted.
@@ -313,9 +303,10 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(await automations("org_456")).toEqual([]);
   });
 
-  it("a trigger stamped pending starts at the cutover the code names now", () => {
-    setDmCutoverForTest(null);
-    expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBe(Date.parse(DM_CUTOVER_AT));
+  it("a trigger an earlier release stamped pending starts when Studio took the chats over", () => {
+    expect(triggerStartsAt("2099-01-01T00:00:00.000Z")).toBe(
+      Date.parse("2026-12-18T21:00:00.000Z"),
+    );
     expect(triggerStartsAt("2026-01-02T03:04:05.000Z")).toBe(
       Date.parse("2026-01-02T03:04:05.000Z"),
     );

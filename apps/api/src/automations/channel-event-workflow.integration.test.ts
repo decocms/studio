@@ -42,7 +42,6 @@ import {
 } from "./channel-event-workflow";
 import {
   type ChannelMessageDeps,
-  channelMessageEventKey,
   dispatchChannelMessages,
   type SegmentDebounce,
   setChannelMessageDispatcher,
@@ -366,16 +365,23 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     ).toEqual([]);
   }, 60_000);
 
-  it("a hand-over waits for its answer; one the workflow refuses answers 400", async () => {
+  it("takes a message an earlier worker still marks handed over like any other, and answers only accepted", async () => {
     const { connection, post } = await setup();
     process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
     try {
-      // No Dex's DM automation here: none takes it.
-      const started = Date.now();
-      const res = await post(batch("m-1", { handed_over: true }));
+      const res = await post(
+        batch("m-1", {
+          handed_over: true,
+          agent_thread_id: "thread-of-the-worker",
+        }),
+      );
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ accepted: 1, handed: 0 });
-      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(await res.json()).toEqual({ accepted: 1 });
+      const segment = await segmentOf(connection.id);
+      await until(async () => turns.get(segment.id)?.length);
+      expect(turns.get(segment.id)).toEqual([
+        turnMessageId(segment.segment_key, "m-1"),
+      ]);
 
       const refused = await post(
         batch("m-2", { handed_over: true, ts: "yesterday" }),
@@ -386,53 +392,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       delete process.env[DM_SOURCE_CONNECTION_ENV];
     }
   }, 30_000);
-
-  it("a hand-over not settled answers 503, and so does one not decided in 10s; the resend answers it once", async () => {
-    const { connection, post } = await setup();
-    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
-    try {
-      // What decides it can't be read: not "none took it".
-      setChannelMessageDispatcher({
-        ...dispatch,
-        segments: Object.assign(Object.create(segments), {
-          handedOver: () => Promise.reject(new Error("db hiccup")),
-        }) as ChannelSegmentsStorage,
-      });
-      const unsettled = await post(batch("m-1", { handed_over: true }));
-      expect(unsettled.status).toBe(503);
-      expect(unsettled.headers.get("retry-after")).toBe("5");
-      setChannelMessageDispatcher(dispatch);
-      const resent = await post(batch("m-1", { handed_over: true }));
-      expect(resent.status).toBe(200);
-      expect(await resent.json()).toEqual({ accepted: 1, handed: 0 });
-
-      // Its store failing for longer than the route waits: no answer yet.
-      setChannelEventRuntime({
-        db: database.db.withPlugin({
-          transformQuery: () => {
-            throw Object.assign(new Error("connection reset"), {
-              code: "ECONNRESET",
-            });
-          },
-          transformResult: async (args) => args.result,
-        }),
-      });
-      try {
-        const late = await post(batch("m-2", { handed_over: true }));
-        expect(late.status).toBe(503);
-      } finally {
-        setChannelEventRuntime({ db: database.db });
-      }
-      // Its run stores it once the database is back.
-      for (const r of await runsOf(connection.id)) {
-        await DBOS.retrieveWorkflow(r.workflowID).getResult();
-      }
-      expect((await storedIds(connection.id)).sort()).toEqual(["m-1", "m-2"]);
-    } finally {
-      setChannelMessageDispatcher(dispatch);
-      delete process.env[DM_SOURCE_CONNECTION_ENV];
-    }
-  }, 90_000);
 
   it("a resend after a run died runs again and stores it", async () => {
     const { connection, post } = await setup();
@@ -566,20 +525,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     }
     expect(tries).toBe(1);
     expect(Date.now() - started).toBeLessThan(5_000);
-  }, 30_000);
-
-  it("a hand-over whose batch can never be stored is answered 'none took it', so the worker answers", async () => {
-    const { connection, post } = await setup();
-    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
-    setChannelEventRuntime({ db: failing(() => true, "22P02") });
-    try {
-      const res = await post(batch("m-1", { handed_over: true }));
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ accepted: 1, handed: 0 });
-    } finally {
-      setChannelEventRuntime({ db: database.db });
-      delete process.env[DM_SOURCE_CONNECTION_ENV];
-    }
   }, 30_000);
 
   it("a lost connection that surfaces only as the rollback's error, with no code, is tried again", async () => {
@@ -746,29 +691,13 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     );
   }
 
-  it("the sweep debounces messages placed with no debounce, a hand-over's too", async () => {
+  it("the sweep debounces messages placed with no debounce", async () => {
     const { connection } = await setup();
     await placedOnly(connection.id, "m-1");
     const segment = await segmentOf(connection.id);
     expect(
       (await segments.undelivered(segment.id, 50)).map((m) => m.id),
     ).toEqual(["m-1"]);
-    // Taken as a hand-over: the sweep debounces it with what that carried.
-    await segments.markHandedOver(
-      channelMessageEventKey({
-        connectionId: connection.id,
-        conversationId: "group-1",
-        externalId: "m-1",
-      }),
-      {
-        triggerId: "trigger-x",
-        pump: {
-          organizationId: ORG,
-          segmentId: segment.id,
-          firstMessageId: "m-1",
-        },
-      },
-    );
 
     await sweepChannelSegments();
     await until(async () => turns.get(segment.id)?.length);

@@ -48,17 +48,12 @@ import type { AutomationsStorage } from "@/storage/automations";
 import type {
   ChannelSegmentsStorage,
   ConversationFacts,
-  HandedOver,
   SegmentPlacement,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
-import {
-  afterDmCutover,
-  isDexDmTrigger,
-  triggerStartsAt,
-} from "@/tools/channel-accounts/dm-channel";
+import { triggerStartsAt } from "@/tools/channel-accounts/dm-channel";
 import {
   type ConnectionAccount,
   isDirect,
@@ -132,12 +127,7 @@ export interface ChannelMessageDeps {
   >;
   segments: Pick<
     ChannelSegmentsStorage,
-    | "conversationFacts"
-    | "connectionAccounts"
-    | "place"
-    | "handedOver"
-    | "markHandedOver"
-    | "placedPending"
+    "conversationFacts" | "connectionAccounts" | "place" | "placedPending"
   >;
   /** Debounce the segment's turn (`debounceSegmentTurn`): a call during a
    *  burst joins the segment's open debouncer. */
@@ -157,9 +147,6 @@ export interface ChannelMessageDeps {
     organizationId: string,
     conversations: { connectionId: string; conversationId: string }[],
   ) => Promise<EventShare[]>;
-  /** Dex's user (`dexUserId`): only Dex's DM automation (`isDexDmTrigger`)
-   *  takes a hand-over. Unset, none does. */
-  dexId?: () => Promise<string | null>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
 }
@@ -362,14 +349,9 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * through each virtual connection over the connections holding them whose
  * key grants `events` (`deps.shares`), to the triggers of the organization
  * that added it: only the conversations that key reads, under the virtual
- * connection's id. From the cutover (`afterDmCutover`), an account's direct
- * chat with the number only in the org the account is mapped to, only
- * what is handed over, and only to Dex's DM automation. A message deleted
- * or withheld (`gone`) is offered to none. Returns the turns debounced, one
- * per segment; `taken` gets each handed-over message Dex's DM automation
- * took there (now or before, its turn debounced), and `unsettled` each
- * whose outcome isn't known: its debounce failed, or what decides it failed
- * (the shares, Dex's user, the trigger). `failures` gets every failure logged, and
+ * connection's id, and an account's direct chat with the number only in
+ * the org the account is mapped to now (`dmChats`). Returns the turns
+ * debounced, one per segment. `failures` gets every failure logged, and
  * what it left undecided.
  */
 export async function dispatchChannelMessages(
@@ -378,14 +360,9 @@ export async function dispatchChannelMessages(
   source: string,
   inserted: InsertedMessage[],
   now = Date.now(),
-  taken?: Set<string>,
-  unsettled?: Set<string>,
   failures: OfferFailures = offerFailures(),
 ): Promise<SegmentDebounce[]> {
   if (inserted.length === 0) return [];
-  // Deleted or withheld: only a hand-over taken before is told (and its
-  // turn debounced again), never offered.
-  const live = inserted.filter((m) => !m.gone);
   const conversations = [
     ...new Map(
       inserted.map((m) => [
@@ -410,26 +387,15 @@ export async function dispatchChannelMessages(
   const turns = new Map<string, SegmentDebounce>();
   // The messages placed in each segment.
   const placedIn = new Map<string, Set<string>>();
-  // Each handed-over message taken, by the segment of its turn.
-  const took = new Map<string, string>();
-  // Each handed-over message whose outcome a failure left unknown.
-  const lost = new Set<string>();
-  const loseHandedOver = () => {
-    for (const m of inserted) {
-      if (m.handedOver)
-        lost.add(conversationRef(m.conversationId, m.externalId));
-    }
-  };
   await offer(
     deps,
     organizationId,
     source,
-    live,
+    inserted,
     (m) => factsOf(m.connectionId, m.conversationId),
     channelMessageEventKey,
     now,
     turns,
-    undefined,
     failures,
     placedIn,
   );
@@ -446,75 +412,20 @@ export async function dispatchChannelMessages(
     );
     failures.failed = true;
     failures.all = true;
-    // Not "none took it": an earlier copy may have been taken.
-    loseHandedOver();
   }
-  // Dex's user: none (or no lookup) leaves nothing to take a hand-over, so
-  // the source's agent answers it; a failed lookup leaves it unknown.
-  let dexId: string | null = null;
-  // A hand-over Dex's DM automation took before (`markHandedOver`, which
-  // outlives its trigger): taken there, whatever changed since (the shares,
-  // the mapping, the trigger, the message), offered to that trigger alone,
-  // and its turn debounced again.
-  let before = new Map<string, HandedOver>();
-  // Not read: a hand-over taken before can't be told apart, so none is
-  // offered (another trigger would take it again).
-  let unread = false;
-  const handedOver = inserted.filter((m) => m.handedOver);
-  if (handedOver.length > 0) {
-    try {
-      dexId = (await deps.dexId?.()) ?? null;
-      before = await deps.segments.handedOver(
-        handedOver.map((m) => channelMessageEventKey(m)),
-      );
-    } catch (err) {
-      console.error("[automations] Dex's user or its hand-overs not read", err);
-      failures.failed = true;
-      failures.all = true;
-      unread = true;
-      loseHandedOver();
-    }
-  }
-  const takenBefore = (m: InsertedMessage) =>
-    m.handedOver ? before.get(channelMessageEventKey(m)) : undefined;
   for (const share of shares) {
     const shared: InsertedMessage[] = [];
-    // An account's direct chat from the cutover: only Dex's DM automation.
-    const dexOnly = new Set<string>();
-    // A hand-over taken before: only the trigger that took it.
-    const only = new Map<string, string>();
-    for (const m of live) {
+    for (const m of inserted) {
       if (
         m.connectionId !== share.originId ||
         !share.conversationIds.has(m.conversationId) ||
-        (unread && m.handedOver)
+        // An account's direct chat the account has left this org for.
+        share.dmChats?.get(m.conversationId) === false ||
+        // A reply sent through the share comes back as the account's own.
+        isOwnAuthor(source, share.originAccountId, m.authorId)
       ) {
         continue;
       }
-      const ref = conversationRef(m.conversationId, m.externalId);
-      const prior = takenBefore(m);
-      if (prior) {
-        if (prior.pump.organizationId !== share.organizationId) continue;
-        only.set(ref, prior.triggerId);
-      }
-      const after = afterDmCutover(m.ts.getTime());
-      // Which are direct chats isn't known: from the cutover none is
-      // offered, and a hand-over isn't settled.
-      if (!prior && !share.dmChats && (m.handedOver || after)) {
-        if (m.handedOver) lost.add(ref);
-        continue;
-      }
-      const mapped = share.dmChats?.get(m.conversationId);
-      const direct = mapped !== undefined && after;
-      if (
-        !prior &&
-        ((direct && (!mapped || !m.handedOver)) ||
-          // A reply sent through the share comes back as the account's own.
-          isOwnAuthor(source, share.originAccountId, m.authorId))
-      ) {
-        continue;
-      }
-      if (direct) dexOnly.add(ref);
       // Addressed here only when addressed to the shared account, or said
       // to it in a 1:1 chat, which the hub doesn't mark: by someone, since
       // the account's own sends there can come without an author.
@@ -544,37 +455,17 @@ export async function dispatchChannelMessages(
       (m) => channelMessageEventKey({ ...m, connectionId: share.originId }),
       now,
       turns,
-      { dexId, took, lost, dexOnly, only },
       failures,
       placedIn,
     );
   }
 
-  // Taken by a placement here, now: a failure on another trigger for it
-  // leaves no doubt (a take is never made twice, `markHandedOver`).
-  const placedNow = new Set(took.keys());
-  // Taken before, though not placed again now (its trigger off, edited or
-  // deleted, its share's key not opening, the message gone): its turn is
-  // debounced again; one that finds nothing to deliver ends. One that never
-  // ran delivers the turn, or tells the founder it won't be answered.
-  for (const m of inserted) {
-    const ref = conversationRef(m.conversationId, m.externalId);
-    const prior = takenBefore(m);
-    if (!prior || took.has(ref)) continue;
-    const segmentId = prior.pump.segmentId;
-    addTurn(turns, prior.pump);
-    took.set(ref, segmentId);
-    placedIn.set(segmentId, (placedIn.get(segmentId) ?? new Set()).add(ref));
-  }
-
   const started: SegmentDebounce[] = [];
-  const failed = new Set<string>();
   for (const turn of turns.values()) {
     try {
       await deps.debounceTurn(turn);
       started.push(turn);
     } catch (err) {
-      failed.add(turn.segmentId);
       failures.failed = true;
       // Placed, its turn not debounced: offered again, which debounces it.
       for (const ref of placedIn.get(turn.segmentId) ?? []) {
@@ -586,13 +477,6 @@ export async function dispatchChannelMessages(
       );
     }
   }
-  // A hand-over whose turn wasn't debounced is neither taken nor not: it is
-  // placed, and a retry of it debounces its turn.
-  for (const [ref, segmentId] of took) {
-    if (failed.has(segmentId)) unsettled?.add(ref);
-    else taken?.add(ref);
-  }
-  for (const ref of lost) if (!placedNow.has(ref)) unsettled?.add(ref);
   return started;
 }
 
@@ -602,15 +486,8 @@ function addTurn(turns: Map<string, SegmentDebounce>, turn: SegmentDebounce) {
 }
 
 /**
- * Offer messages to one org's triggers, adding the turns to debounce. With
- * `handover` (a share's org), a handed-over message Dex's DM automation
- * takes is noted in `took`, or in `lost` when that trigger fails on it, and
- * only it follows the thread the source's agent names (`agentThreadId`).
- * A message in `dexOnly` is offered to Dex's DM automation alone: one
- * edited out of its shape, or another on the chat, would answer beside the
- * source's agent, which is told none took it. One in `only` (a hand-over
- * taken before) is offered to the trigger that took it alone, as taken.
- * A failure on a message is logged and collected in `failures`; each
+ * Offer messages to one org's triggers, adding the turns to debounce. A
+ * failure on a message is logged and collected in `failures`; each
  * placement is noted under its segment in `placedIn`.
  */
 async function offer(
@@ -622,15 +499,6 @@ async function offer(
   claimKey: (m: InsertedMessage) => string,
   now: number,
   turns: Map<string, SegmentDebounce>,
-  handover:
-    | {
-        dexId: string | null;
-        took: Map<string, string>;
-        lost: Set<string>;
-        dexOnly: Set<string>;
-        only: Map<string, string>;
-      }
-    | undefined,
   failures: OfferFailures,
   placedIn: Map<string, Set<string>>,
 ): Promise<void> {
@@ -676,19 +544,6 @@ async function offer(
     }
     const ref = conversationRef(message.conversationId, message.externalId);
     for (const { trigger, config, conversation: segmented } of triggers) {
-      const took = handover?.only.get(ref);
-      if (took !== undefined && took !== trigger.id) continue;
-      const dex =
-        segmented &&
-        (took !== undefined ||
-          (!!handover &&
-            isDexDmTrigger(
-              trigger.automation.created_by,
-              config,
-              handover.dexId,
-            )));
-      if (handover?.dexOnly.has(ref) && !dex) continue;
-      const handed = dex && message.handedOver === true;
       const key = claimKey(message);
       try {
         if (
@@ -718,10 +573,7 @@ async function offer(
           });
           continue;
         }
-        // `again`: a copy of one taken before, which doesn't move the
-        // segment's thread (the worker may have reset it since) and was held
-        // to the rate and caps when it was taken.
-        const place = (tx: Store, again = false) =>
+        const place = (tx: Store) =>
           tx.segments.place(
             config.segmentation,
             {
@@ -737,17 +589,13 @@ async function offer(
               replyTo: message.replyTo,
               topLevelThreads: topLevelThreads(source, conversation.kind),
               adoptThreadId: config.thread_id ?? null,
-              // Dex's DM automation continues the thread the worker has now.
-              agentThreadId: handed && !again ? message.agentThreadId : null,
             },
-            again
-              ? undefined
-              : {
-                  perConversationPerMinute: config.per_conversation_per_minute,
-                  // The rate is the real clock's; `now` may be when the
-                  // message came, for `max_age_s`.
-                  now: new Date(),
-                },
+            {
+              perConversationPerMinute: config.per_conversation_per_minute,
+              // The rate is the real clock's; `now` may be when the
+              // message came, for `max_age_s`.
+              now: new Date(),
+            },
           );
         const turnOf = (
           placed: Pick<SegmentPlacement, "segmentId" | "firstUndeliveredId">,
@@ -757,57 +605,26 @@ async function offer(
           firstMessageId: placed.firstUndeliveredId,
           debounce: config.debounce,
         });
-        // Claimed before the checks below: a copy of one already taken (a
-        // retried hand-over) is taken, whatever they would say now. A
-        // message is claimed, checked and placed in one transaction, so a
+        // A message is claimed, checked and placed in one transaction, so a
         // claim is never seen without what came of it, and a concurrent copy
         // waits for it.
         const decide = async (tx: Store) => {
           if (!(await tx.automations.claimTriggerFire(trigger.id, key))) {
-            if (!handed) {
-              // Placed by an offer that didn't debounce it (a retried
-              // offer): debounced again while no turn took it.
-              return tx.segments.placedPending(trigger.automation_id, {
-                connectionId: message.connectionId,
-                conversationId: message.conversationId,
-                messageId: message.externalId,
-              });
-            }
-            if (
-              await tx.automations.triggerFired(trigger.id, `refused:${key}`)
-            ) {
-              return null;
-            }
-            // Taken by an earlier copy, placed with its claim: its turn is
-            // debounced again (one that finds nothing to deliver ends).
-            const again = await place(tx, true);
-            return again.placed ? again : null;
+            // Placed by an offer that didn't debounce it (a retried
+            // offer): debounced again while no turn took it.
+            return tx.segments.placedPending(trigger.automation_id, {
+              connectionId: message.connectionId,
+              conversationId: message.conversationId,
+              messageId: message.externalId,
+            });
           }
-          // A later copy of a hand-over refused here is not taken either.
-          const refuse = async () => {
-            if (handed) {
-              await tx.automations.claimTriggerFire(
-                trigger.id,
-                `refused:${key}`,
-              );
-            }
-            return null;
-          };
-          if (now - ts > config.max_age_s * 1000) return refuse();
+          if (now - ts > config.max_age_s * 1000) return null;
           const placed = await place(tx);
           if (!placed.placed) {
             console.warn(
               `[automations] channel_message trigger ${trigger.id} skipped a message: ${placed.why}`,
             );
-            return refuse();
-          }
-          // Taken as a hand-over: found by its key on a retry, whatever
-          // is deleted since.
-          if (handed) {
-            await tx.segments.markHandedOver(key, {
-              triggerId: trigger.id,
-              pump: turnOf(placed),
-            });
+            return null;
           }
           return placed;
         };
@@ -821,7 +638,6 @@ async function offer(
           segmentId,
           (placedIn.get(segmentId) ?? new Set()).add(ref),
         );
-        if (handed) handover?.took.set(ref, segmentId);
       } catch (err) {
         console.error(
           `[automations] channel_message trigger ${trigger.id} failed on a message`,
@@ -829,11 +645,6 @@ async function offer(
         );
         failures.failed = true;
         failures.refs.add(ref);
-        // Never "not taken": a claim may stand (an earlier copy took it, or
-        // one is deciding it now), or, its transaction rolled back, a retry
-        // may take it. Unsettled, so the source asks again rather than
-        // answer beside a later take.
-        if (handed) handover?.lost.add(ref);
       }
     }
   }
@@ -1007,10 +818,7 @@ const offerFailures = (): OfferFailures => ({
  * message triggers, and mark each message offered once every
  * trigger decided it. Never throws: the batch is stored, so a failure is
  * logged and reported (`failed`); the messages it left undecided stay
- * unoffered, and the next offer of them decides what is left. `handed`: how many handed-over messages Dex's
- * DM automation took; null when a hand-over's outcome isn't settled (its
- * turn wasn't debounced, or what decides it failed), so the source asks
- * again.
+ * unoffered, and the next offer of them decides what is left.
  */
 export async function offerIngestedMessages(
   deps: ChannelMessageDeps,
@@ -1018,10 +826,8 @@ export async function offerIngestedMessages(
   source: string,
   inserted: InsertedMessage[],
   now: number,
-): Promise<{ handed: number | null; failed: boolean }> {
-  if (inserted.length === 0) return { handed: 0, failed: false };
-  const taken = new Set<string>();
-  const unsettled = new Set<string>();
+): Promise<{ failed: boolean }> {
+  if (inserted.length === 0) return { failed: false };
   const failures = offerFailures();
   try {
     await dispatchChannelMessages(
@@ -1030,8 +836,6 @@ export async function offerIngestedMessages(
       source,
       inserted,
       now,
-      taken,
-      unsettled,
       failures,
     );
     // Each message no failure left undecided: a later batch with it isn't
@@ -1049,14 +853,8 @@ export async function offerIngestedMessages(
       err,
     );
     failures.failed = true;
-    if (inserted.some((m) => m.handedOver)) {
-      return { handed: null, failed: true };
-    }
   }
-  return {
-    handed: unsettled.size > 0 ? null : taken.size,
-    failed: failures.failed,
-  };
+  return { failed: failures.failed };
 }
 
 /** `offerIngestedMessages` with the wired dispatch, now: the in-place
@@ -1065,15 +863,13 @@ export async function dispatchIngestedMessages(
   organizationId: string,
   source: string,
   result: IngestResult,
-): Promise<number | null> {
-  if (!wired) return 0;
-  return (
-    await offerIngestedMessages(
-      wired,
-      organizationId,
-      source,
-      result.inserted,
-      Date.now(),
-    )
-  ).handed;
+): Promise<void> {
+  if (!wired) return;
+  await offerIngestedMessages(
+    wired,
+    organizationId,
+    source,
+    result.inserted,
+    Date.now(),
+  );
 }

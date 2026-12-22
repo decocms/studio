@@ -15,8 +15,7 @@
  * path that isn't Studio's own), then recorded as a durable
  * `channelEvent` workflow, on the worker pods' queue, before the 200
  * (`automations/channel-event-workflow.ts`), which stores and offers it; a
- * resend is another run, which applies only what the first didn't. A
- * hand-over waits for its answer (`handed`, below).
+ * resend is another run, which applies only what the first didn't.
  *   POST /api/channels/ingest/uploads
  *
  * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
@@ -60,8 +59,6 @@ import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import {
   type ChannelEventStarter,
   channelEventStarter,
-  type HandedAnswer,
-  handedAnswer,
 } from "@/automations/channel-event-workflow";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { getPublicUrl } from "@/core/server-constants";
@@ -79,7 +76,6 @@ import {
 } from "@/tools/channels/channel-uploads";
 import {
   ChannelEventsBodySchema,
-  handsOver,
   ingestChannelEvents,
 } from "@/tools/channels/ingest-events";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
@@ -89,13 +85,6 @@ import { bearerToken } from "./credential-vault";
 const MAX_BODY_SIZE = 1_048_576; // 1MB
 const MAX_UPLOAD_REQUEST_SIZE = 16_384;
 const TOKEN = new RegExp(`^${CHANNEL_TOKEN_PREFIX}[0-9a-f]{64}$`);
-
-/**
- * How long a hand-over waits for its answer. The worker gives up on the
- * request after 20s and asks again; a hand-over used to answer within a
- * second or two (the offer ran in the request).
- */
-const HANDOVER_WAIT_MS = 10_000;
 
 type Env = {
   Variables: {
@@ -169,11 +158,7 @@ function parseJson(body: string): unknown {
 
 /**
  * Record the batch as a `channelEvent` workflow and answer. A failure to
- * record it answers 500 and the worker sends it again. A hand-over (the
- * number's own connection) then waits for the workflow's answer, which
- * says who answers the founder: on a timeout or an unsettled answer, 503,
- * so the worker sends it again. The resend's run offers the hand-over again, and its claim
- * answers as the first run's did: one of them takes it, never both.
+ * record it answers 500 and the worker sends it again.
  */
 async function recordEvents(
   c: Ctx,
@@ -191,35 +176,8 @@ async function recordEvents(
   if (!files.ok) {
     return c.json({ error: "Invalid body", details: files.issues }, 400);
   }
-  const workflowID = await start({
-    connectionId: owner.id,
-    body,
-    receivedAt: Date.now(),
-  });
-  const posted = (JSON.parse(body) as { events: unknown[] }).events;
-  if (!handsOver(owner.id, posted)) {
-    return c.json({ accepted: events.length });
-  }
-  const answer = await handedAnswer(workflowID, HANDOVER_WAIT_MS);
-  return answerHandOver(c, events.length, answer);
-}
-
-function answerHandOver(c: Ctx, accepted: number, answer: HandedAnswer | null) {
-  // Not decided in time, or not settled (what decides it failed): the
-  // worker sends it again rather than answer beside a later take.
-  if (!answer || ("handed" in answer && answer.handed === null)) {
-    c.header("Retry-After", "5");
-    return c.json({ error: "The hand-over is still being decided" }, 503);
-  }
-  if ("refused" in answer) {
-    if (answer.refused === "invalid") {
-      return c.json({ error: "Invalid body", details: answer.issues }, 400);
-    }
-    return answer.refused === "blocked"
-      ? c.json(ORG_BLOCKED_BODY, 403)
-      : unauthorized(c);
-  }
-  return c.json({ accepted, handed: answer.handed });
+  await start({ connectionId: owner.id, body, receivedAt: Date.now() });
+  return c.json({ accepted: events.length });
 }
 
 async function ingestEvents(c: Ctx) {
@@ -250,8 +208,6 @@ async function ingestEvents(c: Ctx) {
   const named = result.copied + result.pending;
   return c.json({
     accepted: parsed.data.events.length,
-    // The source's agent answers what it handed over and nothing took.
-    ...(result.handed !== undefined ? { handed: result.handed } : {}),
     ...(named > 0
       ? { media: { copied: result.copied, pending: result.pending } }
       : {}),

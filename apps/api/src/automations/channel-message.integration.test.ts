@@ -42,13 +42,10 @@ import {
 } from "../storage/channels";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
-  dmCutoverAt,
   dmThreadId,
   DM_SOURCE_CONNECTION_ENV,
   ensureDmAutomation,
-  setDmCutoverForTest,
 } from "../tools/channel-accounts/dm-channel";
-import { dexUserId } from "../auth/bot-role";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
 import {
   eventReadSource,
@@ -980,15 +977,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   let segments: ChannelSegmentsStorage;
   let organizationSettings: OrganizationSettingsStorage;
   let pumps: SegmentDebounce[];
-  let pumpFails = false;
-  let dexFails = false;
-  let dexMissing = false;
-  let placeFails = false;
-  let sharesFail = false;
   let accountChatsFail = false;
-  let handoversFail = false;
-  /** Holds a hand-over's placement, inside its transaction, until settled. */
-  let placeHeld: Promise<void> = Promise.resolve();
   let n = 0;
 
   /** What opens keys: the boundary is Better Auth's verify. */
@@ -1021,60 +1010,28 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     verified.length = 0;
     forgetOpenedShareKeys();
     pumps = [];
-    // The cutover a minute from now: a message dated past it is still
-    // within the dispatcher's clock skew.
-    setDmCutoverForTest(Date.now() + 60_000);
     for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
       await organizationSettings.upsert(org, {
         flags: { channels_enabled: true },
       });
     }
-    pumpFails = false;
-    dexFails = false;
-    dexMissing = false;
-    placeFails = false;
-    sharesFail = false;
     accountChatsFail = false;
-    handoversFail = false;
-    placeHeld = Promise.resolve();
     setChannelMessageDispatcher({
       automations,
-      segments: Object.assign(Object.create(segments), {
-        handedOver: (...a: Parameters<typeof segments.handedOver>) =>
-          handoversFail
-            ? Promise.reject(new Error("db hiccup"))
-            : segments.handedOver(...a),
-      }) as ChannelSegmentsStorage,
+      segments,
       debounceTurn: async (pump) => {
-        if (pumpFails) throw new Error("queue down");
         pumps.push(pump);
       },
       // No plain trigger here: nothing to enqueue.
       fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
-      dexId: async () => {
-        if (dexFails) throw new Error("db down");
-        return dexMissing ? null : dexUserId(database.db);
-      },
       transaction: (fn) =>
-        database.db.transaction().execute((trx) => {
-          const tx = new ChannelSegmentsStorage(trx);
-          return fn({
+        database.db.transaction().execute((trx) =>
+          fn({
             automations: createAutomationsStorage(trx),
-            segments: Object.assign(tx, {
-              place: async (...a: Parameters<typeof tx.place>) => {
-                await placeHeld;
-                const placed =
-                  await ChannelSegmentsStorage.prototype.place.apply(tx, a);
-                if (placeFails) {
-                  placeFails = false;
-                  throw new Error("placement lost");
-                }
-                return placed;
-              },
-            }),
-          });
-        }),
+            segments: new ChannelSegmentsStorage(trx),
+          }),
+        ),
       shares: (organizationId, conversations) =>
         eventShares(
           {
@@ -1088,10 +1045,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
             }) as ChannelsStorage,
             listening: (virtuals) =>
               listeningConnections(automations, virtuals),
-            context: async () => {
-              if (sharesFail) throw new Error("context not built");
-              return ctx();
-            },
+            context: async () => ctx(),
           },
           organizationId,
           conversations,
@@ -1102,7 +1056,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   afterEach(() => {
     setChannelMessageDispatcher(null);
     delete process.env[DM_SOURCE_CONNECTION_ENV];
-    setDmCutoverForTest(null);
   });
 
   afterAll(async () => {
@@ -1429,7 +1382,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(await eventReadSource(ctx(), SHARED_ORG, target)).toBeNull();
   });
 
-  it("a founder's DM automation takes nothing before the cutover, then answers as Dex in the worker's thread", async () => {
+  it("a founder's DM automation takes nothing sent before it was made, then answers as Dex in the worker's thread", async () => {
     const DEX = "user_dex";
     const PHONE = "5511999990000";
     const DM = `${PHONE}@s.whatsapp.net`;
@@ -1502,12 +1455,12 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     const segmentRows = () =>
       database.db.selectFrom("channel_segments").selectAll().execute();
 
-    // Before the cutover the worker answers: no segment, no turn.
-    await say("m-before", new Date());
+    // Sent before its trigger was made: no segment, no turn.
+    await say("m-before", new Date(Date.now() - 60_000));
     expect(pumps).toEqual([]);
     expect(await segmentRows()).toEqual([]);
 
-    await say("m-after", new Date(dmCutoverAt() + 1000));
+    await say("m-after", new Date());
     expect(pumps).toHaveLength(1);
     const [pump] = pumps;
     expect(pump?.organizationId).toBe(SHARED_ORG);
@@ -1519,6 +1472,17 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(
       (await segments.undelivered(pump!.segmentId, 50)).map((m) => m.id),
     ).toEqual(["m-after"]);
+  });
+
+  it("a trigger an earlier release stamped pending takes what was sent from when Studio took the chats over", async () => {
+    const { say, dexTrigger } = await founderDm("5511999990003");
+    const dex = await dexTrigger(SHARED_ORG);
+    await sql`UPDATE automation_triggers
+      SET created_at = '2099-01-01T00:00:00.000Z' WHERE id = ${dex.id}`.execute(
+      database.db,
+    );
+    await say("m-1");
+    expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
   });
 
   /**
@@ -1610,19 +1574,25 @@ describe("message triggers through a shared channel (real Postgres)", () => {
         .execute();
       return id;
     };
-    const ts = new Date(dmCutoverAt() + 1000);
+    /** The chat's thread in `org`, as `ensureDmAutomation` names it. */
+    const dmThread = (org: string) =>
+      thread(
+        org,
+        DEX,
+        dmThreadId({
+          bot: connection.external_id,
+          phone,
+          chat: DM,
+          organizationId: org,
+        }),
+      );
     const say = async (
       id: string,
-      extra: {
-        derived_text?: string;
-        agent_thread_id?: string;
-        handed_over?: true;
-      },
-      at = ts,
-      deps: Partial<Parameters<typeof ingestChannelEvents>[0]> = {},
+      extra: Record<string, unknown> = {},
+      at = new Date(),
     ) => {
       const result = await ingestChannelEvents(
-        { db: database.db, channels, orgFs: null, ...deps },
+        { db: database.db, channels, orgFs: null },
         { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
         [
           {
@@ -1638,7 +1608,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           } as ChannelEvent,
         ],
       );
-      return result.ok ? result.handed : null;
+      expect(result.ok).toBe(true);
     };
     const dexTrigger = async (org: string) =>
       database.db
@@ -1662,37 +1632,23 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       left,
       mapTo,
       thread,
+      dmThread,
       say,
       dexTrigger,
     };
   };
 
-  it("a founder's DM is answered from the worker's hand-over only, in the org its account is mapped to, in the worker's thread, once", async () => {
-    const { connection, mapped, left, mapTo, thread, say, DM } =
+  it("a founder's DM is answered once, in the org its account is mapped to, in the chat's thread", async () => {
+    const { connection, mapped, left, mapTo, dmThread, say } =
       await founderDm("5511999990001");
-    // The thread the worker keeps for the chat (a reset gave it a new id),
-    // made as Dex.
-    const kept = await thread(SHARED_ORG);
+    const kept = await dmThread(SHARED_ORG);
 
-    // The hub's copy, first, starts nothing; the worker's hand-over, after
-    // it, starts one turn in the mapped org, with the worker's context and
-    // thread. A retried hand-over is taken already; the hub's again, nothing.
-    expect(await say("m-1", {})).toBeUndefined();
-    expect(pumps).toEqual([]);
-    const handed = {
+    await say("m-1", {
       derived_text: "[daily de hoje] Novo banner — prévia: https://x.test",
-      agent_thread_id: kept,
-      handed_over: true,
-    } as const;
-    expect(await say("m-1", handed)).toBe(1);
-    expect(await say("m-1", handed)).toBe(1);
-    expect(await say("m-1", {})).toBeUndefined();
-    // The retry starts the same pump again: one, in the mapped org.
-    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
-    expect(pumps.map((p) => p.organizationId)).toEqual([
-      SHARED_ORG,
-      SHARED_ORG,
-    ]);
+    });
+    // Another copy (a retry, the hub's) is not taken again.
+    await say("m-1");
+    expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
     const segmentId = pumps[0]!.segmentId;
     expect(await segments.turnSegment(segmentId)).toMatchObject({
       connectionId: mapped.connectionId,
@@ -1711,78 +1667,46 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       },
     ]);
 
-    // Reset at the worker: the segment follows the thread it has now.
-    const fresh = await thread(SHARED_ORG);
-    expect(
-      await say("m-2", { agent_thread_id: fresh, handed_over: true }),
-    ).toBe(1);
-    expect(await segments.turnSegment(segmentId)).toMatchObject({
-      threadId: fresh,
-    });
-    // A late retry of the first, still naming the old thread, doesn't move
-    // it back.
-    expect(await say("m-1", handed)).toBe(1);
-    expect(await segments.turnSegment(segmentId)).toMatchObject({
-      threadId: fresh,
-    });
-
-    // Moved: the org it left takes nothing more, the new one does, in the
-    // automation's own thread when the worker's isn't one it may write.
+    // Moved: the org it left takes nothing more, the new one does.
     pumps.length = 0;
     await mapTo(OTHER_ORG);
-    const own = await thread(
-      OTHER_ORG,
-      "user_dex",
-      dmThreadId({
-        bot: connection.external_id,
-        phone: "5511999990001",
-        chat: DM,
-        organizationId: OTHER_ORG,
-      }),
-    );
-    expect(
-      await say("m-3", { agent_thread_id: fresh, handed_over: true }),
-    ).toBe(1);
+    const own = await dmThread(OTHER_ORG);
+    await say("m-2");
     expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
     expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
       connectionId: left.connectionId,
       threadId: own,
     });
-    // Unmapped: no org, and the worker hears none took it.
+    // Unmapped: no org takes it.
     pumps.length = 0;
     await database.db
       .deleteFrom("channel_accounts")
       .where("account_id", "=", "5511999990001")
       .execute();
-    expect(await say("m-4", { handed_over: true })).toBe(0);
+    await say("m-3");
     expect(pumps).toEqual([]);
   });
 
-  it("only Dex's DM automation takes a hand-over in the chat, so the worker answers whatever else would", async () => {
-    const { mapped, say, dexTrigger } = await founderDm("5511999990002");
-    // The founder's own automation on the chat takes none: it would answer
-    // beside the worker when Dex's doesn't.
-    await trigger(SHARED_ORG, mapped.connectionId);
-    expect(await say("m-1", { handed_over: true })).toBe(1);
+  it("a message an earlier worker still marks handed over, naming its own thread, is taken like any other", async () => {
+    const { thread, dmThread, say } = await founderDm("5511999990002");
+    const kept = await dmThread(SHARED_ORG);
+    const workers = await thread(SHARED_ORG);
+    await say("m-1", { handed_over: true, agent_thread_id: workers });
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
-    // Dex's, edited out of its shape (no thread of its own now): it takes
-    // none either, and the worker answers.
-    const dex = await dexTrigger(SHARED_ORG);
-    const { thread_id: _thread, ...edited } = JSON.parse(dex.params ?? "{}");
-    await database.db
-      .updateTable("automation_triggers")
-      .set({ params: JSON.stringify(edited) })
-      .where("id", "=", dex.id)
-      .execute();
-    pumps.length = 0;
-    expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect(pumps).toEqual([]);
-    await database.db
-      .deleteFrom("automations")
-      .where("id", "=", dex.automation_id)
-      .execute();
-    expect(await say("m-3", { handed_over: true })).toBe(0);
-    expect(pumps).toEqual([]);
+    expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
+      threadId: kept,
+    });
+  });
+
+  it("another automation of the mapped org on the chat takes it too", async () => {
+    const { mapped, say } = await founderDm("5511999990004");
+    await trigger(SHARED_ORG, mapped.connectionId);
+    await say("m-1");
+    expect(pumps.map((p) => p.organizationId)).toEqual([
+      SHARED_ORG,
+      SHARED_ORG,
+    ]);
+    expect(new Set(pumps.map((p) => p.segmentId)).size).toBe(2);
   });
 
   it("concurrent provisionings make one Dex DM automation", async () => {
@@ -1817,480 +1741,21 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(made).toHaveLength(1);
   });
 
-  it("a second Dex-shaped automation on the chat can't also take a hand-over", async () => {
-    const { DEX, say, dexTrigger } = await founderDm("5511999990021");
-    // A duplicate of Dex's, as a race before the lock could have made it.
-    const dex = await dexTrigger(SHARED_ORG);
-    const original = await database.db
-      .selectFrom("automations")
-      .selectAll()
-      .where("id", "=", dex.automation_id)
-      .executeTakeFirstOrThrow();
-    const twin = await automations.create({
-      organization_id: SHARED_ORG,
-      name: original.name,
-      active: true,
-      created_by: DEX,
-      messages: original.messages,
-      models: original.models,
-      virtual_mcp_id: original.virtual_mcp_id,
-    });
-    const twinTrigger = await automations.addTrigger({
-      automation_id: twin.id,
-      type: "channel_trigger",
-      connection_id: dex.connection_id,
-      event_type: dex.event_type,
-      params: dex.params ?? "{}",
-    });
-    await sql`UPDATE automation_triggers SET created_at = t.created_at
-      FROM automation_triggers t
-      WHERE automation_triggers.id = ${twinTrigger.id} AND t.id = ${dex.id}`.execute(
-      database.db,
-    );
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    // One take, one pump (started again by the retry), one segment.
-    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
-    const takes = await database.db
-      .selectFrom("channel_handovers")
-      .select("trigger_id")
-      .execute();
-    expect(takes).toHaveLength(1);
-    const placed = await database.db
-      .selectFrom("channel_segments")
-      .select("trigger_id")
-      .execute();
-    expect(placed.map((r) => r.trigger_id)).toEqual([takes[0]!.trigger_id]);
-    const claims = await database.db
-      .selectFrom("automation_trigger_fires")
-      .select("trigger_id")
-      .where("trigger_id", "in", [dex.id, twinTrigger.id])
-      .execute();
-    expect(claims.map((r) => r.trigger_id)).toEqual([takes[0]!.trigger_id]);
-  });
-
-  it("a hand-over whose pump doesn't start is not settled, so it is sent again, and the retry starts it", async () => {
-    const { say } = await founderDm("5511999990003");
-    pumpFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    pumpFails = false;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toHaveLength(1);
-    expect(
-      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
-    ).toEqual(["m-1"]);
-  });
-
-  it("a copy of a hand-over sent while the first is still being decided waits for it", async () => {
-    const { say } = await founderDm("5511999990010");
-    let release = () => {};
-    placeHeld = new Promise((r) => {
-      release = r;
-    });
-    const first = say("m-1", { handed_over: true });
-    await new Promise((r) => setTimeout(r, 100));
-    let secondDone = false;
-    const second = say("m-1", { handed_over: true }).then((n) => {
-      secondDone = true;
-      return n;
-    });
-    await new Promise((r) => setTimeout(r, 200));
-    // The second waits on the first's claim, not taking it as decided.
-    expect(secondDone).toBe(false);
-    placeFails = true;
-    release();
-    // The first's placement failed, its claim went with it: not settled
-    // (the source asks again, and no one answers beside the take), and the
-    // second decides afresh and takes it.
-    await expect(first).rejects.toThrow("not settled");
-    expect(await second).toBe(1);
-    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
-  });
-
-  it("a hand-over whose trigger throws inside its transaction is never answered 'none took it'; the retry takes it, once", async () => {
-    const { say } = await founderDm("5511999990009");
-    // Thrown inside the transaction (a deadlock, a lock timeout): rolled
-    // back, no claim. Not "none took it", or the worker would answer the
-    // founder and the retry's take would answer again.
-    placeFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    expect(pumps).toEqual([]);
-    // The worker asks again: Dex takes it, so only Studio answers.
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toHaveLength(1);
-    // A retry of one taken that fails on the way is not "none took it".
-    placeFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-  });
-
-  it("a hand-over taken stays taken on a retry, by that trigger alone, whatever changed since", async () => {
-    const { say, dexTrigger, mapTo, left } = await founderDm("5511999990013");
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    const [first] = pumps;
-    const dex = await dexTrigger(SHARED_ORG);
-    // Dex's trigger edited out of its shape, the account moved to another
-    // org whose Dex would take it, and the share's key not opening: each
-    // retry says taken, starts only its pump again, and nothing else takes
-    // it.
-    const { thread_id: _thread, ...edited } = JSON.parse(dex.params ?? "{}");
-    await database.db
-      .updateTable("automation_triggers")
-      .set({ params: JSON.stringify(edited) })
-      .where("id", "=", dex.id)
-      .execute();
-    await mapTo(OTHER_ORG);
-    pumps.length = 0;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps.map(turnKey)).toEqual([turnKey(first!)]);
-    // The other org's Dex takes what is new.
-    expect(await say("m-2", { handed_over: true })).toBe(1);
-    expect(
-      (await segments.turnSegment(pumps.at(-1)!.segmentId))?.connectionId,
-    ).toBe(left.connectionId);
-
-    // Turned off, or its share's key no longer opening: still taken, and
-    // its pump started again (a no-op once it ran; one that never did drops
-    // it).
-    await database.db
-      .updateTable("automations")
-      .set({ active: false })
-      .where("id", "=", dex.automation_id)
-      .execute();
-    keys.clear();
-    forgetOpenedShareKeys();
-    pumps.length = 0;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toEqual([first!]);
-  });
-
-  /** The pump run for real. */
-  const runPump = async (pump: SegmentDebounce) => {
-    setChannelSegmentTurnRuntime({
-      segments,
-      channels,
-      automations,
-      studioContextFactory: (async () => null) as never,
-    });
-    return deliverTurn(pump, await took(segments, pump.segmentId));
-  };
-
-  it("a hand-over taken stays taken once Dex's trigger is deleted, and its turn is dropped", async () => {
-    const { say, dexTrigger } = await founderDm("5511999990014");
-    // Taken, its answer lost on the way: the trigger is deleted, and a
-    // retry still says taken, its pump started again.
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    const [first] = pumps;
-    const dex = await dexTrigger(SHARED_ORG);
-    await database.db
-      .deleteFrom("automation_triggers")
-      .where("id", "=", dex.id)
-      .execute();
-    pumps.length = 0;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toEqual([first!]);
-    expect(await runPump(first!)).toEqual({ skipped: "automation_off" });
-  });
-
-  it("a hand-over placed with no pump, its automation deleted since, is still taken by it alone, and its turn is dropped", async () => {
-    const { say, dexTrigger, mapped } = await founderDm("5511999990016");
-    const dex = await dexTrigger(SHARED_ORG);
-    // Placed with no pump, then the whole automation deleted and Dex's made
-    // again: still taken by the first, none other takes it, and its pump
-    // finds the segment gone and tells the founder.
-    pumpFails = true;
-    await expect(say("m-2", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    pumpFails = false;
-    await database.db
-      .deleteFrom("automations")
-      .where("id", "=", dex.automation_id)
-      .execute();
-    await ensureDmAutomation(database.db, {
-      organizationId: SHARED_ORG,
-      dexId: "user_dex",
-      connectionId: mapped.connectionId,
-      account: { channel: "whatsapp", accountId: "5511999990016" },
-    });
-    // What took it can't be read: not settled, and the new automation
-    // doesn't take it meanwhile.
-    handoversFail = true;
-    await expect(say("m-2", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    handoversFail = false;
-    expect(pumps).toEqual([]);
-    pumps.length = 0;
-    expect(await say("m-2", { handed_over: true })).toBe(1);
-    expect(pumps).toHaveLength(1);
-    expect(
-      await database.db.selectFrom("channel_segments").selectAll().execute(),
-    ).toEqual([]);
-    expect(await runPump(pumps[0]!)).toEqual({ skipped: "segment_gone" });
-  });
-
-  it("a hand-over deleted since it was taken is still taken, and its turn still goes; one never taken is taken by none", async () => {
-    const { say, connection, DM } = await founderDm("5511999990015");
-    const remove = (id: string) =>
-      ingestChannelEvents(
-        { db: database.db, channels, orgFs: null },
-        { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
-        [
-          {
-            type: "message.delete",
-            message: { id, conversation_id: DM },
-          } as ChannelEvent,
-        ],
-      );
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    const [first] = pumps;
-    await remove("m-1");
-    pumps.length = 0;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toEqual([first!]);
-    // The pump delivers it still, without its words.
-    expect(
-      await segments.undelivered(first!.segmentId, 50, {
-        organizationId: SOURCE_ORG,
-        connectionId: connection.id,
-      }),
-    ).toMatchObject([{ id: "m-1", text: null }]);
-
-    // Deleted before any copy was taken: nothing in Studio answers it.
-    expect(await say("m-2", {})).toBeUndefined();
-    await remove("m-2");
-    pumps.length = 0;
-    expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect(pumps).toEqual([]);
-  });
-
-  it("a hand-over is not settled when Dex's user can't be read, and taken by none when there is no Dex", async () => {
-    const { say } = await founderDm("5511999990008");
-    dexFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    expect(pumps).toEqual([]);
-    dexFails = false;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    // Taken before: a retry that can't read Dex's user says so, not 0.
-    dexFails = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    dexFails = false;
-    dexMissing = true;
-    pumps.length = 0;
-    expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect(pumps).toEqual([]);
-  });
-
-  it("a hand-over is not settled when the shares or the direct chats can't be read; one taken before is still taken where its share is read", async () => {
-    const { say } = await founderDm("5511999990011");
-    for (const fail of [
-      () => {
-        sharesFail = true;
-      },
-      () => {
-        accountChatsFail = true;
-      },
-    ]) {
-      fail();
-      await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-        "not settled",
-      );
-      sharesFail = false;
-      accountChatsFail = false;
-    }
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    // No share read at all: its pump can't be started again, so not settled.
-    sharesFail = true;
-    await expect(say("m-1", { handed_over: true })).rejects.toThrow(
-      "not settled",
-    );
-    sharesFail = false;
-    // Only the direct chats unread: its trigger takes it again.
-    accountChatsFail = true;
-    pumps.length = 0;
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(pumps).toHaveLength(1);
-  });
-
-  it("the direct chats not read hold back what comes from the cutover, and nothing before it", async () => {
+  it("the direct chats not read leave every share's messages offered", async () => {
     const { say } = await founderDm("5511999990012");
     accountChatsFail = true;
-    // The hub's copy of a founder's DM, which might be one: offered to none.
-    expect(await say("m-hub", {})).toBeUndefined();
-    expect(pumps).toEqual([]);
+    // Which org the account is mapped to isn't known: both shares take it.
+    await say("m-1");
+    expect(pumps.map((p) => p.organizationId).sort()).toEqual(
+      [OTHER_ORG, SHARED_ORG].sort(),
+    );
 
+    pumps.length = 0;
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);
     await trigger(SHARED_ORG, shared.connectionId);
     await ingest(connection.id, [["m-in", "group-1"]]);
     expect(pumps.map((p) => p.organizationId)).toEqual([SHARED_ORG]);
-  });
-
-  it("a retried hand-over says what the first did, past the rate or not", async () => {
-    const { say, dexTrigger } = await founderDm("5511999990004");
-    const dex = await dexTrigger(SHARED_ORG);
-    await database.db
-      .updateTable("automation_triggers")
-      .set({
-        params: JSON.stringify({
-          ...JSON.parse(dex.params ?? "{}"),
-          per_conversation_per_minute: 1,
-        }),
-      })
-      .where("id", "=", dex.id)
-      .execute();
-    // Taken, and taken again on a retry, though the rate is spent now.
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    expect(await say("m-1", { handed_over: true })).toBe(1);
-    // Past the rate: not taken, nor on a retry.
-    expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect(await say("m-2", { handed_over: true })).toBe(0);
-    expect([...new Set(pumps.map(turnKey))]).toHaveLength(1);
-  });
-
-  it("what fails after a hand-over is dispatched doesn't fail its answer", async () => {
-    const { say } = await founderDm("5511999990005");
-    const broken = Object.assign(Object.create(channels), {
-      recordAvatarPaths: async () => {
-        throw new Error("db hiccup");
-      },
-    }) as ChannelsStorage;
-    expect(
-      await say("m-1", { handed_over: true }, undefined, { channels: broken }),
-    ).toBe(1);
-    // Any other batch still fails, for the worker's retry.
-    await expect(
-      say("m-2", {}, undefined, { channels: broken }),
-    ).rejects.toThrow("db hiccup");
-  });
-
-  it("a hand-over or a thread named through any other connection is ignored", async () => {
-    const { connection, say } = await founderDm("5511999990006");
-    // Another connection is the number's now: this one hands nothing over.
-    process.env[DM_SOURCE_CONNECTION_ENV] = "conn_other";
-    expect(await say("m-1", { handed_over: true })).toBeUndefined();
-    expect(pumps).toEqual([]);
-
-    // A shared group of this connection, whose automation in another org
-    // continues a thread: a thread the ingest names doesn't steer it, on
-    // the first message or a later one.
-    const { labelValueId } = await (async () => {
-      const label = await channels.createLabel(SOURCE_ORG, {
-        key: "customer",
-        value: "steer",
-      });
-      await channels.labelConversation(SOURCE_ORG, {
-        connectionId: connection.id,
-        conversationId: "group-2",
-        add: [label.value!.id],
-        remove: [],
-        visibility: "external",
-      });
-      return { labelValueId: label.value!.id };
-    })();
-    const group = await share(THIRD_ORG, connection.id, labelValueId, true);
-    const own = crypto.randomUUID();
-    const other = crypto.randomUUID();
-    for (const id of [own, other]) {
-      await database.db
-        .insertInto("threads")
-        .values({
-          id,
-          organization_id: THIRD_ORG,
-          title: "t",
-          description: null,
-          status: "completed",
-          virtual_mcp_id: `vir_${THIRD_ORG}`,
-          hidden: false,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          created_by: "user_123",
-          updated_by: null,
-        })
-        .execute();
-    }
-    await trigger(THIRD_ORG, group.connectionId, { thread_id: own });
-    for (const id of ["g-1", "g-2", "g-3"]) {
-      // The last through the number's connection: a hand-over there, but
-      // to an automation that isn't Dex's DM one.
-      if (id === "g-3") process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
-      const result = await ingestChannelEvents(
-        { db: database.db, channels, orgFs: null },
-        { organizationId: SOURCE_ORG, id: connection.id, source: "whatsapp" },
-        [
-          {
-            type: "message.upsert",
-            message: {
-              id,
-              conversation_id: "group-2",
-              ts: new Date(),
-              text: "hi",
-              author_id: "u-1",
-              agent_thread_id: other,
-              handed_over: true,
-              addressed: true,
-            },
-          } as ChannelEvent,
-        ],
-      );
-      expect(result).toMatchObject({ ok: true });
-      expect(result.ok && result.handed).toBe(id === "g-3" ? 0 : undefined);
-    }
-    expect([...new Set(pumps.map((p) => p.segmentId))]).toHaveLength(1);
-    expect(pumps.map((p) => p.organizationId)).toEqual([
-      THIRD_ORG,
-      THIRD_ORG,
-      THIRD_ORG,
-    ]);
-    expect(await segments.turnSegment(pumps[0]!.segmentId)).toMatchObject({
-      threadId: own,
-    });
-  });
-
-  it("before the cutover a founder's DM goes as before: every copy, to every org holding the channel", async () => {
-    const { left, say } = await founderDm("5511999990007");
-    // A person's automation in the org the account left, as before the
-    // cutover code: the hub's copy reaches it.
-    await trigger(OTHER_ORG, left.connectionId);
-    expect(await say("m-1", {}, new Date())).toBeUndefined();
-    expect(pumps.map((p) => p.organizationId)).toEqual([OTHER_ORG]);
-  });
-
-  it("from the cutover's own instant, not a moment before, takes a message, and only its hand-over", async () => {
-    const cutover = Date.now() - 60_000;
-    setDmCutoverForTest(cutover);
-    const { say } = await founderDm("5511999990018");
-    const before = new Date(cutover - 1);
-    const at = new Date(cutover);
-    expect(await say("m-1", {}, before)).toBeUndefined();
-    expect(await say("m-2", { handed_over: true }, before)).toBe(0);
-    expect(await say("m-3", {}, at)).toBeUndefined();
-    expect(pumps).toEqual([]);
-    expect(await say("m-4", { handed_over: true }, at)).toBe(1);
-    expect(pumps).toHaveLength(1);
-  });
-
-  it("one made after the cutover takes nothing when the cutover is put off again: the worker answers", async () => {
-    setDmCutoverForTest(Date.now() - 60_000);
-    const { say } = await founderDm("5511999990017");
-    // A release back to the earlier date, or a pod still on it.
-    setDmCutoverForTest(Date.now() + 60 * 60_000);
-    expect(await say("m-1", {}, new Date(Date.now() + 1000))).toBeUndefined();
-    expect(
-      await say("m-2", { handed_over: true }, new Date(Date.now() + 1000)),
-    ).toBe(0);
-    expect(pumps).toEqual([]);
   });
 
   it("the pump reads the shared conversation through the key", async () => {

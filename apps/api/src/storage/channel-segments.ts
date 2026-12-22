@@ -79,9 +79,6 @@ export interface SegmentedMessage {
   topLevelThreads: boolean;
   /** The trigger's `thread_id`: the Studio thread a new segment takes. */
   adoptThreadId?: string | null;
-  /** The thread the source's agent has for the conversation now: the
-   *  segment moves to it (a reset there), else takes `adoptThreadId`. */
-  agentThreadId?: string | null;
 }
 
 export interface SegmentPlacement {
@@ -195,22 +192,6 @@ export interface ConversationFacts {
   kind: string | null;
   labelValueIds: Set<string>;
 }
-
-/** A hand-over Dex's DM automation took: its trigger, and the turn
- *  debounced for it (a `SegmentTurnInput`; stored as `pump`). */
-export interface HandedOver {
-  triggerId: string;
-  pump: {
-    organizationId: string;
-    segmentId: string;
-    firstMessageId: string;
-    /** The trigger's debounce; none on a take of an earlier release. */
-    debounce?: { quiet_ms: number; max_wait_ms: number };
-  };
-}
-
-/** How long a hand-over's take is kept: far past the source's retries. */
-const HANDOVER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Undelivered: after the segment's `delivered_through`, by arrival and id. */
 const PENDING = sql<boolean>`(s.delivered_through_ts IS NULL
@@ -472,9 +453,7 @@ export class ChannelSegmentsStorage {
           scope_author_id:
             decision.kind === "new" ? decision.scope_author_id : null,
           native_thread: decision.key === threadKey,
-          thread_id: sql<
-            string | null
-          >`coalesce(${adopt(message.agentThreadId)}, ${adopt(message.adoptThreadId)})`,
+          thread_id: adopt(message.adoptThreadId),
           last_message_at: lastMessageAt,
           delivered_through_id: null,
           closed_why: null,
@@ -485,12 +464,11 @@ export class ChannelSegmentsStorage {
             last_message_at: sql<Date>`greatest(channel_segments.last_message_at, excluded.last_message_at)`,
             closed_at: null,
             closed_why: null,
-            // The source agent's thread when it names one; else one left
-            // without a thread (none to take then, or its thread deleted)
-            // takes the trigger's when it can now.
+            // One left without a thread (none to take then, or its thread
+            // deleted) takes the trigger's when it can now.
             thread_id: sql<
               string | null
-            >`coalesce(${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
+            >`coalesce(channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")
@@ -851,57 +829,6 @@ export class ChannelSegmentsStorage {
       .where("id", "=", segmentId)
       .executeTakeFirst();
     return row?.thread_id ?? threadId;
-  }
-
-  /** Dex's DM automation took this hand-over (its claim key). Kept apart
-   *  from the trigger, whose claims go with it, so a retry still finds it
-   *  once the trigger or automation is deleted. The first take stands: one
-   *  by another trigger (a second Dex automation on the chat) throws, so
-   *  this take's transaction is undone. */
-  async markHandedOver(eventKey: string, take: HandedOver): Promise<void> {
-    const first = await this.db
-      .insertInto("channel_handovers")
-      .values({
-        event_key: eventKey,
-        organization_id: take.pump.organizationId,
-        trigger_id: take.triggerId,
-        pump: JSON.stringify(take.pump),
-      })
-      .onConflict((oc) =>
-        oc.column("event_key").doUpdateSet({
-          trigger_id: (eb) => eb.ref("channel_handovers.trigger_id"),
-        }),
-      )
-      .returning("trigger_id")
-      .executeTakeFirstOrThrow();
-    if (first.trigger_id !== take.triggerId) {
-      throw new Error(
-        `hand-over ${eventKey} already taken by trigger ${first.trigger_id}`,
-      );
-    }
-  }
-
-  /** Of these claim keys, the hand-overs taken (`markHandedOver`). Prunes
-   *  old ones first, outside any hand-over's transaction. */
-  async handedOver(eventKeys: string[]): Promise<Map<string, HandedOver>> {
-    const found = new Map<string, HandedOver>();
-    if (eventKeys.length === 0) return found;
-    await this.db
-      .deleteFrom("channel_handovers")
-      .where("created_at", "<", new Date(Date.now() - HANDOVER_RETENTION_MS))
-      .execute();
-    const rows = await this.db
-      .selectFrom("channel_handovers")
-      .select(["event_key", "trigger_id", "pump"])
-      .where("event_key", "in", eventKeys)
-      .execute();
-    for (const r of rows) {
-      found.set(r.event_key, {
-        triggerId: r.trigger_id,
-        pump: r.pump as HandedOver["pump"],
-      });
-    }
-    return found;
   }
 
   /** Move what the segment delivered forward to `through`; never back. */

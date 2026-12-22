@@ -245,49 +245,22 @@ export function dmThreadId(input: {
 }
 
 /**
- * When Studio starts answering the direct chats (`ensureDmAutomation`): a
- * trigger takes no message sent before it starts (`triggerStartsAt`), which
- * is this. From here on Studio takes a direct chat's message only when the
- * channels worker hands it over (`handed_over`), and the worker answers the
- * ones it doesn't, so no message is answered twice, nor by neither.
- *
- * The worker has a date of its own (`DM_CUTOVER_AT`, apps/whatsapp/src/ask.ts)
- * and until then hands over only its test phones. A message it hands over
- * from before this date is taken by no trigger, and the worker answers it. Every
- * trigger of `ensureDmAutomation` starts at this date (`DM_CUTOVER_PENDING`).
+ * The `created_at` an earlier release stamped on every trigger of
+ * `ensureDmAutomation` (migration 309 too) while the channels worker still
+ * answered founders' direct chats itself, and the date Studio took them
+ * over. Such a trigger starts at that date; no trigger is stamped so now.
  */
-export const DM_CUTOVER_AT = "2026-12-18T21:00:00.000Z";
-
-/**
- * The `created_at` of a direct chat's trigger (migration 309,
- * `ensureDmAutomation`, before the cutover and after): read as
- * `DM_CUTOVER_AT`, whatever that is now.
- */
-export const DM_CUTOVER_PENDING = "2099-01-01T00:00:00.000Z";
-
-let cutoverAt = Date.parse(DM_CUTOVER_AT);
-
-/** The cutover, in ms: `DM_CUTOVER_AT`, unless a test moved it. */
-export const dmCutoverAt = () => cutoverAt;
-
-/** Tests only: move the cutover to `at` (ms), so their messages can be
- *  dated near now and past it; null puts `DM_CUTOVER_AT` back. */
-export function setDmCutoverForTest(at: number | null): void {
-  cutoverAt = at ?? Date.parse(DM_CUTOVER_AT);
-}
+const PENDING_DM_TRIGGER = Date.parse("2099-01-01T00:00:00.000Z");
+const DM_TAKEOVER_AT = Date.parse("2026-12-18T21:00:00.000Z");
 
 /** When a message trigger starts taking messages, in ms. */
 export function triggerStartsAt(createdAt: string): number {
   const at = Date.parse(createdAt);
-  return at === Date.parse(DM_CUTOVER_PENDING) ? dmCutoverAt() : at;
+  return at === PENDING_DM_TRIGGER ? DM_TAKEOVER_AT : at;
 }
 
-/** Whether a message sent at `ts` (ms) is from the cutover on: only then
- *  does a founder's DM go by the hand-over (`handed_over`, `channel-message.ts`). */
-export const afterDmCutover = (ts: number) => ts >= dmCutoverAt();
-
-/** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`): the
- *  only one whose ingest hands a founder's DM over. Null when unset. */
+/** The deployment's number's connection (`DM_SOURCE_CONNECTION_ENV`).
+ *  Null when unset. */
 export const dmSourceConnectionId = () =>
   process.env[DM_SOURCE_CONNECTION_ENV]?.trim() || null;
 
@@ -319,9 +292,8 @@ export function showDmTyping(db: Kysely<Database>) {
 
 /**
  * Dex's DM automation's trigger, as `ensureDmAutomation` makes it: Dex's,
- * on one conversation of one connection, continuing a thread. Only it takes
- * a founder's DM handed over (`handed`), follows the worker's thread
- * (`agent_thread_id`) and tells the founder of a turn it lost.
+ * on one conversation of one connection, continuing a thread. Only it tells
+ * the founder of a turn it lost.
  */
 export function isDexDmTrigger(
   createdBy: string,
@@ -472,13 +444,12 @@ export async function dropEarlierDmAutomation(
  * the thread the worker already keeps for the chat as Dex (`thread_id`,
  * `dmThreadId`) and never split it (`idle_gap_s: null`).
  *
- * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
- * takes only what the worker hands over: the worker answers the rest itself.
+ * Active, and takes every message of the chat from when it is made.
  *
  * Done when any conversation trigger of the org already names the
  * connection, so a repeat call adds nothing. Checked under a lock on the
- * org and connection, so concurrent calls add one: two would each take every
- * hand-over.
+ * org and connection, so concurrent calls add one: two would each answer
+ * every message.
  */
 export async function ensureDmAutomation(
   db: Kysely<Database>,
@@ -528,7 +499,7 @@ export async function ensureDmAutomation(
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: getDecopilotId(input.organizationId),
     });
-    const trigger = await automations.addTrigger({
+    await automations.addTrigger({
       automation_id: automation.id,
       type: CHANNEL_TRIGGER,
       connection_id: input.connectionId,
@@ -548,10 +519,6 @@ export async function ensureDmAutomation(
         per_conversation_per_minute: 30,
       }),
     });
-    // Also after the cutover: were the date put off again, or a pod still on
-    // an earlier one, it takes nothing beside the worker's own answer.
-    await sql`UPDATE automation_triggers SET created_at = ${DM_CUTOVER_PENDING}
-      WHERE id = ${trigger.id}`.execute(trx);
     return "added" as const;
   };
   // A migration already runs in one, and Kysely nests none.

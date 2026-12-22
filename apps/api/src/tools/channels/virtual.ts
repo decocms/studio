@@ -210,10 +210,9 @@ export interface EventShare {
   originAccountId: string | null;
   conversationIds: Set<string>;
   /** Of those, the accounts' direct chats with the number, each with
-   *  whether the account is mapped to this organization now: from the
-   *  cutover, only those are offered, and only a message handed over
-   *  (`handed_over`, `dispatchChannelMessages`). Null when that couldn't
-   *  be read. */
+   *  whether the account is mapped to this organization now: one that
+   *  isn't is not offered here (`dispatchChannelMessages`). Null when that
+   *  couldn't be read. */
   dmChats: Map<string, boolean> | null;
 }
 

@@ -25,10 +25,8 @@ import { OrganizationSettingsStorage } from "../../storage/organization-settings
 import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
-  DM_CUTOVER_PENDING,
   DM_SOURCE_CONNECTION_ENV,
   dmThreadId,
-  setDmCutoverForTest,
   triggerStartsAt,
 } from "../../tools/channel-accounts/dm-channel";
 import {
@@ -124,7 +122,6 @@ describe("provisioning a channel account with no Studio user", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    setDmCutoverForTest(null);
     if (app) await app.shutdown();
     if (database) await closeTestPgDatabase(database);
   });
@@ -782,8 +779,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await labelValues()).toBe(1);
   });
 
-  it("adds Dex's automation, on from the cutover, that answers the chat in the worker's thread", async () => {
-    setDmCutoverForTest(Date.now() + 60_000);
+  it("adds Dex's automation, on, that answers the chat in the worker's thread", async () => {
     const founder = await provision();
     await provision();
     const [channel] = await virtualConnections(founder.org_id);
@@ -796,7 +792,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       type: "channel_trigger",
       connection_id: channel?.id,
       event_type: "message",
-      created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
       conversation: true,
@@ -830,12 +825,15 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await automations(founder.org_id)).toEqual([]);
   });
 
-  it("one added after the cutover has started already, stamped as those before it", async () => {
-    setDmCutoverForTest(Date.now() - 60_000);
+  it("starts the automation's trigger when it is added", async () => {
+    const before = Date.now();
     const founder = await provision();
     const [automation] = await automations(founder.org_id);
-    expect(automation).toMatchObject({ created_at: DM_CUTOVER_PENDING });
-    expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBeLessThan(Date.now());
+    const startsAt = triggerStartsAt(
+      new Date(automation?.created_at ?? 0).toISOString(),
+    );
+    expect(startsAt).toBeGreaterThanOrEqual(before - 1000);
+    expect(startsAt).toBeLessThanOrEqual(Date.now());
   });
 
   it("adds the founder's 9:00 morning as Dex's recurring follow-up, once, and a paused one stays paused", async () => {
