@@ -44,7 +44,6 @@ import type { IngestResult, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger } from "@/storage/types";
 import {
   afterDmCutover,
-  type DmTurnTarget,
   isDexDmTrigger,
   triggerStartsAt,
 } from "@/tools/channel-accounts/dm-channel";
@@ -64,10 +63,6 @@ export interface SegmentTurnInput {
   segmentId: string;
   /** The segment's first undelivered message when it was placed. */
   firstMessageId: string;
-  /** Set when Dex's DM automation took a hand-over into the segment: where
-   *  the founder is told a turn won't be answered, should its trigger or
-   *  automation be deleted before the turn (`noticeDmTurn`). */
-  dm?: Omit<DmTurnTarget, "organizationId">;
 }
 
 /** A debounce of a segment's turn: the turn and its trigger's debounce. */
@@ -436,11 +431,9 @@ export async function dispatchChannelMessages(
   return started;
 }
 
-/** One turn per segment; the one that says where to tell the founder
- *  (`dm`) wins. */
+/** One turn per segment. */
 function addTurn(turns: Map<string, SegmentDebounce>, turn: SegmentDebounce) {
-  const had = turns.get(turn.segmentId);
-  if (!had?.dm) turns.set(turn.segmentId, { ...had, ...turn });
+  turns.set(turn.segmentId, { ...turns.get(turn.segmentId), ...turn });
 }
 
 /**
@@ -593,15 +586,6 @@ async function offer(
           segmentId: placed.segmentId,
           firstMessageId: placed.firstUndeliveredId,
           debounce: config.debounce,
-          ...(handed
-            ? {
-                dm: {
-                  connectionId: message.connectionId,
-                  conversationId: message.conversationId,
-                  userId: trigger.automation.created_by,
-                },
-              }
-            : {}),
         });
         // Claimed before the checks below: a copy of one already taken (a
         // retried hand-over) is taken, whatever they would say now. A

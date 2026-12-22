@@ -43,12 +43,9 @@ import {
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   dmCutoverAt,
-  DM_RUN_FAILED_TEXT,
   dmThreadId,
   DM_SOURCE_CONNECTION_ENV,
   ensureDmAutomation,
-  noticeDmRunFailed,
-  noticeDmTurn,
   setDmCutoverForTest,
 } from "../tools/channel-accounts/dm-channel";
 import { dexUserId } from "../auth/bot-role";
@@ -63,7 +60,6 @@ import {
 import { defaultKeyHasher } from "@better-auth/api-key";
 import {
   deliverTurn,
-  dropStep,
   setChannelSegmentTurnRuntime,
   turnMessages,
 } from "./channel-segment-turn";
@@ -712,60 +708,6 @@ describe("message triggers (real Postgres)", () => {
     return { automation, thread, segmentId: placed.segmentId };
   };
 
-  const noticed: unknown[] = [];
-  const noticeDeps = {
-    db: null as unknown as StudioDatabase["db"],
-    contextOf: async (org: string, user: string) =>
-      ({ org, user }) as unknown as StudioContext,
-    send: async (ctx: StudioContext, input: unknown) => {
-      noticed.push({ ctx, input });
-    },
-    takesKey: async () => false,
-  };
-  beforeEach(() => {
-    noticed.length = 0;
-    noticeDeps.db = database.db;
-  });
-  const notice = {
-    ctx: { org: ORG, user: "user_dex" },
-    input: {
-      connection_id: "chan_v",
-      tool: "send_message",
-      arguments: {
-        group_jid: "5511999990000@s.whatsapp.net",
-        text: DM_RUN_FAILED_TEXT,
-      },
-    },
-  };
-
-  it("a failed run of Dex's DM automation tells the chat once per turn: its own turn, whatever the automation is named", async () => {
-    const { thread } = await dexDm({ name: "Renamed" });
-    const failed = (turnId?: string) =>
-      noticeDmRunFailed(noticeDeps, { runId: thread, turnId });
-
-    expect(await failed("chmsg-a")).toBe(true);
-    // The same turn's run again (a retry, another fence): told already.
-    expect(await failed("chmsg-a")).toBe(false);
-    // A run the worker posted on the thread (an event, a replay), or one
-    // whose turn is not known: the worker's to tell.
-    expect(await failed("worker-1")).toBe(false);
-    expect(await failed()).toBe(false);
-    // The next turn's run.
-    expect(await failed("chmsg-b")).toBe(true);
-    expect(noticed).toEqual([notice, notice]);
-  });
-
-  it("an automation by another user, though named as Dex's, tells nothing", async () => {
-    const { thread } = await dexDm({ createdBy: "user_1" });
-    expect(
-      await noticeDmRunFailed(noticeDeps, {
-        runId: thread,
-        turnId: "chmsg-a",
-      }),
-    ).toBe(false);
-    expect(noticed).toEqual([]);
-  });
-
   describe("a turn the pump drops", () => {
     const runtime = (contextOf: () => Promise<StudioContext | null>) =>
       setChannelSegmentTurnRuntime({
@@ -773,22 +715,14 @@ describe("message triggers (real Postgres)", () => {
         channels,
         automations,
         studioContextFactory: contextOf as never,
-        noticeDropped: (segmentId, turnId, taken) =>
-          noticeDmTurn(noticeDeps, { segmentId }, turnId, taken),
       });
     const pump = (segmentId: string) => ({
       organizationId: ORG,
       segmentId,
       firstMessageId: "m-1",
     });
-    /** What the dispatch carries when Dex's DM automation takes a hand-over. */
-    const taken = {
-      connectionId: "chan_v",
-      conversationId: "5511999990000@s.whatsapp.net",
-      userId: "user_dex",
-    };
 
-    it("tells the founder when Dex's DM automation was turned off meanwhile, once", async () => {
+    it("is dropped, not kept for later, when Dex's DM automation was turned off meanwhile", async () => {
       const { automation, segmentId } = await dexDm();
       await automations.update(automation.id, ORG, { active: false });
       runtime(async () => null);
@@ -797,11 +731,10 @@ describe("message triggers (real Postgres)", () => {
       ).toEqual({
         skipped: "automation_off",
       });
-      expect(noticed).toEqual([notice]);
       expect(await segments.undelivered(segmentId, 50)).toEqual([]);
     });
 
-    it("tells the founder when the chat can't be read as Dex", async () => {
+    it("is dropped when the chat can't be read as Dex", async () => {
       const { segmentId } = await dexDm();
       runtime(async () => null);
       expect(
@@ -809,33 +742,10 @@ describe("message triggers (real Postgres)", () => {
       ).toEqual({
         skipped: "channel_unreadable",
       });
-      expect(noticed).toEqual([notice]);
     });
 
-    it("tells the founder when its delivery failed for good", async () => {
-      const { segmentId } = await dexDm();
-      runtime(async () => null);
-      await dropStep(pump(segmentId), await took(segments, segmentId));
-      expect(noticed).toEqual([notice]);
-      expect(await segments.undelivered(segmentId, 50)).toEqual([]);
-    });
-
-    it("tells nothing for an automation that is not Dex's DM one", async () => {
-      const { segmentId } = await dexDm({ createdBy: "user_1" });
-      runtime(async () => null);
-      await deliverTurn(pump(segmentId), await took(segments, segmentId));
-      expect(noticed).toEqual([]);
-    });
-
-    it("tells the founder when Dex's DM automation or its trigger was deleted meanwhile, where its hand-over said", async () => {
-      /** Dex's DM automation took a hand-over into the segment. */
-      const handedOver = (segmentId: string, dm: typeof taken) =>
-        segments.markHandedOver(`test:${segmentId}`, {
-          triggerId: "trigger-dm",
-          pump: { organizationId: ORG, segmentId, firstMessageId: "m-1", dm },
-        });
+    it("is dropped when Dex's DM automation or its trigger was deleted meanwhile", async () => {
       const { automation, segmentId } = await dexDm();
-      await handedOver(segmentId, taken);
       runtime(async () => null);
       await database.db
         .deleteFrom("automation_triggers")
@@ -846,12 +756,9 @@ describe("message triggers (real Postgres)", () => {
       ).toEqual({
         skipped: "automation_off",
       });
-      expect(noticed).toEqual([notice]);
 
       const other = await dexDm();
-      await handedOver(other.segmentId, taken);
       await automations.delete(other.automation.id, ORG);
-      noticed.length = 0;
       expect(
         await deliverTurn(
           pump(other.segmentId),
@@ -860,24 +767,6 @@ describe("message triggers (real Postgres)", () => {
       ).toEqual({
         skipped: "segment_gone",
       });
-      expect(noticed).toEqual([notice]);
-      // Without a hand-over into the segment (an earlier release's take),
-      // or one not Dex's, nothing is told.
-      noticed.length = 0;
-      const bare = await dexDm();
-      await automations.delete(bare.automation.id, ORG);
-      await deliverTurn(
-        pump(bare.segmentId),
-        await took(segments, bare.segmentId),
-      );
-      const notDex = await dexDm();
-      await handedOver(notDex.segmentId, { ...taken, userId: "user_1" });
-      await automations.delete(notDex.automation.id, ORG);
-      await deliverTurn(
-        pump(notDex.segmentId),
-        await took(segments, notDex.segmentId),
-      );
-      expect(noticed).toEqual([]);
     });
   });
 
@@ -1800,12 +1689,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       SHARED_ORG,
       SHARED_ORG,
     ]);
-    // Where to tell the founder should its automation go before the turn.
-    expect(pumps[0]?.dm).toEqual({
-      connectionId: mapped.connectionId,
-      conversationId: DM,
-      userId: "user_dex",
-    });
     const segmentId = pumps[0]!.segmentId;
     expect(await segments.turnSegment(segmentId)).toMatchObject({
       connectionId: mapped.connectionId,
@@ -2064,11 +1947,13 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(pumps.map(turnKey)).toEqual([turnKey(first!)]);
     // The other org's Dex takes what is new.
     expect(await say("m-2", { handed_over: true })).toBe(1);
-    expect(pumps.at(-1)?.dm?.connectionId).toBe(left.connectionId);
+    expect(
+      (await segments.turnSegment(pumps.at(-1)!.segmentId))?.connectionId,
+    ).toBe(left.connectionId);
 
     // Turned off, or its share's key no longer opening: still taken, and
-    // its pump started again (a no-op once it ran; one that never did tells
-    // the founder).
+    // its pump started again (a no-op once it ran; one that never did drops
+    // it).
     await database.db
       .updateTable("automations")
       .set({ active: false })
@@ -2081,32 +1966,19 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(pumps).toEqual([first!]);
   });
 
-  /** The pump run for real, recording what it would tell the founder. */
+  /** The pump run for real. */
   const runPump = async (pump: SegmentDebounce) => {
-    const told: unknown[] = [];
     setChannelSegmentTurnRuntime({
       segments,
       channels,
       automations,
       studioContextFactory: (async () => null) as never,
-      noticeDropped: async (_segment, _turn, taken) => {
-        told.push(taken);
-      },
     });
-    return {
-      outcome: await deliverTurn(pump, await took(segments, pump.segmentId)),
-      told,
-    };
+    return deliverTurn(pump, await took(segments, pump.segmentId));
   };
 
-  it("a hand-over taken stays taken once Dex's trigger is deleted, and the founder is told its turn won't run", async () => {
-    const { say, dexTrigger, mapped, DM } = await founderDm("5511999990014");
-    const dm = {
-      organizationId: SHARED_ORG,
-      connectionId: mapped.connectionId,
-      conversationId: DM,
-      userId: "user_dex",
-    };
+  it("a hand-over taken stays taken once Dex's trigger is deleted, and its turn is dropped", async () => {
+    const { say, dexTrigger } = await founderDm("5511999990014");
     // Taken, its answer lost on the way: the trigger is deleted, and a
     // retry still says taken, its pump started again.
     expect(await say("m-1", { handed_over: true })).toBe(1);
@@ -2119,20 +1991,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     pumps.length = 0;
     expect(await say("m-1", { handed_over: true })).toBe(1);
     expect(pumps).toEqual([first!]);
-    expect(await runPump(first!)).toEqual({
-      outcome: { skipped: "automation_off" },
-      told: [dm],
-    });
+    expect(await runPump(first!)).toEqual({ skipped: "automation_off" });
   });
 
-  it("a hand-over placed with no pump, its automation deleted since, is still taken by it alone, and the founder is told", async () => {
-    const { say, dexTrigger, mapped, DM } = await founderDm("5511999990016");
-    const dm = {
-      organizationId: SHARED_ORG,
-      connectionId: mapped.connectionId,
-      conversationId: DM,
-      userId: "user_dex",
-    };
+  it("a hand-over placed with no pump, its automation deleted since, is still taken by it alone, and its turn is dropped", async () => {
+    const { say, dexTrigger, mapped } = await founderDm("5511999990016");
     const dex = await dexTrigger(SHARED_ORG);
     // Placed with no pump, then the whole automation deleted and Dex's made
     // again: still taken by the first, none other takes it, and its pump
@@ -2166,10 +2029,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(
       await database.db.selectFrom("channel_segments").selectAll().execute(),
     ).toEqual([]);
-    expect(await runPump(pumps[0]!)).toEqual({
-      outcome: { skipped: "segment_gone" },
-      told: [dm],
-    });
+    expect(await runPump(pumps[0]!)).toEqual({ skipped: "segment_gone" });
   });
 
   it("a hand-over deleted since it was taken is still taken, and its turn still goes; one never taken is taken by none", async () => {

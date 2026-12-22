@@ -30,7 +30,6 @@ import {
 import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
-import { z } from "zod";
 import type { Database } from "./types";
 
 /** Open segments segmentation reads per conversation, newest first. */
@@ -205,19 +204,10 @@ export interface HandedOver {
     organizationId: string;
     segmentId: string;
     firstMessageId: string;
-    dm?: { connectionId: string; conversationId: string; userId: string };
     /** The trigger's debounce; none on a take of an earlier release. */
     debounce?: { quiet_ms: number; max_wait_ms: number };
   };
 }
-
-const HandedOverDm = z.object({
-  dm: z.object({
-    connectionId: z.string(),
-    conversationId: z.string(),
-    userId: z.string(),
-  }),
-});
 
 /** How long a hand-over's take is kept: far past the source's retries. */
 const HANDOVER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -843,25 +833,6 @@ export class ChannelSegmentsStorage {
       .where("a.active", "=", true)
       .where("a.system_key", "is", null)
       .execute();
-  }
-
-  /** Where the segment's latest hand-over said to tell the founder of a
-   *  dropped turn (`dm`); null when it has none. */
-  async handedOverDm(
-    organizationId: string,
-    segmentId: string,
-  ): Promise<NonNullable<HandedOver["pump"]["dm"]> | null> {
-    const row = await this.db
-      .selectFrom("channel_handovers")
-      .select("pump")
-      .where("organization_id", "=", organizationId)
-      .where(sql<boolean>`pump->>'segmentId' = ${segmentId}`)
-      .where(sql<boolean>`pump ? 'dm'`)
-      .orderBy("created_at", "desc")
-      .limit(1)
-      .executeTakeFirst();
-    const parsed = HandedOverDm.safeParse(row?.pump);
-    return parsed.success ? parsed.data.dm : null;
   }
 
   /** Give the segment its thread unless it has one; returns the thread it

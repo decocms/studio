@@ -60,3 +60,7 @@ export const CHANNEL_EVENTS_SERIAL_QUEUE = "channel-events-serial";
 /** The order monitor's model forecasts (`monitoring/dbos-order-monitor.ts`):
  *  tens of seconds of the forecasting service's CPU each, one at a time. */
 export const ORDER_FORECAST_QUEUE = "order-forecasts";
+/** Re-runs of a failed turn of Dex's DM automation (`dm-turn-retry.ts`). No
+ *  concurrency cap: a re-run spends its time in a durable sleep or waiting on
+ *  its gate. */
+export const DM_TURN_RETRIES_QUEUE = "dm-turn-retries";
