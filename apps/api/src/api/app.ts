@@ -2239,13 +2239,23 @@ export async function createApp(options: CreateAppOptions = {}) {
       };
     })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a failed turn of a founder's direct chat runs again.
+    // and a failed turn of a founder's direct chat runs again. A run that
+    // ended well has read the instruction files its turn carried.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
         vault: new CredentialVault(getSettings().encryptionKey),
       });
       return async (run) => {
+        if (run.turnId && run.status !== "failed") {
+          await projectorThreadStorage
+            .messageParts()
+            .markInstructionsRead(run.runId, run.turnId)
+            // The next turn carries the files again.
+            .catch((err) =>
+              console.error("[automations] read instructions not marked", err),
+            );
+        }
         await notify(run);
         await dmAnswerer.onRunEnded(run);
       };

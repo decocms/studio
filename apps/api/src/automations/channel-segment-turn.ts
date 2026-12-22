@@ -57,8 +57,7 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { ChannelsStorage } from "@/storage/channels";
-import type { Automation, Thread } from "@/storage/types";
-import { instructionsHashOf } from "@/storage/threads";
+import type { Automation } from "@/storage/types";
 import {
   currentDmInstructions,
   dexLibraryFiles,
@@ -71,6 +70,7 @@ import {
 } from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
+import { DEFAULT_WINDOW_SIZE } from "@/harnesses/lib/decopilot/prompt-constants";
 import { DEX_SYSTEM_KEY } from "./builtin";
 import { buildStreamRequest } from "./build-stream-request";
 import {
@@ -91,6 +91,7 @@ import {
 } from "./dbos-workflow";
 import type { StudioContextFactory } from "./fire";
 import {
+  carriedInstructions,
   type InstructionFileRef,
   type InstructionsTurn,
   instructionFiles,
@@ -193,24 +194,56 @@ async function onlyChannelTurnRuns(threadId: string): Promise<boolean> {
 }
 
 /**
- * The instruction files' text when they changed since the thread's last
- * turn got them (`turn-instructions.ts`). A failure to read them is logged
+ * The version of the instruction files the thread's model has, or is about
+ * to get. Decopilot sends the thread's newest messages with every turn, so
+ * it is what they carry. Claude Code keeps its own session, which holds
+ * only turns that ended well: one still waiting or running counts too, so
+ * the turns queued behind it don't each carry the files.
+ */
+async function threadInstructions(
+  ctx: StudioContext,
+  threadId: string,
+  harnessId: "claude-code" | "decopilot",
+): Promise<string | null> {
+  const parts = ctx.storage.threads.messageParts();
+  if (harnessId === "decopilot") {
+    // The turn itself is one of the window's messages.
+    const [newest] = await parts.instructionCarriers(
+      threadId,
+      DEFAULT_WINDOW_SIZE - 1,
+    );
+    return newest?.hash ?? null;
+  }
+  // Before the messages: a run is marked read before its gate ends.
+  const pending = await listThreadGateQueue(threadId);
+  return carriedInstructions(
+    await parts.instructionCarriers(threadId),
+    pending.map((item) => item.messageId),
+  );
+}
+
+/**
+ * The instruction files' text when the thread's model doesn't have their
+ * current version (`turn-instructions.ts`). A failure to find them is logged
  * and the turn goes without them; the next turn tries again.
  */
 async function currentInstructions(
   ctx: StudioContext,
-  automation: Pick<Automation, "id" | "created_by">,
-  thread: Pick<Thread, "id" | "metadata">,
+  automation: Pick<Automation, "id">,
+  threadId: string,
+  harnessId: "claude-code" | "decopilot",
   refs: () => Promise<InstructionFileRef[]>,
 ): Promise<InstructionsTurn | null> {
   try {
+    const files = await instructionFiles(ctx.db, await refs());
+    if (files.length === 0) return null;
     return await instructionsTurn(
-      await instructionFiles(ctx.db, await refs(), automation.created_by),
-      instructionsHashOf(thread.metadata),
+      files,
+      await threadInstructions(ctx, threadId, harnessId),
     );
   } catch (err) {
     console.error(
-      `[automations] automation ${automation.id}: instruction files not read for thread ${thread.id}; the turn goes without them`,
+      `[automations] automation ${automation.id}: instruction files not read for thread ${threadId}; the turn goes without them`,
       err,
     );
     return null;
@@ -399,33 +432,22 @@ export async function deliverTurn(
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
-  const current = await currentInstructions(
-    ctx,
-    automation,
-    thread,
-    async () => [
-      ...(config.instruction_files ?? []).map((path) => ({
-        organizationId: automation.organization_id,
-        path,
-        publicOnly: false,
-      })),
-      ...(dexDm ? await dexLibraryFiles(ctx.db) : []),
-    ],
-  );
-  const parts = [
-    ...(current?.parts ?? []),
-    ...segmentTurnParts({
-      instruction,
-      connectionId: segment.connectionId,
-      conversationId: segment.conversationId,
-      segmentKey: segment.segmentKey,
-      messages: await turnMessages(rt, automation, config, messages),
-      finalTextAnswers: dexDm,
-    }),
-  ];
-  const message = {
+  const parts = segmentTurnParts({
+    instruction,
+    connectionId: segment.connectionId,
+    conversationId: segment.conversationId,
+    segmentKey: segment.segmentKey,
+    messages: await turnMessages(rt, automation, config, messages),
+    finalTextAnswers: dexDm,
+  });
+  const message: {
+    id: string;
+    role: "user";
+    parts: ContextMessagePart[];
+    metadata: { created_at: string; instructionsHash?: string };
+  } = {
     id: messageId,
-    role: "user" as const,
+    role: "user",
     parts,
     metadata: { created_at: new Date().toISOString() },
   };
@@ -453,16 +475,37 @@ export async function deliverTurn(
         : {}),
     },
     persist: "once",
+    // Only a turn of its own carries the instruction files: they are longer
+    // than a running turn takes, and the founder would wait for it to end.
+    whenQueued: async (turn) => {
+      const current = await currentInstructions(
+        ctx,
+        automation,
+        threadId,
+        harnessId,
+        async () => [
+          ...(config.instruction_files ?? []).map((path) => ({
+            organizationId: automation.organization_id,
+            path,
+            publicOnly: false,
+          })),
+          ...(dexDm ? await dexLibraryFiles(ctx.db) : []),
+        ],
+      );
+      return current
+        ? {
+            ...turn,
+            parts: [...current.parts, ...turn.parts],
+            metadata: { ...turn.metadata, instructionsHash: current.hash },
+          }
+        : turn;
+    },
     source: "automation",
     buildRequest: async (turn) => ({
       ...base,
       messages: [...system, turn] as typeof base.messages,
     }),
   });
-  // Recorded once the turn carrying them is in the thread: a step run again
-  // before this carries them again.
-  if (current)
-    await ctx.storage.threads.setInstructionsHash(threadId, current.hash);
   await rt.automations
     .updateTriggerLastRunAt(trigger.id, new Date().toISOString())
     .catch(() => {});

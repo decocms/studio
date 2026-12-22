@@ -72,6 +72,10 @@ describe("ChannelMessageTriggerConfigSchema", () => {
       { per_conversation_per_minute: 0 },
       { instruction_files: [] },
       { instruction_files: [""] },
+      { instruction_files: ["users/user_1/notes.md"] },
+      { instruction_files: ["/users/user_1/notes.md"] },
+      { instruction_files: ["prompts/../users/user_1/notes.md"] },
+      { instruction_files: ["%75sers/user_1/notes.md"] },
       { instruction_files: Array.from({ length: 11 }, (_, i) => `${i}.md`) },
     ]) {
       expect(ChannelMessageTriggerConfigSchema.safeParse(bad).success).toBe(

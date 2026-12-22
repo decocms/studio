@@ -9,6 +9,18 @@ import { z } from "zod";
 const Id = z.string().min(1).max(512);
 const Ids = (max: number) => z.array(Id).min(1).max(max);
 
+/** A file of the org's `home` volume, by its plain path. Not one in a
+ *  member's own folder (`users/<id>/`): a conversation's thread is read by
+ *  others. The turn checks the path it resolves to again. */
+const InstructionFile = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (path) => !/^\/*users(\/|$)|(^|\/)\.\.?(\/|$)|[\\%]/.test(path),
+    "Not a plain path, or a file in a member's personal folder",
+  );
+
 const SegmentationConfigSchema = z
   .object({
     /** A platform thread (Slack, Google Chat) is always one segment. */
@@ -103,13 +115,10 @@ export const ChannelMessageTriggerConfigSchema = z
      * Files of the org's `home` volume holding the automation's
      * instructions (a prompt, a skill's SKILL.md). Studio puts their current
      * text in a turn whenever they changed since the segment's thread last
-     * got them, so a long conversation never answers from an old copy.
+     * got them, so a long conversation never answers from an old copy. A
+     * file over 100 kB is left out, and so is one past 200 kB in all.
      */
-    instruction_files: z
-      .array(z.string().min(1).max(512))
-      .min(1)
-      .max(10)
-      .optional(),
+    instruction_files: z.array(InstructionFile).min(1).max(10).optional(),
     /** Messages one conversation may start per minute, per automation. */
     per_conversation_per_minute: z.number().int().min(1).max(600).default(6),
   })

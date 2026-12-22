@@ -6,7 +6,7 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
-import { instructionsHashOf, SqlThreadStorage } from "./threads";
+import { SqlThreadStorage } from "./threads";
 
 describe("SqlThreadStorage", () => {
   let database: StudioDatabase;
@@ -386,28 +386,6 @@ describe("SqlThreadStorage", () => {
       expect((await storage.get(other.id, "org_1"))?.harness_id).toBe(
         "decopilot",
       );
-    });
-  });
-  describe("setInstructionsHash", () => {
-    it("records the version over the last one, keeping the rest of the metadata, in its org only", async () => {
-      const thread = await storage.create({
-        organization_id: "org_1",
-        created_by: "user_1",
-        virtual_mcp_id: "vm_1",
-        title: "t",
-      });
-      await storage.update(thread.id, "org_1", {
-        metadata: { read_only: true },
-      });
-      const metadata = async () =>
-        (await storage.get(thread.id, "org_1"))?.metadata;
-      expect(instructionsHashOf(await metadata())).toBeNull();
-
-      await storage.setInstructionsHash(thread.id, "org_1", "v1");
-      await storage.setInstructionsHash(thread.id, "org_1", "v2");
-      await storage.setInstructionsHash(thread.id, "org_2", "v3");
-      expect(instructionsHashOf(await metadata())).toBe("v2");
-      expect((await metadata())?.read_only).toBe(true);
     });
   });
   describe("stampRuntimeIfAbsent", () => {

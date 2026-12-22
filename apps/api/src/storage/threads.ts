@@ -35,18 +35,6 @@ function toIsoString(v: Date | string): string {
   return typeof v === "string" ? v : v.toISOString();
 }
 
-/** `metadata` key of the instruction files' version a thread's last turn
- *  carried (`setInstructionsHash`). */
-const INSTRUCTIONS_HASH_KEY = "instructions_hash";
-
-/** The version `setInstructionsHash` recorded, or null. */
-export function instructionsHashOf(
-  metadata: ThreadMetadata | null | undefined,
-): string | null {
-  const hash = metadata?.[INSTRUCTIONS_HASH_KEY];
-  return typeof hash === "string" ? hash : null;
-}
-
 /** Escapes LIKE/ILIKE wildcards so a free-text `search` term matches a literal substring. */
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
@@ -151,10 +139,6 @@ export class OrgScopedThreadStorage {
 
   stampRuntimeIfAbsent(id: string, runtime: ThreadRuntime): Promise<boolean> {
     return this.inner.stampRuntimeIfAbsent(id, this.requireOrg(), runtime);
-  }
-
-  setInstructionsHash(id: string, hash: string): Promise<void> {
-    return this.inner.setInstructionsHash(id, this.requireOrg(), hash);
   }
 
   completeRunIfNotCompleted(id: string): Promise<Thread | null> {
@@ -678,28 +662,6 @@ export class SqlThreadStorage implements ThreadStoragePort {
    * `metadata` is jsonb — a later migration converted it from the `text` the
    * original CREATE TABLE declared, so write jsonb, not a stringified blob.
    */
-  /**
-   * Record the version of the instruction files the thread's last turn
-   * carried (`metadata.instructions_hash`, `turn-instructions.ts`). One
-   * jsonb merge, so a concurrent metadata write is kept. Not `updated_at`:
-   * the turn's own message moves the thread.
-   */
-  async setInstructionsHash(
-    id: string,
-    organizationId: string,
-    hash: string,
-  ): Promise<void> {
-    await this.db
-      .updateTable("threads")
-      .set({
-        metadata: sql`coalesce(${sql.ref("metadata")}, '{}'::jsonb)
-          || jsonb_build_object(${INSTRUCTIONS_HASH_KEY}::text, ${hash}::text)`,
-      })
-      .where("id", "=", id)
-      .where("organization_id", "=", organizationId)
-      .execute();
-  }
-
   async stampRuntimeIfAbsent(
     id: string,
     organizationId: string,
