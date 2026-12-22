@@ -133,8 +133,8 @@ bun run --cwd=packages/e2e test:e2e some-spec    # filter by name
 CI splits the three tiers by filename convention:
 
 - `*.test.ts` → unit job (`.github/workflows/test.yml`), must stay fast.
-- `*.integration.test.ts` → storage-integration job (`.github/workflows/storage-integration.yml`), real Postgres.
-- `*.e2e.test.ts` → reserved for the sandbox-daemon workflow.
+- `*.integration.test.ts` → storage-integration job (`.github/workflows/test.yml`, merge queue only), real Postgres.
+- `*.e2e.test.ts` → reserved for the daemon-e2e job (`.github/workflows/test.yml`).
 
 Adding a test is just choosing the right filename — it auto-routes.
 

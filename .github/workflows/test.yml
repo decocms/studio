@@ -1,143 +1,220 @@
-name: Checks & Unit Tests
+name: CI
+
+# One workflow for every required check, run on two events:
+#
+#   pull_request  the cheap tier: static, test, web-component-tests and
+#                 daemon-e2e. e2e, storage-integration and build (the web
+#                 bundle) are SKIPPED, which counts as passed for required
+#                 checks.
+#   merge_group   the full suite, against the commit the merge queue is about
+#                 to fast-forward main to. That commit is what lands, so main
+#                 does not re-run anything on push.
+#
+# Required checks must report on both events: a check that never reports keeps
+# the PR (or the queue entry) pending forever. So the merge-queue-only jobs are
+# gated with a job-level `if` on the event, never by leaving out a trigger.
+#
+# CodeQL lives in codeql.yml and runs on both events too.
 
 on:
-  push:
-    branches:
-      - main
-    # Skip pushes to main that only touch the version bump, CI/workflow config,
-    # or docs — none need the suite re-run (PRs already validated them, and the
-    # [release] bump is owned by release-studio).
-    paths-ignore:
-      - "apps/api/package.json"
-      - ".github/**"
-      - "**/*.md"
   pull_request:
     branches:
       - main
-  # Both triggers above skip `.github/**`-only changes, so a CI-infrastructure
-  # fix cannot validate itself. Dispatch runs the suite on demand from any branch.
+  merge_group:
+  # The changes gate skips `.github/**`-only PRs, so a CI-infrastructure fix
+  # cannot validate itself on its own PR. Dispatch runs the full suite (the
+  # merge-queue tier included) on demand from any branch.
   workflow_dispatch:
 
-# A force-push to a PR obsoletes the in-flight run — cancel it instead of
-# letting 6 jobs run to completion. Pushes to main all run (no cancel) so
-# every merged commit keeps its own result.
+# A force-push to a PR obsoletes the in-flight run, so cancel it. Merge-group
+# refs are unique per queue entry, so they never cancel each other.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
-  # Gate: skip the (required) check jobs when a PR only touches workflow YAML,
-  # docs, or markdown. Required checks can't be skipped via workflow-level
-  # `paths` filters — a never-scheduled required check blocks the merge forever.
-  # A job skipped via `if`, by contrast, reports as passed. So we keep the
-  # trigger broad and skip at the job level. Pushes to main always run.
+  # The one path filter for every job below. Each output is "true" when a job
+  # whose inputs it covers has to run. Required checks can't be skipped via
+  # workflow-level `paths` filters (a never-scheduled required check blocks the
+  # merge forever), but a job skipped via `if` reports as passed.
   changes:
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
       web: ${{ steps.filter.outputs.web }}
+      daemon: ${{ steps.filter.outputs.daemon }}
+      storage: ${{ steps.filter.outputs.storage }}
     steps:
       - name: Detect relevant changes
         id: filter
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_MSG: ${{ github.event.head_commit.message }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            # Push to main runs everything — except the [release]: version-bump
-            # commit, which only touches the version string. release-studio picks
-            # that commit up on its own push trigger and cuts the release.
-            case "$HEAD_MSG" in
-              '[release]:'*)
-                echo "relevant=false" >> "$GITHUB_OUTPUT"
-                echo "web=false" >> "$GITHUB_OUTPUT"
-                ;;
-              *)
-                echo "relevant=true" >> "$GITHUB_OUTPUT"
-                echo "web=true" >> "$GITHUB_OUTPUT"
-                ;;
-            esac
-            exit 0
-          fi
+          all_true() {
+            for k in relevant web daemon storage; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+          }
           set +e
-          if ! FILES=$(gh api --paginate \
-            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
-            --jq '.[].filename'); then
-            echo "Could not list PR files — running to be safe."
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          case "$EVENT" in
+            pull_request)
+              FILES=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename')
+              ok=$?
+              ;;
+            merge_group)
+              # Everything the queue entry adds on top of main. The compare API
+              # lists at most 300 files; at that size, run everything.
+              FILES=$(gh api "repos/$REPO/compare/$MG_BASE...$MG_HEAD" --jq '(.files // [])[].filename')
+              ok=$?
+              if [ "$ok" -eq 0 ] && [ "$(printf '%s\n' "$FILES" | grep -c .)" -ge 300 ]; then
+                echo "300+ changed files — running everything."
+                all_true; exit 0
+              fi
+              ;;
+            *)
+              echo "$EVENT runs everything."
+              all_true; exit 0
+              ;;
+          esac
+          if [ "$ok" -ne 0 ]; then
+            echo "Could not list changed files — running everything to be safe."
+            all_true; exit 0
           fi
           echo "Changed files:"; echo "$FILES"
-          # relevant: run unless every changed file is workflow/docs/markdown.
-          # web: gate for web-component-tests (browser tests only when web
-          # code can be affected).
-          relevant=false
-          web=false
+          relevant=false; web=false; daemon=false; storage=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
+            # relevant: anything but workflow config, deploy manifests and docs.
             case "$f" in
               .github/*|deploy/*|*.md) ;;
               *) relevant=true ;;
             esac
+            # web: browser component tests, only when web code can be affected.
             case "$f" in
               apps/web/*|packages/ui/*) web=true ;;
             esac
+            # daemon: the daemon e2e suite exercises only the sandbox daemon
+            # build and Studio's content protocol over its file routes.
+            case "$f" in
+              packages/sandbox/*|packages/typegen/*|packages/shared/*) daemon=true ;;
+              apps/api/src/sandbox/content-storage*|apps/api/src/api/routes/sandbox-proxy.ts) daemon=true ;;
+            esac
+            # storage: every *.integration.test.ts lives under apps/api and
+            # imports only apps/api + packages code.
+            case "$f" in
+              *.md) ;;
+              apps/api/*|packages/*) storage=true ;;
+              # The runner and the Postgres it runs against.
+              scripts/run-integration-tests.ts|.github/actions/start-postgres/*) storage=true ;;
+            esac
           done <<< "$FILES"
-          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
+          {
+            echo "relevant=$relevant"
+            echo "web=$web"
+            echo "daemon=$daemon"
+            echo "storage=$storage"
+          } >> "$GITHUB_OUTPUT"
 
-  format:
+  # Format, lint, knip, typecheck, the server bundle and the secret scan behind
+  # a single `bun install`. Gitleaks runs on every PR, docs-only ones included
+  # (a secret can land in a README too); the rest follows the changes gate.
+  # `!cancelled()` and `!= 'false'` fail open: if `changes` itself fails, this
+  # job still runs everything instead of being skipped, which would pass the
+  # required check without a scan. Each check step also runs after an earlier
+  # one failed, so one run reports every category of failure.
+  static:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEVANT: ${{ needs.changes.outputs.relevant }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Gitleaks walks the commits this PR / queue entry adds.
+          fetch-depth: 0
+
+      # The gitleaks binary rather than gitleaks-action: the action rejects the
+      # merge_group event and needs a license key for org-owned repos.
+      - name: Install gitleaks
+        env:
+          GITLEAKS_VERSION: 8.24.3
+          GITLEAKS_SHA256: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+        run: |
+          set -euo pipefail
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # Scans only the commits this change adds (.gitleaks.toml and
+      # .gitleaksignore are picked up from the repo root), same scope as the
+      # old gitleaks-action job.
+      - name: Gitleaks (secret history)
+        env:
+          EVENT: ${{ github.event_name }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            # HEAD is the PR's test merge commit: ^1 is main, ^2 the PR head.
+            pull_request) range="HEAD^1..HEAD^2" ;;
+            merge_group) range="$MG_BASE..$MG_HEAD" ;;
+            *) range="origin/main..HEAD" ;;
+          esac
+          echo "Scanning $range"
+          gitleaks git --redact -v --exit-code=1 --log-opts="--no-merges $range" .
 
       - name: Setup Bun and install dependencies
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         uses: ./.github/actions/setup-bun
 
       - name: Run format check
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run fmt:check
 
-  lint:
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Bun and install dependencies
-        uses: ./.github/actions/setup-bun
-
       - name: Run lint
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run lint
 
-      # knip only reads source (knip.jsonc references no dist/ paths), so it
-      # lives here instead of serializing after the builds in the build job.
       - name: Run knip
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run knip
 
-  typecheck:
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Setup Node
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Setup Bun and install dependencies
-        uses: ./.github/actions/setup-bun
-
       - name: Run typecheck
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
         run: bun run check:ci
+
+      - name: Build server bundle
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
+        run: bun run --cwd=apps/api build:server
+
+      - name: Verify bundle outputs
+        if: ${{ !cancelled() && env.RELEVANT != 'false' }}
+        run: |
+          test -f apps/api/dist/server/server.js
+          test -f apps/api/dist/server/migrate.js
+          test -f apps/api/dist/server/cli.js
 
   test:
     needs: changes
@@ -158,38 +235,12 @@ jobs:
       - name: Run tests
         # The root command discovers the same filename-based unit tier and runs
         # each file with Bun's per-file isolation. Integration, daemon E2E,
-        # and Playwright suites remain owned by their dedicated workflows.
+        # and Playwright suites have their own jobs below.
         run: bun run test
 
-  build:
-    needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Bun and install dependencies
-        uses: ./.github/actions/setup-bun
-
-      - name: Build server bundle
-        run: bun run --cwd=apps/api build:server
-
-      - name: Verify bundle outputs
-        run: |
-          test -f apps/api/dist/server/server.js
-          test -f apps/api/dist/server/migrate.js
-          test -f apps/api/dist/server/cli.js
-
-      - name: Build web app
-        run: bun run --cwd=apps/web build
-
-      - name: Verify web output
-        run: test -f apps/web/dist/index.html
-
   # Playwright component tests for the sections-editor field widgets
-  # (apps/web/ct). Self-contained — real chromium, no server/DB — so it lives
-  # here rather than e2e.yml, gated to web changes only.
+  # (apps/web/ct). Self-contained — real chromium, no server/DB — gated to web
+  # changes only.
   web-component-tests:
     needs: changes
     if: needs.changes.outputs.web == 'true'
@@ -253,3 +304,359 @@ jobs:
 
       - name: Run component tests
         run: bun run --cwd=apps/web test:ct
+
+  # packages/sandbox/daemon-e2e/ spawns the built daemon binary and exercises
+  # real HTTP/SSE endpoints — an integration test that runs under `bun test`
+  # purely because of the language its assertions are written in. Gated to the
+  # packages feeding the daemon build. The image boot smoke test that used to
+  # sit next to it runs in release-studio-sandbox.yaml, before the push.
+  daemon-e2e:
+    needs: changes
+    if: needs.changes.outputs.daemon == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun and install dependencies
+        uses: ./.github/actions/setup-bun
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/sandbox/daemon-go/go.mod
+          cache-dependency-path: packages/sandbox/daemon-go/go.sum
+
+      - name: Install ripgrep
+        uses: ./.github/actions/apt-mirror-fallback
+        with:
+          run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Go vet and unit tests
+        working-directory: packages/sandbox/daemon-go
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build the daemon
+        run: cd packages/sandbox/daemon-go && go build -o bin/daemon .
+
+      - name: Run daemon e2e tests
+        # All daemon e2e specs end in `.e2e.test.ts` (core + git + proxy +
+        # dispatch); the helpers file is `.e2e.helpers.ts` and is not matched.
+        # DAEMON_E2E_CMD is what makes the suite implementation-agnostic; the
+        # default it falls back to is this same binary.
+        env:
+          DAEMON_E2E_CMD: ${{ github.workspace }}/packages/sandbox/daemon-go/bin/daemon
+        run: bun test packages/sandbox/daemon-e2e/daemon*.e2e.test.ts
+
+      - name: Run the content protocol over the daemon
+        # Studio serves a sandbox's content protocol over the daemon's file
+        # routes (apps/api/src/sandbox/content-storage.ts): the protocol's
+        # conformance and parity suites against this same binary.
+        env:
+          DAEMON_E2E_CMD: ${{ github.workspace }}/packages/sandbox/daemon-go/bin/daemon
+        run: bun test apps/api/src/sandbox/content-storage.daemon.e2e.test.ts
+
+  # ---------------------------------------------------------------------------
+  # Merge-queue tier. Each job below is SKIPPED on pull_request (passes the
+  # required check) and runs on merge_group and workflow_dispatch.
+  # ---------------------------------------------------------------------------
+
+  # The web production bundle. The server bundle is built in `static`.
+  build:
+    needs: changes
+    if: >-
+      (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun and install dependencies
+        uses: ./.github/actions/setup-bun
+
+      - name: Build web app
+        run: bun run --cwd=apps/web build
+
+      - name: Verify web output
+        run: test -f apps/web/dist/index.html
+
+  e2e-shard:
+    needs: changes
+    if: >-
+      (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.relevant == 'true'
+    # Playwright has no Chromium build for ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
+    # Backstop above playwright's own 30min globalTimeout so its report wins.
+    timeout-minutes: 35
+    strategy:
+      # One slow/broken shard shouldn't hide the other's result.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    defaults:
+      run:
+        working-directory: apps/api
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      NATS_URL: nats://localhost:4222
+      # Better Auth's per-endpoint signup limiter kicks in after a handful of
+      # /sign-up/email POSTs in a short window. Our e2e specs do multiple
+      # signups per run; without this they get 429s and only pass on retry,
+      # which masks real regressions as "flaky".
+      DISABLE_RATE_LIMIT: "true"
+      # Both test runs use the same DB; persisted JWKS need the same auth secret.
+      BETTER_AUTH_SECRET: "studio-e2e-synthetic-auth-secret-for-tests"
+      # MinIO, started below — makes the app resolve OBJECT_STORAGE to the real
+      # S3Service path (not the DevObjectStorage filesystem fallback) so the
+      # object-storage e2e exercises production code end-to-end.
+      S3_ENDPOINT: http://localhost:9000
+      S3_BUCKET: studio-e2e
+      S3_ACCESS_KEY_ID: minioadmin
+      S3_SECRET_ACCESS_KEY: minioadmin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start Postgres
+        uses: ./.github/actions/start-postgres
+
+      - name: Setup Bun and install dependencies
+        uses: ./.github/actions/setup-bun
+
+      - name: Pull NATS
+        uses: ./.github/actions/pull-image
+        with:
+          image: library/nats:2.14.2
+
+      - name: Start NATS with JetStream
+        run: |
+          docker run -d --name nats -p 4222:4222 library/nats:2.14.2 -js
+          for _ in $(seq 1 10); do
+            if nc -z localhost 4222; then
+              break
+            fi
+            sleep 1
+          done
+          nc -z localhost 4222
+
+      - name: Start MinIO
+        uses: ./.github/actions/start-minio
+
+      # Create the bucket the app expects (S3Service never auto-creates it);
+      # reuse the already-installed @aws-sdk/client-s3 so there's no `mc`
+      # version to keep in sync.
+      - name: Create S3 bucket
+        run: |
+          bun -e '
+            import { S3Client, CreateBucketCommand } from "@aws-sdk/client-s3";
+            const c = new S3Client({
+              endpoint: process.env.S3_ENDPOINT,
+              region: "auto",
+              credentials: {
+                accessKeyId: process.env.S3_ACCESS_KEY_ID,
+                secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+              },
+              forcePathStyle: true,
+            });
+            await c.send(new CreateBucketCommand({ Bucket: process.env.S3_BUCKET }));
+            console.log("created bucket", process.env.S3_BUCKET);
+          '
+
+      # Key on the RESOLVED Playwright version, not a hash of the manifest: the
+      # manifest carries a caret range, so its hash does not change when the
+      # lockfile resolves a new version — and the cache would then serve
+      # browsers built for a different Playwright than the tests run against.
+      - name: Resolve Playwright version
+        id: playwright-version
+        working-directory: packages/e2e
+        run: |
+          version=$(node -p "require('@playwright/test/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: cache-playwright
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          # On a key rotation (a Playwright bump) the fallback restores the
+          # previous browsers and `playwright install` downloads only the
+          # missing version instead of a full cold install.
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      # Browser binary only (Playwright's own CDN, no apt involved) — kept
+      # separate from the system deps below so an Ubuntu mirror outage can
+      # never block the download that actually has to succeed. Invoked via
+      # ./node_modules/.bin/playwright, never `npx playwright`: npx ignores the
+      # lockfile and resolves from the registry, so a cache miss would install
+      # browsers for the LATEST release while the tests run against the pinned
+      # one — a mismatch a warm cache hides.
+      - name: Install Playwright chromium
+        if: steps.cache-playwright.outputs.cache-hit != 'true'
+        working-directory: packages/e2e
+        timeout-minutes: 5
+        run: ./node_modules/.bin/playwright install chromium
+
+      # Everything chromium links against is already in the runner image — the
+      # only thing this step downloads is ~21 MB of font packages. So a total
+      # mirror outage costs us glyph coverage, not a red build; if a library
+      # ever really is missing, chromium fails to launch and the suite says so.
+      - name: Install Playwright chromium system deps
+        uses: ./.github/actions/apt-mirror-fallback
+        continue-on-error: true
+        with:
+          run: cd packages/e2e && ./node_modules/.bin/playwright install-deps chromium
+
+      - name: Create data directory
+        run: mkdir -p data
+
+      - name: Run database migrations
+        run: bun run migrate
+
+      # The e2e web build (~70s) is pure function of these inputs — cache the
+      # dist so each shard serves it instead of rebuilding. Exact-match only
+      # (no restore-keys): a stale dist must never be served, so any input
+      # change falls back to a full build. Key includes apps/api/package.json
+      # because __STUDIO_VERSION__ is baked from its version field.
+      - name: Cache web production build
+        id: cache-web-dist
+        uses: actions/cache@v4
+        with:
+          path: apps/web/dist
+          key: web-dist-e2e-${{ runner.os }}-${{ hashFiles('apps/web/src/**', 'apps/web/index.html', 'apps/web/vite.config.ts', 'apps/web/package.json', 'apps/web/tsconfig.json', 'packages/ui/src/**', 'packages/shared/src/**', 'packages/bindings/src/**', 'apps/api/package.json', 'bun.lock') }}
+
+      - name: Run e2e tests
+        # The suite lives in packages/e2e; its Playwright config spawns the API
+        # from apps/api and the web app from apps/web via separate webServer
+        # entries. DB/NATS/S3 env are job-level, so both inherit them. Each
+        # shard runs its half of the specs against its own full stack.
+        working-directory: packages/e2e
+        env:
+          E2E_SKIP_WEB_BUILD: ${{ steps.cache-web-dist.outputs.cache-hit == 'true' && '1' || '' }}
+        run: bun run test:e2e --shard=${{ matrix.shard }}/2
+
+      - name: Run GitHub connect tests
+        if: matrix.shard == 1
+        working-directory: packages/e2e
+        env:
+          # The main suite above has already built the same web source.
+          E2E_SKIP_WEB_BUILD: "1"
+        run: bun run test:e2e:github-connect
+
+      - name: Run local GitHub CLI tests
+        if: matrix.shard == 1
+        working-directory: packages/e2e
+        env:
+          E2E_SKIP_WEB_BUILD: "1"
+        run: bun run test:e2e:github-cli
+
+  # Aggregator carrying the required-check name: the ruleset requires a check
+  # called "e2e", and matrix jobs report as "e2e-shard (1)"/"(2)". Skipped on
+  # pull_request like the shards. `!cancelled()` instead of `always()`: when a
+  # run is cancelled (superseded, or the queue entry was dropped) this job does
+  # not run, so it shows as cancelled, not as a red failure. A shard that was
+  # cancelled while the run itself was not (a timeout) still fails it.
+  e2e:
+    needs: [changes, e2e-shard]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify shard results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARDS: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "changes: $CHANGES, shards: $SHARDS"
+          # A failed changes job skips the shards, which must not read as a pass.
+          [ "$CHANGES" = "success" ] || exit 1
+          case "$SHARDS" in
+            success|skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac
+
+  # Storage-layer tests against a real `postgres:16` (plus MinIO and NATS), so
+  # the SQL surface, query planner, RETURNING/ON CONFLICT semantics, advisory
+  # locks, LISTEN/NOTIFY and extension behavior all match production. No HTTP,
+  # no auth, no Playwright — just the storage adapters against a real DB.
+  storage-integration:
+    needs: changes
+    if: >-
+      (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.storage == 'true'
+    runs-on: ubuntu-latest
+    # Bounds a hung test file, which would otherwise hold its worker until
+    # GitHub's 6h default.
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      # MinIO, started below — backs the s3-service integration test.
+      S3_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY_ID: minioadmin
+      S3_SECRET_ACCESS_KEY: minioadmin
+      # NATS, started below — backs the skill-catalog-cache integration test.
+      NATS_URL: nats://localhost:4222
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Several workers, each with its own pools (app, DBOS, test helpers),
+      # can pass the default 100 connections.
+      - name: Start Postgres
+        uses: ./.github/actions/start-postgres
+        with:
+          args: -c max_connections=300
+
+      - name: Setup Bun and install dependencies
+        uses: ./.github/actions/setup-bun
+
+      - name: Run migrations
+        run: bun run --cwd=apps/api migrate
+
+      # Backs the s3-service integration test. The test creates its own bucket
+      # in beforeAll, so this only needs the server up. Shared composite action
+      # so the pinned image version stays in sync with the e2e job.
+      - name: Start MinIO
+        uses: ./.github/actions/start-minio
+
+      # Backs the skill-catalog-cache integration test, which exercises the
+      # JetStream KV compare-and-swap that keeps a stale in-flight build from
+      # republishing over an invalidation. A service container can't pass the
+      # `-js` flag, so this is a step.
+      - name: Pull NATS
+        uses: ./.github/actions/pull-image
+        with:
+          image: library/nats:2.14.2
+
+      - name: Start NATS with JetStream
+        run: |
+          docker run -d --name nats -p 4222:4222 library/nats:2.14.2 -js
+          for _ in $(seq 1 10); do
+            if nc -z localhost 4222; then
+              break
+            fi
+            sleep 1
+          done
+          nc -z localhost 4222
+
+      # Convention: every `*.integration.test.ts` file is picked up here.
+      # Adding a new integration test = create a `something.integration.test.ts`
+      # and it auto-routes to this job. See TESTING.md.
+      #
+      # One bun process per file: cleanest isolation between heavy-DB
+      # files. Six files run at once, each worker on its own clone of the
+      # migrated database (see scripts/run-integration-tests.ts). The
+      # previous signal-tolerance branch (exit > 128 + (pass) marker →
+      # accept) is gone because the Bun teardown crash it caught was DuckDB's
+      # N-API finalizer — neutralized in code by the `monitoringEngines` stub
+      # in the context-factory test. If a real one ever shows up, it should
+      # fail loudly so we diagnose it instead of silently swallowing it.
+      - name: Run storage integration tests
+        run: bun scripts/run-integration-tests.ts --jobs 6
