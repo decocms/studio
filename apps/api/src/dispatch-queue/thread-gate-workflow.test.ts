@@ -90,7 +90,7 @@ describe("runTurnId", () => {
 });
 
 describe("trackMessageFailedStep", () => {
-  it("tells a run that failed before it started, by its turn, and a failure to tell fails nothing", async () => {
+  it("hands on a run that failed before it started, by its turn and with its error, and a failure to hand it on fails nothing", async () => {
     const told: unknown[] = [];
     let fails = false;
     setThreadGateRuntime({
@@ -102,7 +102,7 @@ describe("trackMessageFailedStep", () => {
       },
       onSetupFailed: async (run) => {
         told.push(run);
-        if (fails) throw new Error("send failed");
+        if (fails) throw new Error("not handed on");
       },
     });
     const ctx = {
@@ -119,13 +119,15 @@ describe("trackMessageFailedStep", () => {
     await trackMessageFailedStep(ctx, "membership lost");
     fails = true;
     await trackMessageFailedStep(ctx, "membership lost");
-    expect(told).toEqual([
-      { runId: "thread-1", turnId: "chmsg-1" },
-      { runId: "thread-1", turnId: "chmsg-1" },
-    ]);
+    const failed = {
+      runId: "thread-1",
+      turnId: "chmsg-1",
+      error: "membership lost",
+    };
+    expect(told).toEqual([failed, failed]);
   });
 
-  it("doesn't wait on a notice that hangs past its timeout", async () => {
+  it("doesn't wait on a hand-on that hangs past its timeout", async () => {
     setThreadGateRuntime({
       studioContextFactory: async () => null,
       deps: {

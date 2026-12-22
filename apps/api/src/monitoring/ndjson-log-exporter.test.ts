@@ -193,14 +193,19 @@ describe("NDJSONLogExporter", () => {
       );
     });
 
-    // Wait for timer to fire
-    await sleep(150);
-
-    const files = await findNDJSONFiles(tmpDir);
+    // The interval timer starts the flush; the write itself is async and can
+    // take well over the interval on a loaded runner. Poll for the file with a
+    // generous deadline instead of guessing how long the write takes.
+    const deadline = Date.now() + 5_000;
+    let files = await findNDJSONFiles(tmpDir);
+    while (files.length === 0 && Date.now() < deadline) {
+      await sleep(20);
+      files = await findNDJSONFiles(tmpDir);
+    }
     expect(files.length).toBe(1);
 
     await timerExporter.shutdown();
-  });
+  }, 15_000);
 
   it("should restore buffer on write failure", async () => {
     // Use a file as basePath so mkdir will always fail

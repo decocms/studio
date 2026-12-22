@@ -14,7 +14,9 @@ import {
   BACKGROUND_TOOLS_QUEUE,
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
@@ -93,8 +95,12 @@ const RUN_QUEUES = [
   BOARD_TRANSITIONS_QUEUE,
   // A channel segment's turn ends by delivering it to its thread.
   CHANNEL_SEGMENTS_QUEUE,
+  // A failed DM turn's re-run dispatches it again on its thread.
+  DM_TURN_RETRIES_QUEUE,
   // A worker's batch of channel events, stored and offered.
   CHANNEL_EVENTS_QUEUE,
+  // A native delivery about one item at its source (a Jira issue).
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.
@@ -368,6 +374,7 @@ let shuttingDown = false;
 const HANDED_OFF_QUEUES = [
   THREAD_GATE_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
 ];

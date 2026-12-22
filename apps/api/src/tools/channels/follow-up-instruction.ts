@@ -11,6 +11,6 @@ export function followUpInstruction(input: {
     "",
     input.note,
     "",
-    `Do it now, in a new message, the way the note says; when it doesn't say, send it with CHANNELS_ACTION_SEND (send_message to conversation ${input.conversationId} through connection ${input.connectionId}). The conversation's latest messages come with this turn. If they show it is no longer wanted, send nothing.`,
+    `Do it now, in a new message, the way the note says; when it doesn't say, send it with CHANNELS_ACTION_SEND (send_message to conversation ${input.conversationId} through connection ${input.connectionId}). The conversation's latest messages come with this turn. If they show it is no longer wanted, send nothing. On a WhatsApp Cloud API chat more than 24 hours after the person's last message, send_message needs a \`template\` (its error says which fits), and the template already greets them.`,
   ].join("\n");
 }

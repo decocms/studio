@@ -1,7 +1,7 @@
 /**
  * End-to-end roundtrip for studio's object storage tools against real S3.
  *
- * In CI (e2e.yml) the running app is configured with S3_* env vars pointing at
+ * In CI (the e2e job in test.yml) the running app is configured with S3_* env vars pointing at
  * a MinIO container, so the OBJECT_STORAGE binding resolves to the production
  * S3Service path (not the DevObjectStorage filesystem fallback). This exercises
  * the whole chain through the app:
@@ -31,7 +31,7 @@ const s3Configured = !!(
 test.describe("Object storage roundtrip (S3)", () => {
   test.skip(
     !s3Configured,
-    "requires S3 env (S3_ENDPOINT/S3_BUCKET/S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY); see e2e.yml MinIO setup",
+    "requires S3 env (S3_ENDPOINT/S3_BUCKET/S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY); see the e2e job MinIO setup in test.yml",
   );
 
   test("uploads, lists, downloads and deletes an object through MCP tools", async ({

@@ -259,6 +259,10 @@ const next = (t: string) =>
 /**
  * The next rows of one hub connection after `cursor`. Explicit columns only:
  * the hub login may not read every column (content_enc).
+ *
+ * A 1:1 chat is one hub conversation per person, shared by every number
+ * talking to them: only the messages that went through this number come,
+ * with the chat they belong to. A group follows its primary connection.
  */
 async function readHub(
   source: Pool,
@@ -273,7 +277,11 @@ async function readHub(
           last_message_at, deleted_at,
           ${mirroredAt("c")} AS mirrored_at
         FROM channels.conversations c
-        WHERE primary_connection = $1 AND personal_owner IS NULL AND ${next("c")}
+        WHERE (primary_connection = $1 OR (kind = 'direct' AND EXISTS (
+            SELECT 1 FROM channels.messages m
+            WHERE m.conversation_id = c.id AND m.connection = $1
+              AND m.personal_owner IS NULL)))
+          AND personal_owner IS NULL AND ${next("c")}
         ORDER BY c.mirrored_at, c.id COLLATE "C"
         LIMIT $4`,
       params,
@@ -289,7 +297,9 @@ async function readHub(
           ${mirroredAt("m")} AS mirrored_at
         FROM channels.messages m
         JOIN channels.conversations c ON c.id = m.conversation_id
-        WHERE c.primary_connection = $1 AND c.personal_owner IS NULL
+        WHERE (CASE WHEN c.kind = 'direct' THEN m.connection = $1
+            ELSE c.primary_connection = $1 END)
+          AND c.personal_owner IS NULL
           AND m.personal_owner IS NULL AND ${next("m")}
         ORDER BY m.mirrored_at, m.id COLLATE "C"
         LIMIT $4`,

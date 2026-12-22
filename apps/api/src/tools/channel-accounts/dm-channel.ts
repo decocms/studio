@@ -1,26 +1,28 @@
 import { createHash } from "node:crypto";
 import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
-import { z } from "zod";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import { retry } from "@decocms/shared/std";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
+import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
 import {
-  type ChannelMessageTriggerConfig,
-  ChannelMessageTriggerConfigSchema,
-} from "@decocms/shared/automations/channel-message";
+  CHANNEL_TRIGGER,
+  conversationOn,
+  referencedTriggerConfig,
+} from "@decocms/shared/automations/channel-trigger";
 import { dexUserId } from "@/auth/bot-role";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
-import type { StudioContext } from "@/core/studio-context";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
-import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
+import {
+  CONVERSATIONAL_EVENT_TYPES,
+  MESSAGE_EVENT,
+} from "@/tools/channels/trigger-events";
 import {
   SHARE_KEY_FEED_TOOL,
   SHARE_KEY_SEND_TOOL,
@@ -274,7 +276,7 @@ export function setDmCutoverForTest(at: number | null): void {
   cutoverAt = at ?? Date.parse(DM_CUTOVER_AT);
 }
 
-/** When a `channel_message` trigger starts taking messages, in ms. */
+/** When a message trigger starts taking messages, in ms. */
 export function triggerStartsAt(createdAt: string): number {
   const at = Date.parse(createdAt);
   return at === Date.parse(DM_CUTOVER_PENDING) ? dmCutoverAt() : at;
@@ -313,21 +315,6 @@ export function showDmTyping(db: Kysely<Database>) {
       TYPING_TIMEOUT_MS,
     );
   };
-}
-
-/** A `channel_message` trigger's stored params, parsed; null when they
- *  don't parse. */
-function dmTriggerConfig(
-  params: string | null,
-): ChannelMessageTriggerConfig | null {
-  try {
-    const parsed = ChannelMessageTriggerConfigSchema.safeParse(
-      JSON.parse(params ?? "{}"),
-    );
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -386,6 +373,11 @@ export const withFinalTextAnswer = (
     .split(finalTextSpeaks(connectionId, chat))
     .join(onlyToolsSpeak(connectionId, chat));
 
+/** How Dex reaches a founder more than 24 hours after their last message:
+ *  only in one of the number's templates, which send_message takes. */
+const DM_TEMPLATES_NOTE =
+  'More than 24 hours after the founder\'s last message, WhatsApp delivers only an approved template: send_message then takes "template", the one that fits what you are saying: "dex_daily" for the day\'s idea or improvement for their site, "dex_update" for news about something already done for them (a change went live, a PR was merged, a build finished), "dex_follow_up" only to pick up something you both agreed on that is still open. "text" is then only the middle of the message, one paragraph: no greeting ("Bom dia", "Oi", their name), no sign-off and no closing question or choices, since the template already opens and closes it. Sent without one there, nothing goes and the error says which fits: send it again with that template, once.';
+
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
@@ -402,6 +394,7 @@ function dmSystemMessage(
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
+    DM_TEMPLATES_NOTE,
     `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
   ].join("\n\n");
   return { role: "system", parts: [{ type: "text", text }] };
@@ -412,9 +405,12 @@ function dmSystemMessage(
  * this org (provisioning, migration 308), only while it is still exactly as
  * made: by the account's user, off, never edited (`updated_at`), its
  * messages, model and agent as made, and one trigger, that release's, never
- * fired. It never ran, so nothing refers to it; one a person turned on or
- * changed in any way stands. Only when `ensureDmAutomation` can then add
- * Dex's (run both in one transaction). Returns how many went.
+ * fired (as migration 323 copied it to a `channel_trigger`, conversation
+ * on; the `channel_message` row it kept isn't counted). It never ran, so
+ * nothing refers to it; one a person turned on or changed in any way
+ * stands. Only
+ * when `ensureDmAutomation` can then add Dex's (run both in one
+ * transaction). Returns how many went.
  */
 export async function dropEarlierDmAutomation(
   db: Kysely<Database>,
@@ -425,6 +421,9 @@ export async function dropEarlierDmAutomation(
     chat: string;
   },
 ): Promise<number> {
+  const conversational = sql.join(
+    [...CONVERSATIONAL_EVENT_TYPES].map((type) => sql`${type}`),
+  );
   const { numAffectedRows } = await sql`
     DELETE FROM automations a
     WHERE a.organization_id = ${input.organizationId}
@@ -435,7 +434,7 @@ export async function dropEarlierDmAutomation(
       AND a.tools IS NULL
       AND a.virtual_mcp_id = ${getDecopilotId(input.organizationId)}
       AND (SELECT count(*) FROM automation_triggers o
-        WHERE o.automation_id = a.id) = 1
+        WHERE o.automation_id = a.id AND o.type <> 'channel_message') = 1
       -- Dex's then takes its place (ensureDmAutomation): the channel is
       -- still a virtual one there, and no other automation names it.
       AND EXISTS (SELECT 1 FROM channels.connections v
@@ -445,17 +444,21 @@ export async function dropEarlierDmAutomation(
       AND NOT EXISTS (SELECT 1 FROM automation_triggers x
         JOIN automations xa ON xa.id = x.automation_id
         WHERE xa.organization_id = a.organization_id AND xa.id <> a.id
-          AND x.type = 'channel_message'
-          AND x.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb)
+          AND x.type = ${CHANNEL_TRIGGER}
+          AND x.event_type IN (${conversational})
+          AND x.connection_id = ${input.connectionId}
+          AND x.params::jsonb -> 'conversation' = 'true'::jsonb)
       AND EXISTS (
         SELECT 1 FROM automation_triggers t
-        WHERE t.automation_id = a.id AND t.type = 'channel_message'
+        WHERE t.automation_id = a.id AND t.type = ${CHANNEL_TRIGGER}
+          AND t.event_type IN (${conversational})
+          AND t.connection_id = ${input.connectionId}
           AND t.last_run_at IS NULL
           AND t.params::jsonb ? 'thread_id'
           AND t.params::jsonb - 'thread_id' = ${JSON.stringify({
-            connection_ids: [input.connectionId],
             conversation_ids: [input.chat],
             segmentation: { idle_gap_s: null },
+            conversation: true,
           })}::jsonb
       )
   `.execute(db);
@@ -464,17 +467,17 @@ export async function dropEarlierDmAutomation(
 
 /**
  * The automation that answers the direct chat in the account's org: the
- * org's Decopilot on the `channel_message` trigger of the chat's virtual
- * connection, acting as Dex, whose turns continue the thread the worker
- * already keeps for the chat as Dex (`thread_id`, `dmThreadId`) and never
- * split it (`idle_gap_s: null`).
+ * org's Decopilot on a `channel_trigger` on the message event of the chat's
+ * virtual connection, conversation on, acting as Dex, whose turns continue
+ * the thread the worker already keeps for the chat as Dex (`thread_id`,
+ * `dmThreadId`) and never split it (`idle_gap_s: null`).
  *
  * Active; its trigger starts at `DM_CUTOVER_AT` (`DM_CUTOVER_PENDING`), and
  * takes only what the worker hands over: the worker answers the rest itself.
  *
- * Done when any `channel_message` trigger of the org already names the
- * connection, so a repeat call adds nothing. Checked under a lock on the org
- * and connection, so concurrent calls add one: two would each take every
+ * Done when any conversation trigger of the org already names the
+ * connection, so a repeat call adds nothing. Checked under a lock on the
+ * org and connection, so concurrent calls add one: two would each take every
  * hand-over.
  */
 export async function ensureDmAutomation(
@@ -501,17 +504,18 @@ export async function ensureDmAutomation(
     await sql`select pg_advisory_xact_lock(hashtext(${`dm-automation:${input.organizationId}:${input.connectionId}`})::bigint)`.execute(
       trx,
     );
-    const present = await trx
+    const named = await trx
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select("t.id")
+      .select("t.params")
       .where("a.organization_id", "=", input.organizationId)
-      .where("t.type", "=", "channel_message")
-      .where(
-        sql<boolean>`t.params::jsonb @> ${JSON.stringify({ connection_ids: [input.connectionId] })}::jsonb`,
-      )
-      .executeTakeFirst();
-    if (present) return "present" as const;
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "in", [...CONVERSATIONAL_EVENT_TYPES])
+      .where("t.connection_id", "=", input.connectionId)
+      .execute();
+    if (named.some((t) => conversationOn(t.params))) {
+      return "present" as const;
+    }
     const automations = createAutomationsStorage(trx);
     const automation = await automations.create({
       organization_id: input.organizationId,
@@ -526,9 +530,12 @@ export async function ensureDmAutomation(
     });
     const trigger = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: CHANNEL_TRIGGER,
+      connection_id: input.connectionId,
+      // A WhatsApp chat: its worker's message event.
+      event_type: MESSAGE_EVENT.type,
       params: JSON.stringify({
-        connection_ids: [input.connectionId],
+        conversation: true,
         conversation_ids: [chat],
         thread_id: dmThreadId({
           bot: origin.external_id,
@@ -562,8 +569,8 @@ const morningNote = (chat: string) =>
  * A founder's morning message, as a recurring channel follow-up of Dex's in
  * their org (src/tools/channels/dbos-follow-ups.ts): every day at 9:00 in
  * Brasília a run with the chat's instructions prepares the day's
- * improvement and sends it with daily_ready; it waits while the founder has
- * been silent a week. Made once with the chat's automation: deleted or
+ * improvement and sends it with daily_ready, which refuses it while the
+ * founder has been silent a week. Made once with the chat's automation: deleted or
  * paused (the founder asked to stop), it stays so.
  */
 export async function ensureMorningFollowUp(
@@ -658,12 +665,21 @@ export async function isDexDmRun(
     const trigger = await db
       .selectFrom("automation_triggers as t")
       .innerJoin("automations as a", "a.id", "t.automation_id")
-      .select(["a.created_by", "t.params"])
+      .select([
+        "a.created_by",
+        "t.type",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+      ])
       .where("t.id", "=", triggerId)
-      .where("t.type", "=", "channel_message")
       .where("a.organization_id", "=", organizationId)
       .executeTakeFirst();
-    const config = trigger ? dmTriggerConfig(trigger.params) : null;
+    // Null for any trigger but a message one. A run started before
+    // migration 323 may name the `channel_message` row it copied.
+    const config = trigger
+      ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+      : null;
     if (!trigger || !isDexDmTrigger(trigger.created_by, config, dexId)) {
       return false;
     }
@@ -705,143 +721,51 @@ export async function isDexDmRun(
   return !!channel;
 }
 
-/** What a founder reads when Dex's run on their chat fails. They don't know
- *  Studio: nothing here names it or sends them there. */
-export const DM_RUN_FAILED_TEXT =
-  "Não consegui te responder agora. Pode me mandar de novo daqui a pouco?";
-
-export interface DmNoticeDeps {
-  db: Kysely<Database>;
-  contextOf: (
-    organizationId: string,
-    userId: string,
-  ) => Promise<StudioContext | null>;
-  send: (
-    ctx: StudioContext,
-    input: {
-      connection_id: string;
-      tool: string;
-      arguments: Record<string, unknown>;
-    },
-  ) => Promise<unknown>;
-  /** Whether the channel's worker sends once per `idempotency_key` now;
-   *  throws when it can't be asked. */
-  takesKey: () => Promise<boolean>;
-  /** First wait before sending again. */
-  retryMs?: number;
-  /** For how long a message is tried: `RETRY_FOR_MS`. */
-  retryForMs?: number;
-}
-
-/** For how long a message is tried, its last try aside: past the minute the
- *  channels worker takes to settle a send Meta didn't answer. */
-const RETRY_FOR_MS = 120_000;
-
-/**
- * Sends `text` to a founder's chat as `key`, tried again until it went:
- * after a refusal, and after a 5xx, a timeout or a broken connection, when it
- * may have gone, since the worker sends one key once (its `status` is
- * `sending` while it doesn't know). Throws when it didn't go in all that
- * time.
- *
- * A worker that doesn't take the key would send a second time: there, only a
- * refusal is tried again, and a message that may have gone is left at that.
- * `again`: another pod may have sent it already. `forMs`: how long to try.
- */
-async function sendToDm(
-  deps: DmNoticeDeps,
-  ctx: StudioContext,
-  to: DmTurnTarget,
-  key: string,
-  text: string,
-  {
-    again = false,
-    forMs = deps.retryForMs ?? RETRY_FOR_MS,
-  }: { again?: boolean; forMs?: number } = {},
-): Promise<void> {
-  const until = Date.now() + forMs;
-  const firstWait = deps.retryMs ?? 1_000;
-  let mayHaveGone = again;
-  const attempt = async () => {
-    const keyed = await deps.takesKey();
-    if (!keyed && mayHaveGone) return;
-    let sent: unknown;
-    try {
-      sent = await deps.send(ctx, {
-        connection_id: to.connectionId,
-        tool: "send_message",
-        arguments: {
-          group_jid: to.conversationId,
-          text,
-          ...(keyed ? { idempotency_key: key } : {}),
-        },
-      });
-    } catch (err) {
-      const refused = err instanceof Error && err.message === CHANNEL_REFUSED;
-      if (!refused) mayHaveGone = true;
-      if (refused || keyed) throw err;
-      console.error("[channels] direct chat message may not have gone", err);
-      return;
-    }
-    if (stillSending(sent)) {
-      mayHaveGone = true;
-      throw new Error("The channel is still sending this message.");
-    }
-  };
-  // 1, 2, 4, 8, then 10 s apart, until the time is up.
-  await retry(attempt, {
-    maxAttempts: Number.MAX_SAFE_INTEGER,
-    minTimeout: firstWait,
-    maxTimeout: firstWait * 10,
-    jitter: 0,
-    isRetriable: () => Date.now() < until,
-  });
-}
-
-const SendResult = z.object({ result: z.object({ status: z.string() }) });
-
-/** The worker's answer while it doesn't know whether the message went. */
-function stillSending(sent: unknown): boolean {
-  const parsed = SendResult.safeParse(sent);
-  return parsed.success && parsed.data.result.status === "sending";
-}
-
-/** Where a turn of Dex's DM automation is told it won't be answered, taken
- *  when the automation took the message (`dispatchChannelMessages`): its
- *  trigger, or the automation and its segment, may be gone by then. */
-export interface DmTurnTarget {
+/** The founder's chat a turn of Dex's DM automation answers. */
+interface DmChat {
   organizationId: string;
   connectionId: string;
   conversationId: string;
-  /** The automation's user then: told only while it is still Dex. */
-  userId: string;
 }
 
-/** The chat a thread or segment of Dex's DM automation (`isDexDmTrigger`)
- *  answers, and the trigger its turns are claimed under. Null for any other. */
+/** The chat a thread of Dex's DM automation (`isDexDmTrigger`) answers, and
+ *  the trigger its turns are claimed under. Null for any other. */
 export async function dexDmChat(
   db: Kysely<Database>,
   dexId: string,
-  at: { segmentId: string } | { threadId: string },
-): Promise<{ triggerId: string; to: DmTurnTarget } | null> {
+  threadId: string,
+): Promise<{ triggerId: string; to: DmChat } | null> {
   const { rows } = await sql<{
     trigger_id: string;
     organization_id: string;
     created_by: string;
     connection_id: string;
     conversation_id: string;
+    type: string;
+    trigger_connection_id: string | null;
+    event_type: string | null;
     params: string | null;
   }>`
     SELECT s.trigger_id, a.organization_id, a.created_by, s.connection_id,
-      s.conversation_id, t.params
+      s.conversation_id, t.type, t.connection_id AS trigger_connection_id,
+      t.event_type, t.params
     FROM channel_segments s
     JOIN automations a ON a.id = s.automation_id
     JOIN automation_triggers t ON t.id = s.trigger_id
-    WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
+    WHERE s.thread_id = ${threadId}
       AND a.created_by = ${dexId}
   `.execute(db);
+  // A segment placed before migration 323 may name the `channel_message`
+  // row it copied.
   const row = rows.find((r) =>
-    isDexDmTrigger(r.created_by, dmTriggerConfig(r.params), dexId),
+    isDexDmTrigger(
+      r.created_by,
+      referencedTriggerConfig(
+        { ...r, connection_id: r.trigger_connection_id },
+        CONVERSATIONAL_EVENT_TYPES,
+      ),
+      dexId,
+    ),
   );
   return row
     ? {
@@ -850,58 +774,7 @@ export async function dexDmChat(
           organizationId: row.organization_id,
           connectionId: row.connection_id,
           conversationId: row.conversation_id,
-          userId: row.created_by,
         },
       }
     : null;
-}
-
-/**
- * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
- * (its run failed, or the pump dropped it) tells the founder, as the worker
- * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
- * first. A turn that is not a channel turn (one the worker posted on the same
- * thread: an event, a replay) stays the worker's to tell. Sent through the
- * chat's channel as the automation's user (Dex). When its trigger or
- * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per turn still, by its key (`sendToDm`). Whether it was sent.
- */
-export async function noticeDmTurn(
-  deps: DmNoticeDeps,
-  at: { segmentId: string } | { threadId: string },
-  turnId: string,
-  taken?: DmTurnTarget,
-): Promise<boolean> {
-  if (!turnId.startsWith("chmsg-")) return false;
-  const dexId = await dexUserId(deps.db);
-  if (!dexId) return false;
-  const turn = await dexDmChat(deps.db, dexId, at);
-  let to: DmTurnTarget;
-  if (turn) {
-    const fires = createAutomationsStorage(deps.db);
-    if (
-      !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
-    ) {
-      return false;
-    }
-    to = turn.to;
-  } else if (taken?.userId === dexId) {
-    to = taken;
-  } else {
-    return false;
-  }
-  const ctx = await deps.contextOf(to.organizationId, to.userId);
-  if (!ctx) return false;
-  await sendToDm(deps, ctx, to, `dm-notice:${turnId}`, DM_RUN_FAILED_TEXT);
-  return true;
-}
-
-/** A failed run on a thread: `noticeDmTurn` for the run's own turn. */
-export function noticeDmRunFailed(
-  deps: DmNoticeDeps,
-  run: { runId: string; turnId?: string },
-): Promise<boolean> {
-  return run.turnId
-    ? noticeDmTurn(deps, { threadId: run.runId }, run.turnId)
-    : Promise.resolve(false);
 }

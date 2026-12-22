@@ -228,6 +228,7 @@ export const automations = {
     "Could not read the statuses of the Jira board. Check the integration in Settings.",
   "automations.jiraTransitionDialog.origin": "Coming from",
   "automations.jiraTransitionDialog.fromAny": "Any status",
+  "automations.jiraTransitionDialog.anyStatus": "Any status",
   "automations.jiraTransitionDialog.fromEarlier": "An earlier status",
   "automations.jiraTransitionDialog.fromLater": "A later status (sent back)",
   "automations.jiraTransitionDialog.fromStatuses": "Specific statuses",
@@ -280,4 +281,49 @@ export const automations = {
   "automations.setupRequired.description":
     "Automations are not available yet. Please complete the MCP Studio setup first.",
   "automations.setupRequired.goToSetup": "Go to setup",
+  "automations.addStarterPopover.channelEvent": "On a channel event",
+  "automations.channelTriggerDialog.title": "On a channel event",
+  "automations.channelTriggerDialog.description":
+    "Start this automation when one of your channel connections receives an event.",
+  "automations.channelTriggerDialog.connection": "Channel",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Pick a channel connection",
+  "automations.channelTriggerDialog.noConnections":
+    "No channel connections yet. Connect one in Channels.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Couldn't load the channel connections. Close and try again.",
+  "automations.channelTriggerDialog.event": "Event",
+  "automations.channelTriggerDialog.noEvents":
+    "This connection has no events to start on.",
+  "automations.channelTriggerDialog.conversation": "Conversation",
+  "automations.channelTriggerDialog.conversationHelp":
+    "Messages are grouped by conversation and wait for a pause; each conversation gets its own chat.",
+  "automations.channelTriggerDialog.conversationOffHelp":
+    "Each message starts a run of its own, with the message in it.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Always on for this event.",
+  "automations.channelTriggerDialog.addressed": "Which messages",
+  "automations.channelTriggerDialog.addressedAll":
+    "Direct messages, mentions and replies",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Only mentions and replies",
+  "automations.channelTriggerDialog.conversations": "Conversations",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "All conversations",
+  "automations.channelTriggerDialog.quiet": "Wait after the last message",
+  "automations.channelTriggerDialog.perMinute":
+    "Messages per conversation per minute",
+  "automations.channelTriggerDialog.maxAge": "Ignore messages older than",
+  "automations.channelTriggerDialog.seconds": "seconds",
+  "automations.channelTriggerDialog.minutes": "minutes",
+  "automations.channelTriggerDialog.cancel": "Cancel",
+  "automations.channelTriggerDialog.add": "Add starter",
+  "automations.triggerCard.channelConversation": "Conversation",
+  "automations.triggerCard.channelMentionsOnly": "Only mentions and replies",
+  "automations.triggerCard.channelConversationsOne": "1 conversation",
+  "automations.triggerCard.channelConversations": "{count} conversations",
+  "automations.triggerCard.channelConnectionMissing": "Connection not found",
+  "automations.triggerCard.channelRunPerEvent": "One run per event",
+  "automations.triggerCard.channelEntersStatus": "Into {status}",
+  "automations.triggerCard.channelAnyStatus": "Into any status",
 } as const;

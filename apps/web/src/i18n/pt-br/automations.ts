@@ -243,6 +243,7 @@ export const automations = {
     "Não foi possível ler os status do board do Jira. Confira a integração em Configurações.",
   "automations.jiraTransitionDialog.origin": "Vindo de",
   "automations.jiraTransitionDialog.fromAny": "Qualquer status",
+  "automations.jiraTransitionDialog.anyStatus": "Qualquer status",
   "automations.jiraTransitionDialog.fromEarlier": "Um status anterior",
   "automations.jiraTransitionDialog.fromLater":
     "Um status posterior (devolvida)",
@@ -298,4 +299,50 @@ export const automations = {
   "automations.setupRequired.description":
     "Automações ainda não estão disponíveis. Por favor, conclua a configuração do MCP Studio primeiro.",
   "automations.setupRequired.goToSetup": "Ir para configuração",
+  "automations.addStarterPopover.channelEvent": "Num evento de canal",
+  "automations.channelTriggerDialog.title": "Num evento de canal",
+  "automations.channelTriggerDialog.description":
+    "Inicia esta automação quando uma das suas conexões de canal recebe um evento.",
+  "automations.channelTriggerDialog.connection": "Canal",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Escolha uma conexão de canal",
+  "automations.channelTriggerDialog.noConnections":
+    "Nenhuma conexão de canal ainda. Conecte uma em Canais.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Não foi possível carregar as conexões de canal. Feche e tente de novo.",
+  "automations.channelTriggerDialog.event": "Evento",
+  "automations.channelTriggerDialog.noEvents":
+    "Esta conexão não tem eventos para iniciar.",
+  "automations.channelTriggerDialog.conversation": "Conversa",
+  "automations.channelTriggerDialog.conversationHelp":
+    "As mensagens são agrupadas por conversa e esperam uma pausa; cada conversa ganha seu próprio chat.",
+  "automations.channelTriggerDialog.conversationOffHelp":
+    "Cada mensagem inicia uma execução própria, com a mensagem nela.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Sempre ligado neste evento.",
+  "automations.channelTriggerDialog.addressed": "Quais mensagens",
+  "automations.channelTriggerDialog.addressedAll":
+    "Mensagens diretas, menções e respostas",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Só menções e respostas",
+  "automations.channelTriggerDialog.conversations": "Conversas",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "Todas as conversas",
+  "automations.channelTriggerDialog.quiet": "Esperar após a última mensagem",
+  "automations.channelTriggerDialog.perMinute":
+    "Mensagens por conversa por minuto",
+  "automations.channelTriggerDialog.maxAge":
+    "Ignorar mensagens mais antigas que",
+  "automations.channelTriggerDialog.seconds": "segundos",
+  "automations.channelTriggerDialog.minutes": "minutos",
+  "automations.channelTriggerDialog.cancel": "Cancelar",
+  "automations.channelTriggerDialog.add": "Adicionar acionador",
+  "automations.triggerCard.channelConversation": "Conversa",
+  "automations.triggerCard.channelMentionsOnly": "Só menções e respostas",
+  "automations.triggerCard.channelConversationsOne": "1 conversa",
+  "automations.triggerCard.channelConversations": "{count} conversas",
+  "automations.triggerCard.channelConnectionMissing": "Conexão não encontrada",
+  "automations.triggerCard.channelRunPerEvent": "Uma execução por evento",
+  "automations.triggerCard.channelEntersStatus": "Para {status}",
+  "automations.triggerCard.channelAnyStatus": "Para qualquer status",
 } satisfies Record<keyof typeof automationsEn, string>;

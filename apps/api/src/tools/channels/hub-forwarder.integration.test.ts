@@ -73,12 +73,13 @@ describe("hub forwarder", () => {
       personal_owner?: string;
       title?: string;
       visibility?: "internal" | "external";
+      kind?: "group" | "direct";
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.conversations
         (id, source, external_id, kind, title, primary_connection, personal_owner, visibility, mirrored_at)
-        VALUES ($1, 'whatsapp', $2, 'group', $3, $4, $5, $6, now() - make_interval(mins => $7))
+        VALUES ($1, 'whatsapp', $2, $8, $3, $4, $5, $6, now() - make_interval(mins => $7))
         ON CONFLICT (id) DO UPDATE SET title = excluded.title, visibility = excluded.visibility,
           mirrored_at = excluded.mirrored_at`,
       [
@@ -89,6 +90,7 @@ describe("hub forwarder", () => {
         extra.personal_owner ?? null,
         extra.visibility ?? null,
         minutesAgo,
+        extra.kind ?? "group",
       ],
     );
 
@@ -110,15 +112,17 @@ describe("hub forwarder", () => {
       personal?: boolean;
       attachments?: unknown[];
       deleted?: boolean;
+      /** The hub connection the message went through. */
+      connection?: string;
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.messages
         (id, source, conversation_id, external_id, author_id, author_name, ts, text,
-         content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at)
+         content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at, connection)
         VALUES ($1, 'whatsapp', $2, $3, 'whatsapp:person-1', 'Member One',
           '2026-11-01T10:00:00Z', $4, 'sealed', $5, $6, now() - make_interval(mins => $7),
-          $8::jsonb, CASE WHEN $9 THEN now() END)
+          $8::jsonb, CASE WHEN $9 THEN now() END, $10)
         ON CONFLICT (id) DO UPDATE SET text = excluded.text, withheld = excluded.withheld,
           mirrored_at = excluded.mirrored_at, attachments = excluded.attachments,
           deleted_at = excluded.deleted_at`,
@@ -132,6 +136,7 @@ describe("hub forwarder", () => {
         minutesAgo,
         extra.attachments ? JSON.stringify(extra.attachments) : null,
         extra.deleted ?? false,
+        extra.connection ?? null,
       ],
     );
 
@@ -197,7 +202,7 @@ describe("hub forwarder", () => {
         duration_ms integer, edited_at timestamptz, deleted_at timestamptz,
         mirrored_at timestamptz NOT NULL DEFAULT now(),
         withheld boolean NOT NULL DEFAULT false, personal_owner text,
-        content_enc text);
+        content_enc text, connection text);
       CREATE TABLE channels.people (
         id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
         name text, email text, phone text,
@@ -212,7 +217,8 @@ describe("hub forwarder", () => {
         channels.org_access TO ${READER};
       GRANT SELECT (id, source, conversation_id, external_id, author_id, author_name,
         ts, text, derived_text, kind, reply_to, thread_id, attachments, offset_ms,
-        duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner)
+        duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner,
+        connection)
         ON channels.messages TO ${READER};
       INSERT INTO channels.people (id, source, external_id, name, phone)
         VALUES ('whatsapp:person-1', 'whatsapp', 'person-1', 'Member One', '+5500000000');
@@ -377,6 +383,50 @@ describe("hub forwarder", () => {
       .where("connection_id", "=", id)
       .execute();
     expect(conversations).toEqual([{ external_id: "work-group" }]);
+  });
+
+  test("a 1:1 chat brings only the messages that went through this number, whoever holds it", async () => {
+    const a = await connect();
+    const b = await connect();
+    // The other number talked to the person first, so the hub's chat is its.
+    await conversation(a.hubId, "person-chat", 10, {
+      kind: "direct",
+      title: "Person",
+    });
+    await message("person-chat", "via-a", 9, { connection: a.hubId });
+    await message("person-chat", "via-b", 8, { connection: b.hubId });
+    await message("person-chat", "unknown-number", 7);
+
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+    expect(
+      (await studioMessages(b.id)).map((m) => [
+        m.conversation_id,
+        m.external_id,
+      ]),
+    ).toEqual([["person-chat", "via-b"]]);
+    const { conversations } = await channels.listConversations(orgId, {
+      connectionId: b.id,
+      limit: 10,
+    });
+    expect(conversations.map((c) => [c.id, c.title])).toEqual([
+      ["person-chat", "Person"],
+    ]);
+
+    expect(await forward(a.id)).toEqual({ forwarded: 2 });
+    expect((await studioMessages(a.id)).map((m) => m.external_id)).toEqual([
+      "via-a",
+    ]);
+
+    // A group still follows its primary connection, whatever its messages say.
+    await conversation(a.hubId, "shared-group", 6);
+    await message("shared-group", "g1", 5, { connection: b.hubId });
+    expect(await forward(b.id)).toEqual({ forwarded: 0 });
+    expect(await forward(a.id)).toEqual({ forwarded: 2 });
+    expect(
+      (await studioMessages(a.id))
+        .filter((m) => m.conversation_id === "shared-group")
+        .map((m) => m.external_id),
+    ).toEqual(["g1"]);
   });
 
   test("rows younger than the settle window wait for a later tick", async () => {

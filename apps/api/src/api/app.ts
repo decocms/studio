@@ -189,11 +189,7 @@ import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
-import {
-  JIRA_CHANNEL_QUEUE,
-  registerJiraChannelWorkflow,
-  setJiraChannelRuntime,
-} from "@/jira/dbos-jira-channel";
+import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
 import {
   JIRA_BACKFILL_QUEUE,
   registerJiraChannelSyncWorkflows,
@@ -304,15 +300,13 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { eventShares } from "@/tools/channels/virtual";
-import { CHANNELS_ACTION_SEND } from "@/tools/channels";
-import { takesIdempotencyKey } from "@/tools/channels/worker";
-import {
-  type DmNoticeDeps,
-  noticeDmRunFailed,
-  noticeDmTurn,
-  showDmTyping,
-} from "@/tools/channel-accounts/dm-channel";
+import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
+import {
+  registerDmTurnRetryWorkflow,
+  retryDmTurn,
+  setDmTurnRetryRuntime,
+} from "@/tools/channel-accounts/dm-turn-retry";
 import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
@@ -337,7 +331,9 @@ import {
 import {
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -1945,16 +1941,19 @@ export async function createApp(options: CreateAppOptions = {}) {
   const automationContextFactory = createAutomationContextFactory({
     db: database.db,
   });
-  // A founder hears of a turn of Dex's DM automation that won't be answered.
-  const dmNotice: DmNoticeDeps = {
+  // A turn of Dex's DM automation whose run failed for a passing reason runs
+  // again until it is answered.
+  setDmTurnRetryRuntime({
     db: database.db,
-    contextOf: automationContextFactory,
-    send: (ctx, input) => CHANNELS_ACTION_SEND.execute(input, ctx),
-    takesKey: () => takesIdempotencyKey("whatsapp"),
-  };
+    systemDatabaseUrl: withSslmode(
+      getSettings().databaseUrl,
+      getSettings().databasePgSsl,
+    ),
+  });
   const dmAnswerer = createDmAnswerer({
-    ...dmNotice,
+    db: database.db,
     showTyping: showDmTyping(database.db),
+    retryTurn: retryDmTurn,
   });
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
@@ -1997,8 +1996,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       streamBuffer,
       sseHub,
     },
-    // A founder's direct chat hears of a run that failed before it started.
-    onSetupFailed: (run) => noticeDmRunFailed(dmNotice, run),
+    // A turn of a founder's direct chat whose run failed before it started.
+    onSetupFailed: (run) => dmAnswerer.onSetupFailed(run),
   });
 
   // Hosted (in-process) agent-loop runtime — the thread gate's
@@ -2240,7 +2239,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       };
     })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a founder's direct chat hears when the run failed.
+    // and a failed turn of a founder's direct chat runs again.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
@@ -2284,11 +2283,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
-  registerJiraChannelWorkflow();
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();
+  registerDmTurnRetryWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
@@ -2348,14 +2347,13 @@ export async function createApp(options: CreateAppOptions = {}) {
     automations: automationsStorage,
     studioContextFactory: automationContextFactory,
     dexId: () => dexUserId(database.db),
-    noticeDropped: (segmentId, turnId, taken) =>
-      noticeDmTurn(dmNotice, { segmentId }, turnId, taken),
   });
   const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
     automations: automationsStorage,
     segments: channelSegments,
     debounceTurn: debounceSegmentTurn,
+    fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
     dexId: () => dexUserId(database.db),
     transaction: (fn) =>
@@ -2935,17 +2933,20 @@ export async function createApp(options: CreateAppOptions = {}) {
       partitionQueue: true,
       concurrency: 4,
     });
+    // A native delivery about one item at its source (a Jira issue): one
+    // run per item at a time, so an older read never lands last.
+    await DBOS.registerQueue(CHANNEL_EVENTS_SERIAL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // A failed DM turn's re-runs: each waits out its backoff asleep.
+    await DBOS.registerQueue(DM_TURN_RETRIES_QUEUE);
     setChannelEventStarter(startChannelEvent);
     // What a dead process left (a debouncer holding its segment, messages
     // placed but not debounced) goes now, not at the sweep's next run.
     void sweepChannelSegments({ atBoot: true }).catch((err) =>
       console.error("[automations] channel segment sweep failed", err),
     );
-    // One run per Jira issue at a time: an older read never lands last.
-    await DBOS.registerQueue(JIRA_CHANNEL_QUEUE, {
-      partitionQueue: true,
-      concurrency: 1,
-    });
     // One board backfill per Jira site at a time: they share its rate limit.
     await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
       partitionQueue: true,
@@ -2959,12 +2960,15 @@ export async function createApp(options: CreateAppOptions = {}) {
     // Fires now run on the partitioned queue, so these rows are orphaned;
     // deleteQueue is a no-op once they're gone. Stale gate workflows still
     // ENQUEUED from a previous version are cancelled by the reconciler.
-    // `jira-push` carried the retired board→Jira mirror; its rows are orphaned
-    // the same way.
+    // `jira-push` carried the retired board→Jira mirror, and `jira-channel`
+    // the retired `jiraChannelWorkflow`; their rows are orphaned the same way.
     await Promise.allSettled(
-      ["automations-gate", "automations-global", "jira-push"].map((q) =>
-        DBOS.deleteQueue(q),
-      ),
+      [
+        "automations-gate",
+        "automations-global",
+        "jira-push",
+        "jira-channel",
+      ].map((q) => DBOS.deleteQueue(q)),
     );
     // MIGRATION: drop the retired per-org `automations-org-<orgId>` queue rows
     // (empty ones only) so DBOS stops launching a dequeue loop for each. Runs

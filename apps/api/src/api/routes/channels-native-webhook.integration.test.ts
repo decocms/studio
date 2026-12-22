@@ -37,6 +37,7 @@ function exampleProvider(handled: unknown[], failNext: { on: boolean }) {
     runtime: "native",
     credential: "org-integration",
     actions: {},
+    events: [],
     ready: async () => {},
     listTools: async () => [],
     callTool: async () => {
@@ -153,13 +154,12 @@ describe("the native channel webhook route", () => {
 
   const BODY = JSON.stringify({ id: "m-1", text: "hello" });
 
-  it("answers 404 alike for an unknown source, one without webhooks, and a connection that isn't the source's", async () => {
+  it("answers 404 alike for an unknown source and a connection that isn't the source's", async () => {
     const id = await connect();
     const jira = await connect("jira", "org_456");
     const other = await connect("discord", "org_123");
     for (const [source, connectionId] of [
       ["nope", id],
-      ["jira", jira],
       [SOURCE, "chan_missing"],
       [SOURCE, other],
       [SOURCE, jira],

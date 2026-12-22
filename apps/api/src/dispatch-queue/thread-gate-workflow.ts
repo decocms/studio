@@ -115,8 +115,13 @@ export interface ThreadGateRuntime {
     "runRegistry" | "cancelBroadcast" | "streamBuffer" | "sseHub"
   >;
   /** A run that failed before it started (`trackMessageFailedStep`): no
-   *  projector ever ends it, so its turn is told here (`noticeDmRunFailed`). */
-  onSetupFailed?: (run: { runId: string; turnId?: string }) => Promise<unknown>;
+   *  projector ever ends it, so its turn hears of it here (a DM turn runs
+   *  again: `dm-turn-retry.ts`). */
+  onSetupFailed?: (run: {
+    runId: string;
+    turnId?: string;
+    error: string;
+  }) => Promise<unknown>;
 }
 
 let runtime: ThreadGateRuntime | null = null;
@@ -294,7 +299,7 @@ async function trackMessageStartedStep(ctx: ThreadGateContext): Promise<void> {
   });
 }
 
-/** How long a failed run's notice may hold the gate's step. */
+/** How long `onSetupFailed` may hold the gate's step. */
 const SETUP_NOTICE_TIMEOUT_MS = 15_000;
 
 /**
@@ -310,7 +315,7 @@ const SETUP_NOTICE_TIMEOUT_MS = 15_000;
  *
  * `error_category: "setup"` keeps these distinguishable from the projector's
  * `kind: "harness" | "projection"` categorization of stream-time failures.
- * For the same reason, a channel turn's founder hears of it here
+ * For the same reason, a channel turn's failure is handed on here
  * (`onSetupFailed`), not from the projector.
  */
 export async function trackMessageFailedStep(
@@ -318,11 +323,12 @@ export async function trackMessageFailedStep(
   errorMessage: string,
 ): Promise<void> {
   // Whatever the source: a channel turn's run is an automation's. Inside
-  // this step, so a replay doesn't tell it again; the notice is claimed
-  // once per turn anyway. Never holds the thread's slot for long.
+  // this step, so a replay doesn't hand it on again; a DM turn's re-run is
+  // started once per turn anyway. Never holds the thread's slot for long.
   const told = runtime?.onSetupFailed?.({
     runId: ctx.request.taskId ?? ctx.threadId,
     turnId: runTurnId(ctx.request),
+    error: errorMessage,
   });
   if (told) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -333,7 +339,7 @@ export async function trackMessageFailedStep(
       }),
     ])
       .catch((err) =>
-        console.error("[threadGate] failed run notice not sent", err),
+        console.error("[threadGate] failed run not handed on", err),
       )
       .finally(() => clearTimeout(timer));
   }

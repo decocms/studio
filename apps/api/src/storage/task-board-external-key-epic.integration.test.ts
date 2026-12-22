@@ -40,6 +40,7 @@ async function waitForAdvisoryLockWait(
     const { rows } = await sql<{ count: number }>`
       SELECT count(*)::int AS count FROM pg_locks
       WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
     `.execute(database.db);
     if ((rows[0]?.count ?? 0) > 0) return;
     await sleep(10);

@@ -10,7 +10,8 @@
  * kind, the text of the run's error part. Some kinds are infrastructure by
  * construction: `stall` (the idle reaper found no progress), `liveness` and
  * `projection` (the run's stream died under the projector), `abandoned` (a run
- * that never started at all). `cancelled`, `superseded` and
+ * that never started at all), `sandbox_unreachable` (the run's sandbox went
+ * away mid-run; `classifyRunFailure`). `cancelled`, `superseded` and
  * `ended_after_delivery` are settled by construction and never retried.
  *
  * ponytail: `"error"` is classified by matching the error text against a short
@@ -33,6 +34,7 @@ const TRANSIENT_KINDS = new Set([
   "liveness",
   "projection",
   "abandoned",
+  "sandbox_unreachable",
 ]);
 
 /** Failure kinds that must never earn a retry: a human cancelled or re-ran the

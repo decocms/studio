@@ -2181,10 +2181,16 @@ export type AutomationTriggerType =
   | "board_pr_merged"
   | "chat_pr_opened"
   | "card_mention"
+  // Rows migration 324 couldn't move to a `channel_trigger` on Jira's
+  // `issue_transitioned` (their org's Jira integration has no channel
+  // connection); they start nothing.
   | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
-  | "channel_message";
+  // Rows migration 323 copied to `channel_trigger` and kept for the rolling
+  // deploy; nothing selects them by type. A later migration deletes them.
+  | "channel_message"
+  | "channel_trigger";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks

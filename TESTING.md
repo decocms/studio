@@ -103,6 +103,7 @@ Don't do any of these:
 - **`test.afterAll` SQL cleanup as the default.** Rely on per-test unique orgs/users so cleanup isn't needed.
 - **`mock.module` without a way back.** Bun keeps module mocks alive for the whole shard, and a top-level `afterAll` runs at the end of the PROCESS, not the end of the file — so a module mock at file scope leaks into every later file, and there is no hook that can undo it. Three separate failures came from this: a settings stub left two unrelated files failing on `"http://localhost:undefined"`, and it also made the two flags the plan feature gate reads `undefined`, which the gate treats as "no answer" and OPENS — so a test written for those gates would have passed whether or not the gate worked. `apps/api/src/settings/settings-not-mocked.test.ts` is a canary for exactly that. Install real state through the real accessor (`setGlobalSettings(resolveConfig(...).settings)`), or expose a narrow named test hook on the module that owns the state (`__armRefreshBackoffForTesting`), rather than replacing the module.
 - **Flags `bun test` does not have.** It silently swallows unknown ones — `bun test --definitely-not-a-flag <file>` exits 0 — so a flag that does nothing looks like a flag that works. Check `bun test --help` **of the pinned CI Bun** (`.github/actions/setup-bun`), not whatever is on your machine: `--parallel` reads as a no-op on an older local Bun and is load-bearing on the pinned one, where it runs each file in its own worker process and implies `--isolate`. Dropping it from the root `test` script cost 168 cross-file failures — leaked happy-dom globals, a readonly `window.localStorage`, leaked `mock.module` stubs — none of which reproduce locally.
+- **Leaning on the runner's timeout.** The root `test` script sets `--timeout=30000`. CI workers sometimes stall for 5–17s in the middle of a test that normally takes a millisecond, and bun's 5s default turned each stall into a red test in whichever file was running. The timeout is there to end a hung test, not to check speed. A test that checks something finishes within a bound should state that bound itself, with a fake clock where it can.
 
 ## When developing a feature
 
@@ -133,8 +134,8 @@ bun run --cwd=packages/e2e test:e2e some-spec    # filter by name
 CI splits the three tiers by filename convention:
 
 - `*.test.ts` → unit job (`.github/workflows/test.yml`), must stay fast.
-- `*.integration.test.ts` → storage-integration job (`.github/workflows/storage-integration.yml`), real Postgres.
-- `*.e2e.test.ts` → reserved for the sandbox-daemon workflow.
+- `*.integration.test.ts` → storage-integration job (`.github/workflows/test.yml`, merge queue only), real Postgres.
+- `*.e2e.test.ts` → reserved for the daemon-e2e job (`.github/workflows/test.yml`).
 
 Adding a test is just choosing the right filename — it auto-routes.
 
