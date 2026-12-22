@@ -8,13 +8,20 @@ import {
 import type { StudioDatabase } from "../src/database";
 import { up } from "./247-automation-jira-transition";
 import { down as restoreRuleTables } from "./248-drop-retired-rule-tables";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 let database: StudioDatabase;
 beforeAll(async () => {
   database = await connectTestPgDatabase();
+  // The schema before migration 326, which this migration ran on.
+  await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
   await seedCommonTestPgFixtures(database);
 });
 afterAll(async () => {
+  await dropLegacySchema(database.db as unknown as Kysely<unknown>);
   await closeTestPgDatabase(database);
 });
 

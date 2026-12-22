@@ -15,6 +15,10 @@ import {
 import { ChannelsStorage } from "../src/storage/channels";
 import { ensureDmAutomation } from "../src/tools/channel-accounts/dm-channel";
 import { up as up321 } from "./321-founder-dex-pr-tools";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -31,6 +35,8 @@ describe("migration 321 — Dex's change request tools in founder orgs", () => {
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
@@ -49,6 +55,7 @@ describe("migration 321 — Dex's change request tools in founder orgs", () => {
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

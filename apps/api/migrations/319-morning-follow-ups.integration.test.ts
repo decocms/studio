@@ -15,6 +15,10 @@ import {
 import { ChannelsStorage } from "../src/storage/channels";
 import { up as up308 } from "./308-dm-automations";
 import { up as up319 } from "./319-morning-follow-ups";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -29,6 +33,8 @@ describe("migration 319 — founders' morning follow-ups", () => {
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
@@ -47,6 +53,7 @@ describe("migration 319 — founders' morning follow-ups", () => {
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

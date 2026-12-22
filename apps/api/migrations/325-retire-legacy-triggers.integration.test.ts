@@ -22,6 +22,10 @@ import { ChannelsStorage } from "../src/storage/channels";
 import { JiraIntegrationStorage } from "../src/storage/jira-integrations";
 import { copiedTriggerId, up as up323 } from "./323-channel-trigger";
 import { up as up325 } from "./325-retire-legacy-triggers";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 const ORG = "org_1";
 
@@ -33,6 +37,8 @@ describe("migration 325 — retire the legacy triggers", () => {
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
     jira = new JiraIntegrationStorage(
@@ -44,6 +50,7 @@ describe("migration 325 — retire the legacy triggers", () => {
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

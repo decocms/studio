@@ -18,6 +18,10 @@ import {
   createAutomationsStorage,
 } from "../src/storage/automations";
 import { copiedTriggerId, up as up323 } from "./323-channel-trigger";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 const ORG = "org_1";
 
@@ -27,12 +31,15 @@ describe("migration 323 — channel_message triggers become channel_trigger", ()
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     automations = createAutomationsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

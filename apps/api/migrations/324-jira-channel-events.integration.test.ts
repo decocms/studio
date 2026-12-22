@@ -24,6 +24,10 @@ import { ChannelsStorage } from "../src/storage/channels";
 import { JiraIntegrationStorage } from "../src/storage/jira-integrations";
 import { up as up323 } from "./323-channel-trigger";
 import { transitionParamsOf, up as up324 } from "./324-jira-channel-events";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 describe("migration 324 — Jira's channel events", () => {
   let database: StudioDatabase;
@@ -35,6 +39,8 @@ describe("migration 324 — Jira's channel events", () => {
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
@@ -56,6 +62,7 @@ describe("migration 324 — Jira's channel events", () => {
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

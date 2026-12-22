@@ -23,6 +23,10 @@ import {
 } from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
 import { up as up310 } from "./310-dm-automations-again";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 const SOURCE_ORG = "org_1";
 const DEX = "user_dex";
@@ -38,6 +42,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     // As when the migration ran: before the cutover.
     setDmCutoverForTest(Date.now() + 60_000);
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
@@ -57,6 +63,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
 
   afterAll(async () => {
     setDmCutoverForTest(null);
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 

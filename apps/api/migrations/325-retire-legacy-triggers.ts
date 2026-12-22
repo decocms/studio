@@ -28,7 +28,7 @@
  * `chk_trigger_type` keeps both types, and `org_jira_integrations` its
  * `board_id`, `board_name`, `enabled`, `webhook_secret` and
  * `webhook_signed_at`: the previous release still writes them, and a
- * rollback runs it on this schema. A later migration drops them.
+ * rollback runs it on this schema. Migration 326 drops them.
  *
  * Running it again changes nothing.
  */

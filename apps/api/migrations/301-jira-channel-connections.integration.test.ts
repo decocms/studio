@@ -12,12 +12,18 @@ import {
 } from "../src/database/test-db-pg";
 import type { StudioDatabase } from "../src/database";
 import { up as up301 } from "./301-jira-channel-connections";
+import {
+  down as restoreLegacySchema,
+  up as dropLegacySchema,
+} from "./326-drop-legacy-jira-columns";
 
 describe("migration 301 — Jira channel connections", () => {
   let database: StudioDatabase;
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
+    // The schema before migration 326, which this migration ran on.
+    await restoreLegacySchema(database.db as unknown as Kysely<unknown>);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     // Two orgs on the same site: org_1 with a board, org_123 without one,
@@ -42,6 +48,7 @@ describe("migration 301 — Jira channel connections", () => {
   });
 
   afterAll(async () => {
+    await dropLegacySchema(database.db as unknown as Kysely<unknown>);
     await closeTestPgDatabase(database);
   });
 
