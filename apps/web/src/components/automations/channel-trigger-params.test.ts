@@ -4,7 +4,7 @@ import {
   DEFAULT_CHANNEL_TRIGGER_SETTINGS,
   issueCreatedParams,
   summarizeChannelParams,
-  summarizeDexEvents,
+  summarizeDexChannels,
 } from "./channel-trigger-params.ts";
 
 describe("conversationParams", () => {
@@ -148,53 +148,78 @@ describe("issueCreatedParams", () => {
   });
 });
 
-describe("summarizeDexEvents", () => {
-  it("the defaults, with the org's overrides marked", () => {
-    expect(summarizeDexEvents({ conversation: true })).toEqual({
-      on: [
-        { source: "chat", event_type: "message", on: true, overridden: false },
-        {
-          source: "jira",
-          event_type: "comment_created",
-          on: true,
-          overridden: false,
-        },
-      ],
-      offByOverride: [],
-      connectionsOn: [],
-      connectionsOff: [],
-    });
+describe("summarizeDexChannels", () => {
+  const source = (
+    name: string,
+    event_type: string,
+    on: boolean,
+    override: boolean | null,
+  ) => ({ source: name, event_type, on, default: false, override });
+
+  it("lists where Dex answers and where the org turned it off, marking the org's entries", () => {
     expect(
-      summarizeDexEvents({
-        conversation: true,
-        overrides: {
-          sources: {
-            jira: { comment_created: false },
-            whatsapp: { message: true },
+      summarizeDexChannels({
+        automation_id: "auto_dex_org",
+        active: true,
+        sources: [
+          source("chat", "message", true, null),
+          source("jira", "comment_created", false, false),
+          source("whatsapp", "message", true, true),
+          source("slack", "message", false, null),
+        ],
+        connections: [
+          {
+            connection_id: "chan_a",
+            on: false,
+            name: "Ops",
+            source: "chat",
+            virtual: false,
           },
-          connections: { chan_a: true, chan_b: false },
-        },
+          {
+            connection_id: "chan_gone",
+            on: true,
+            name: null,
+            source: null,
+            virtual: null,
+          },
+        ],
+        warnings: [],
       }),
     ).toEqual({
       on: [
-        { source: "chat", event_type: "message", on: true, overridden: false },
+        {
+          source: "chat",
+          eventType: "message",
+          connection: null,
+          overridden: false,
+        },
         {
           source: "whatsapp",
-          event_type: "message",
-          on: true,
+          eventType: "message",
+          connection: null,
+          overridden: true,
+        },
+        {
+          source: null,
+          eventType: null,
+          connection: "chan_gone",
           overridden: true,
         },
       ],
-      offByOverride: [
+      off: [
         {
           source: "jira",
-          event_type: "comment_created",
-          on: false,
+          eventType: "comment_created",
+          connection: null,
+          overridden: true,
+        },
+        {
+          source: "chat",
+          eventType: null,
+          connection: "Ops",
           overridden: true,
         },
       ],
-      connectionsOn: ["chan_a"],
-      connectionsOff: ["chan_b"],
     });
   });
 });

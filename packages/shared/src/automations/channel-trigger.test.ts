@@ -10,7 +10,6 @@ import {
   DexOverridesSchema,
   dexCatchAllOn,
   dexEventOn,
-  dexEvents,
   dexOverrides,
 } from "./channel-trigger.ts";
 
@@ -266,37 +265,6 @@ describe("dexCatchAllOn", () => {
     expect(dexCatchAllOn(overrides, event("chan_other", "slack"))).toBe(false);
     expect(dexCatchAllOn({}, event("chan_other", "chat"))).toBe(true);
     expect(dexCatchAllOn({}, event("constructor", "slack"))).toBe(false);
-  });
-});
-
-describe("dexEvents", () => {
-  test("the defaults, then the source overrides of others, each marked", () => {
-    expect(dexEvents({})).toEqual([
-      { source: "chat", event_type: "message", on: true, overridden: false },
-      {
-        source: "jira",
-        event_type: "comment_created",
-        on: true,
-        overridden: false,
-      },
-    ]);
-    expect(
-      dexEvents({
-        sources: {
-          jira: { comment_created: false },
-          whatsapp: { message: true },
-        },
-      }),
-    ).toEqual([
-      { source: "chat", event_type: "message", on: true, overridden: false },
-      {
-        source: "jira",
-        event_type: "comment_created",
-        on: false,
-        overridden: true,
-      },
-      { source: "whatsapp", event_type: "message", on: true, overridden: true },
-    ]);
   });
 });
 

@@ -8525,6 +8525,55 @@ export interface StudioToolIO {
       };
     };
   };
+  AUTOMATION_DEX_CHANNELS_GET: {
+    input: {};
+    output: {
+      automation_id: string;
+      active: boolean;
+      sources: {
+        source: string;
+        event_type: string;
+        on: boolean;
+        default: boolean;
+        override: boolean | null;
+      }[];
+      connections: {
+        connection_id: string;
+        on: boolean;
+        name: string | null;
+        source: string | null;
+        virtual: boolean | null;
+      }[];
+      warnings: string[];
+    };
+  };
+  AUTOMATION_DEX_CHANNELS_SET: {
+    input: {
+      sources?:
+        | { source: string; event_type: string; on: boolean | null }[]
+        | undefined;
+      connections?: { connection_id: string; on: boolean | null }[] | undefined;
+    };
+    output: {
+      automation_id: string;
+      active: boolean;
+      sources: {
+        source: string;
+        event_type: string;
+        on: boolean;
+        default: boolean;
+        override: boolean | null;
+      }[];
+      connections: {
+        connection_id: string;
+        on: boolean;
+        name: string | null;
+        source: string | null;
+        virtual: boolean | null;
+      }[];
+      warnings: string[];
+    };
+  };
   VIRTUAL_MCP_PINNED_VIEWS_UPDATE: {
     input: {
       virtualMcpId: string;

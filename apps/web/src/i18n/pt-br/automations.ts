@@ -339,6 +339,7 @@ export const automations = {
   "automations.triggerCard.dexEventsOn": "Responde em {list}",
   "automations.triggerCard.dexEventsOff": "Desligado em {list}",
   "automations.triggerCard.dexEventsNone": "Não responde em nenhum canal",
+  "automations.triggerCard.dexOff": "Desligado: não responde em nenhum canal",
   "automations.triggerCard.dexEventOverridden":
     "{name} (definido nesta organização)",
 } satisfies Record<keyof typeof automationsEn, string>;

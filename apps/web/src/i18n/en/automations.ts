@@ -321,6 +321,7 @@ export const automations = {
   "automations.triggerCard.dexEventsOn": "Answers on {list}",
   "automations.triggerCard.dexEventsOff": "Off on {list}",
   "automations.triggerCard.dexEventsNone": "Answers on no channel",
+  "automations.triggerCard.dexOff": "Off: answers on no channel",
   "automations.triggerCard.dexEventOverridden":
     "{name} (set for this organization)",
 } as const;

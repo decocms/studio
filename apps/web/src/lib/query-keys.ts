@@ -540,6 +540,9 @@ export const KEYS = {
     ["automations", organizationId, virtualMcpId ?? null] as const,
   automation: (organizationId: string, id: string) =>
     ["automation", organizationId, id] as const,
+  /** Under `automation`, so refreshing the automation refreshes it. */
+  automationDexChannels: (organizationId: string, id: string) =>
+    ["automation", organizationId, id, "dex-channels"] as const,
   automationRuns: (
     organizationId: string,
     automationId: string,

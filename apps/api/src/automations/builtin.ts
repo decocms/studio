@@ -47,7 +47,9 @@
  *   (`catchAllOffered`, `channel-message.ts`). Its stored `event_type`
  *   (`message`) only gets it selected: the map decides each message's
  *   events, any source's. Seeding stores no override, so a change of the
- *   default reaches every org. It is the one
+ *   default reaches every org; AUTOMATION_DEX_CHANNELS_GET shows the
+ *   effective map and AUTOMATION_DEX_CHANNELS_SET changes the overrides
+ *   (`dex-channels.ts`). It is the one
  *   built-in whose conversation triggers dispatch reads, and whose channel
  *   turns run (`channel-segment-turn.ts`). A founder's direct chat is one
  *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`).

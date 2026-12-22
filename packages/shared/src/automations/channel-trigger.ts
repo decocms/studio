@@ -124,39 +124,6 @@ export function dexCatchAllOn(
   );
 }
 
-/** One source and event the catch-all has a say on. */
-export interface DexEvent {
-  source: string;
-  event_type: string;
-  on: boolean;
-  /** Set by the org, not by the default. */
-  overridden: boolean;
-}
-
-/** Every source and event with a default or an override: the defaults in
- *  their order, then the overrides of others. */
-export function dexEvents(overrides: DexOverrides): DexEvent[] {
-  const seen = new Set<string>();
-  const out: DexEvent[] = [];
-  for (const map of [DEX_DEFAULT_EVENTS, overrides.sources ?? {}]) {
-    for (const [source, events] of Object.entries(map)) {
-      for (const eventType of Object.keys(events)) {
-        const key = `${source}\u0000${eventType}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          source,
-          event_type: eventType,
-          on: dexEventOn(overrides, source, eventType),
-          overridden:
-            own(own(overrides.sources, source), eventType) !== undefined,
-        });
-      }
-    }
-  }
-  return out;
-}
-
 /** The overrides a catch-all's stored params hold; none when they hold
  *  none or don't parse. */
 export function dexOverrides(

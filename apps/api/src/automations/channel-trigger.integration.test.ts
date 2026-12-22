@@ -35,6 +35,7 @@ import type { AutomationTriggerType } from "../storage/types";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
 import { MESSAGE_EVENT_TYPES } from "../tools/channels/trigger-events";
 import { ensureDexAutomation } from "./builtin";
+import { findDexCatchAll, setDexOverrides } from "./dex-channels";
 import {
   type ChannelMessageDeps,
   dispatchChannelMessages,
@@ -496,6 +497,51 @@ describe("conversation triggers (real Postgres)", () => {
       base + 10,
     );
     expect(await placedFor(dex.id)).toEqual(["c-1", "q-2", "w-1"]);
+  });
+
+  it("Dex's overrides are set and cleared in its params, which keep the rest", async () => {
+    const dex = await dexBuiltin();
+    const worker = await connect();
+    await setDexOverrides(database.db, ORG, [
+      { source: "whatsapp", event_type: "message", on: true },
+      { connection_id: "chan_elsewhere", on: false },
+    ]);
+    const set = await findDexCatchAll(database.db, ORG);
+    expect(set).toMatchObject({
+      triggerId: dex.id,
+      active: true,
+      overrides: {
+        sources: { whatsapp: { message: true } },
+        connections: { chan_elsewhere: false },
+      },
+      params: { conversation: true, addressed: "addressed" },
+    });
+    const base = Date.now() + 1000;
+    await dispatch([inserted(worker.id, "w-1", base)], base + 10);
+    expect(await placedFor(dex.id)).toEqual(["w-1"]);
+
+    await setDexOverrides(database.db, ORG, [
+      { source: "whatsapp", event_type: "message", on: null },
+      { connection_id: "chan_elsewhere", on: null },
+    ]);
+    const cleared = await findDexCatchAll(database.db, ORG);
+    expect(cleared?.overrides).toEqual({});
+    expect(cleared?.params).toEqual({
+      conversation: true,
+      addressed: "addressed",
+    });
+    await dispatch(
+      [inserted(worker.id, "w-2", base + 1, { conversationId: "group-2" })],
+      base + 10,
+    );
+    expect(await placedFor(dex.id)).toEqual(["w-1"]);
+
+    // An org without Dex has nothing to set.
+    await expect(
+      setDexOverrides(database.db, "org_without_dex", [
+        { connection_id: "chan_a", on: true },
+      ]),
+    ).rejects.toThrow("no Dex built-in");
   });
 
   it("Dex's isn't seeded where Dex isn't a member, and stays off once turned off", async () => {

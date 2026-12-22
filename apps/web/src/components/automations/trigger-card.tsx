@@ -6,6 +6,7 @@
 import { GitHubIcon } from "@/components/icons/github-icon";
 import {
   useAutomationActions,
+  useDexChannels,
   type AutomationTrigger,
 } from "@/hooks/use-automations";
 import { useT } from "@/i18n/use-t.ts";
@@ -47,10 +48,10 @@ import {
 } from "@/hooks/use-channel-triggers";
 import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { ChannelMark } from "@/views/channels/channel-mark.tsx";
-import type { DexEvent } from "@decocms/shared/automations/channel-trigger";
 import {
+  type DexChannelEntry,
   summarizeChannelParams,
-  summarizeDexEvents,
+  summarizeDexChannels,
 } from "./channel-trigger-params.ts";
 
 /**
@@ -276,7 +277,10 @@ export function TriggerCard({
             )}
           </>
         ) : isChannelTrigger ? (
-          <ChannelTriggerSummary trigger={trigger} />
+          <ChannelTriggerSummary
+            trigger={trigger}
+            automationId={automationId}
+          />
         ) : (
           <div className="flex flex-col gap-0.5 flex-1 min-w-0">
             <span className="text-sm font-mono text-xs text-muted-foreground truncate">
@@ -417,7 +421,13 @@ export function TriggerCard({
  * A `channel_trigger`: its channel's mark, the event and the connection by
  * name, and its settings in words rather than its raw params.
  */
-function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
+function ChannelTriggerSummary({
+  trigger,
+  automationId,
+}: {
+  trigger: AutomationTrigger;
+  automationId: string;
+}) {
   const t = useT();
   const connections = useChannelConnections();
   const events = useChannelEvents(trigger.connection_id);
@@ -481,54 +491,56 @@ function ChannelTriggerSummary({ trigger }: { trigger: AutomationTrigger }) {
             {details}
           </span>
         )}
-        {!trigger.connection_id && <DexEventsSummary trigger={trigger} />}
+        {!trigger.connection_id && (
+          <DexChannelsSummary automationId={automationId} />
+        )}
       </div>
     </>
   );
 }
 
 /**
- * The built-in Dex's catch-all: the channels it answers on (the default in
- * code with the org's overrides on top) and those the org turned off, each
- * one the org set marked; a connection set by id by its name. Read-only: a
- * built-in's starters can't be edited yet.
+ * The built-in Dex's catch-all (no connection): where it answers and where
+ * the org turned it off, as the server matches messages
+ * (AUTOMATION_DEX_CHANNELS_GET: the default in code with the org's
+ * overrides), each entry the org set marked; nowhere while Dex is off.
+ * Read-only: AUTOMATION_DEX_CHANNELS_SET changes it.
  */
-function DexEventsSummary({ trigger }: { trigger: AutomationTrigger }) {
+function DexChannelsSummary({ automationId }: { automationId: string }) {
   const t = useT();
-  const connections = useChannelConnections();
-  const { on, offByOverride, connectionsOn, connectionsOff } =
-    summarizeDexEvents(trigger.params);
-  const overridden = (name: string) =>
-    t("automations.triggerCard.dexEventOverridden", { name });
-  const event = (e: DexEvent) => {
+  const view = useDexChannels(automationId);
+  if (!view.data) return null;
+  if (!view.data.active) {
+    return (
+      <span className="text-xs text-muted-foreground/60 truncate">
+        {t("automations.triggerCard.dexOff")}
+      </span>
+    );
+  }
+  const { on, off } = summarizeDexChannels(view.data);
+  const label = (e: DexChannelEntry) => {
     const name =
-      e.event_type === trigger.event_type
-        ? channelName(e.source)
-        : `${channelName(e.source)} (${e.event_type})`;
-    return e.overridden ? overridden(name) : name;
+      e.connection ??
+      (e.eventType && e.eventType !== "message"
+        ? `${channelName(e.source ?? "")} (${e.eventType})`
+        : channelName(e.source ?? ""));
+    return e.overridden
+      ? t("automations.triggerCard.dexEventOverridden", { name })
+      : name;
   };
-  const connection = (id: string) => {
-    const found = connections.data?.find((c) => c.id === id);
-    return overridden(found ? channelConnectionLabel(found) : id);
-  };
-  const onList = [...on.map(event), ...connectionsOn.map(connection)];
-  const offList = [
-    ...offByOverride.map(event),
-    ...connectionsOff.map(connection),
-  ];
   return (
     <>
       <span className="text-xs text-muted-foreground/60 truncate">
-        {onList.length > 0
+        {on.length > 0
           ? t("automations.triggerCard.dexEventsOn", {
-              list: onList.join(", "),
+              list: on.map(label).join(", "),
             })
           : t("automations.triggerCard.dexEventsNone")}
       </span>
-      {offList.length > 0 && (
+      {off.length > 0 && (
         <span className="text-xs text-muted-foreground/60 truncate">
           {t("automations.triggerCard.dexEventsOff", {
-            list: offList.join(", "),
+            list: off.map(label).join(", "),
           })}
         </span>
       )}
