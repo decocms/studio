@@ -109,8 +109,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   };
 
   /** The automation provisioning or 308 made before: the account's user's,
-   *  off, on `chat`, its trigger as migration 323 copied it (with `legacy`,
-   *  also the `channel_message` row it kept). With `trigger` false, one
+   *  off, on `chat`, its trigger as migration 323 copied it (migration 325
+   *  deleted the `channel_message` row 323 kept). With `trigger` false, one
    *  whose trigger a takeover removed. */
   const before = async (
     org: string,
@@ -118,7 +118,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     chat: string,
     {
       trigger = true,
-      legacy = false,
       active = false,
       name = "Dex on WhatsApp",
     } = {},
@@ -146,15 +145,6 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         event_type: "message",
         params: JSON.stringify({ ...config, conversation: true }),
       });
-    }
-    if (legacy) {
-      // The retired type, as the release before 323 stored it.
-      await sql`INSERT INTO automation_triggers (id, automation_id, type,
-          params)
-        VALUES (${crypto.randomUUID()}, ${automation.id}, 'channel_message',
-          ${JSON.stringify({ connection_ids: [channel], ...config })})`.execute(
-        database.db,
-      );
     }
     return automation.id;
   };
@@ -185,7 +175,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
 
   it("makes the automation made before Dex's, on, from the cutover, with the chat's context", async () => {
     const { channel, chat } = await provisioned("5511999990000", "org_456");
-    const old = await before("org_456", channel, chat, { legacy: true });
+    const old = await before("org_456", channel, chat);
 
     await migrate();
 

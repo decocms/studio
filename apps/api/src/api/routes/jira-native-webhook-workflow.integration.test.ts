@@ -37,6 +37,7 @@ import {
   registerChannelSegmentTurnWorkflow,
   setChannelSegmentTurnRuntime,
 } from "@/automations/channel-segment-turn";
+import { ContextFactory } from "@/core/context-factory";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
@@ -271,6 +272,21 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
         ),
     };
     setChannelMessageDispatcher(dispatch);
+    // The context a settle wait builds for the org (`buildOrgContext`):
+    // what the trigger reads and claims through.
+    ContextFactory.set(
+      async () =>
+        ({
+          auth: {},
+          baseUrl: "https://studio.example.com",
+          storage: {
+            threads: { setOrganizationId: () => {} },
+            asyncResearchJobs: { setOrganizationId: () => {} },
+            automations,
+            jiraIntegrations: jira,
+          },
+        }) as unknown as StudioContext,
+    );
 
     app = new Hono<{ Variables: { studioContext: StudioContext } }>();
     app.use("*", async (c, next) => {
