@@ -62,7 +62,6 @@ import type {
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
 import {
-  type DmTurnTarget,
   isDexDmTrigger,
   withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
@@ -101,7 +100,6 @@ export interface ChannelSegmentTurnRuntime {
     | "bindThread"
     | "claimTurn"
     | "pendingSegments"
-    | "handedOverDm"
     | "conversationEventTriggers"
   >;
   /** Where the sweep finds messages never offered. */
@@ -117,14 +115,9 @@ export interface ChannelSegmentTurnRuntime {
   /** Dex's user (`dexUserId`): only Dex's DM automation's turns carry what
    *  the worker read beside a message's words (`derived_text`). */
   dexId?: () => Promise<string | null>;
-  /** Tells the founder a turn that is dropped would have answered
-   *  (`noticeDmTurn`: only Dex's DM automation's, once per turn); where
-   *  `taken` says when the segment or its trigger is gone. */
-  noticeDropped?: (
-    segmentId: string,
-    turnId: string,
-    taken?: DmTurnTarget,
-  ) => Promise<unknown>;
+  /** Tests only: told of each turn dropped unanswered. Nobody tells the
+   *  founder: a dropped turn is logged (`channelSegmentTurnWorkflowFn`). */
+  droppedForTest?: (segmentId: string, turnId: string) => void;
 }
 
 let runtime: ChannelSegmentTurnRuntime | null = null;
@@ -206,40 +199,20 @@ export async function turnMessages(
     : messages.map((m) => ({ ...m, derivedText: null }));
 }
 
-/** A turn dropped unanswered: Dex's DM automation's tells the founder (the
- *  worker left the message to it), where the segment's latest hand-over
- *  said to (`dm`, read from the database: the debouncer hands the turn only
- *  its last call). Never throws. */
-async function noticeDropped(
+/** A turn dropped unanswered. */
+function turnDropped(
   rt: ChannelSegmentTurnRuntime,
-  input: SegmentTurnInput,
   segment: { id: string; segmentKey: string },
   lastId: string,
-): Promise<void> {
-  await rt.segments
-    .handedOverDm(input.organizationId, segment.id)
-    .then((dm) =>
-      rt.noticeDropped?.(
-        segment.id,
-        turnMessageId(segment.segmentKey, lastId),
-        dm ? { organizationId: input.organizationId, ...dm } : undefined,
-      ),
-    )
-    .catch((err) =>
-      console.error(
-        `[automations] channel segment ${segment.id}: dropped turn notice not sent`,
-        err,
-      ),
-    );
+): void {
+  rt.droppedForTest?.(segment.id, turnMessageId(segment.segmentKey, lastId));
 }
 
-/** The segment went with its automation: Dex's DM automation's still tells
- *  the founder, where it took the message (`dm`). */
+/** The segment went with its automation. */
 async function segmentGone(input: SegmentTurnInput): Promise<TurnOutcome> {
   if (runtime) {
-    await noticeDropped(
+    turnDropped(
       runtime,
-      input,
       { id: input.segmentId, segmentKey: input.segmentId },
       input.firstMessageId,
     );
@@ -271,7 +244,7 @@ export async function deliverTurn(
     : null;
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: "automation_off" };
   }
   const ctx = await rt.studioContextFactory(
@@ -280,7 +253,7 @@ export async function deliverTurn(
   );
   const from = ctx ? await readSource(ctx, segment) : null;
   if (!ctx || !from) {
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: "channel_unreadable" };
   }
   const messages = await rt.segments.undelivered(
@@ -301,7 +274,7 @@ export async function deliverTurn(
     organizationId: automation.organization_id,
   });
   if (!turn.claimed) {
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: turn.why };
   }
 
@@ -423,16 +396,15 @@ export async function deliverTurn(
   return { delivered: messages.length, threadId: thread.id };
 }
 
-/** A failed turn's messages, taken and so not delivered again: the
- *  founder still hears of a hand-over's. */
-export async function dropStep(
+/** A failed turn's messages, taken and so not delivered again. */
+async function dropStep(
   input: SegmentTurnInput,
   taken: TurnRange,
 ): Promise<void> {
   const rt = runtime;
-  if (!rt) return;
+  if (!rt?.droppedForTest) return;
   const segment = await rt.segments.turnSegment(input.segmentId);
-  if (segment) await noticeDropped(rt, input, segment, taken.through.id);
+  if (segment) turnDropped(rt, segment, taken.through.id);
 }
 
 /** The previous version's pump for the segment (`channel-segments`), still

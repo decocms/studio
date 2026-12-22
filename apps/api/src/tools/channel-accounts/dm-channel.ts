@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
-import { z } from "zod";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import { retry } from "@decocms/shared/std";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
@@ -17,12 +15,10 @@ import { dexUserId } from "@/auth/bot-role";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
-import type { StudioContext } from "@/core/studio-context";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
-import { CHANNEL_REFUSED } from "@/tools/channels/refusal";
 import {
   CONVERSATIONAL_EVENT_TYPES,
   MESSAGE_EVENT,
@@ -719,125 +715,20 @@ export async function isDexDmRun(
   return !!channel;
 }
 
-/** What a founder reads when Dex's run on their chat fails. They don't know
- *  Studio: nothing here names it or sends them there. */
-export const DM_RUN_FAILED_TEXT =
-  "Não consegui te responder agora. Pode me mandar de novo daqui a pouco?";
-
-export interface DmNoticeDeps {
-  db: Kysely<Database>;
-  contextOf: (
-    organizationId: string,
-    userId: string,
-  ) => Promise<StudioContext | null>;
-  send: (
-    ctx: StudioContext,
-    input: {
-      connection_id: string;
-      tool: string;
-      arguments: Record<string, unknown>;
-    },
-  ) => Promise<unknown>;
-  /** Whether the channel's worker sends once per `idempotency_key` now;
-   *  throws when it can't be asked. */
-  takesKey: () => Promise<boolean>;
-  /** First wait before sending again. */
-  retryMs?: number;
-  /** For how long a message is tried: `RETRY_FOR_MS`. */
-  retryForMs?: number;
-}
-
-/** For how long a message is tried, its last try aside: past the minute the
- *  channels worker takes to settle a send Meta didn't answer. */
-const RETRY_FOR_MS = 120_000;
-
-/**
- * Sends `text` to a founder's chat as `key`, tried again until it went:
- * after a refusal, and after a 5xx, a timeout or a broken connection, when it
- * may have gone, since the worker sends one key once (its `status` is
- * `sending` while it doesn't know). Throws when it didn't go in all that
- * time.
- *
- * A worker that doesn't take the key would send a second time: there, only a
- * refusal is tried again, and a message that may have gone is left at that.
- * `again`: another pod may have sent it already. `forMs`: how long to try.
- */
-async function sendToDm(
-  deps: DmNoticeDeps,
-  ctx: StudioContext,
-  to: DmTurnTarget,
-  key: string,
-  text: string,
-  {
-    again = false,
-    forMs = deps.retryForMs ?? RETRY_FOR_MS,
-  }: { again?: boolean; forMs?: number } = {},
-): Promise<void> {
-  const until = Date.now() + forMs;
-  const firstWait = deps.retryMs ?? 1_000;
-  let mayHaveGone = again;
-  const attempt = async () => {
-    const keyed = await deps.takesKey();
-    if (!keyed && mayHaveGone) return;
-    let sent: unknown;
-    try {
-      sent = await deps.send(ctx, {
-        connection_id: to.connectionId,
-        tool: "send_message",
-        arguments: {
-          group_jid: to.conversationId,
-          text,
-          ...(keyed ? { idempotency_key: key } : {}),
-        },
-      });
-    } catch (err) {
-      const refused = err instanceof Error && err.message === CHANNEL_REFUSED;
-      if (!refused) mayHaveGone = true;
-      if (refused || keyed) throw err;
-      console.error("[channels] direct chat message may not have gone", err);
-      return;
-    }
-    if (stillSending(sent)) {
-      mayHaveGone = true;
-      throw new Error("The channel is still sending this message.");
-    }
-  };
-  // 1, 2, 4, 8, then 10 s apart, until the time is up.
-  await retry(attempt, {
-    maxAttempts: Number.MAX_SAFE_INTEGER,
-    minTimeout: firstWait,
-    maxTimeout: firstWait * 10,
-    jitter: 0,
-    isRetriable: () => Date.now() < until,
-  });
-}
-
-const SendResult = z.object({ result: z.object({ status: z.string() }) });
-
-/** The worker's answer while it doesn't know whether the message went. */
-function stillSending(sent: unknown): boolean {
-  const parsed = SendResult.safeParse(sent);
-  return parsed.success && parsed.data.result.status === "sending";
-}
-
-/** Where a turn of Dex's DM automation is told it won't be answered, taken
- *  when the automation took the message (`dispatchChannelMessages`): its
- *  trigger, or the automation and its segment, may be gone by then. */
-export interface DmTurnTarget {
+/** The founder's chat a turn of Dex's DM automation answers. */
+interface DmChat {
   organizationId: string;
   connectionId: string;
   conversationId: string;
-  /** The automation's user then: told only while it is still Dex. */
-  userId: string;
 }
 
-/** The chat a thread or segment of Dex's DM automation (`isDexDmTrigger`)
- *  answers, and the trigger its turns are claimed under. Null for any other. */
+/** The chat a thread of Dex's DM automation (`isDexDmTrigger`) answers, and
+ *  the trigger its turns are claimed under. Null for any other. */
 export async function dexDmChat(
   db: Kysely<Database>,
   dexId: string,
-  at: { segmentId: string } | { threadId: string },
-): Promise<{ triggerId: string; to: DmTurnTarget } | null> {
+  threadId: string,
+): Promise<{ triggerId: string; to: DmChat } | null> {
   const { rows } = await sql<{
     trigger_id: string;
     organization_id: string;
@@ -855,7 +746,7 @@ export async function dexDmChat(
     FROM channel_segments s
     JOIN automations a ON a.id = s.automation_id
     JOIN automation_triggers t ON t.id = s.trigger_id
-    WHERE ${"segmentId" in at ? sql`s.id = ${at.segmentId}` : sql`s.thread_id = ${at.threadId}`}
+    WHERE s.thread_id = ${threadId}
       AND a.created_by = ${dexId}
   `.execute(db);
   // A segment placed before migration 323 may name the `channel_message`
@@ -877,58 +768,7 @@ export async function dexDmChat(
           organizationId: row.organization_id,
           connectionId: row.connection_id,
           conversationId: row.conversation_id,
-          userId: row.created_by,
         },
       }
     : null;
-}
-
-/**
- * A turn of Dex's DM automation (`isDexDmTrigger`) that will get no answer
- * (its run failed, or the pump dropped it) tells the founder, as the worker
- * tells of its own: once per turn (`turnId`, its `chmsg-…` id), whoever tells
- * first. A turn that is not a channel turn (one the worker posted on the same
- * thread: an event, a replay) stays the worker's to tell. Sent through the
- * chat's channel as the automation's user (Dex). When its trigger or
- * automation is gone, it is told where `taken` says, with nothing to claim
- * it by: once per turn still, by its key (`sendToDm`). Whether it was sent.
- */
-export async function noticeDmTurn(
-  deps: DmNoticeDeps,
-  at: { segmentId: string } | { threadId: string },
-  turnId: string,
-  taken?: DmTurnTarget,
-): Promise<boolean> {
-  if (!turnId.startsWith("chmsg-")) return false;
-  const dexId = await dexUserId(deps.db);
-  if (!dexId) return false;
-  const turn = await dexDmChat(deps.db, dexId, at);
-  let to: DmTurnTarget;
-  if (turn) {
-    const fires = createAutomationsStorage(deps.db);
-    if (
-      !(await fires.claimTriggerFire(turn.triggerId, `dm-notice:${turnId}`))
-    ) {
-      return false;
-    }
-    to = turn.to;
-  } else if (taken?.userId === dexId) {
-    to = taken;
-  } else {
-    return false;
-  }
-  const ctx = await deps.contextOf(to.organizationId, to.userId);
-  if (!ctx) return false;
-  await sendToDm(deps, ctx, to, `dm-notice:${turnId}`, DM_RUN_FAILED_TEXT);
-  return true;
-}
-
-/** A failed run on a thread: `noticeDmTurn` for the run's own turn. */
-export function noticeDmRunFailed(
-  deps: DmNoticeDeps,
-  run: { runId: string; turnId?: string },
-): Promise<boolean> {
-  return run.turnId
-    ? noticeDmTurn(deps, { threadId: run.runId }, run.turnId)
-    : Promise.resolve(false);
 }

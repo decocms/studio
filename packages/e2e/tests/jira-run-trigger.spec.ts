@@ -92,6 +92,10 @@ async function connectIntegration(
 }
 
 test.describe("Jira run trigger", () => {
+  // One stub process holds one issue's history, and the tests reset and move
+  // it. In parallel, one test's `/__reset` wipes the moves another is waiting
+  // to settle on, so the file runs its tests one after another.
+  test.describe.configure({ mode: "default" });
   let db: Client;
 
   test.beforeAll(async () => {

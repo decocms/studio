@@ -6,6 +6,7 @@ import { connectionGrantsFor } from "./org-mcp-grants";
 import { withModelMetadata } from "./with-model-metadata";
 import {
   cancelDaemonRun,
+  daemonHoldsRun,
   describeTermination,
   dispatchWithContinuation,
   errorForTerminal,
@@ -809,6 +810,8 @@ describe("ndjsonLines", () => {
     }
     expect(seen).toEqual([{ chunks: [] }]);
     expect(thrown).toBeInstanceOf(SandboxUnreachableError);
+    // The daemon may still have the run, so it is worth re-attaching to.
+    expect((thrown as SandboxUnreachableError).streamLost).toBe(true);
   });
 
   test("a chunk boundary mid multi-byte character does not lose the rest of the line", async () => {
@@ -1293,6 +1296,398 @@ describe("dispatchWithContinuation", () => {
     });
     await expect(collect(run)).rejects.toThrow("a newer dispatch took over");
     expect(attempts).toBe(1);
+  });
+});
+
+describe("dispatchWithContinuation — a sandbox still waking", () => {
+  const envPushTimeout = () =>
+    new SandboxUnreachableError(
+      "could not push the model env to the sandbox: The operation timed out",
+    );
+  const silent = () =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 90s",
+      undefined,
+      {
+        silentSince: 1_000,
+      },
+    );
+
+  test("an attempt that got nothing out of the sandbox restarts it on the next one", async () => {
+    const recovers: unknown[] = [];
+    const before = Date.now();
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch([], envPushTimeout())()
+            : dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers[0]).toBeUndefined();
+    const [, second] = recovers as Array<{ step: string; silentSince: number }>;
+    expect(second?.step).toBe("restart");
+    // Since the failed attempt started, not the epoch.
+    expect(second?.silentSince).toBeGreaterThanOrEqual(before);
+  });
+
+  // The failure that ended runs as unreachable without the restart ever being
+  // tried: the env push timed out on a VM still waking, and the next dispatch
+  // went silent. Both spent the no-progress budget.
+  test("an env-push timeout then a silence reaches the restart and then a replacement", async () => {
+    const recovers: Array<{ step: string } | undefined> = [];
+    let recovered: "restarted" | "replaced" | undefined;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxAttempts: 2,
+        recovered: () => recovered,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          // What the provider reports for the ensure this attempt asked for.
+          recovered =
+            recover?.step === "restart"
+              ? "restarted"
+              : recover?.step === "replace"
+                ? "replaced"
+                : undefined;
+          if (recovers.length === 1) return dispatch([], envPushTimeout())();
+          if (recovers.length === 2) return dispatch([], silent())();
+          return dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers.map((r) => r?.step)).toEqual([
+      undefined,
+      "restart",
+      "replace",
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual(["start", "finish"]);
+  });
+
+  test("a provider that does not restart still gives up after two attempts without progress", async () => {
+    let attempts = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxAttempts: 2,
+      recovered: () => undefined,
+      dispatchOnce: () => {
+        attempts++;
+        return dispatch([], attempts === 1 ? envPushTimeout() : silent())();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow("no output from the sandbox");
+    expect(attempts).toBe(2);
+  });
+
+  test("a stream that broke is continued without a restart, progress or not", async () => {
+    for (const before of [[], [chunk("start"), chunk("text-delta")]]) {
+      const recovers: unknown[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          dispatchOnce: (_resume, _revalidate, recover) => {
+            recovers.push(recover);
+            return recovers.length === 1
+              ? dispatch(
+                  before,
+                  new SandboxUnreachableError(
+                    "the sandbox stream broke mid-run",
+                    undefined,
+                    { streamLost: true },
+                  ),
+                )()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(recovers).toEqual([undefined, undefined]);
+    }
+  });
+
+  test("a stream that broke after progress is continued without a restart", async () => {
+    const recovers: unknown[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch(
+                [chunk("start"), chunk("text-delta")],
+                new SandboxUnreachableError("the sandbox stream broke mid-run"),
+              )()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers).toEqual([undefined, undefined]);
+  });
+});
+
+describe("daemonHoldsRun", () => {
+  test("a daemon that answers the detach can take a re-attach", () => {
+    // 204: it let go of the stream it was still writing into.
+    expect(daemonHoldsRun(204)).toBe(true);
+    // 409: nothing attached — it saw the drop, or no longer has the run.
+    expect(daemonHoldsRun(409)).toBe(true);
+  });
+
+  test("anything else needs the continuation's ensure", () => {
+    // 401: a daemon recreated under the claim, on a token we do not hold.
+    for (const status of [null, 401, 404, 410, 500, 502, 503]) {
+      expect(daemonHoldsRun(status)).toBe(false);
+    }
+  });
+});
+
+describe("dispatchWithContinuation — re-attach on a lost stream", () => {
+  type Call = {
+    resume: { reason: string } | null;
+    revalidate: boolean;
+    recover: unknown;
+    reattach: boolean;
+  };
+  const silent = () =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 90s",
+      undefined,
+      {
+        silentSince: 1_000,
+      },
+    );
+
+  test("a silent stream on a daemon that still answers re-attaches to the same run", async () => {
+    const calls: Call[] = [];
+    let probes = 0;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => {
+          probes++;
+          return true;
+        },
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start"), chunk("text-delta")], silent())()
+            : // The daemon replays what it buffered, then the run goes on.
+              dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "text-delta",
+      "finish",
+    ]);
+    expect(probes).toBe(1);
+    // No revalidation and no restart: either would disturb the live run.
+    expect(calls[1]).toMatchObject({
+      revalidate: false,
+      recover: undefined,
+      reattach: true,
+    });
+  });
+
+  test("a stream cut short or broken is re-attached too", async () => {
+    for (const lost of [
+      new SandboxUnreachableError(
+        "the sandbox stream broke mid-run",
+        undefined,
+        {
+          streamLost: true,
+        },
+      ),
+      new SandboxUnreachableError(
+        "the sandbox stopped streaming after 3 chunks without finishing the run",
+        undefined,
+        { streamLost: true },
+      ),
+    ]) {
+      const calls: Call[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          releaseLostStream: async () => true,
+          dispatchOnce: (resume, revalidate, recover, reattach) => {
+            calls.push({ resume, revalidate, recover, reattach });
+            return calls.length === 1
+              ? dispatch([chunk("start")], lost)()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(calls.map((c) => c.reattach)).toEqual([false, true]);
+    }
+  });
+
+  test("a sandbox that never answered the dispatch is not probed for a run", async () => {
+    let probes = 0;
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => {
+          probes++;
+          return true;
+        },
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch(
+                [],
+                new SandboxUnreachableError("sandbox dispatch failed (503)"),
+              )()
+            : dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(probes).toBe(0);
+    expect(calls[1]).toMatchObject({ revalidate: true, reattach: false });
+  });
+
+  test("a daemon that does not answer the probe goes to the continuation path", async () => {
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => false,
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start"), chunk("text-delta")], silent())()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls[1]).toMatchObject({
+      revalidate: true,
+      recover: { step: "restart", silentSince: 1_000 },
+      reattach: false,
+    });
+    expect(calls[1]?.resume?.reason).toContain("no output from the sandbox");
+  });
+
+  test("a probe that throws is a daemon that did not answer", async () => {
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: () => Promise.reject(new Error("ECONNREFUSED")),
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start")], silent())()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls.map((c) => c.reattach)).toEqual([false, false]);
+  });
+
+  test("failed re-attaches spend none of the continuation budget, then the pod is revalidated", async () => {
+    const calls: Call[] = [];
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxAttempts: 2,
+        maxReattaches: 2,
+        releaseLostStream: async () => true,
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length < 4
+            ? dispatch(calls.length === 1 ? [chunk("start")] : [], silent())()
+            : dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls.map((c) => [c.reattach, c.revalidate])).toEqual([
+      [false, false],
+      [true, false],
+      [true, false],
+      [false, true],
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "finish",
+    ]);
+  });
+
+  test("a run whose stream cannot be re-attached nor continued fails as unreachable", async () => {
+    let dispatches = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxAttempts: 2,
+      maxReattaches: 2,
+      releaseLostStream: async () => true,
+      dispatchOnce: () => {
+        dispatches++;
+        return dispatch([], silent())();
+      },
+    });
+    const err = await collect(run).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SandboxUnreachableError);
+    expect((err as Error).message).toStartWith("[SANDBOX_UNREACHABLE]");
+    // first dispatch, two re-attaches, one continuation on a revalidated pod.
+    expect(dispatches).toBe(4);
+  });
+
+  test("progress between losses grants the re-attach budget again, up to the total cap", async () => {
+    const reattachFlags: boolean[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxReattaches: 1,
+        maxTotalReattaches: 3,
+        // Keep the continuation from ending the run first.
+        maxAttempts: 10,
+        maxTotalAttempts: 10,
+        releaseLostStream: async () => true,
+        dispatchOnce: (_resume, _revalidate, _recover, reattach) => {
+          reattachFlags.push(reattach);
+          if (reattachFlags.length > 5) return dispatch([chunk("finish")])();
+          return dispatch([chunk("text-delta")], silent())();
+        },
+      }),
+    );
+    // Three re-attaches, each after progress, then the cap hands the next loss
+    // to the continuation path.
+    expect(reattachFlags).toEqual([false, true, true, true, false, false]);
   });
 });
 

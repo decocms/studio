@@ -191,7 +191,6 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       channels,
       automations,
       studioContextFactory: async () => null,
-      noticeDropped: async () => {},
     });
     const dispatch: ChannelMessageDeps = {
       automations,
