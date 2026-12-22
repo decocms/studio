@@ -3,12 +3,14 @@
  * `worker_memory_state` as the order monitor keeps `order_monitor_state`.
  *
  * Each judged hour gets a status (ok, warning or critical) and the incident
- * gets one card: the first hour judged over a threshold opens it, even when
- * the overflows were already on before the sweep first looked (no "hour
+ * gets one open card: the first hour judged over a threshold opens it, even
+ * when the overflows were already on before the sweep first looked (no "hour
  * before" to compare against); every hour after that adds nothing while the
- * incident lasts, except that a warning card turns critical in place when the
- * incident gets worse. An hour back under both thresholds ends the incident,
- * and the next crossing opens a new card.
+ * incident lasts. When a warning incident turns critical, a new critical card
+ * opens (so it is emailed and dispatched like any new alert) and the warning
+ * card is closed (acked by the monitor). An hour back under both thresholds
+ * ends the incident; the next crossing is a new incident with a new card,
+ * never an older card reused.
  */
 
 import {
@@ -56,25 +58,25 @@ export function memoryStatus(
 }
 
 /**
- * What the hour does to the incident's card (`card`: the one the incident
- * already has, null when it has none yet):
- * - `open`: an incident without a card, or one that turned critical after its
- *   warning card was acked (the ack closed that card; critical needs eyes);
- * - `escalate`: critical while the open card says warning: the same card
- *   turns critical, no second card;
+ * What the hour does to the incident's card (`card`: the status of the card
+ * this incident already has, null when it has none yet):
+ * - `open`: a new incident, or one whose card is gone: open its card;
+ * - `escalate`: critical while the incident's card says warning: open a
+ *   critical card and close the warning one;
  * - `none`: nothing new, including an incident still on after its card was acked.
  */
 export function memoryAction(
   now: MemoryStatus,
-  card: { status: Incident; acked: boolean } | null,
+  card: Incident | null,
 ): "none" | "open" | "escalate" {
   if (now === "ok") return "none";
   if (!card) return "open";
-  if (now === "critical" && card.status === "warning") {
-    return card.acked ? "open" : "escalate";
-  }
+  if (now === "critical" && card === "warning") return "escalate";
   return "none";
 }
+
+/** Who closes a card the monitor replaced; no user, so the tab shows no name. */
+export const MEMORY_MONITOR_ACTOR = "worker-memory-monitor";
 
 export interface MemoryStateInput {
   organizationId: string;
@@ -93,8 +95,11 @@ export interface MemoryStateResult {
   prev: MemoryStatus | null;
   /** The incident's card after the write, null when there is no incident. */
   alert: Alert | null;
+  /** A card opened this write (a new incident, or its critical card). */
   opened: boolean;
   escalated: boolean;
+  /** Cards the write closed: the escalated warning, or ended incidents' leftovers. */
+  closed: string[];
 }
 
 /**
@@ -106,8 +111,9 @@ export interface MemoryStateResult {
  *
  * A state more than an hour older than the judged hour (the site dropped out
  * of the sweep, or the lake stalled) doesn't carry its incident over: the
- * hour is judged afresh, and an open card the site still has is picked up
- * rather than duplicated.
+ * hour is judged as a new incident. Opening a new incident's card first
+ * closes any card the site's ended incidents left open, so there is one open
+ * card per site and the new one always notifies.
  */
 export async function writeMemoryState(
   db: Kysely<Database>,
@@ -141,49 +147,51 @@ export async function writeMemoryState(
       fresh && row?.alert_id
         ? await alerts.get(organizationId, row.alert_id)
         : null;
-    if (status !== "ok" && !card) {
-      // An open card the site still has (from before a gap, or a state
-      // lost): the incident's, worst first, rather than a second one.
-      const open = await alerts.openSince(
-        organizationId,
-        WORKER_MEMORY_ALERT_SOURCE,
-        siteId,
-        new Date(0),
-      );
-      card =
-        open.find((a) => a.rule === RULE_OF.critical) ??
-        open.find((a) => a.rule === RULE_OF.warning) ??
-        null;
-    }
 
     let opened = false;
     let escalated = false;
+    const closed: string[] = [];
+    const close = async (id: string, note: string) => {
+      const done = await alerts.ack(organizationId, id, MEMORY_MONITOR_ACTOR, {
+        note,
+      });
+      if (done) closed.push(id);
+    };
     if (status !== "ok") {
-      const action = memoryAction(
-        status,
-        card ? { status: incidentOf(card.rule), acked: !!card.ackedAt } : null,
-      );
-      const text = {
-        rule: RULE_OF[status],
-        title: memoryAlertTitle(RULE_OF[status], input.place, input.verdict),
-        body: memoryAlertBody(input.verdict),
-        link: input.link,
-      };
-      if (action === "open") {
+      const action = memoryAction(status, card ? incidentOf(card.rule) : null);
+      if (action !== "none") {
+        // Whatever else the site has open belongs to this incident's warning
+        // card (escalating) or to ended incidents: close it, so the new card
+        // opens (one open card per site and rule) and is the one that shows.
+        const open = await alerts.openSince(
+          organizationId,
+          WORKER_MEMORY_ALERT_SOURCE,
+          siteId,
+          new Date(0),
+        );
+        for (const a of open) {
+          await close(
+            a.id,
+            action === "escalate" && a.id === card?.id
+              ? "Escalated to critical: a critical alert opened for this incident."
+              : "Superseded: a new memory incident on this site opened a new alert.",
+          );
+        }
         const next = await alerts.open({
           organizationId,
           source: WORKER_MEMORY_ALERT_SOURCE,
           subjectId: siteId,
-          ...text,
+          rule: RULE_OF[status],
+          title: memoryAlertTitle(RULE_OF[status], input.place, input.verdict),
+          body: memoryAlertBody(input.verdict),
+          link: input.link,
           createdAt: hourStart,
         });
         if (next) {
           card = next;
           opened = true;
+          escalated = action === "escalate";
         }
-      } else if (action === "escalate" && card) {
-        card = await alerts.rewrite(organizationId, card.id, text);
-        escalated = true;
       }
     }
 
@@ -215,6 +223,21 @@ export async function writeMemoryState(
       alert: status === "ok" ? null : card,
       opened,
       escalated,
+      closed,
     };
   });
+}
+
+/**
+ * The card the tick hands to the `alert_opened` automations: the one opened
+ * for the judged hour (a new incident's, or its critical card), by this tick
+ * or an earlier one in the hour; null for an incident whose card is older.
+ * A run's workflow id is the alert's, so handing it again starts nothing twice.
+ */
+export function memoryDispatch(
+  result: MemoryStateResult,
+  hourStart: Date,
+): Alert | null {
+  const { alert } = result;
+  return alert && alert.createdAt === hourStart.toISOString() ? alert : null;
 }

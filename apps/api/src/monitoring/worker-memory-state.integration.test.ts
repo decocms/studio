@@ -14,7 +14,12 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import { AlertStorage } from "../storage/alerts";
-import { type MemoryStatus, writeMemoryState } from "./worker-memory-state";
+import {
+  MEMORY_MONITOR_ACTOR,
+  type MemoryStatus,
+  memoryDispatch,
+  writeMemoryState,
+} from "./worker-memory-state";
 
 const ORG = "org_memory_state";
 const SITE = "site_1";
@@ -27,18 +32,27 @@ describe("writeMemoryState", () => {
   let alerts: AlertStorage;
 
   const judge = (n: number, status: MemoryStatus, overflows = 0) =>
+    writeAt(hourAt(n), status, overflows);
+  const writeAt = (hourStart: Date, status: MemoryStatus, overflows = 0) =>
     writeMemoryState(database.db, {
       organizationId: ORG,
       siteId: SITE,
-      hourStart: hourAt(n),
+      hourStart,
       status,
-      verdict: { hour: (10 + n) % 24, overflows, requests: 10_000 },
+      verdict: { hour: hourStart.getUTCHours(), overflows, requests: 10_000 },
       place: "Shop",
       link: "/org/monitoring?date=2026-12-20",
     });
 
   const cards = async () =>
     (await alerts.list(ORG, { status: "all", limit: 100 })).alerts;
+  const openCards = async () =>
+    (await alerts.list(ORG, { status: "open", limit: 100 })).alerts;
+  /** What the email sweep would send now (it claims what it returns). */
+  const emailed = async () =>
+    (await alerts.claimUnemailed(new Date(Date.now() - HOUR))).map(
+      (a) => a.title,
+    );
 
   beforeAll(async () => {
     database = await connectTestPgDatabase();
@@ -83,22 +97,74 @@ describe("writeMemoryState", () => {
     expect(all.map((a) => a.rule)).toEqual(["memory_overflow_critical"]);
   });
 
-  test("warning to critical rewrites the same card in place", async () => {
-    const opened = await judge(0, "warning", 30);
-    const up = await judge(1, "critical", 70);
-    expect(up).toMatchObject({ opened: false, escalated: true });
-    expect(up?.alert?.id).toBe(opened!.alert!.id);
-    const all = await cards();
-    expect(all).toHaveLength(1);
-    expect(all[0]).toMatchObject({
+  test("warning to critical in the same incident opens a critical card that is emailed and dispatched, and closes the warning", async () => {
+    const warning = await judge(0, "warning", 30);
+    expect(memoryDispatch(warning!, hourAt(0))?.id).toBe(warning!.alert!.id);
+    expect(await emailed()).toEqual([
+      "30 memory overflows on Shop since 10:00",
+    ]);
+
+    const up = await judge(1, "critical", 900);
+    expect(up).toMatchObject({ opened: true, escalated: true });
+    expect(up?.closed).toEqual([warning!.alert!.id]);
+    const critical = up!.alert!;
+    expect(critical.id).not.toBe(warning!.alert!.id);
+    expect(critical).toMatchObject({
       rule: "memory_overflow_critical",
-      title: "70 critical memory overflows on Shop since 11:00",
-      createdAt: H0.toISOString(),
+      title: "900 critical memory overflows on Shop since 11:00",
+      createdAt: hourAt(1).toISOString(),
+      ackedAt: null,
     });
-    // Back to warning keeps the card critical; nothing new opens.
-    const down = await judge(2, "warning", 30);
-    expect(down).toMatchObject({ opened: false, escalated: false });
-    expect(await cards()).toHaveLength(1);
+    // Automation: the critical card is the one handed to alert_opened.
+    expect(memoryDispatch(up!, hourAt(1))?.id).toBe(critical.id);
+    // Email: the critical card goes out like any new alert.
+    expect(await emailed()).toEqual([
+      "900 critical memory overflows on Shop since 11:00",
+    ]);
+    // One open card: the warning was closed by the monitor, with a note.
+    const open = await openCards();
+    expect(open.map((a) => a.id)).toEqual([critical.id]);
+    const closed = await alerts.get(ORG, warning!.alert!.id);
+    expect(closed?.ackedBy).toBe(MEMORY_MONITOR_ACTOR);
+    expect(closed?.ackNote).toContain("Escalated to critical");
+
+    // Back to warning, then critical again: still the same incident, nothing new.
+    expect(await judge(2, "warning", 30)).toMatchObject({ opened: false });
+    expect(await judge(3, "critical", 900)).toMatchObject({ opened: false });
+    expect(await cards()).toHaveLength(2);
+    expect(await emailed()).toEqual([]);
+  });
+
+  test("an old ended warning left unacked never takes a new incident's critical: a fresh card opens and notifies", async () => {
+    const tenDaysAgo = new Date(H0.getTime() - 10 * 24 * HOUR);
+    const old = await writeAt(tenDaysAgo, "warning", 30);
+    await writeAt(new Date(tenDaysAgo.getTime() + HOUR), "ok");
+    await emailed(); // the old card's email went out back then
+
+    const today = await judge(0, "critical", 900);
+    expect(today).toMatchObject({ opened: true });
+    const fresh = today!.alert!;
+    expect(fresh.id).not.toBe(old!.alert!.id);
+    expect(fresh).toMatchObject({
+      rule: "memory_overflow_critical",
+      createdAt: H0.toISOString(),
+      ackedAt: null,
+    });
+    expect(memoryDispatch(today!, H0)?.id).toBe(fresh.id);
+    expect(await emailed()).toEqual([
+      "900 critical memory overflows on Shop since 10:00",
+    ]);
+    // The ended incident's card is closed, so one card is open.
+    expect((await openCards()).map((a) => a.id)).toEqual([fresh.id]);
+    expect(today?.closed).toEqual([old!.alert!.id]);
+  });
+
+  test("a new warning incident after a gap opens its own card, not the old open one", async () => {
+    const first = await judge(0, "warning", 30);
+    const later = await judge(5, "warning", 40);
+    expect(later).toMatchObject({ prev: null, opened: true });
+    expect(later?.alert?.id).not.toBe(first!.alert!.id);
+    expect((await openCards()).map((a) => a.id)).toEqual([later!.alert!.id]);
   });
 
   test("re-judging the same hour opens nothing new, even after an ack", async () => {
@@ -126,23 +192,6 @@ describe("writeMemoryState", () => {
     const next = await judge(2, "warning", 25);
     expect(next?.opened).toBe(true);
     expect(next?.alert?.id).not.toBe(first!.alert!.id);
-    expect(await cards()).toHaveLength(2);
-  });
-
-  test("after a gap, the site's open card is picked up, not duplicated", async () => {
-    const first = await judge(0, "warning", 30);
-    const later = await judge(5, "critical", 80);
-    expect(later).toMatchObject({ prev: null, opened: false, escalated: true });
-    expect(later?.alert?.id).toBe(first!.alert!.id);
-    expect(await cards()).toHaveLength(1);
-  });
-
-  test("critical after the warning card was acked opens a critical card", async () => {
-    const first = await judge(0, "warning", 30);
-    await alerts.ack(ORG, first!.alert!.id, "someone");
-    const up = await judge(1, "critical", 90);
-    expect(up).toMatchObject({ opened: true, escalated: false });
-    expect(up?.alert?.rule).toBe("memory_overflow_critical");
     expect(await cards()).toHaveLength(2);
   });
 });

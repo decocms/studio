@@ -22,36 +22,17 @@ describe("memoryAction", () => {
     expect(memoryAction("critical", null)).toBe("open");
   });
 
-  it("adds nothing while the incident lasts, acked or not", () => {
-    expect(memoryAction("warning", { status: "warning", acked: false })).toBe(
-      "none",
-    );
-    expect(memoryAction("warning", { status: "warning", acked: true })).toBe(
-      "none",
-    );
-    expect(memoryAction("critical", { status: "critical", acked: true })).toBe(
-      "none",
-    );
-    expect(memoryAction("warning", { status: "critical", acked: false })).toBe(
-      "none",
-    );
+  it("adds nothing while the incident lasts at or below its card's level", () => {
+    expect(memoryAction("warning", "warning")).toBe("none");
+    expect(memoryAction("critical", "critical")).toBe("none");
+    expect(memoryAction("warning", "critical")).toBe("none");
   });
 
-  it("turns an open warning card critical instead of opening another", () => {
-    expect(memoryAction("critical", { status: "warning", acked: false })).toBe(
-      "escalate",
-    );
-  });
-
-  it("opens a critical card when the warning one was already acked", () => {
-    expect(memoryAction("critical", { status: "warning", acked: true })).toBe(
-      "open",
-    );
+  it("escalates a warning incident that turns critical", () => {
+    expect(memoryAction("critical", "warning")).toBe("escalate");
   });
 
   it("does nothing on an ok hour", () => {
-    expect(memoryAction("ok", { status: "warning", acked: false })).toBe(
-      "none",
-    );
+    expect(memoryAction("ok", "warning")).toBe("none");
   });
 });

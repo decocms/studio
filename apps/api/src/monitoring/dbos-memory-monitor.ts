@@ -5,10 +5,11 @@
  * overflow count crosses a rule's threshold (`worker-memory-alerts.ts`).
  *
  * Each site's status is kept in `worker_memory_state` (`worker-memory-state.ts`),
- * as the order monitor keeps its rules': an incident gets one card, opened on
- * the first hour judged over a threshold (even when it was already on before
- * the sweep first looked), turned critical in place when it gets worse, and
- * not repeated while it lasts. A replayed tick or the next tick in the same
+ * as the order monitor keeps its rules': an incident gets one open card,
+ * opened on the first hour judged over a threshold (even when it was already
+ * on before the sweep first looked) and not repeated while it lasts; when it
+ * turns critical a critical card opens (emailed and dispatched as any new
+ * alert) and the warning card is closed. A replayed tick or the next tick in the same
  * hour re-judges the hour and finds the card already there.
  *
  * Off unless the customer lake is configured AND `workerMemoryMonitorEnabled`:
@@ -40,7 +41,11 @@ import {
   loadMemoryHour,
   memoryLakeHasPassed,
 } from "./worker-memory-lake";
-import { memoryStatus, writeMemoryState } from "./worker-memory-state";
+import {
+  memoryDispatch,
+  memoryStatus,
+  writeMemoryState,
+} from "./worker-memory-state";
 
 // Two minutes off the traffic monitor's ticks, so the two don't stack.
 const MEMORY_MONITOR_CRONTAB = "3,8,13,18,23,28,33,38,43,48,53,58 * * * *";
@@ -105,8 +110,8 @@ async function loadMonitoredOrgs(): Promise<MonitoredOrg[]> {
 
 /**
  * One org's sites, folded to a result — the step body must never throw.
- * `dispatch` is the alerts opened for the judged hour, by this tick or an
- * earlier one; an escalated card was dispatched when it opened.
+ * `dispatch` is the alerts opened for the judged hour (a new incident's card,
+ * or its critical card on escalation), by this tick or an earlier one.
  */
 async function evaluateOrg(
   { organizationId, slug }: MonitoredOrg,
@@ -163,15 +168,14 @@ async function evaluateOrg(
           alert: alert?.id ?? null,
           opened: written.opened,
           escalated: written.escalated,
+          closed: written.closed,
         });
       }
       if (written.opened) opened++;
-      if ((written.opened || written.escalated) && alert) {
-        emitAlertsUpdated(organizationId, alert.id);
-      }
-      if (alert && alert.createdAt === hourStart.toISOString()) {
-        dispatch.push(openedAlert(organizationId, alert));
-      }
+      if (written.opened && alert) emitAlertsUpdated(organizationId, alert.id);
+      for (const id of written.closed) emitAlertsUpdated(organizationId, id);
+      const toDispatch = memoryDispatch(written, hourStart);
+      if (toDispatch) dispatch.push(openedAlert(organizationId, toDispatch));
     }
     return { organizationId, opened, dispatch };
   } catch (err) {
