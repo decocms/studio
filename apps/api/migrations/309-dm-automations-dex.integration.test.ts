@@ -116,11 +116,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     org: string,
     channel: string,
     chat: string,
-    {
-      trigger = true,
-      active = false,
-      name = "Dex on WhatsApp",
-    } = {},
+    { trigger = true, active = false, name = "Dex on WhatsApp" } = {},
   ) => {
     const automations = createAutomationsStorage(database.db);
     const automation = await automations.create({
