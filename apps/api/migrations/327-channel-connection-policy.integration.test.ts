@@ -4,7 +4,7 @@
  * again over the migrated schema, it changes nothing.
  */
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { sql } from "kysely";
+import { type Kysely, sql } from "kysely";
 import type { StudioDatabase } from "../src/database";
 import {
   closeTestPgDatabase,
@@ -41,6 +41,8 @@ describe("migration 327 — the policy tools in custom roles", () => {
     await closeTestPgDatabase(database);
   });
 
+  const migrate = () => up327(database.db as unknown as Kysely<unknown>);
+
   const role = async (id: string, permission: unknown) => {
     await sql`
       INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
@@ -62,8 +64,8 @@ describe("migration 327 — the policy tools in custom roles", () => {
     await role("role-all", { self: ["*", ...MANAGE] });
     await role("role-bad", "not json CHANNELS_CONVERSATION_DISPATCHER_SET");
 
-    await up327(database.db);
-    await up327(database.db);
+    await migrate();
+    await migrate();
 
     expect(await selfOf("role-manage")).toEqual([...MANAGE, GET, SET]);
     expect(await selfOf("role-half")).toEqual([...MANAGE, GET, SET]);
