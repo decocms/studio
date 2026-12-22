@@ -1299,6 +1299,145 @@ describe("dispatchWithContinuation", () => {
   });
 });
 
+describe("dispatchWithContinuation — a sandbox still waking", () => {
+  const envPushTimeout = () =>
+    new SandboxUnreachableError(
+      "could not push the model env to the sandbox: The operation timed out",
+    );
+  const silent = () =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 90s",
+      undefined,
+      {
+        silentSince: 1_000,
+      },
+    );
+
+  test("an attempt that got nothing out of the sandbox restarts it on the next one", async () => {
+    const recovers: unknown[] = [];
+    const before = Date.now();
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch([], envPushTimeout())()
+            : dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers[0]).toBeUndefined();
+    const [, second] = recovers as Array<{ step: string; silentSince: number }>;
+    expect(second?.step).toBe("restart");
+    // Since the failed attempt started, not the epoch.
+    expect(second?.silentSince).toBeGreaterThanOrEqual(before);
+  });
+
+  // The failure that ended runs as unreachable without the restart ever being
+  // tried: the env push timed out on a VM still waking, and the next dispatch
+  // went silent. Both spent the no-progress budget.
+  test("an env-push timeout then a silence reaches the restart and then a replacement", async () => {
+    const recovers: Array<{ step: string } | undefined> = [];
+    let recovered: "restarted" | "replaced" | undefined;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxAttempts: 2,
+        recovered: () => recovered,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          // What the provider reports for the ensure this attempt asked for.
+          recovered =
+            recover?.step === "restart"
+              ? "restarted"
+              : recover?.step === "replace"
+                ? "replaced"
+                : undefined;
+          if (recovers.length === 1) return dispatch([], envPushTimeout())();
+          if (recovers.length === 2) return dispatch([], silent())();
+          return dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers.map((r) => r?.step)).toEqual([
+      undefined,
+      "restart",
+      "replace",
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual(["start", "finish"]);
+  });
+
+  test("a provider that does not restart still gives up after two attempts without progress", async () => {
+    let attempts = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxAttempts: 2,
+      recovered: () => undefined,
+      dispatchOnce: () => {
+        attempts++;
+        return dispatch([], attempts === 1 ? envPushTimeout() : silent())();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow("no output from the sandbox");
+    expect(attempts).toBe(2);
+  });
+
+  test("a stream that broke is continued without a restart, progress or not", async () => {
+    for (const before of [[], [chunk("start"), chunk("text-delta")]]) {
+      const recovers: unknown[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          dispatchOnce: (_resume, _revalidate, recover) => {
+            recovers.push(recover);
+            return recovers.length === 1
+              ? dispatch(
+                  before,
+                  new SandboxUnreachableError(
+                    "the sandbox stream broke mid-run",
+                    undefined,
+                    { streamLost: true },
+                  ),
+                )()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(recovers).toEqual([undefined, undefined]);
+    }
+  });
+
+  test("a stream that broke after progress is continued without a restart", async () => {
+    const recovers: unknown[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch(
+                [chunk("start"), chunk("text-delta")],
+                new SandboxUnreachableError("the sandbox stream broke mid-run"),
+              )()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers).toEqual([undefined, undefined]);
+  });
+});
+
 describe("daemonHoldsRun", () => {
   test("a daemon that answers the detach can take a re-attach", () => {
     // 204: it let go of the stream it was still writing into.
