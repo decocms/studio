@@ -25,18 +25,22 @@ const CROSS_TREE =
 const SCAN_TIMEOUT_MS = 60_000;
 
 describe("harness tree is cross-tree-free", () => {
-  it("has no portable source reaching the cluster tree", async () => {
-    const root = new URL("./", import.meta.url).pathname;
-    const offenders: string[] = [];
-    for await (const rel of new Glob("**/*.ts").scan(root)) {
-      if (rel.endsWith(".integration.test.ts")) continue;
-      const base = rel.split("/").pop()!;
-      if (rel === base && base === "index.ts") continue;
-      const src = await Bun.file(root + rel).text();
-      if (CROSS_TREE.test(src)) offenders.push(rel);
-    }
-    expect(offenders).toEqual([]);
-  }, SCAN_TIMEOUT_MS);
+  it(
+    "has no portable source reaching the cluster tree",
+    async () => {
+      const root = new URL("./", import.meta.url).pathname;
+      const offenders: string[] = [];
+      for await (const rel of new Glob("**/*.ts").scan(root)) {
+        if (rel.endsWith(".integration.test.ts")) continue;
+        const base = rel.split("/").pop()!;
+        if (rel === base && base === "index.ts") continue;
+        const src = await Bun.file(root + rel).text();
+        if (CROSS_TREE.test(src)) offenders.push(rel);
+      }
+      expect(offenders).toEqual([]);
+    },
+    SCAN_TIMEOUT_MS,
+  );
 });
 
 // Option-b sandbox decoupling: the portable harness was extracted to
@@ -57,15 +61,19 @@ const SANDBOX_GLUE = new Set([
 const SANDBOX_IMPORT = /from\s+["']@decocms\/sandbox/;
 
 describe("harness tree is @decocms/sandbox-free", () => {
-  it("has no portable source importing @decocms/sandbox (only the glue + tests)", async () => {
-    const root = new URL("./", import.meta.url).pathname;
-    const offenders: string[] = [];
-    for await (const rel of new Glob("**/*.ts").scan(root)) {
-      if (rel.endsWith(".test.ts")) continue; // tests MAY import sandbox
-      if (SANDBOX_GLUE.has(rel)) continue; // the isolated glue seam
-      const src = await Bun.file(root + rel).text();
-      if (SANDBOX_IMPORT.test(src)) offenders.push(rel);
-    }
-    expect(offenders).toEqual([]);
-  }, SCAN_TIMEOUT_MS);
+  it(
+    "has no portable source importing @decocms/sandbox (only the glue + tests)",
+    async () => {
+      const root = new URL("./", import.meta.url).pathname;
+      const offenders: string[] = [];
+      for await (const rel of new Glob("**/*.ts").scan(root)) {
+        if (rel.endsWith(".test.ts")) continue; // tests MAY import sandbox
+        if (SANDBOX_GLUE.has(rel)) continue; // the isolated glue seam
+        const src = await Bun.file(root + rel).text();
+        if (SANDBOX_IMPORT.test(src)) offenders.push(rel);
+      }
+      expect(offenders).toEqual([]);
+    },
+    SCAN_TIMEOUT_MS,
+  );
 });
