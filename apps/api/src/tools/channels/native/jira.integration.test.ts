@@ -339,7 +339,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       const integration = await jiraIntegrations.getByOrg(ORG);
       expect(
         await jiraIntegrations.getWebhookSigningSecret(integration?.id ?? ""),
-      ).toBe(owner.signing_secret);
+      ).toBe(String(owner.signing_secret));
     });
 
     it("never gives the secret to anyone else", async () => {
