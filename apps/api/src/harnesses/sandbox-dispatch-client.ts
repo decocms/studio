@@ -1154,13 +1154,18 @@ export async function* dispatchWithContinuation(args: {
       // Restarting the sandbox did not help, so a new one gets an attempt of
       // its own. Only a provider that restarts reports it.
       const replace = !progressed && args.recovered?.() === "restarted";
-      // A silent stream, or an attempt that got nothing out of the sandbox at
-      // all — a VM still waking times out the env push, then goes silent on the
-      // next dispatch. Without the restart there, the no-progress budget ran
-      // out before the restart was ever tried. Since when the sandbox has been
-      // failing us: the silence, or the start of the attempt that got nothing.
+      // A silent stream, or an attempt that never got a stream at all — a VM
+      // still waking times out the env push, then goes silent on the next
+      // dispatch. Without the restart there, the no-progress budget ran out
+      // before the restart was ever tried. A stream that BROKE proves the
+      // sandbox answered, so it gets no restart. Since when the sandbox has
+      // been failing us: the silence, or the start of the failed attempt.
+      const neverStreamed =
+        !progressed &&
+        err instanceof SandboxUnreachableError &&
+        !err.streamLost;
       recover =
-        silentSince === undefined && progressed
+        silentSince === undefined && !neverStreamed
           ? undefined
           : {
               step: replace ? "replace" : "restart",

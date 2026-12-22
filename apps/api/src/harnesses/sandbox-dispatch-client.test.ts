@@ -1389,6 +1389,33 @@ describe("dispatchWithContinuation — a sandbox still waking", () => {
     expect(attempts).toBe(2);
   });
 
+  test("a stream that broke is continued without a restart, progress or not", async () => {
+    for (const before of [[], [chunk("start"), chunk("text-delta")]]) {
+      const recovers: unknown[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          dispatchOnce: (_resume, _revalidate, recover) => {
+            recovers.push(recover);
+            return recovers.length === 1
+              ? dispatch(
+                  before,
+                  new SandboxUnreachableError(
+                    "the sandbox stream broke mid-run",
+                    undefined,
+                    { streamLost: true },
+                  ),
+                )()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(recovers).toEqual([undefined, undefined]);
+    }
+  });
+
   test("a stream that broke after progress is continued without a restart", async () => {
     const recovers: unknown[] = [];
     await collect(
