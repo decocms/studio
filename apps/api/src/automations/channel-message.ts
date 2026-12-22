@@ -173,6 +173,10 @@ export interface ChannelMessageDeps {
   /** Dex's user (`dexUserId`): only Dex's DM automation (`isDexDmTrigger`)
    *  takes a hand-over. Unset, none does. */
   dexId?: () => Promise<string | null>;
+  /** Decides the permission requests a founder tapped in WhatsApp
+   *  (`decideGrantTaps`), before any trigger is offered the taps. Never
+   *  throws. */
+  decideTaps?: (messages: InsertedMessage[]) => Promise<unknown>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
 }
@@ -1103,6 +1107,8 @@ export async function offerIngestedMessages(
   now: number,
 ): Promise<{ handed: number | null; failed: boolean }> {
   if (inserted.length === 0) return { handed: 0, failed: false };
+  // First, so the turn that reads a tap sees the request decided.
+  await deps.decideTaps?.(inserted);
   const taken = new Set<string>();
   const unsettled = new Set<string>();
   const failures = offerFailures();

@@ -379,6 +379,14 @@ export const withFinalTextAnswer = (
 const DM_TEMPLATES_NOTE =
   'More than 24 hours after the founder\'s last message, WhatsApp delivers only an approved template: send_message then takes "template", the one that fits what you are saying: "dex_daily" for the day\'s idea or improvement for their site, "dex_update" for news about something already done for them (a change went live, a PR was merged, a build finished), "dex_follow_up" only to pick up something you both agreed on that is still open. "text" is then only the middle of the message, one paragraph: no greeting ("Bom dia", "Oi", their name), no sign-off and no closing question or choices, since the template already opens and closes it. Sent without one there, nothing goes and the error says which fits: send it again with that template, once.';
 
+/** The choices that decide Dex's permission request from the chat
+ *  (`permission-requests/grant-tap.ts`). */
+export const GRANT_APPROVE = "Autorizar";
+export const GRANT_DENY = "Agora não";
+
+/** How Dex asks the founder for a permission in the chat. */
+const DM_GRANT_NOTE = `To ask the founder for a permission you lack (PERMISSION_REQUEST_CREATE, role_grant), send one message that says in plain words what it lets you do and why, has the returned url as plain text on a line of its own (not "[link]"), and ends with exactly "[opção] ${GRANT_APPROVE}" and "[opção] ${GRANT_DENY}": a tap on either decides the request before your next turn, and the url stays for deciding it in the browser. When the founder answers, read it with PERMISSION_REQUEST_GET before going on.`;
+
 /** What a founder's chat on Dex's built-in is told on each turn, as stored
  *  messages: the built-in keeps one prompt for every channel. */
 export const dmInstructions = (connectionId: string, chat: string) =>
@@ -399,6 +407,7 @@ function dmSystemMessage(
     "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
     `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
+    DM_GRANT_NOTE,
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
     DM_TEMPLATES_NOTE,
     `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,
