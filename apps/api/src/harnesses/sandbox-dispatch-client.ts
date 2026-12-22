@@ -25,10 +25,14 @@ import { codexEnvFromCredential } from "./codex-env";
  * reclaim, an eviction, a node loss — and that is NOT the harness failing. The
  * daemon marks its last frame `done`, so a body that ends without one means the
  * transport died, and a run that goes silent past `DAEMON_SILENCE_TIMEOUT_MS`
- * means the pod stopped answering (its keepalive is every 15s). Either way this
- * client re-provisions and CONTINUES the turn once, telling the harness to pick
- * up the work in the checkout rather than redo it — the dying daemon commits and
- * pushes the worktree on SIGTERM, so a replacement pod clones it back.
+ * means no byte reached Studio (the daemon's keepalive is every 15s). Neither
+ * proves the pod is gone: the stream can stall in the proxy path while the
+ * harness keeps working. So this client first asks the daemon to let go of the
+ * lost stream and re-attaches to the same run, which replays what the daemon
+ * buffered meanwhile. Only when the daemon does not answer does it re-provision
+ * and CONTINUE the turn, telling the harness to pick up the work in the checkout
+ * rather than redo it — the dying daemon commits and pushes the worktree on
+ * SIGTERM, so a replacement pod clones it back.
  */
 
 import { createHash } from "node:crypto";
@@ -173,9 +177,25 @@ const MAX_DISPATCH_ATTEMPTS = 2;
 const MAX_TOTAL_DISPATCH_ATTEMPTS = 5;
 
 /**
- * How long Studio waits for ANY byte from the daemon before calling the pod
- * gone. The daemon writes a keepalive newline every 15s while the harness is
- * quiet, so silence past this is the pod not answering — not a slow model.
+ * Re-attaches in a row, without a chunk between them, before a lost stream is
+ * treated as a lost sandbox. A re-attach costs no model budget (the daemon's
+ * run keeps going), so it is tried before the continuation path, which can
+ * restart or replace the pod. Two covers a proxy blip and its retry; a path
+ * that drops every stream needs the continuation instead.
+ */
+const MAX_REATTACHES = 2;
+
+/**
+ * Re-attaches per run however much each one streams: a daemon that replays a
+ * frame and drops the connection again would otherwise loop for the whole run.
+ */
+const MAX_TOTAL_REATTACHES = 10;
+
+/**
+ * How long Studio waits for ANY byte from the daemon before calling the stream
+ * lost. The daemon writes a keepalive newline every 15s while the harness is
+ * quiet, so silence past this is the stream not delivering — not a slow model.
+ * Whether the pod is gone too is asked separately (see `dispatchWithContinuation`).
  *
  * This is the ONLY thing that bounds a lost node: `withLivenessHeartbeat`
  * upstream injects its heartbeat on Studio's own clock, so it keeps a run that
@@ -207,11 +227,20 @@ export class SandboxUnreachableError extends Error {
    */
   readonly reason: string;
 
+  /** Set when an open stream went silent: since when, epoch ms. */
+  readonly silentSince?: number;
+
+  /**
+   * The daemon had the run and its stream to Studio stopped delivering (silence,
+   * a broken socket, a body cut short). The run may still be going in the pod,
+   * so a re-attach is worth trying before a continuation.
+   */
+  readonly streamLost: boolean;
+
   constructor(
     reason: string,
     infra?: string,
-    /** Set when an open stream went silent: since when, epoch ms. */
-    readonly silentSince?: number,
+    opts: { silentSince?: number; streamLost?: boolean } = {},
   ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
     // downstream cannot be forgotten by a new throw site. See
@@ -221,6 +250,9 @@ export class SandboxUnreachableError extends Error {
     );
     this.name = "SandboxUnreachableError";
     this.reason = reason;
+    this.silentSince = opts.silentSince;
+    this.streamLost =
+      opts.streamLost === true || opts.silentSince !== undefined;
   }
 }
 
@@ -833,6 +865,7 @@ export class SandboxDispatchClient {
       resume: { reason: string } | null,
       revalidate: boolean,
       recover: EnsureOptions["recover"],
+      reattach: boolean,
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
         recovered = undefined;
@@ -871,7 +904,9 @@ export class SandboxDispatchClient {
         // The daemon deep-merges its config, so re-running on an already-claimed
         // sandbox just rotates the credential.
         // A rebound daemon may have booted without the env the cache says it has.
-        if (revalidate)
+        // So may one a re-attach probe reached: the proxy resurrects a pod it
+        // cannot reach, behind the same handle.
+        if (revalidate || reattach)
           await pushSandboxEnv(provider, sandbox.sandboxHandle, runEnv);
         else await pushEnvIfChanged(provider, sandbox, runEnv);
         markTurn(runId, "env-pushed");
@@ -933,6 +968,9 @@ export class SandboxDispatchClient {
         dispatchOnce,
         lastHandle: () => lastHandle,
         recovered: () => recovered,
+        releaseLostStream: async () =>
+          lastHandle !== null &&
+          daemonHoldsRun(await detachDaemonRun(provider, lastHandle, runId)),
         describeTermination: async (handle) =>
           handle === null
             ? null
@@ -993,6 +1031,13 @@ export class SandboxDispatchClient {
  *
  * What it does NOT do is re-run the task: `resume` tells the harness its own
  * context is gone but the work is in the checkout, so it continues from there.
+ *
+ * A lost STREAM is tried as a re-attach first (`releaseLostStream`): when the
+ * daemon still answers, the run is most likely still going in it, so the next
+ * dispatch of the same runId re-attaches to it on the same sandbox — no ensure
+ * revalidation, no restart — and replays what the daemon buffered. Re-attaches
+ * have their own budget and spend none of the continuation's; only once they
+ * fail does the loss count as an attempt without progress.
  */
 export async function* dispatchWithContinuation(args: {
   runId: string;
@@ -1004,7 +1049,20 @@ export async function* dispatchWithContinuation(args: {
     resume: { reason: string } | null,
     revalidate: boolean,
     recover: EnsureOptions["recover"],
+    /** Re-attach to the daemon's run on the sandbox that just lost the stream. */
+    reattach: boolean,
   ) => AsyncIterable<UIMessageChunk>;
+  /**
+   * Ask the daemon behind the failed attempt to let go of the lost stream, so
+   * the next dispatch re-attaches instead of taking the run over. True when the
+   * daemon answered — the pod is up — false when it could not be reached.
+   * Absent: every lost stream goes straight to the continuation path.
+   */
+  releaseLostStream?: () => Promise<boolean>;
+  /** Consecutive re-attaches without progress allowed. */
+  maxReattaches?: number;
+  /** Re-attaches allowed in total. */
+  maxTotalReattaches?: number;
   /**
    * Ask the infrastructure why the sandbox went away, once it has. Answers the
    * question the broken stream cannot: an OOM kill leaves no trace in the
@@ -1026,19 +1084,27 @@ export async function* dispatchWithContinuation(args: {
 }): AsyncIterable<UIMessageChunk> {
   const maxAttempts = args.maxAttempts ?? MAX_DISPATCH_ATTEMPTS;
   const maxTotalAttempts = args.maxTotalAttempts ?? MAX_TOTAL_DISPATCH_ATTEMPTS;
+  const maxReattaches = args.maxReattaches ?? MAX_REATTACHES;
+  const maxTotalReattaches = args.maxTotalReattaches ?? MAX_TOTAL_REATTACHES;
   let resume = args.resume;
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
   let stalled = 0;
   let recover: EnsureOptions["recover"];
+  /** Consecutive re-attaches that streamed nothing, and all of them. */
+  let reattachesInARow = 0;
+  let reattaches = 0;
+  let reattach = false;
 
-  for (let attempt = 1; ; attempt++) {
+  // `attempt` counts provisioning dispatches only; a re-attach is not one.
+  for (let attempt = 1; ; ) {
     let progressed = false;
     try {
       for await (const chunk of args.dispatchOnce(
         resume,
-        attempt > 1 || args.resume !== null,
-        recover,
+        !reattach && (attempt > 1 || args.resume !== null),
+        reattach ? undefined : recover,
+        reattach,
       )) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
@@ -1050,6 +1116,37 @@ export async function* dispatchWithContinuation(args: {
       return;
     } catch (err) {
       if (args.aborted()) throw err;
+      if (progressed) reattachesInARow = 0;
+      if (
+        err instanceof SandboxUnreachableError &&
+        err.streamLost &&
+        args.releaseLostStream &&
+        reattachesInARow < maxReattaches &&
+        reattaches < maxTotalReattaches &&
+        (await args.releaseLostStream().catch(() => false))
+      ) {
+        reattachesInARow++;
+        reattaches++;
+        if (progressed) stalled = 0;
+        console.warn(
+          "[sandbox-dispatch] stream lost but the daemon answers; re-attaching",
+          {
+            runId: args.runId,
+            attempt,
+            reattach: reattaches,
+            progressed,
+            reason: err.message,
+          },
+        );
+        // Ignored when the daemon re-attaches. Read only if it no longer has
+        // the run and starts it fresh, which is then a continuation.
+        if (forwardedStart) {
+          resume = { reason: resumeReason(err.message, null) };
+        }
+        reattach = true;
+        continue;
+      }
+      reattach = false;
       stalled = progressed ? 0 : stalled + 1;
       const silentSince =
         err instanceof SandboxUnreachableError ? err.silentSince : undefined;
@@ -1093,6 +1190,7 @@ export async function* dispatchWithContinuation(args: {
       if (forwardedStart) {
         resume = { reason: resumeReason(err.message, infra) };
       }
+      attempt++;
     }
   }
 }
@@ -1400,12 +1498,15 @@ export async function cancelDaemonRun(
   }
 }
 
-/** Ask the daemon to end this pod's stream of `runId` and keep the run going. */
+/**
+ * Ask the daemon to end its stream of `runId` and keep the run going. Returns
+ * the daemon's status, or null when the request never got an answer.
+ */
 async function detachDaemonRun(
   provider: Pick<SandboxProvider, "proxyDaemonRequest">,
   handle: string,
   runId: string,
-): Promise<boolean> {
+): Promise<number | null> {
   try {
     const res = await provider.proxyDaemonRequest(
       handle,
@@ -1417,15 +1518,27 @@ async function detachDaemonRun(
         signal: AbortSignal.timeout(CANCEL_RUN_TIMEOUT_MS),
       },
     );
+    await res.body?.cancel().catch(() => {});
     console.log("[sandbox-dispatch] detach run", { runId, status: res.status });
-    return res.ok;
+    return res.status;
   } catch (err) {
     console.warn("[sandbox-dispatch] detach run failed", {
       runId,
       err: err instanceof Error ? err.message : String(err),
     });
-    return false;
+    return null;
   }
+}
+
+/**
+ * Whether a detach answer comes from a daemon our dispatch can re-attach on:
+ * 204 (it let go of the stream it was still writing) or 409 (no stream
+ * attached — it already saw the drop, or no longer has the run). A 401 is a
+ * daemon recreated under the claim, and 404/5xx or no answer is a pod that is
+ * not there: those need the continuation's ensure, not a re-attach.
+ */
+export function daemonHoldsRun(status: number | null): boolean {
+  return status === 204 || status === 409;
 }
 
 /**
@@ -1559,7 +1672,8 @@ export async function* dispatchToDaemon(args: {
   // Only once the harness's `start` is out: the next attempt drops the one it
   // sees, and a reply without any gets a new id on every projection.
   const allowLeaving = () => {
-    const leave = () => detachDaemonRun(args.provider, args.handle, args.runId);
+    const leave = async () =>
+      (await detachDaemonRun(args.provider, args.handle, args.runId)) === 204;
     liveRuns.set(args.runId, leave);
     if (leaving) void leave();
   };
@@ -1638,6 +1752,8 @@ export async function* dispatchToDaemon(args: {
   if (!done && !error) {
     throw new SandboxUnreachableError(
       `the sandbox stopped streaming after ${total} chunks without finishing the run`,
+      undefined,
+      { streamLost: true },
     );
   }
   if (error) throw errorForTerminal(error.code, error.message);
@@ -1779,15 +1895,17 @@ export async function* ndjsonLines(
         if (!isTransientStreamError(message)) throw err;
         throw new SandboxUnreachableError(
           `the sandbox stream broke mid-run: ${message}`,
+          undefined,
+          { streamLost: true },
         );
       });
       if (step === "silent") {
         if (signal?.aborted) return;
         throw new SandboxUnreachableError(
           `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
-            `(its keepalive is every 15s, so the pod is gone)`,
+            `(its keepalive is every 15s)`,
           undefined,
-          lastRead,
+          { silentSince: lastRead },
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.

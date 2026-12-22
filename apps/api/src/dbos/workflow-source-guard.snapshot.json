@@ -5,7 +5,7 @@
   "automations/channel-segment-turn.ts": "efcdfcbb0563fce6417d5828f13675ca5c4473820ebd2f662d3aa0b4482a4ab5",
   "automations/dbos-workflow.ts": "375efeaabafcb4c1dc283c37cbddcc148e13ee4ba6672d020f74a2637168b9c2",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
-  "dispatch-queue/hosted-harness-workflow.ts": "4418a7194bd5c79900878fb7fe9d75c38656d959f4ffcb4b374054d75a68fe40",
+  "dispatch-queue/hosted-harness-workflow.ts": "6cb16bdf774395421068c8386e39ac00400dbec4e5df19db761f7a26785edd25",
   "dispatch-queue/thread-gate-workflow.ts": "3abba183fcf89bcc758759fd85fb506a6d14be831af3e888bc243f8e1457743f",
   "file-storage/dbos-org-repo-sync.ts": "60e34fb4d43f48e35f5a91c573546d15a7a9776e4dbed4e0bd8597c6a1f5b3d1",
   "file-storage/dbos-public-sets-sync.ts": "816e1ae7d1d3a12f9e1213f1a1e5efdcc5e46efbcc203ce42a91c15ed0b59760",
