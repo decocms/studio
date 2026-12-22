@@ -13,6 +13,7 @@
 import { type Kysely, sql } from "kysely";
 import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import { DEX_SYSTEM_KEY } from "@/automations/builtin";
 import { triggerWatchesRepo } from "@/automations/github-pull-request";
 import { ISSUE_TRANSITIONED_EVENT } from "@/jira/transition-trigger";
 import type {
@@ -780,7 +781,13 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("t.event_type", "in", [...eventTypes])
       .where("a.organization_id", "in", orgs)
       .where("a.active", "=", true)
-      .where("a.system_key", "is", null)
+      // People's, and the one built-in that takes channel messages.
+      .where((eb) =>
+        eb.or([
+          eb("a.system_key", "is", null),
+          eb("a.system_key", "=", DEX_SYSTEM_KEY),
+        ]),
+      )
       .execute();
     return rows.map((row) => ({
       ...triggerFromDbRow(row),

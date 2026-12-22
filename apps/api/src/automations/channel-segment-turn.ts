@@ -59,6 +59,7 @@ import type {
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
 import {
+  dmInstructions,
   isDexDmTrigger,
   withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
@@ -68,6 +69,7 @@ import {
 } from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
+import { DEX_SYSTEM_KEY } from "./builtin";
 import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
@@ -243,7 +245,14 @@ export async function deliverTurn(
   const config = trigger
     ? conversationTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
     : null;
-  if (!automation?.active || automation.system_key || !trigger || !config) {
+  // Of the built-ins, only Dex takes channel messages.
+  const builtin = automation?.system_key;
+  if (
+    !automation?.active ||
+    (builtin && builtin !== DEX_SYSTEM_KEY) ||
+    !trigger ||
+    !config
+  ) {
     // Nobody to run it: what was said is dropped, not kept for later.
     turnDropped(rt, segment, through.id);
     return { skipped: "automation_off" };
@@ -305,20 +314,30 @@ export async function deliverTurn(
   const harnessId =
     thread.harness_id === "claude-code" ? "claude-code" : "decopilot";
 
-  const resolved = await resolveAutomationModel(ctx, automation);
-  const { abortSignal: _local, ...base } = buildStreamRequest(
-    automation,
-    trigger.id,
-    thread.id,
-    resolved,
-    undefined,
-    harnessId,
-  );
   // Dex's DM automation: Studio sends the turn's final text (`dm-answer.ts`).
   const dexDm = isDexDmTrigger(
     automation.created_by,
     config,
     (await rt.dexId?.()) ?? null,
+  );
+  const resolved = await resolveAutomationModel(ctx, automation);
+  const { abortSignal: _local, ...base } = buildStreamRequest(
+    // A founder's chat on Dex's built-in is told the chat's instructions in
+    // place of the built-in's prompt, which is every channel's.
+    dexDm && builtin === DEX_SYSTEM_KEY
+      ? {
+          ...automation,
+          messages: dmInstructions(
+            segment.connectionId,
+            segment.conversationId,
+          ),
+        }
+      : automation,
+    trigger.id,
+    thread.id,
+    resolved,
+    undefined,
+    harnessId,
   );
   // The automation's system prompt on every turn; its instruction opens the
   // thread's first turn.

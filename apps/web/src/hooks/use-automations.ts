@@ -235,6 +235,21 @@ export function useAutomation(id: string) {
   });
 }
 
+/**
+ * Where the org's built-in Dex answers (AUTOMATION_DEX_CHANNELS_GET): the
+ * default in code with the org's overrides, as the server matches messages.
+ */
+export function useDexChannels(automationId: string, enabled = true) {
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  return useQuery({
+    queryKey: KEYS.automationDexChannels(org.id, automationId),
+    queryFn: () => studio.call("AUTOMATION_DEX_CHANNELS_GET", {}),
+    enabled,
+    staleTime: 10_000,
+  });
+}
+
 // ============================================================================
 // Run stats hook
 // ============================================================================
