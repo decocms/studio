@@ -1390,6 +1390,7 @@ describe("CHANNELS_ACTION tools", () => {
           list_boards: "channels:manage",
           save_board_selection: "channels:manage",
           backfill_board: "channels:manage",
+          webhook_setup: "channels:manage",
           disconnect: "channels:manage",
           send_message: "channels:send",
           transition_issue: "channels:send",
@@ -1398,6 +1399,7 @@ describe("CHANNELS_ACTION tools", () => {
           create_issue: "channels:send",
           add_remote_link: "channels:send",
           list_transitions: "channels:read",
+          list_statuses: "channels:read",
           search_issues: "channels:read",
         },
       );
