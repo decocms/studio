@@ -23,7 +23,7 @@
  *
  * Each provider says who people are (`PolicyIdentitySource`): deco.chat by
  * email, asking deco.chat; a worker's source from what Studio stored of
- * them (`channels.people`, and a WhatsApp author's phone from their id).
+ * them (`channels.people`, and in a WhatsApp 1:1 chat the phone in its id).
  */
 import { z } from "zod";
 import type { InsertedMessage } from "@/storage/channels";
