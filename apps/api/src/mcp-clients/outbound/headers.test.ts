@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { APP_TOKEN_HEADER } from "@/mcp-clients/url-security";
 import { getWellKnownEditorConnection } from "@decocms/shared/sdk";
 import type { StudioContext } from "@/core/studio-context";
 import {
-  APP_TOKEN_HEADER,
   buildAuthorizationHeaderValue,
-  editorAppToken,
-  editorTokenCacheKey,
+  allowlistedAppFor,
+  appTokenCacheKey,
+  connectionAppToken,
   isEditorConnectionFor,
   sanitizeCustomHeaders,
   serializeRunMetadataHeader,
@@ -280,7 +281,7 @@ describe("editor app token", () => {
       organization: { id: "org_1" },
     } as unknown as StudioContext;
     expect(
-      await editorAppToken(
+      await connectionAppToken(
         {
           id: "editor_org_1",
           organization_id: "org_1",
@@ -296,7 +297,7 @@ describe("editor app token", () => {
       auth: { user: { id: "u1" }, method: "studioJwt" },
       organization: { id: "org_1" },
     } as unknown as StudioContext;
-    expect(await editorAppToken(builtIn, ctx)).toBeNull();
+    expect(await connectionAppToken(builtIn, ctx)).toBeNull();
   });
 
   test("the proxy's token cache never shares a token between credentials or orgs", () => {
@@ -306,34 +307,104 @@ describe("editor app token", () => {
         boundAuth: { oauthToolScopes: scopes ? new Set(scopes) : undefined },
       }) as unknown as StudioContext;
     const keys = [
-      editorTokenCacheKey(c({ method: "session" }), "org_1"),
-      editorTokenCacheKey(c({ method: "session" }), "org_2"),
-      editorTokenCacheKey(
+      appTokenCacheKey(c({ method: "session" }), "editor", "org_1"),
+      appTokenCacheKey(c({ method: "session" }), "editor", "org_2"),
+      appTokenCacheKey(
         c({ method: "mcpOAuth", oauthClientId: "a" }),
+        "editor",
         "org_1",
       ),
-      editorTokenCacheKey(
+      appTokenCacheKey(
         c({ method: "mcpOAuth", oauthClientId: "b" }),
+        "editor",
         "org_1",
       ),
-      editorTokenCacheKey(
+      appTokenCacheKey(
         c({ method: "mcpOAuth", oauthClientId: "a" }, ["CMS_READ"]),
+        "editor",
         "org_1",
       ),
-      editorTokenCacheKey(
+      appTokenCacheKey(
         c({ method: "apiKey", apiKey: { id: "k1" } }),
+        "editor",
         "org_1",
       ),
-      editorTokenCacheKey(
+      appTokenCacheKey(
         c({ method: "apiKey", apiKey: { id: "k2" } }),
+        "editor",
         "org_1",
       ),
-      editorTokenCacheKey(
+      appTokenCacheKey(
         c({ method: "session", user: { id: "u2" } }),
+        "editor",
         "org_1",
       ),
+      // Same credential and org, another app.
+      appTokenCacheKey(c({ method: "session" }), "plp", "org_1"),
     ];
     expect(new Set(keys).size).toBe(keys.length);
-    expect(editorTokenCacheKey(c({}), "org_1")).toBeNull();
+    expect(appTokenCacheKey(c({}), "editor", "org_1")).toBeNull();
+  });
+});
+
+describe("allowlisted app connections", () => {
+  const PLP = { plp: ["https://plp.decocms.com"] };
+  const conn = (url: string | null, org = "org_1") => ({
+    organization_id: org,
+    connection_url: url,
+  });
+
+  test("a connection of the request's org at an allowlisted origin gets that app", () => {
+    expect(
+      allowlistedAppFor(conn("https://plp.decocms.com/farm/mcp"), "org_1", PLP)
+        ?.audience,
+    ).toBe("deco:plp");
+  });
+
+  test("anything else gets none", () => {
+    // Another org's connection, or no org on the request.
+    expect(
+      allowlistedAppFor(
+        conn("https://plp.decocms.com/mcp", "org_2"),
+        "org_1",
+        PLP,
+      ),
+    ).toBeNull();
+    expect(
+      allowlistedAppFor(conn("https://plp.decocms.com/mcp"), undefined, PLP),
+    ).toBeNull();
+    // Another origin, a look-alike host, credentials in the URL, plain http, no URL.
+    for (const url of [
+      "https://evil.test/mcp",
+      "https://plp.decocms.com.evil.test/mcp",
+      "https://user:pw@plp.decocms.com/mcp",
+      "http://plp.decocms.com/mcp",
+      "not a url",
+      null,
+    ]) {
+      expect(allowlistedAppFor(conn(url), "org_1", PLP)).toBeNull();
+    }
+    // Nothing allowlisted, an http origin that is not localhost, an unknown app.
+    expect(
+      allowlistedAppFor(conn("https://plp.decocms.com/mcp"), "org_1", {}),
+    ).toBeNull();
+    expect(
+      allowlistedAppFor(conn("http://plp.decocms.com/mcp"), "org_1", {
+        plp: ["http://plp.decocms.com"],
+      }),
+    ).toBeNull();
+    expect(
+      allowlistedAppFor(conn("https://x.decocms.com/mcp"), "org_1", {
+        nope: ["https://x.decocms.com"],
+      }),
+    ).toBeNull();
+  });
+
+  test("http is allowed for localhost dev", () => {
+    expect(
+      allowlistedAppFor(conn("http://localhost:8787/mcp"), "org_1", {
+        plp: ["http://localhost:8787"],
+      })?.id,
+    ).toBe("plp");
   });
 });
