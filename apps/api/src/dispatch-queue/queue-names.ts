@@ -53,6 +53,14 @@ export const CHANNEL_SEGMENTS_QUEUE = "channel-segment-turns";
 /** Workers' batches of channel events (`channelEventWorkflow`), each stored
  *  and offered on a worker pod, where a run is recoverable. */
 export const CHANNEL_EVENTS_QUEUE = "channel-events";
+/** Native deliveries about one item at the source (a Jira issue), one run
+ *  per item at a time (`ChannelEventInput.native.serial`): a run that read
+ *  the item earlier never stores over one that read it later. */
+export const CHANNEL_EVENTS_SERIAL_QUEUE = "channel-events-serial";
 /** The order monitor's model forecasts (`monitoring/dbos-order-monitor.ts`):
  *  tens of seconds of the forecasting service's CPU each, one at a time. */
 export const ORDER_FORECAST_QUEUE = "order-forecasts";
+/** Re-runs of a failed turn of Dex's DM automation (`dm-turn-retry.ts`). No
+ *  concurrency cap: a re-run spends its time in a durable sleep or waiting on
+ *  its gate. */
+export const DM_TURN_RETRIES_QUEUE = "dm-turn-retries";

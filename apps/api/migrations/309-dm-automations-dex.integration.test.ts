@@ -109,13 +109,19 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   };
 
   /** The automation provisioning or 308 made before: the account's user's,
-   *  off, on `chat`. With `trigger` false, one whose trigger a takeover
-   *  removed. */
+   *  off, on `chat`, its trigger as migration 323 copied it (with `legacy`,
+   *  also the `channel_message` row it kept). With `trigger` false, one
+   *  whose trigger a takeover removed. */
   const before = async (
     org: string,
     channel: string,
     chat: string,
-    { trigger = true, active = false, name = "Dex on WhatsApp" } = {},
+    {
+      trigger = true,
+      legacy = false,
+      active = false,
+      name = "Dex on WhatsApp",
+    } = {},
   ) => {
     const automations = createAutomationsStorage(database.db);
     const automation = await automations.create({
@@ -127,16 +133,25 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: `decopilot_${org}`,
     });
+    const config = {
+      conversation_ids: [chat],
+      thread_id: crypto.randomUUID(),
+      segmentation: { idle_gap_s: null },
+    };
     if (trigger) {
       await automations.addTrigger({
         automation_id: automation.id,
+        type: "channel_trigger",
+        connection_id: channel,
+        event_type: "message",
+        params: JSON.stringify({ ...config, conversation: true }),
+      });
+    }
+    if (legacy) {
+      await automations.addTrigger({
+        automation_id: automation.id,
         type: "channel_message",
-        params: JSON.stringify({
-          connection_ids: [channel],
-          conversation_ids: [chat],
-          thread_id: crypto.randomUUID(),
-          segmentation: { idle_gap_s: null },
-        }),
+        params: JSON.stringify({ connection_ids: [channel], ...config }),
       });
     }
     return automation.id;
@@ -151,6 +166,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         "a.active",
         "a.created_by",
         "a.messages",
+        "t.type",
+        "t.connection_id",
         "t.params",
         "t.created_at",
       ])
@@ -166,7 +183,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
 
   it("makes the automation made before Dex's, on, from the cutover, with the chat's context", async () => {
     const { channel, chat } = await provisioned("5511999990000", "org_456");
-    const old = await before("org_456", channel, chat);
+    const old = await before("org_456", channel, chat, { legacy: true });
 
     await migrate();
 
@@ -176,10 +193,11 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX,
+      type: "channel_trigger",
+      connection_id: channel,
       created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
-      connection_ids: [channel],
       conversation_ids: [chat],
       per_conversation_per_minute: 30,
     });

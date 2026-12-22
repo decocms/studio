@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseWebhookTransition } from "./trigger";
+import { parseWebhookTransition } from "./webhook-transition";
 
 describe("parseWebhookTransition", () => {
   const updated = (items: Array<{ field: string; toString?: string }>) => ({

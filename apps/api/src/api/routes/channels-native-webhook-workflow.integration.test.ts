@@ -191,12 +191,13 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       channels,
       automations,
       studioContextFactory: async () => null,
-      noticeDropped: async () => {},
     });
     const dispatch: ChannelMessageDeps = {
       automations,
       segments,
       debounceTurn: debounceSegmentTurn,
+      // No plain trigger here: nothing to enqueue.
+      fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
@@ -276,9 +277,11 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     });
     await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: [connection.id],
+        conversation: true,
         debounce: { quiet_ms: QUIET_MS, max_wait_ms: 5_000 },
       }),
     });

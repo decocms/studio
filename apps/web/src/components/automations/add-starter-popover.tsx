@@ -18,7 +18,15 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@decocms/ui/components/dropdown-menu.tsx";
-import { Clock, Columns01, Plus, Globe01, Zap } from "@untitledui/icons";
+import {
+  Clock,
+  Columns01,
+  Plus,
+  Globe01,
+  MessageChatSquare,
+  Zap,
+} from "@untitledui/icons";
+import { ChannelTriggerDialog } from "./channel-trigger-dialog.tsx";
 import { ColumnTransitionDialog } from "./column-transition-dialog.tsx";
 import { GithubPullRequestDialog } from "./github-pull-request-dialog.tsx";
 import { JiraTransitionDialog } from "./jira-transition-dialog.tsx";
@@ -33,8 +41,12 @@ export function AddStarterPopover({
   onCustomSelect,
   onEventSelect,
   onWebhookCreated,
+  channelEvents = true,
 }: {
   automationId: string;
+  /** Off for a tool-call automation: a channel event needs an agent to
+   *  answer it, and AUTOMATION_TRIGGER_ADD refuses it there. */
+  channelEvents?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onCustomSelect?: () => void;
@@ -49,6 +61,7 @@ export function AddStarterPopover({
   const [columnDialogOpen, setColumnDialogOpen] = useState(false);
   const [jiraDialogOpen, setJiraDialogOpen] = useState(false);
   const [githubDialogOpen, setGithubDialogOpen] = useState(false);
+  const [channelDialogOpen, setChannelDialogOpen] = useState(false);
   // Offered once the org's Jira integration watches a board.
   const jiraBoardId = useJiraIntegration().data?.boardId ?? null;
 
@@ -175,6 +188,22 @@ export function AddStarterPopover({
             </DropdownMenuItem>
           )}
 
+          {channelEvents && (
+            <DropdownMenuItem
+              className="gap-2.5"
+              onSelect={() => {
+                handleOpenChange(false);
+                setChannelDialogOpen(true);
+              }}
+            >
+              <MessageChatSquare
+                size={14}
+                className="text-muted-foreground shrink-0"
+              />
+              {t("automations.addStarterPopover.channelEvent")}
+            </DropdownMenuItem>
+          )}
+
           <DropdownMenuItem
             className="gap-2.5"
             onSelect={() => {
@@ -209,6 +238,11 @@ export function AddStarterPopover({
         automationId={automationId}
         open={githubDialogOpen}
         onOpenChange={setGithubDialogOpen}
+      />
+      <ChannelTriggerDialog
+        automationId={automationId}
+        open={channelDialogOpen}
+        onOpenChange={setChannelDialogOpen}
       />
       {jiraBoardId && (
         <JiraTransitionDialog

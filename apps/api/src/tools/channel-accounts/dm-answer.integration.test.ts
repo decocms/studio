@@ -1,8 +1,9 @@
 /**
  * Real-Postgres coverage for what Studio does in a founder's chat with Dex's
- * DM automation: "typing…" while a run works, and a failed run's notice. It
- * never sends Dex's text: Dex speaks with its tools. The channels worker is
- * the one boundary replaced.
+ * DM automation: "typing…" while a run works, and a failed turn handed to be
+ * run again (`dm-turn-retry.ts`, covered on its own). It never sends the
+ * founder a text: Dex speaks with its tools. The channels worker's typing and
+ * the retry's queue are the boundaries replaced.
  */
 import {
   afterAll,
@@ -14,7 +15,6 @@ import {
 } from "bun:test";
 import { sql } from "kysely";
 import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
-import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
   closeTestPgDatabase,
@@ -26,7 +26,7 @@ import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { SqlThreadMessagePartStorage } from "@/storage/thread-message-parts";
 import { createDmAnswerer } from "./dm-answer";
-import { DM_RUN_FAILED_TEXT } from "./dm-channel";
+import type { DmTurnRetryInput } from "./dm-turn-retry";
 
 const ORG = "org_1";
 const DEX = "user_dex";
@@ -35,9 +35,8 @@ const FENCE = "fence-1";
 
 describe("Dex's DM automation, Studio's part (real Postgres)", () => {
   let database: StudioDatabase;
-  let sent: string[];
-  /** The keys the worker sent. */
-  let keys: Set<string>;
+  /** The turns handed to be run again. */
+  let retried: DmTurnRetryInput[];
   /** Where "typing…" was shown: the chat and the message. */
   let typed: [string, string][];
 
@@ -53,8 +52,7 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
       VALUES (${DEX}, 'dex@deco.bot', true, 'Dex', now(), now())
       ON CONFLICT DO NOTHING
     `.execute(database.db);
-    sent = [];
-    keys = new Set();
+    retried = [];
     typed = [];
   });
 
@@ -66,25 +64,12 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
   const pod = () =>
     createDmAnswerer({
       db: database.db,
-      contextOf: async () => ({}) as StudioContext,
-      send: async (_ctx, input) => {
-        expect(input).toMatchObject({
-          connection_id: "chan_v",
-          tool: "send_message",
-          arguments: { group_jid: CHAT },
-        });
-        // The worker sends once per key.
-        const key = String(input.arguments.idempotency_key);
-        if (!keys.has(key)) sent.push(String(input.arguments.text));
-        keys.add(key);
-        return { result: { id: 1, status: "sent" } };
-      },
       showTyping: async (to, messageId) => {
         typed.push([to, messageId]);
       },
-      takesKey: async () => true,
-      retryMs: 1,
-      retryForMs: 300,
+      retryTurn: async (turn) => {
+        retried.push(turn);
+      },
     });
 
   /** The automation (or a look-alike of `createdBy`), and its thread. */
@@ -103,9 +88,11 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
     });
     const trigger = await automations.addTrigger({
       automation_id: automation.id,
-      type: "channel_message",
+      type: "channel_trigger",
+      connection_id: "chan_v",
+      event_type: "message",
       params: JSON.stringify({
-        connection_ids: ["chan_v"],
+        conversation: true,
         conversation_ids: [CHAT],
         thread_id: thread,
         segmentation: { idle_gap_s: null },
@@ -196,7 +183,7 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
   const says = (text: string) => [{ type: "text", text }];
   const completed = { status: "completed" } as const;
 
-  it("a turn that ends sends nothing: Dex speaks with its tools", async () => {
+  it("a turn that ends is not run again, and nothing is sent: Dex speaks with its tools", async () => {
     const { turn } = await chat();
     const run = await turn("chmsg-a", says("Waiting for the build."));
     await pod().onRunEnded({ ...run, ...completed });
@@ -211,26 +198,27 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
     await pod().onRunEnded({ ...asked, status: "requires_action" });
     const silent = await turn("chmsg-c", []);
     await pod().onRunEnded({ ...silent, ...completed });
-    expect(sent).toEqual([]);
+    expect(retried).toEqual([]);
   });
 
-  it("no notice for a failed run the worker posted, or an automation that isn't Dex's", async () => {
+  it("a failed run the worker posted, or one of an automation that isn't Dex's, is not run again", async () => {
     const { turn } = await chat();
     const posted = await turn(crypto.randomUUID(), says("Publicado."));
     const other = await chat("user_1");
     const lookalike = await other.turn("chmsg-a", says("São 12."));
     for (const run of [posted, lookalike]) {
       await pod().onRunEnded({ ...run, status: "failed" });
+      await pod().onSetupFailed({ ...run, error: "sandbox claim failed" });
     }
-    expect(sent).toEqual([]);
+    expect(retried).toEqual([]);
   });
 
-  it("a failed run, or one its thread was settled as failed, keeps the notice", async () => {
+  it("a failed run, one its thread was settled as failed, or one that failed before it started, is handed to be run again", async () => {
     const { thread, turn } = await chat();
     const run = await turn("chmsg-a", says("metade da resp"));
     await pod().onRunEnded({ ...run, status: "failed" });
-    await pod().onRunEnded({ ...run, status: "failed" });
-    expect(sent).toEqual([DM_RUN_FAILED_TEXT]);
+    const handed = { organizationId: ORG, threadId: thread, turnId: "chmsg-a" };
+    expect(retried).toEqual([handed]);
 
     const cancelled = await turn("chmsg-b", says("metade da resp"));
     await database.db
@@ -239,7 +227,36 @@ describe("Dex's DM automation, Studio's part (real Postgres)", () => {
       .where("id", "=", thread)
       .execute();
     await pod().onRunEnded({ ...cancelled, ...completed });
-    expect(sent).toEqual([DM_RUN_FAILED_TEXT, DM_RUN_FAILED_TEXT]);
+    expect(retried).toEqual([handed, { ...handed, turnId: "chmsg-b" }]);
+
+    // Before it started, nothing on the thread says why: its error goes with it.
+    retried.length = 0;
+    await pod().onSetupFailed({
+      runId: thread,
+      turnId: "chmsg-c",
+      error: "Sandbox did not become ready",
+    });
+    expect(retried).toEqual([
+      {
+        ...handed,
+        turnId: "chmsg-c",
+        failure: { kind: "error", errorText: "Sandbox did not become ready" },
+      },
+    ]);
+  });
+
+  it("a hand-off that fails throws nothing into the run's terminal hook", async () => {
+    const { turn } = await chat();
+    const run = await turn("chmsg-a", says("metade da resp"));
+    const broken = createDmAnswerer({
+      db: database.db,
+      showTyping: async () => {},
+      retryTurn: async () => {
+        throw new Error("queue unavailable");
+      },
+    });
+    await broken.onRunEnded({ ...run, status: "failed" });
+    await broken.onSetupFailed({ ...run, error: "boom" });
   });
 
   it("a working turn shows typing on the newest message it took, and only in Dex's DM", async () => {

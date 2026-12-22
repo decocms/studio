@@ -1,10 +1,12 @@
 /**
  * MCP OAuth Proxy E2E Tests
  *
- * Tests the Studio OAuth proxy against real MCP servers.
- * All servers in mcp-test-servers.json must pass all tests.
- *
- * Run with: bun test oauth-proxy.e2e.test.ts
+ * Drives the Studio OAuth proxy routes against two upstream shapes served
+ * in-process: one with RFC 9728 metadata and its authorization server on
+ * another origin, and one with only an OAuth `WWW-Authenticate` challenge.
+ * The upstreams answer from public IP literals (TEST-NET-3), so the proxy's
+ * private-address guard passes them without a DNS lookup, and `fetch` serves
+ * them here instead of over the network.
  */
 
 // CredentialVault requires a valid 32-byte base64 ENCRYPTION_KEY.
@@ -17,6 +19,7 @@ import {
   test,
   expect,
   beforeAll,
+  beforeEach,
   afterAll,
   spyOn,
   mock,
@@ -43,73 +46,56 @@ if (!getSettings().encryptionKey) {
 }
 
 // =============================================================================
-// Test Data
+// Upstream fixtures
 // =============================================================================
 
-/** Timeout for tests that make real HTTP requests to external servers */
-const E2E_TIMEOUT = 15_000;
+const UPSTREAM_PREFIX = "https://203.0.113.";
 
-/**
- * Issuer discovery and auth-server discovery run in sequence. Each can spend
- * three 4s attempts plus 450ms retry backoff before returning an upstream error.
- */
-const AUTH_SERVER_METADATA_TIMEOUT = 30_000;
+const authServerMetadata = (issuer: string) => ({
+  issuer,
+  authorization_endpoint: `${issuer}/authorize`,
+  token_endpoint: `${issuer}/token`,
+  registration_endpoint: `${issuer}/register`,
+  response_types_supported: ["code"],
+});
 
-/**
- * These tests proxy metadata / authorize redirects from LIVE third-party MCP
- * servers, so a server being slow or down makes the proxy report a gateway
- * error. That's the proxy correctly handling a bad upstream — not a regression —
- * and it must not red the merge gate on a third-party outage. We skip that
- * server's contract assertions (with a loud warning) when:
- *   - the proxy returns 502/504 (upstream unreachable / gateway timeout), or
- *   - the proxy returns 500 whose body is a gateway-timeout message — the shape
- *     the proxy emits when an upstream accepts the connection then hangs (e.g.
- *     Supabase's authorize endpoint intermittently stalls ~12s).
- * Every reachable server is still fully asserted, and any other status flows
- * through to the real expectations below, so a proxy bug is never masked: a
- * genuine 500 from a logic error won't carry a "timed out" message. (None of
- * these tests ever expects a 502/504 or a timeout.)
- */
-async function skipIfUpstreamUnreachable(
-  res: Response,
-  serverName: string,
-): Promise<boolean> {
-  // Read a clone so the original body stays intact for callers that parse it.
-  // Beyond timeouts, a decommissioned upstream (dead DNS, refused connection)
-  // surfaces as a 500 whose body carries the connection error — still
-  // connection-shaped, never the shape of a proxy logic bug, so skipping it
-  // keeps the "a genuine 500 is never masked" line intact.
-  const isUpstreamTimeout =
-    res.status === 500 &&
-    /timed out|timeout|fetch failed|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|unreachable/i.test(
-      await res
-        .clone()
-        .text()
-        .catch(() => ""),
-    );
-  if (res.status === 502 || res.status === 504 || isUpstreamTimeout) {
-    console.warn(
-      `[oauth-proxy.e2e] ${serverName}: upstream unreachable/timed out (HTTP ${res.status}) — skipping contract assertions for this server`,
-    );
-    return true;
-  }
-  return false;
-}
-
-/** MCP servers that support OAuth - all should pass OAuth discovery tests */
-const MCP_SERVERS = [
-  { url: "https://mcp.stripe.com/", name: "Stripe" },
-  { url: "https://mcp.notion.com/mcp", name: "Notion" },
-  { url: "https://api.githubcopilot.com/mcp/", name: "GitHub Copilot" },
-  { url: "https://mcp.vercel.com", name: "Vercel" },
-  { url: "https://mcp.prisma.io/mcp", name: "Prisma" },
-  { url: "https://mcp.supabase.com/mcp", name: "Supabase" },
-  { url: "https://api.grain.com/_/mcp", name: "Grain" },
-  { url: "https://mcp.postman.com/mcp", name: "Postman" },
+const UPSTREAMS = [
+  {
+    name: "RFC 9728 metadata, auth server on another origin",
+    connectionId: "conn_rfc9728",
+    url: "https://203.0.113.10/mcp",
+    authServer: "https://203.0.113.20",
+  },
+  {
+    name: "OAuth challenge only, auth server at its root",
+    connectionId: "conn_challenge_only",
+    url: "https://203.0.113.30/mcp",
+    authServer: "https://203.0.113.30",
+  },
 ];
 
-/** MCP servers that DON'T support OAuth - should return 401 without WWW-Authenticate */
-const NO_OAUTH_SERVERS: { url: string; name: string }[] = [];
+/** What the upstreams answer, by `METHOD url`. Anything else is a 404. */
+const UPSTREAM_ROUTES: Record<string, () => Response> = {
+  // Only the well-known-prefix form, so the proxy has to probe past the
+  // resource-relative one.
+  "GET https://203.0.113.10/.well-known/oauth-protected-resource/mcp": () =>
+    Response.json({
+      resource: "https://203.0.113.10/mcp",
+      authorization_servers: ["https://203.0.113.20"],
+    }),
+  "GET https://203.0.113.20/.well-known/oauth-authorization-server": () =>
+    Response.json(authServerMetadata("https://203.0.113.20")),
+  "POST https://203.0.113.30/mcp": () =>
+    new Response(null, {
+      status: 401,
+      headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' },
+    }),
+  "GET https://203.0.113.30/.well-known/oauth-authorization-server": () =>
+    Response.json(authServerMetadata("https://203.0.113.30")),
+};
+
+/** Every request the proxy sent upstream, as `METHOD url`. */
+const upstreamCalls: string[] = [];
 
 interface ProtectedResourceMetadata {
   resource?: string;
@@ -128,12 +114,33 @@ interface AuthServerMetadata {
 
 let database: StudioDatabase;
 let app: Awaited<ReturnType<typeof createApp>>;
-const connectionMap = new Map<string, string>();
 
 describe("MCP OAuth Proxy E2E", () => {
   beforeAll(async () => {
     // Restore all mocks in case other tests mocked global.fetch
     mock.restore();
+
+    const realFetch = globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url =
+            typeof input === "string"
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url;
+          if (!url.startsWith(UPSTREAM_PREFIX)) return realFetch(input, init);
+          const method = (
+            init?.method ?? (input instanceof Request ? input.method : "GET")
+          ).toUpperCase();
+          upstreamCalls.push(`${method} ${url}`);
+          const route = UPSTREAM_ROUTES[`${method} ${url}`];
+          return route ? route() : new Response("Not found", { status: 404 });
+        },
+        { preconnect: realFetch.preconnect },
+      ),
+    );
 
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -162,42 +169,16 @@ describe("MCP OAuth Proxy E2E", () => {
       },
     } as never);
 
-    // Create a connection for each MCP server (OAuth-supporting)
-    for (const server of MCP_SERVERS) {
-      const connectionId = `conn_${server.name.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
-      connectionMap.set(server.url, connectionId);
-
+    for (const upstream of UPSTREAMS) {
       await database.db
         .insertInto("connections")
         .values({
-          id: connectionId,
+          id: upstream.connectionId,
           organization_id: orgId,
           created_by: "test_user",
-          title: server.name,
+          title: upstream.name,
           connection_type: "HTTP",
-          connection_url: server.url,
-          status: "active",
-          pinned: false,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .execute();
-    }
-
-    // Create connections for non-OAuth servers
-    for (const server of NO_OAUTH_SERVERS) {
-      const connectionId = `conn_${server.name.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
-      connectionMap.set(server.url, connectionId);
-
-      await database.db
-        .insertInto("connections")
-        .values({
-          id: connectionId,
-          organization_id: orgId,
-          created_by: "test_user",
-          title: server.name,
-          connection_type: "HTTP",
-          connection_url: server.url,
+          connection_url: upstream.url,
           status: "active",
           pinned: false,
           created_at: new Date().toISOString(),
@@ -207,7 +188,12 @@ describe("MCP OAuth Proxy E2E", () => {
     }
   });
 
+  beforeEach(() => {
+    upstreamCalls.length = 0;
+  });
+
   afterAll(async () => {
+    mock.restore();
     await closeTestPgDatabase(database);
   });
 
@@ -216,29 +202,20 @@ describe("MCP OAuth Proxy E2E", () => {
   // ===========================================================================
 
   describe("Protected Resource Metadata", () => {
-    for (const server of MCP_SERVERS) {
-      test(
-        `${server.name} - discovery and URL rewriting`,
-        async () => {
-          const connectionId = connectionMap.get(server.url)!;
-          const res = await app.request(
-            `/.well-known/oauth-protected-resource/mcp/${connectionId}`,
-          );
-          if (await skipIfUpstreamUnreachable(res, server.name)) return;
+    for (const upstream of UPSTREAMS) {
+      test(`${upstream.name} - discovery and URL rewriting`, async () => {
+        const { connectionId } = upstream;
+        const res = await app.request(
+          `/.well-known/oauth-protected-resource/mcp/${connectionId}`,
+        );
+        expect(res.status).toBe(200);
 
-          expect(res.status).toBe(200);
-
-          const metadata: ProtectedResourceMetadata = await res.json();
-
-          // Must have authorization_servers pointing to our proxy
-          expect(metadata.authorization_servers).toBeDefined();
-          expect(metadata.authorization_servers!.length).toBeGreaterThan(0);
-
-          const authServer = metadata.authorization_servers![0];
-          expect(authServer).toContain(`oauth-proxy/${connectionId}`);
-        },
-        E2E_TIMEOUT,
-      );
+        const metadata: ProtectedResourceMetadata = await res.json();
+        expect(metadata.resource).toBe(`http://localhost/mcp/${connectionId}`);
+        expect(metadata.authorization_servers).toEqual([
+          `http://localhost/oauth-proxy/${connectionId}`,
+        ]);
+      });
     }
   });
 
@@ -247,34 +224,23 @@ describe("MCP OAuth Proxy E2E", () => {
   // ===========================================================================
 
   describe("Auth Server Metadata", () => {
-    for (const server of MCP_SERVERS) {
-      test(
-        `${server.name} - discovery and endpoint rewriting`,
-        async () => {
-          const connectionId = connectionMap.get(server.url)!;
-          const res = await app.request(
-            `/.well-known/oauth-authorization-server/oauth-proxy/${connectionId}`,
-          );
-          if (await skipIfUpstreamUnreachable(res, server.name)) return;
+    for (const upstream of UPSTREAMS) {
+      test(`${upstream.name} - discovery and endpoint rewriting`, async () => {
+        const { connectionId } = upstream;
+        const res = await app.request(
+          `/.well-known/oauth-authorization-server/oauth-proxy/${connectionId}`,
+        );
+        expect(res.status).toBe(200);
 
-          expect(res.status).toBe(200);
-
-          const metadata: AuthServerMetadata = await res.json();
-
-          // Must have key OAuth endpoints
-          expect(metadata.authorization_endpoint).toBeDefined();
-          expect(metadata.token_endpoint).toBeDefined();
-
-          // Endpoints must be rewritten to point to our proxy
-          expect(metadata.authorization_endpoint).toContain(
-            `oauth-proxy/${connectionId}`,
-          );
-          expect(metadata.token_endpoint).toContain(
-            `oauth-proxy/${connectionId}`,
-          );
-        },
-        AUTH_SERVER_METADATA_TIMEOUT,
-      );
+        const metadata: AuthServerMetadata = await res.json();
+        const proxyBase = `http://localhost/api/org_test/oauth-proxy/${connectionId}`;
+        expect(metadata.authorization_endpoint).toBe(`${proxyBase}/authorize`);
+        expect(metadata.token_endpoint).toBe(`${proxyBase}/token`);
+        expect(metadata.registration_endpoint).toBe(`${proxyBase}/register`);
+        expect(upstreamCalls).toContain(
+          `GET ${upstream.authServer}/.well-known/oauth-authorization-server`,
+        );
+      });
     }
   });
 
@@ -283,64 +249,46 @@ describe("MCP OAuth Proxy E2E", () => {
   // ===========================================================================
 
   describe("Authorize Endpoint", () => {
-    for (const server of MCP_SERVERS) {
-      test(
-        `${server.name} - must redirect, not proxy HTML`,
-        async () => {
-          const connectionId = connectionMap.get(server.url)!;
-          const res = await app.request(
-            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test`,
-            { redirect: "manual" },
-          );
-          if (await skipIfUpstreamUnreachable(res, server.name)) return;
+    for (const upstream of UPSTREAMS) {
+      test(`${upstream.name} - must redirect, not proxy HTML`, async () => {
+        const { connectionId } = upstream;
+        const res = await app.request(
+          `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test`,
+          { redirect: "manual" },
+        );
+        expect(res.status).toBe(302);
+        const contentType = res.headers.get("content-type") || "";
+        expect(contentType.includes("text/html")).toBe(false);
 
-          // Must be a redirect (302)
-          expect(res.status).toBe(302);
-
-          // Must NOT return HTML (that was the Vercel bug)
-          const contentType = res.headers.get("content-type") || "";
-          expect(contentType.includes("text/html")).toBe(false);
-
-          // Location header must point to origin's authorize endpoint
-          const location = res.headers.get("location");
-          expect(location).toBeDefined();
-          expect(location).not.toContain("oauth-proxy"); // Should be origin URL
-        },
-        E2E_TIMEOUT,
-      );
+        // The browser goes to the origin's authorize endpoint; the proxy
+        // never fetches that page itself.
+        const location = new URL(res.headers.get("location")!);
+        expect(`${location.origin}${location.pathname}`).toBe(
+          `${upstream.authServer}/authorize`,
+        );
+        expect(location.searchParams.get("state")).toBe("test");
+        expect(upstreamCalls.some((call) => call.endsWith("/authorize"))).toBe(
+          false,
+        );
+      });
     }
 
-    for (const server of MCP_SERVERS) {
-      test(
-        `${server.name} - must rewrite resource param to origin URL`,
-        async () => {
-          const connectionId = connectionMap.get(server.url)!;
-          // Pass a proxy resource URL - this is what clients send
-          const proxyResourceUrl = `http://localhost/mcp/${connectionId}`;
-          const res = await app.request(
-            `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}`,
-            { redirect: "manual" },
-          );
-          if (await skipIfUpstreamUnreachable(res, server.name)) return;
+    for (const upstream of UPSTREAMS) {
+      test(`${upstream.name} - must rewrite resource param to origin URL`, async () => {
+        const { connectionId } = upstream;
+        // Pass a proxy resource URL - this is what clients send
+        const proxyResourceUrl = `http://localhost/mcp/${connectionId}`;
+        const res = await app.request(
+          `/oauth-proxy/${connectionId}/authorize?response_type=code&client_id=test&state=test&resource=${encodeURIComponent(proxyResourceUrl)}`,
+          { redirect: "manual" },
+        );
+        expect(res.status).toBe(302);
 
-          expect(res.status).toBe(302);
-
-          const location = res.headers.get("location");
-          expect(location).toBeDefined();
-
-          // Parse the redirect URL and check the resource param
-          const redirectUrl = new URL(location!);
-          const resourceParam = redirectUrl.searchParams.get("resource");
-
-          // Resource param MUST be rewritten to the origin server URL, not our proxy
-          // This is critical for auth servers like Supabase that validate the resource
-          expect(resourceParam).toBeDefined();
-          expect(resourceParam).toBe(server.url);
-          expect(resourceParam).not.toContain("oauth-proxy");
-          expect(resourceParam).not.toContain(connectionId);
-        },
-        E2E_TIMEOUT,
-      );
+        // Auth servers such as Supabase validate the resource against their
+        // own MCP endpoint, so it must be the origin URL, not the proxy's.
+        const location = new URL(res.headers.get("location")!);
+        expect(location.searchParams.get("resource")).toBe(upstream.url);
+      });
     }
   });
 
@@ -417,52 +365,5 @@ describe("MCP OAuth Proxy E2E", () => {
         client_secret_expires_at: 0,
       });
     });
-  });
-
-  // ===========================================================================
-  // Servers without OAuth support - should return 401 without WWW-Authenticate
-  // ===========================================================================
-
-  describe("Non-OAuth Servers", () => {
-    for (const server of NO_OAUTH_SERVERS) {
-      test(
-        `${server.name} - returns 401 without WWW-Authenticate`,
-        async () => {
-          const connectionId = connectionMap.get(server.url)!;
-
-          // Try to access the MCP endpoint with auth - should get 401 from origin without WWW-Authenticate
-          const res = await app.request(`/mcp/${connectionId}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              Authorization: "Bearer test-api-key", // Triggers our mock auth
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              method: "initialize",
-              params: {
-                protocolVersion: "2025-06-18",
-                capabilities: {},
-                clientInfo: { name: "test", version: "1.0.0" },
-              },
-            }),
-          });
-
-          // Should be 401 (from origin, proxied through our system)
-          expect(res.status).toBe(401);
-
-          // Should NOT have WWW-Authenticate header (server doesn't support OAuth)
-          const wwwAuth = res.headers.get("WWW-Authenticate");
-          expect(wwwAuth).toBeNull();
-
-          // Should have JSON error body
-          const body = await res.json();
-          expect(body.error).toBe("unauthorized");
-        },
-        E2E_TIMEOUT,
-      );
-    }
   });
 });

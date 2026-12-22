@@ -108,6 +108,23 @@ export type ChannelMessageTriggerConfig = z.infer<
   typeof ChannelMessageTriggerConfigSchema
 >;
 
+/**
+ * The params of a `channel_trigger` on a conversational event (a message,
+ * a Jira comment): the config above without `connection_ids`, since the
+ * trigger's `connection_id` names its one connection, and `conversation`.
+ *
+ * `conversation` on: each event joins a segment of its conversation, one
+ * Studio chat per segment, under the config above (debounce, caps,
+ * `max_age_s`…). Off: each event the filter accepts starts one plain run
+ * (segmentation, debounce, delivery, `thread_id` and the per-minute rate
+ * don't apply). AUTOMATION_TRIGGER_ADD stores it as written, on when left
+ * out; a trigger that stores neither starts nothing.
+ */
+export const ChannelMessageEventParamsSchema =
+  ChannelMessageTriggerConfigSchema.omit({ connection_ids: true })
+    .extend({ conversation: z.boolean().optional() })
+    .strict();
+
 /** A message as the filter sees it. */
 export interface ChannelMessageFacts {
   /** The connection holding its conversation. */

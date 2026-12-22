@@ -9,12 +9,14 @@ import type { StudioContext } from "@/core/studio-context";
 import {
   isRunSuperseded,
   RunSupersededError,
+  SandboxUnreachableError,
 } from "@/harnesses/sandbox-dispatch-client";
 import {
   buildTerminalErrorChunks,
   heartbeatWhileQueued,
   hostedChildWorkflowId,
   type HostedHarnessInput,
+  lostSandbox,
   type HostedHarnessRuntime,
   type ClaimedSerializableDispatchRunInput,
   publishHostedHarnessFailure,
@@ -248,6 +250,17 @@ describe("hostedHarnessWorkflowFn's try/catch contract (Finding 1)", () => {
     const publish = src.indexOf('name: "publishHostedHarnessFailure"');
     expect(guard).toBeGreaterThan(-1);
     expect(publish).toBeGreaterThan(guard);
+  });
+
+  test("a lost sandbox ends the workflow in ERROR, after its terminal is published", () => {
+    const src = readFileSync(
+      join(import.meta.dir, "hosted-harness-workflow.ts"),
+      "utf8",
+    );
+    const publish = src.indexOf('name: "publishHostedHarnessFailure"');
+    const rethrow = src.indexOf("if (lostSandbox(err)) throw err;");
+    expect(publish).toBeGreaterThan(-1);
+    expect(rethrow).toBeGreaterThan(publish);
   });
 
   test("registers the runHostedHarness step with retriesAllowed: false", () => {
@@ -561,5 +574,22 @@ describe("startHostedHarness (T3: start-only, no getResult await)", () => {
     const body = src.slice(idx, nextFnStart === -1 ? undefined : nextFnStart);
     expect(body).toContain("DBOS.startWorkflow(hostedHarnessWorkflow");
     expect(body).not.toContain("getResult()");
+  });
+});
+
+describe("lostSandbox", () => {
+  test("a run the dispatch client gave up on is a lost sandbox", () => {
+    expect(lostSandbox(new SandboxUnreachableError("pod gone"))).toBe(true);
+  });
+
+  test("so is the plain Error a DBOS step replays it as", () => {
+    const replayed = new Error(new SandboxUnreachableError("pod gone").message);
+    expect(lostSandbox(replayed)).toBe(true);
+  });
+
+  test("a harness's own failure is not", () => {
+    expect(lostSandbox(new Error("harness_crashed: boom"))).toBe(false);
+    expect(lostSandbox(new RunSupersededError("taken over"))).toBe(false);
+    expect(lostSandbox("[SANDBOX_UNREACHABLE] not an Error")).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * A `channel_message` segment's turn: what its debounce starts. Each message
+ * A channel segment's turn: what its debounce starts. Each message
  * a trigger takes is placed in its segment and debounced there
  * (`debounceSegmentTurn`, DBOS's `Debouncer` keyed by the segment): a burst
  * is one quiet period (`quiet_ms` after the newest message, at most
@@ -39,6 +39,7 @@ import type {
   ChannelMessageTriggerConfig,
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
+import { referencedTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
@@ -58,16 +59,20 @@ import type {
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
 import {
-  type DmTurnTarget,
   isDexDmTrigger,
   withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
+import {
+  CONVERSATIONAL_EVENT_TYPES,
+  MESSAGE_EVENT_TYPES,
+} from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
 import { buildStreamRequest } from "./build-stream-request";
 import {
   channelMessageConfig,
   channelMessageDispatch,
+  messageTrigger,
   offerIngestedMessages,
   type SegmentDebounce,
   type SegmentTurnInput,
@@ -96,8 +101,7 @@ export interface ChannelSegmentTurnRuntime {
     | "bindThread"
     | "claimTurn"
     | "pendingSegments"
-    | "handedOverDm"
-    | "channelMessageTriggerParams"
+    | "conversationEventTriggers"
   >;
   /** Where the sweep finds messages never offered. */
   channels: Pick<ChannelsStorage, "unofferedMessages">;
@@ -112,14 +116,9 @@ export interface ChannelSegmentTurnRuntime {
   /** Dex's user (`dexUserId`): only Dex's DM automation's turns carry what
    *  the worker read beside a message's words (`derived_text`). */
   dexId?: () => Promise<string | null>;
-  /** Tells the founder a turn that is dropped would have answered
-   *  (`noticeDmTurn`: only Dex's DM automation's, once per turn); where
-   *  `taken` says when the segment or its trigger is gone. */
-  noticeDropped?: (
-    segmentId: string,
-    turnId: string,
-    taken?: DmTurnTarget,
-  ) => Promise<unknown>;
+  /** Tests only: told of each turn dropped unanswered. Nobody tells the
+   *  founder: a dropped turn is logged (`channelSegmentTurnWorkflowFn`). */
+  droppedForTest?: (segmentId: string, turnId: string) => void;
 }
 
 let runtime: ChannelSegmentTurnRuntime | null = null;
@@ -201,40 +200,20 @@ export async function turnMessages(
     : messages.map((m) => ({ ...m, derivedText: null }));
 }
 
-/** A turn dropped unanswered: Dex's DM automation's tells the founder (the
- *  worker left the message to it), where the segment's latest hand-over
- *  said to (`dm`, read from the database: the debouncer hands the turn only
- *  its last call). Never throws. */
-async function noticeDropped(
+/** A turn dropped unanswered. */
+function turnDropped(
   rt: ChannelSegmentTurnRuntime,
-  input: SegmentTurnInput,
   segment: { id: string; segmentKey: string },
   lastId: string,
-): Promise<void> {
-  await rt.segments
-    .handedOverDm(input.organizationId, segment.id)
-    .then((dm) =>
-      rt.noticeDropped?.(
-        segment.id,
-        turnMessageId(segment.segmentKey, lastId),
-        dm ? { organizationId: input.organizationId, ...dm } : undefined,
-      ),
-    )
-    .catch((err) =>
-      console.error(
-        `[automations] channel segment ${segment.id}: dropped turn notice not sent`,
-        err,
-      ),
-    );
+): void {
+  rt.droppedForTest?.(segment.id, turnMessageId(segment.segmentKey, lastId));
 }
 
-/** The segment went with its automation: Dex's DM automation's still tells
- *  the founder, where it took the message (`dm`). */
+/** The segment went with its automation. */
 async function segmentGone(input: SegmentTurnInput): Promise<TurnOutcome> {
   if (runtime) {
-    await noticeDropped(
+    turnDropped(
       runtime,
-      input,
       { id: input.segmentId, segmentKey: input.segmentId },
       input.firstMessageId,
     );
@@ -261,10 +240,12 @@ export async function deliverTurn(
   const trigger = segment.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
-  const config = channelMessageConfig(trigger?.params ?? null);
+  const config = trigger
+    ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+    : null;
   if (!automation?.active || automation.system_key || !trigger || !config) {
     // Nobody to run it: what was said is dropped, not kept for later.
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: "automation_off" };
   }
   const ctx = await rt.studioContextFactory(
@@ -273,7 +254,7 @@ export async function deliverTurn(
   );
   const from = ctx ? await readSource(ctx, segment) : null;
   if (!ctx || !from) {
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: "channel_unreadable" };
   }
   const messages = await rt.segments.undelivered(
@@ -294,7 +275,7 @@ export async function deliverTurn(
     organizationId: automation.organization_id,
   });
   if (!turn.claimed) {
-    await noticeDropped(rt, input, segment, through.id);
+    turnDropped(rt, segment, through.id);
     return { skipped: turn.why };
   }
 
@@ -416,16 +397,15 @@ export async function deliverTurn(
   return { delivered: messages.length, threadId: thread.id };
 }
 
-/** A failed turn's messages, taken and so not delivered again: the
- *  founder still hears of a hand-over's. */
-export async function dropStep(
+/** A failed turn's messages, taken and so not delivered again. */
+async function dropStep(
   input: SegmentTurnInput,
   taken: TurnRange,
 ): Promise<void> {
   const rt = runtime;
-  if (!rt) return;
+  if (!rt?.droppedForTest) return;
   const segment = await rt.segments.turnSegment(input.segmentId);
-  if (segment) await noticeDropped(rt, input, segment, taken.through.id);
+  if (segment) turnDropped(rt, segment, taken.through.id);
 }
 
 /** The previous version's pump for the segment (`channel-segments`), still
@@ -469,8 +449,10 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
   const maxAgeS =
-    channelMessageConfig(trigger?.params ?? null)?.max_age_s ??
-    DEFAULT_MAX_AGE_S;
+    (trigger
+      ? referencedTriggerConfig(trigger, CONVERSATIONAL_EVENT_TYPES)
+      : null
+    )?.max_age_s ?? DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,
     TURN_MESSAGES,
@@ -769,10 +751,15 @@ async function reofferStep(): Promise<number> {
   const rt = runtime;
   const deps = channelMessageDispatch();
   if (!rt || !deps) return 0;
+  // Conversation triggers and plain ones alike: each takes a message as
+  // news for its own `max_age_s`.
   const maxAgeS = Math.max(
     0,
-    ...(await rt.segments.channelMessageTriggerParams()).map(
-      (p) => channelMessageConfig(p)?.max_age_s ?? 0,
+    ...(await rt.segments.conversationEventTriggers(MESSAGE_EVENT_TYPES)).map(
+      (t) => {
+        const taken = messageTrigger(t);
+        return typeof taken === "object" && taken ? taken.config.max_age_s : 0;
+      },
     ),
   );
   if (maxAgeS === 0) return 0;

@@ -32,7 +32,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -125,10 +125,6 @@ export function connectInput(
   };
 }
 
-/** A connection added with a key has no account id of its own to show. */
-export const connectionLabel = (c: Connection) =>
-  c.name ?? (c.virtual ? channelName(c.source) : c.external_id);
-
 /** Where the connection is at its source, beside its name. */
 export const connectionMeta = (c: Connection) =>
   c.virtual || !c.name
@@ -181,7 +177,7 @@ export function ConnectDialog({
       if (token) {
         onCreated({
           token,
-          name: connectionLabel(connection),
+          name: channelConnectionLabel(connection),
           rotated: false,
         });
       } else if (connection.source !== "chat") {
@@ -214,7 +210,7 @@ export function ConnectDialog({
           <DialogHeader>
             <DialogTitle>
               {t("channels.jira.boardsTitle", {
-                name: connectionLabel(connected),
+                name: channelConnectionLabel(connected),
               })}
             </DialogTitle>
             <DialogDescription>
@@ -587,7 +583,7 @@ export function ConnectionConfirm({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const name = connection ? connectionLabel(connection) : "";
+  const name = connection ? channelConnectionLabel(connection) : "";
 
   const rotate = useMutation({
     mutationFn: (id: string) =>

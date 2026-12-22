@@ -108,9 +108,11 @@ describe("migration 308 — direct chat automations", () => {
         "a.active",
         "a.created_by",
         "a.virtual_mcp_id",
+        "t.connection_id",
+        "t.event_type",
         "t.params",
       ])
-      .where("t.type", "=", "channel_message")
+      .where("t.type", "=", "channel_trigger")
       .execute();
 
   it("adds Dex's automation to each such org, once", async () => {
@@ -128,9 +130,11 @@ describe("migration 308 — direct chat automations", () => {
       active: true,
       created_by: DEX,
       virtual_mcp_id: "decopilot_org_456",
+      connection_id: channel,
+      event_type: "message",
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
-      connection_ids: [channel],
+      conversation: true,
       conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,

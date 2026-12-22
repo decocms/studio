@@ -73,6 +73,18 @@ function useAllowedAppUrl(appUrl: string | null | undefined): string | null {
 export const URL_FRAME_SANDBOX =
   "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
 
+/**
+ * The URL frame's `allow`: what the resource declared, plus `clipboard-write`.
+ * The frame is cross-origin, so without it every `navigator.clipboard.writeText`
+ * in the app (e.g. the Editor's "Copy" URL buttons) rejects. Safe to grant: the
+ * origin is allowlisted, and the feature only writes on a user gesture.
+ * Exported for tests.
+ */
+export function urlFrameAllow(allow: string): string {
+  if (allow.includes("clipboard-write")) return allow;
+  return allow ? `${allow}; clipboard-write` : "clipboard-write";
+}
+
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
@@ -228,7 +240,7 @@ function MCPAppFrame({
           ref={iframeRef}
           src={srcUrl}
           sandbox={URL_FRAME_SANDBOX}
-          allow={allow || undefined}
+          allow={urlFrameAllow(allow)}
           className={cn("w-full h-full border-0", isLoading && "invisible")}
           title={`MCP App: ${toolName ?? uri}`}
         />
