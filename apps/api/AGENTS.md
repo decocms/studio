@@ -62,6 +62,33 @@ as applied. The Rollback Compatibility workflow runs the previous release's
 integration tests against the new schema. Releases built before the migrator
 accepted unknown migrations cannot boot on a newer schema at all.
 
+### Channel source tables
+
+A channel source (Jira, Slack, WhatsApp) sits behind `ChannelProvider`
+(`src/tools/channels/provider.ts`). Data that only one source needs follows
+these rules:
+
+- Add a table only for data that `channels.connections` and the connection's
+  policy don't hold. A source with just a name, an account and a credential
+  gets no table.
+- It lives in the `channels` schema and its name starts with the source:
+  `channels.jira_connections`, `channels.gchat_subscriptions`.
+- `channels.<source>_connections` has one row per connection: its primary key
+  is `connection_id`, referencing `channels.connections(id)` with
+  `ON DELETE CASCADE`. Data that repeats goes in a child table with the same
+  foreign key. The organization is the connection's; don't repeat it.
+- Use typed columns. No JSON for settings; a list is a child table.
+- No secrets, encrypted or not. Credentials have one shared store and one
+  OAuth refresh path (`src/oauth/token-refresh.ts`); a source never writes
+  its own.
+- Only the source's provider reads it. Business code asks the provider and
+  doesn't branch on the source's name.
+- `channels.connections.external_id` is the connected account, in the format
+  of the source's message `author_id`.
+- Sources push (webhook or ingestion). Don't add a job that polls one.
+
+Older code that breaks these rules is being migrated; don't copy it.
+
 Keep synchronous I/O and large CPU-bound work off Bun's request path. Use
 async filesystem APIs, stream large payloads, and bound concurrency.
 
