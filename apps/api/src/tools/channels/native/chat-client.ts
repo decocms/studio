@@ -7,7 +7,8 @@
  *   body, and as `X-Deco-Delivery-Id`) is the same on each retry; a retry
  *   is signed again with a new timestamp.
  * - The bot's own calls, with its bearer token: post a line in a room where
- *   it has a seat, ack one (`doing` / `done` / `idle`), and ask whether
+ *   it has a seat, ack one (`doing` / `done` / `idle`), open a thread from
+ *   one of its own lines in main, and ask whether
  *   every person in the room is at some email domains (a yes or a no). The
  *   token does nothing else: it reads no history and no member.
  * - The reader's calls: a person's OAuth token (scope `person`, the one who
@@ -118,7 +119,7 @@ async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
 const botPath = (
   botId: string,
   room: string,
-  action: "post" | "ack" | "members",
+  action: "post" | "ack" | "members" | "thread",
 ) =>
   `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
 
@@ -150,6 +151,55 @@ export async function botPost(
   return {
     id: body?.id === undefined || body.id === null ? "" : String(body.id),
     repeat: body?.repeat === true,
+  };
+}
+
+/** deco.chat's longest thread title. */
+export const MAX_THREAD_TITLE = 200;
+
+export interface BotThread {
+  /** One of the bot's own lines in the room's main conversation. */
+  from_message_id: number;
+  title: string;
+  why?: string;
+  /** The thread's first line, posted by the bot right after it opens. */
+  text?: string;
+  /** 8–64 of `[A-Za-z0-9_-]`: a retry with the same one opens one thread. */
+  client_id?: string;
+}
+
+const OpenedThread = z.object({
+  thread: z.string().min(1),
+  created: z.boolean().optional(),
+  id: z.number().optional(),
+});
+
+/**
+ * Opens a thread from one of the bot's lines in main, or returns the one that
+ * line already has. `id` is the first line's message id when `text` was posted.
+ */
+export async function botThread(
+  bot: { id: string; token: string },
+  room: string,
+  open: BotThread,
+): Promise<{ thread: string; created: boolean; id?: string }> {
+  const r = await call(botPath(bot.id, room, "thread"), {
+    method: "POST",
+    token: bot.token,
+    body: JSON.stringify({
+      ...open,
+      ...(open.text ? { text: open.text.slice(0, MAX_TEXT) } : {}),
+    }),
+  });
+  if (!r.ok) throw await refusal(r, "the thread");
+  const parsed = OpenedThread.safeParse(await r.json().catch(() => null));
+  if (!parsed.success) {
+    throw new ChannelRefusal("deco.chat opened the thread but gave no id.");
+  }
+  return {
+    thread: parsed.data.thread,
+    created: parsed.data.created === true,
+    ...(parsed.data.id !== undefined ? { id: String(parsed.data.id) } : {}),
   };
 }
 

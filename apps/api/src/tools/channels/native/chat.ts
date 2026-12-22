@@ -19,8 +19,9 @@
  * (`connect_reader`, finished by the OAuth callback route) and the channel's
  * two reply settings (`save_settings`, both off until set): a welcome line
  * and an allowlist of email domains, checked on the whole room (every
- * person in it) or on each line's author. The bot's token only posts, acks
- * and asks whether a room is all at some domains; the reader's only reads.
+ * person in it) or on each line's author. The bot's token only posts, acks,
+ * opens a thread from one of its own lines and asks whether a room is all at
+ * some domains; the reader's only reads.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -45,12 +46,14 @@ import {
   type BotPost,
   botPost,
   botRoomAllMatch,
+  botThread,
   type DecoChatMessage,
   type DecoChatPage,
   type DecoChatPeople,
   decoSignedAt,
   MAX_MEMBER_DOMAINS,
   MAX_TEXT,
+  MAX_THREAD_TITLE,
   ReaderNotInRoom,
   ReaderRefused,
   randomToken,
@@ -1413,6 +1416,37 @@ const ACTIONS: Record<string, ChatAction> = {
         id: posted.id,
         ...(posted.repeat ? { repeat: true } : {}),
       };
+    },
+  ),
+  open_thread: action(
+    inRoom(
+      ["from_message_id", "title", "why", "text", "client_id"],
+      ["from_message_id", "title", "why", "text"],
+    ),
+    `Open a thread in the room from one of the bot's own lines in main (\`from_message_id\`, the id \`send_message\` returned), titled \`title\` (up to ${MAX_THREAD_TITLE} characters). A line that already has a thread returns it (\`created: false\`). \`why\`: one line on what the thread is for. \`text\`: the bot's first line in it (markdown). \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry open one thread. Returns the thread id to pass as \`thread\` to \`send_message\`.`,
+    z
+      .object({
+        conversation_id: Room,
+        from_message_id: LineId,
+        title: z.string().trim().min(1).max(MAX_THREAD_TITLE),
+        why: z.string().max(500).optional(),
+        text: z.string().min(1).max(MAX_TEXT).optional(),
+        client_id: z
+          .string()
+          .regex(/^[\w-]{8,64}$/)
+          .optional(),
+      })
+      .strict(),
+    async (ctx, target, args) => {
+      const bot = botOf(await credentialOf(ctx, target));
+      const opened = await botThread(bot, args.conversation_id, {
+        from_message_id: Number(args.from_message_id),
+        title: args.title,
+        ...(args.why ? { why: args.why } : {}),
+        ...(args.text ? { text: args.text } : {}),
+        ...(args.client_id ? { client_id: args.client_id } : {}),
+      });
+      return { ok: true, ...opened };
     },
   ),
   ack: action(
