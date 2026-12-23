@@ -146,15 +146,25 @@ function PageHeader({
   return (
     <>
       <Panel.Topbar
-        className="gap-3 border-b border-border/60 px-3"
+        className="gap-1.5 border-b border-border/60 px-2 sm:gap-3 sm:px-3"
         data-testid="page-header"
       >
-        <Panel.Topbar.Left className="flex-1 gap-2">
-          {leading}
+        {/* Outside the shrinking region: on a phone, actions that don't fit
+            scroll on the right instead of covering the sidebar toggle. */}
+        {leading && <div className="contents [&>*]:shrink-0">{leading}</div>}
+        <Panel.Topbar.Left
+          className={cn(
+            "flex-1 gap-2",
+            // The toggle still leads the row, so the title keeps its place.
+            leading && "[&>nav:first-child]:pl-0",
+            // A phone gives the row to the actions; a title cut to one letter reads as a glitch.
+            "max-sm:[&:has(~[data-slot=panel-topbar-right]_button)]:hidden",
+          )}
+        >
           <PageHeaderBreadcrumbs items={breadcrumbs} scope={scope} />
           <Panel.Topbar.Left.Target />
         </Panel.Topbar.Left>
-        <Panel.Topbar.Right className="shrink-0 gap-2">
+        <Panel.Topbar.Right className="min-w-0 justify-end-safe gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <div className="peer flex min-w-0 items-center gap-2 empty:hidden">
             {actions}
           </div>

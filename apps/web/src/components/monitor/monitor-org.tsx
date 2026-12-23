@@ -35,7 +35,9 @@ export function MonitorOrgPicker({
       options={options}
       value={value ?? OWN_ORG}
       onChange={onChange}
-      width="w-[220px]"
+      // Narrow on a phone, so the bar keeps the sidebar toggle in view.
+      width="w-32 sm:w-[220px]"
+      contentClassName="min-w-56"
       placeholder={t("monitor.customer.placeholder")}
       searchPlaceholder={t("monitor.customer.search")}
       emptyMessage={t("monitor.customer.empty")}

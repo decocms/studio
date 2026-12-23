@@ -108,8 +108,8 @@ export function FeedbackIllustration({
       src={image}
       alt=""
       aria-hidden
-      width={960}
-      height={640}
+      width={640}
+      height={426}
       decoding="async"
       className={cn(
         "aspect-[3/2] w-full max-w-80 rounded-xl object-cover",

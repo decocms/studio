@@ -230,16 +230,18 @@ export function DeployTimeline({
         </ul>
       }
     >
-      {/* On a phone two weeks don't fit the card: the days scroll, the project stays. */}
-      <div className="-mx-4 overflow-x-auto px-4">
-        <div className="flex min-w-[520px] flex-col">
+      {/* On a phone two weeks don't fit the card: the days scroll, the project
+          stays. Each day keeps room for a two-digit count, and the project's
+          box reaches the card's edge so no mark shows beside it. */}
+      <div className="-mx-4 overflow-x-auto">
+        <div className="flex min-w-[760px] flex-col pr-4">
           {lanes.map((lane) => (
             <div
               key={lane}
-              className="flex h-10 items-center gap-3 border-b border-border/50"
+              className="flex h-10 items-center border-b border-border/50 pl-4"
             >
               {showProject && (
-                <span className="sticky left-0 z-10 w-32 shrink-0 truncate bg-card text-sm text-muted-foreground">
+                <span className="sticky left-0 z-10 -ml-4 flex h-full w-40 shrink-0 items-center truncate bg-card pr-3 pl-4 text-sm text-muted-foreground">
                   {lane}
                 </span>
               )}
@@ -285,9 +287,9 @@ export function DeployTimeline({
               </div>
             </div>
           ))}
-          <div className="flex h-6 items-end gap-3">
+          <div className="flex h-6 items-end pl-4">
             {showProject && (
-              <span className="sticky left-0 z-10 w-32 shrink-0 bg-card" />
+              <span className="sticky left-0 z-10 -ml-4 h-full w-40 shrink-0 bg-card" />
             )}
             <div className="relative h-full flex-1">
               {days.map((day, i) =>
@@ -298,8 +300,8 @@ export function DeployTimeline({
                     style={{ left: x(day + DAY_MS / 2) }}
                   >
                     {new Date(day).toLocaleDateString(undefined, {
-                      month: "short",
                       day: "numeric",
+                      month: "numeric",
                     })}
                   </span>
                 ) : null,

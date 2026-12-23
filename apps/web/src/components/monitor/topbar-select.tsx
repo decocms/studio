@@ -1,7 +1,8 @@
 /**
  * A choice in the panel's top bar, drawn like the bar's other controls (the
  * day picker, "Connect a source"): an outline button that opens a menu, not
- * a form select, so the bar reads as one row of the same parts.
+ * a form select, so the bar reads as one row of the same parts. Narrow on a
+ * phone, where two of them share the bar with the sidebar toggle and Share.
  */
 
 import { Calendar, ChevronDown } from "@untitledui/icons";
@@ -42,9 +43,11 @@ export function TopbarSelect<T extends string>({
             label,
             value: current?.label ?? value,
           })}
-          className="max-w-36 gap-1 font-normal sm:max-w-none"
+          className="max-w-24 gap-1 font-normal sm:max-w-none"
         >
-          {period && <Calendar size={14} className="shrink-0" />}
+          {period && (
+            <Calendar size={14} className="hidden shrink-0 sm:block" />
+          )}
           <span className="truncate">{current?.label ?? value}</span>
           <ChevronDown size={14} className="shrink-0 text-muted-foreground" />
         </Button>

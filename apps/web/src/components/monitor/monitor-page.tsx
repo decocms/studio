@@ -290,7 +290,8 @@ export function MonitorPage({
             <Popover>
               <PopoverTrigger asChild>
                 <Button variant="outline" size="sm" className="gap-1">
-                  <GitBranch01 size={14} />
+                  {/* Text only on a phone: the bar keeps room for the sidebar toggle. */}
+                  <GitBranch01 size={14} className="hidden sm:block" />
                   {t("monitor.repos.button")}
                 </Button>
               </PopoverTrigger>

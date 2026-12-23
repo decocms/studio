@@ -82,6 +82,14 @@ export function useVirtualMCPs(options: UseVirtualMCPsOptions = {}) {
 export function useVirtualMCPsNonBlocking(
   options: UseVirtualMCPsOptions = {},
 ): VirtualMCPEntity[] {
+  return useVirtualMCPsNonBlockingRead(options).items;
+}
+
+/** The same read, plus whether it settled: a screen that shows something else
+ *  for "no projects" waits for `settled` instead of flashing it. */
+export function useVirtualMCPsNonBlockingRead(
+  options: UseVirtualMCPsOptions = {},
+): { items: VirtualMCPEntity[]; settled: boolean } {
   const { org } = useProjectContext();
   /** Non-blocking all the way down. `useMCPClient` here SUSPENDED, which made
    *  this hook's whole contract depend on a parent having warmed the client
@@ -92,7 +100,7 @@ export function useVirtualMCPsNonBlocking(
     orgSlug: org.slug,
   });
 
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     ...collectionListQueryOptions<VirtualMCPEntity>(
       org.id,
       "VIRTUAL_MCP",
@@ -102,7 +110,7 @@ export function useVirtualMCPsNonBlocking(
     enabled: !!client,
   });
 
-  return data ?? [];
+  return { items: data ?? [], settled: data !== undefined || isError };
 }
 
 /** One virtual MCP, read WITHOUT suspending — `null` until it resolves.
