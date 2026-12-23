@@ -152,7 +152,8 @@ export function ConnectionView({
   };
 
   return (
-    <>
+    // The panes' container is around them: an element can't query its own width.
+    <div className="@container flex min-h-0 flex-1 flex-col">
       {/* The open conversation's crumb, named once the list has its row. */}
       <Page.Breadcrumbs
         after="channels-connection"
@@ -169,7 +170,7 @@ export function ConnectionView({
       />
       <div
         className={cn(
-          "@container flex min-h-0 flex-1 flex-col border-t @2xl:flex-row @2xl:overflow-hidden",
+          "flex min-h-0 flex-1 flex-col border-t @2xl:flex-row @2xl:overflow-hidden",
           !open && "@max-2xl:overflow-y-auto",
         )}
       >
@@ -393,7 +394,7 @@ export function ConnectionView({
           )}
         </section>
       </div>
-    </>
+    </div>
   );
 }
 
