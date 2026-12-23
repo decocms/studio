@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import type { Release, VirtualMCPEntity } from "@decocms/shared/sdk/types";
+import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import { useOptionalChatStream, useOptionalChatTask } from "../context";
 import { BranchPill } from "./branch-pill";
+import type { ProjectDraft } from "../../thread/repository/use-project-drafts";
 import { useBaseBranch } from "../../thread/repository/use-version-gate";
 import {
   getActiveRepository,
@@ -130,7 +131,7 @@ export function ChatModeRow({ virtualMcp, currentBranch }: SmartProps) {
   // a coding session) keeps main's labels.
   const baseIsDraft = v8 && sessionRuntime === "cms";
 
-  const onChange = (next: string, draft?: Pick<Release, "runtime">) => {
+  const onChange = (next: string, draft?: Pick<ProjectDraft, "runtime">) => {
     const action = branchPickAction({
       locked,
       sessionRuntime: sessionState.resolved ? sessionRuntime : null,

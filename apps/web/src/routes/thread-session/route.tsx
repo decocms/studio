@@ -12,7 +12,10 @@ import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Chat, useChatTask } from "@/components/chat/index";
 import { ChatTaskValueProvider } from "@/components/chat/context";
 import type { Task } from "@/components/chat/task/types";
-import { findAgentEntryThread } from "@/lib/reusable-new-chat";
+import {
+  entryDraftBranches,
+  findAgentEntryThread,
+} from "@/lib/reusable-new-chat";
 import { defaultThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import { useAgentEntryThreads } from "@/hooks/use-agent-entry-threads";
 import { ChatSidePanel } from "@/components/chat/side-panel-chat";
@@ -47,20 +50,16 @@ import { useRefreshViewedThreadMetadata } from "@/hooks/use-refresh-viewed-threa
 import { getActiveRepository } from "@/lib/repository-binding";
 import { useBaseBranch } from "@/components/thread/repository/use-version-gate";
 import {
-  nextDraftName,
-  nextReleaseColor,
-  useReleases,
-} from "@/components/thread/repository/use-releases";
-import {
-  isForeignStoreDraft,
-  useStoreDrafts,
-} from "@/components/thread/repository/cms-store-drafts";
-import { blocksV8Project } from "@/hooks/use-blocks-v8-project";
+  useCodeDraftBranches,
+  useProjectDraft,
+  useProjectDraftActions,
+} from "@/components/thread/repository/use-project-drafts";
 import { useT } from "@/i18n/use-t.ts";
 import { Panel } from "@/components/panel";
 
 import {
   ChatLayout,
+  ChatLayoutPending,
   OpenMainPanelButton,
   useOptionalChatLayout,
 } from "@/components/chat-layout";
@@ -261,58 +260,33 @@ function VmEventsBridge({
   const sessionRuntime = sessionState.resolved ? sessionState.runtime : null;
 
   // Auto-name a fresh draft "Draft N" (a Blog draft "Blog Draft N", by its
-  // branch); one write per branch per tab, like the guards above.
+  // branch); one write per branch per tab, like the guards above. A draft made
+  // outside Studio (`deco push --draft`) already has a name: the server leaves
+  // it as it is.
   const draftsVm = useVirtualMCP(virtualMcpId);
   const draftsBase = useBaseBranch(draftsVm, currentBranch);
-  const {
-    releases: draftReleases,
-    createRelease: createDraftRelease,
-    markSandbox: markDraftSandbox,
-  } = useReleases(virtualMcpId);
-  // A draft made outside Studio (`deco push --draft`) already has a name: it
-  // stays a CMS draft in the switcher, not a fresh "Rascunho N". Wait for the
-  // hosted list on a v8 site; a failed read falls back to naming it.
-  const storeDraftsQuery = useStoreDrafts(
-    virtualMcpId,
-    blocksV8Project(draftsVm),
-  );
-  const currentIsForeignDraft =
-    blocksV8Project(draftsVm) && currentBranch
-      ? isForeignStoreDraft(currentBranch, storeDraftsQuery.data)
-      : false;
+  const currentDraft = useProjectDraft(virtualMcpId, currentBranch)?.draft;
+  const { addDraft, updateDraft } = useProjectDraftActions(virtualMcpId);
   const isOwnDraftThread = !!userId && activeTask?.created_by === userId;
   const currentIsUnnamedDraft =
     !!sessionRuntime &&
     isOwnDraftThread &&
     !!currentBranch &&
     currentBranch !== draftsBase &&
-    !draftReleases.some((r) => r.branch === currentBranch) &&
-    !storeDraftsQuery.isLoading &&
-    currentIsForeignDraft !== true;
+    currentDraft === null;
   const namedDraftForBranchRef = useRef<string | null>(null);
-  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- one-shot release write for a fresh unnamed draft; no render-time equivalent
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- one-shot draft write for a fresh unnamed draft; no render-time equivalent
   useEffect(() => {
     if (!currentIsUnnamedDraft || !currentBranch || !sessionRuntime) return;
     if (namedDraftForBranchRef.current === currentBranch) return;
     // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- record the branch so a re-render can't create twice
     namedDraftForBranchRef.current = currentBranch;
-    createDraftRelease({
+    addDraft({
       branch: currentBranch,
-      name: nextDraftName(draftReleases, t(draftNameKey(currentBranch))),
-      color: nextReleaseColor(draftReleases.length),
-      createdBy: userId,
-      createdAt: new Date().toISOString(),
+      autoName: t(draftNameKey(currentBranch)),
       runtime: sessionRuntime,
     }).catch(() => {});
-  }, [
-    currentIsUnnamedDraft,
-    currentBranch,
-    sessionRuntime,
-    draftReleases,
-    createDraftRelease,
-    userId,
-    t,
-  ]);
+  }, [currentIsUnnamedDraft, currentBranch, sessionRuntime, addDraft, t]);
 
   /** A CMS draft a coding chat has run on may now hold code: stamp it
    *  `sandbox`. Only once the chat ran (locked): merely opening a draft in a
@@ -321,9 +295,9 @@ function VmEventsBridge({
     sessionRuntime === "sandbox" &&
     isThreadLocked &&
     isOwnDraftThread &&
-    draftReleases.some(
-      (r) => r.branch === currentBranch && r.runtime !== "sandbox",
-    );
+    !!currentDraft &&
+    currentDraft.runtime !== "sandbox" &&
+    !currentDraft.preview;
   const [stampedSandboxBranch, setStampedSandboxBranch] = useState<
     string | null
   >(null);
@@ -335,7 +309,7 @@ function VmEventsBridge({
     setStampedSandboxBranch(currentBranch);
     const branch = currentBranch;
     queueMicrotask(() => {
-      markDraftSandbox(branch).catch(() => {});
+      updateDraft(branch, { runtime: "sandbox" }).catch(() => {});
     });
   }
 
@@ -479,6 +453,42 @@ function ProjectPanelSession({
   );
 }
 
+/**
+ * The thread to resume among `threads` on entering a project: `null` when none
+ * fits, `undefined` while they, or which of their drafts hold code, are read.
+ */
+function useEntryThread(
+  threads: Task[] | undefined,
+  projectId: string,
+  userId: string | undefined,
+  draftKind: ReturnType<typeof useViewDraftKind>,
+): Task | null | undefined {
+  const entity = useVirtualMCP(projectId);
+  const baseBranch = useBaseBranch(entity, null);
+  const hasActiveRepository = !!(entity && getActiveRepository(entity));
+  const runtime = defaultThreadRuntime(entity?.metadata);
+  const candidates = (threads ?? []).filter((thread) =>
+    isEntryCandidate(draftKind, thread, entity?.metadata),
+  );
+  const codeDrafts = useCodeDraftBranches(
+    projectId,
+    hasActiveRepository && runtime === "cms"
+      ? entryDraftBranches(candidates, projectId, userId, baseBranch)
+      : [],
+  );
+  if (!threads || !codeDrafts) return undefined;
+  return (
+    findAgentEntryThread(
+      candidates,
+      projectId,
+      userId,
+      runtime,
+      hasActiveRepository,
+      { baseBranch, codeDrafts },
+    ) ?? null
+  );
+}
+
 function ProjectPanelThread({
   draftKind,
   followProject,
@@ -495,7 +505,6 @@ function ProjectPanelThread({
   const projectId = chat.virtualMcpId;
   const entity = useVirtualMCP(projectId);
   const hasActiveRepository = !!(entity && getActiveRepository(entity));
-  const baseBranch = useBaseBranch(entity, null);
   const { data: session } = authClient.useSession();
   const userId = session?.user?.id;
   const threadActions = useThreadActions();
@@ -515,29 +524,26 @@ function ProjectPanelThread({
     threadId: string | null;
     branch?: string;
   } | null>(null);
-  const findEntry = (candidates: Task[]) =>
-    findAgentEntryThread(
-      candidates.filter((thread) =>
-        isEntryCandidate(draftKind, thread, entity?.metadata),
-      ),
-      projectId,
-      userId,
-      defaultThreadRuntime(entity?.metadata),
-      hasActiveRepository,
-      { baseBranch, releases: entity?.metadata?.releases ?? undefined },
-    );
-  const localEntry = panel || threadsLoading ? undefined : findEntry(threads);
-  // The shared feed is the org-wide latest page; read the project's own threads before minting a duplicate draft.
-  const scopedEntry = useAgentEntryThreads(
+  const localEntry = useEntryThread(
+    panel || threadsLoading ? undefined : threads,
     projectId,
-    !panel && !threadsLoading && !localEntry,
+    userId,
+    draftKind,
   );
-  if (!panel && !threadsLoading && scopedEntry.status !== "loading") {
-    const entry =
-      localEntry ??
-      (scopedEntry.status === "ready"
-        ? findEntry(scopedEntry.threads)
-        : undefined);
+  // The shared feed is the org-wide latest page; read the project's own threads before minting a duplicate draft.
+  const scoped = useAgentEntryThreads(projectId, localEntry === null);
+  const scopedEntry = useEntryThread(
+    scoped.status === "loading"
+      ? undefined
+      : scoped.status === "ready"
+        ? scoped.threads
+        : [],
+    projectId,
+    userId,
+    draftKind,
+  );
+  const entry = localEntry === null ? scopedEntry : localEntry;
+  if (!panel && entry !== undefined) {
     setPanel(
       entry
         ? { threadId: entry.id }
@@ -555,6 +561,12 @@ function ProjectPanelThread({
           : { threadId: null },
     );
   }
+  // Drawn before its draft is known, a CMS project's content says there is
+  // none, then mounts again: the providers around it change with the thread.
+  const waitsForDraft =
+    !panel &&
+    hasActiveRepository &&
+    defaultThreadRuntime(entity?.metadata) === "cms";
 
   const ensured = useEnsureTask(panel?.threadId ?? null, projectId, (id) =>
     id === panel?.threadId ? panel.branch : undefined,
@@ -577,7 +589,7 @@ function ProjectPanelThread({
         sandboxMap={entity?.metadata?.sandboxMap}
       >
         <PanelDraftThreadContext value={separateSandbox ? task.id : null}>
-          {children}
+          {waitsForDraft ? <ChatLayoutPending /> : children}
         </PanelDraftThreadContext>
         {followProject && task && (
           <Navigate

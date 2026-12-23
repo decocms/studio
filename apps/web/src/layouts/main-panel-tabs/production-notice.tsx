@@ -23,7 +23,6 @@ export function ProductionNotice({ virtualMcpId }: { virtualMcpId: string }) {
   const startDraft = useStartDraft({
     virtualMcpId,
     userLabel: branchUserLabel(session?.user),
-    userId: session?.user?.id ?? "",
   });
   // One draft per click: the notice stays up until the session moves to it.
   const [opening, setOpening] = useState(false);

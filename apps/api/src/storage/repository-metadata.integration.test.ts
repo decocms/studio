@@ -99,6 +99,40 @@ describe("repository binding persistence", () => {
     expect(cleared.repository_id).toBeNull();
   });
 
+  test("the drafts in a project's metadata are kept, and no read returns them", async () => {
+    const releases = [{ branch: "a", name: "Black Friday", color: "blue" }];
+    const project = await projects.create(org, user, {
+      title: "Synthetic site with drafts",
+      status: "active",
+      pinned: false,
+      connections: [],
+      metadata: { instructions: null, releases },
+    });
+    const stored = async () => {
+      const row = await database.db
+        .selectFrom("connections")
+        .select("metadata")
+        .where("id", "=", project.id)
+        .executeTakeFirstOrThrow();
+      return JSON.parse(String(row.metadata)) as Record<string, unknown>;
+    };
+    expect(project.metadata).not.toHaveProperty("releases");
+
+    const renamed = await projects.update(project.id, user, {
+      metadata: { instructions: "Be brief" },
+    });
+    expect(renamed.metadata).toEqual({ instructions: "Be brief" });
+    expect(await stored()).toEqual({ instructions: "Be brief", releases });
+    await projects.update(project.id, user, { metadata: null });
+    expect(await stored()).toEqual({ releases });
+
+    const updated = await connections.update(project.id, {
+      metadata: { marker: true },
+    });
+    expect(updated.metadata).toEqual({ marker: true });
+    expect(await stored()).toEqual({ marker: true, releases });
+  });
+
   test("outdated client metadata cannot erase an existing repository binding", async () => {
     const repository = await repositories.upsert({
       organizationId: org,
