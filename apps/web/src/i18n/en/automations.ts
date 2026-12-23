@@ -298,6 +298,8 @@ export const automations = {
     "Direct messages, mentions and replies",
   "automations.channelTriggerDialog.addressedMentions":
     "Only mentions and replies",
+  "automations.channelTriggerDialog.addressedAny":
+    "All, except the connection's own",
   "automations.channelTriggerDialog.conversations": "Conversations",
   "automations.channelTriggerDialog.conversationsPlaceholder":
     "All conversations",
@@ -311,6 +313,8 @@ export const automations = {
   "automations.channelTriggerDialog.add": "Add starter",
   "automations.triggerCard.channelConversation": "Conversation",
   "automations.triggerCard.channelMentionsOnly": "Only mentions and replies",
+  "automations.triggerCard.channelEveryMessage":
+    "All, except the connection's own",
   "automations.triggerCard.channelConversationsOne": "1 conversation",
   "automations.triggerCard.channelConversations": "{count} conversations",
   "automations.triggerCard.channelConnectionMissing": "Connection not found",

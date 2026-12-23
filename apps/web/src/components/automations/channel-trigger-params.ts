@@ -7,7 +7,9 @@
 
 import type { StudioToolOutput } from "@decocms/shared/tools/tool-io";
 
-export type Addressed = "addressed" | "mention_or_reply";
+/** Which messages a trigger takes; "any" (all but the connection's own
+ *  account's) only on an event that allows it (`addressed_any`). */
+export type Addressed = "addressed" | "mention_or_reply" | "any";
 
 /** The message settings of a conversational event, as typed. */
 export interface ChannelTriggerSettings {
@@ -130,6 +132,7 @@ export function issueCreatedParams(
 interface ChannelTriggerSummary {
   conversation: boolean;
   mentionsOnly: boolean;
+  everyMessage: boolean;
   conversationCount: number;
   /** An `issue_transitioned` trigger's status; null for any. */
   toStatus: string | null;
@@ -142,6 +145,7 @@ export function summarizeChannelParams(
   return {
     conversation: params?.conversation === true,
     mentionsOnly: params?.addressed === "mention_or_reply",
+    everyMessage: params?.addressed === "any",
     conversationCount: Array.isArray(ids) ? ids.length : 0,
     toStatus: typeof params?.to_status === "string" ? params.to_status : null,
   };

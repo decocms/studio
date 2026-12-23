@@ -209,7 +209,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token-example",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
     connectionId = integration.connectionId ?? "";

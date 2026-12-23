@@ -19,7 +19,7 @@ export interface JiraIssueLink {
  * are that connection's board conversations (`board:<id>`).
  */
 
-/** The site's channel account id: its host, as migration 301 writes it. */
+/** The site's host, which names its connection. */
 function siteHost(siteUrl: string): string {
   return new URL(siteUrl).host.toLowerCase();
 }
@@ -72,9 +72,11 @@ export class JiraIntegrationStorage {
   /**
    * A Jira site connected as a channel: its validated credential on the
    * org's integration, created, or updated in place when the integration is
-   * that same site (its boards stay). Its connection is the one the integration has, else a
-   * new one named `externalId`. Another site already connected is refused:
-   * an org has one integration (`UNIQUE (organization_id)`).
+   * that same site (its boards stay). Its connection is the one the
+   * integration has, else a new one; its `external_id` becomes the
+   * credential's account (`externalId`, from `/myself`). Another site already
+   * connected is refused: an org has one integration
+   * (`UNIQUE (organization_id)`).
    */
   async connectSite(params: {
     organizationId: string;
@@ -115,6 +117,12 @@ export class JiraIntegrationStorage {
             },
           )
         ).id;
+      await trx
+        .updateTable("channels.connections")
+        .set({ external_id: params.externalId, updated_at: new Date() })
+        .where("organization_id", "=", params.organizationId)
+        .where("id", "=", connectionId)
+        .execute();
       const values = {
         site_url: params.siteUrl,
         email: params.email,

@@ -58,7 +58,11 @@ import {
 const ISSUE_CREATED = "issue_created";
 const ISSUE_TRANSITIONED = "issue_transitioned";
 
-const ADDRESSED: readonly Addressed[] = ["addressed", "mention_or_reply"];
+const ADDRESSED: readonly Addressed[] = [
+  "addressed",
+  "mention_or_reply",
+  "any",
+];
 
 const isAddressed = (value: string): value is Addressed =>
   ADDRESSED.some((a) => a === value);
@@ -95,11 +99,16 @@ export function ChannelTriggerDialog({
     open && onTransition ? connectionId : null,
     transition,
   );
+  // "any" only where the event allows it.
+  const shown: ChannelTriggerSettings =
+    settings.addressed === "any" && !event?.addressed_any
+      ? { ...settings, addressed: "addressed" }
+      : settings;
   const result = conversational
     ? conversationParams({
-        ...settings,
+        ...shown,
         // Off only where the event allows it.
-        conversation: settings.conversation || !event?.conversation_optional,
+        conversation: shown.conversation || !event?.conversation_optional,
       })
     : null;
   const params: Record<string, unknown> | null = result
@@ -275,7 +284,8 @@ export function ChannelTriggerDialog({
             <ConversationSettings
               connectionId={connectionId}
               optional={event?.conversation_optional ?? false}
-              settings={settings}
+              addressedAny={event?.addressed_any ?? false}
+              settings={shown}
               set={set}
             />
           )}
@@ -353,16 +363,20 @@ function ConversationPicker({
  * The conversation switch and, under it, the message settings. The switch
  * is locked on where the event allows no plain runs (`optional`); off, each
  * message starts a run of its own, and the wait and the per-minute rate,
- * which are a conversation's, are hidden.
+ * which are a conversation's, are hidden. Every message but the
+ * connection's own is offered only where the event allows it
+ * (`addressedAny`).
  */
 function ConversationSettings({
   connectionId,
   optional,
+  addressedAny,
   settings,
   set,
 }: {
   connectionId: string;
   optional: boolean;
+  addressedAny: boolean;
   settings: ChannelTriggerSettings;
   set: <K extends keyof ChannelTriggerSettings>(
     key: K,
@@ -418,6 +432,11 @@ function ConversationSettings({
             <SelectItem value="mention_or_reply">
               {t("automations.channelTriggerDialog.addressedMentions")}
             </SelectItem>
+            {addressedAny && (
+              <SelectItem value="any">
+                {t("automations.channelTriggerDialog.addressedAny")}
+              </SelectItem>
+            )}
           </SelectContent>
         </Select>
       </div>
