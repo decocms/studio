@@ -133,11 +133,11 @@ describe("the deco.chat channel", () => {
       )
     ).connection.id;
 
-  /** One of the connection's credentials. */
-  const use = (purpose: string, id = connectionId) => ({
+  /** Where a connection's credential for `name` is. */
+  const purpose = (name: string, id = connectionId) => ({
     organizationId: ORG_ID,
     connectionId: id,
-    purpose,
+    purpose: name,
   });
 
   const deliver = (body: string, headers: Record<string, string>) =>
@@ -231,8 +231,8 @@ describe("the deco.chat channel", () => {
     expect((await channels.connectionPolicy(connectionId))?.externalId).toBe(
       BOT_ID,
     );
-    expect((await credentials.read(use("api")))?.secret).toBe("new-token");
-    expect((await credentials.read(use("webhook")))?.secret).toBe(SECRET);
+    expect((await credentials.read(purpose("api")))?.secret).toBe("new-token");
+    expect((await credentials.read(purpose("webhook")))?.secret).toBe(SECRET);
   });
 
   it("save_bot refuses a bot that another connection of the organization has", async () => {
@@ -248,7 +248,7 @@ describe("the deco.chat channel", () => {
 
   it("a delivery's scope reaches only the credentials of its connection", async () => {
     const other = await connect();
-    const theirs = await credentials.save(use("reader", other), {
+    const theirs = await credentials.save(purpose("reader", other), {
       type: "token",
       secret: "theirs",
       createdBy: null,
@@ -261,18 +261,18 @@ describe("the deco.chat channel", () => {
     ).storage.credentials;
 
     for (const reach of [
-      () => scoped.read(use("reader", other)),
+      () => scoped.read(purpose("reader", other)),
       () => scoped.get(grant.connectionId),
-      () => scoped.replaceIfUnchanged(grant, { ...grant, accessToken: "ours" }),
+      () => scoped.replaceIfUnchanged(grant, { ...grant, expiresAt: null }),
       () => scoped.deleteIfUnchanged(grant),
     ]) {
       await expect(reach()).rejects.toThrow("Outside the delivery's");
     }
-    expect((await credentials.read(use("reader", other)))?.secret).toBe(
+    expect((await credentials.read(purpose("reader", other)))?.secret).toBe(
       "theirs",
     );
 
-    const own = await scoped.read(use("api"));
+    const own = await scoped.read(purpose("api"));
     expect((await scoped.get(own?.id ?? ""))?.accessToken).toBe(
       "bot-token-example",
     );
@@ -325,7 +325,7 @@ describe("the deco.chat channel", () => {
   });
 
   const withReader = (expiresAt = new Date(Date.now() + 3_600_000)) =>
-    credentials.save(use("reader"), {
+    credentials.save(purpose("reader"), {
       type: "oauth",
       secret: "access-1",
       refreshToken: "refresh-1",
@@ -491,7 +491,9 @@ describe("the deco.chat channel", () => {
       ["42", "Ana"],
     ]);
     expect(listed.notice).toBe(READER_NOT_IN_ROOM);
-    expect((await credentials.read(use("reader")))?.secret).toBe("access-1");
+    expect((await credentials.read(purpose("reader")))?.secret).toBe(
+      "access-1",
+    );
   });
 
   describe("a reader whose token deco.chat refuses", () => {
@@ -525,7 +527,9 @@ describe("the deco.chat channel", () => {
       // The live room, which has no line.
       expect((await listMessages()).messages).toEqual([]);
       expect(refreshes).toEqual(["refresh-1"]);
-      expect((await credentials.read(use("reader")))?.secret).toBe("access-2");
+      expect((await credentials.read(purpose("reader")))?.secret).toBe(
+        "access-2",
+      );
       expect(before.reader_connected_by).toBe(USER_ID);
       expect(await action("setup_status")).toEqual(before);
     });
@@ -547,14 +551,16 @@ describe("the deco.chat channel", () => {
       onRefresh(renewed);
       roomFor(null);
       expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
-      expect(await credentials.read(use("reader"))).toBeNull();
+      expect(await credentials.read(purpose("reader"))).toBeNull();
     });
 
     it("stays when deco.chat can't answer now, and the list says so", async () => {
       onRefresh(() => new Response("down", { status: 503 }));
       roomFor(null);
       await expect(listMessages()).rejects.toThrow("didn't renew the login");
-      expect((await credentials.read(use("reader")))?.secret).toBe("access-1");
+      expect((await credentials.read(purpose("reader")))?.secret).toBe(
+        "access-1",
+      );
     });
   });
 
@@ -635,7 +641,7 @@ describe("the deco.chat channel", () => {
           .update(sent?.get("code_verifier") ?? "")
           .digest("base64url"),
       ).toBe(url.searchParams.get("code_challenge") ?? "");
-      const reader = await credentials.read(use("reader"));
+      const reader = await credentials.read(purpose("reader"));
       expect(await credentials.get(reader?.id ?? "")).toMatchObject({
         accessToken: "access-1",
         refreshToken: "refresh-1",

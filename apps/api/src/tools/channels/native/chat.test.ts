@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
+// `chat.ts` imports it at its first use, which here is a lookup with a time limit.
+import "@/oauth/token-refresh";
 import type { InsertedMessage } from "@/storage/channels";
 import { bindAction, inventory } from "../action-binding";
 import { ChannelEventsBodySchema } from "../ingest-events";

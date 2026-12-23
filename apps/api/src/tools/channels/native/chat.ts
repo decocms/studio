@@ -30,7 +30,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { getUserId, type StudioContext } from "@/core/studio-context";
-import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import type {
   ChannelEvent,
   ChannelMessage,
@@ -826,6 +825,10 @@ async function asReader<T>(
   const { credentials } = ctx.storage;
   const reader = await credentials.read({ ...target, purpose: "reader" });
   if (!reader) return null;
+  // Imported here: it reaches `./index`, which imports this module.
+  const { getValidDownstreamAccessToken } = await import(
+    "@/oauth/token-refresh"
+  );
   let refused: string | null = null;
   for (const force of [false, true]) {
     const { state, accessToken } = await getValidDownstreamAccessToken({
