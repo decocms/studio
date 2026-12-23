@@ -589,7 +589,7 @@ function Fact({
 
 function Notice({ children }: { children: React.ReactNode }) {
   return (
-    <Alert variant="warning" className="m-3 mb-0 w-auto shrink-0">
+    <Alert variant="warning" className="m-3 w-auto shrink-0">
       <AlertTriangle />
       <AlertDescription className="break-words">{children}</AlertDescription>
     </Alert>
