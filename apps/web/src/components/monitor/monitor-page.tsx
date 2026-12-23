@@ -437,9 +437,11 @@ export function MonitorPage({
   // source carries its own button.
   const unconnected = board.sources.every((s) => s.state === "off");
 
-  // Your org's own day, so not on one project's or one customer's numbers.
+  // Your org's own day, so not on one project's or one customer's numbers. The
+  // route's scope, not `scopeId`: an org with a single project picks it on its
+  // own, and that is still the org's Monitor.
   const onAnalysis =
-    scopeId ||
+    routeScope ||
     selection.project ||
     (selection.customer && selection.customer !== "all")
       ? undefined
