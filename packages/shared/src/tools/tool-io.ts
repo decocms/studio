@@ -7349,6 +7349,7 @@ export interface StudioToolIO {
     input: {
       projectId: string;
       kind?: "blog" | "site" | undefined;
+      search?: string | undefined;
       branches?: string[] | undefined;
       cursor?: string | undefined;
       limit?: number | undefined;

@@ -81,6 +81,15 @@ export const PROJECT_DRAFT_LIST = defineTool({
       .enum(["blog", "site"])
       .optional()
       .describe("Only the Blog's drafts, or only the site's. Default: both"),
+    search: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe(
+        "Only drafts whose name, or their author's, contains this. Case and accents don't matter",
+      ),
     branches: z
       .array(Branch)
       .min(1)

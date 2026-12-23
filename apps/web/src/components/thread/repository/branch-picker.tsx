@@ -42,6 +42,7 @@ import {
   CommandItem,
   CommandList,
 } from "@decocms/ui/components/command.tsx";
+import { SearchInput } from "@decocms/ui/components/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
 import {
   ChevronDown,
@@ -69,6 +70,7 @@ import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useDecoServeConnection } from "@/hooks/use-deco-serve-connection";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 import { useBlogView } from "@/hooks/use-blog-view";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useT } from "@/i18n/use-t.ts";
 import { toast } from "sonner";
@@ -95,6 +97,9 @@ import { storeDraftVia, useDiscardStoreDraft } from "./cms-store-drafts";
 /** A coding draft's icon in place of its dot; the negative margin keeps the
  *  dot's 8px footprint so names stay aligned with every other row. */
 const CODE_ICON_CLASS = "-mx-[3px] h-3.5 w-3.5 shrink-0";
+
+/** A list with more drafts than this can be searched. */
+const SEARCH_ABOVE = 8;
 
 /** The selected row's ref: brings it into view once, when it is drawn. */
 const scrollToSelected = (row: HTMLDivElement | null) =>
@@ -185,7 +190,12 @@ export function BranchPicker({
   const blogView = useBlogView();
   const draftKind = blogView ? viewKind : null;
   const isHeader = placement === "header";
-  const [open, setOpen] = useState(false);
+  const [open, setIsOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const setOpen = (next: boolean) => {
+    setIsOpen(next);
+    if (!next) setSearch("");
+  };
   const [advanced, setAdvanced] = useState(false);
   const [advancedTab, setAdvancedTab] = useState<"branches" | "prs" | "local">(
     "branches",
@@ -240,18 +250,32 @@ export function BranchPicker({
     baseIsDraft,
     found,
   });
-  /** The view's own drafts, plus the current one whatever its kind. */
+  /** The view's own drafts, plus the current one whatever its kind. Which one
+   *  can be deleted, and where to go after it, comes from here, not a search. */
   const list = useProjectDraftPages(virtualMcpId, draftKind, open);
-  const rows = pickerRows({
+  const all = pickerRows({
     pages: list.pages,
     current: isBase ? undefined : found,
     projectDefault,
   });
+  const canSearch =
+    !!search ||
+    (list.pages.length > 0 && list.hasMore) ||
+    all.drafts.length + all.cmsDrafts.length > SEARCH_ABOVE;
+  // The tool takes 100 characters. Clearing the field doesn't wait.
+  const typed = search.trim().slice(0, 100);
+  const settled = useDebouncedValue(typed, 300);
+  const term = typed && settled;
+  /** What is on screen: `list`, or with a term only what it finds. */
+  const shown = useProjectDraftPages(virtualMcpId, draftKind, open, term);
+  const rows = term
+    ? pickerRows({ pages: shown.pages, current: undefined, projectDefault })
+    : all;
   const listRef = useRef<HTMLDivElement>(null);
   const moreRef = useInfiniteScroll(
-    list.loadMore,
-    list.hasMore,
-    list.isFetching,
+    shown.loadMore,
+    shown.hasMore,
+    shown.isFetching,
     listRef,
   );
 
@@ -259,7 +283,7 @@ export function BranchPicker({
   // view's kind remains to move to. Without one, the session would fall back
   // to production, where a Fast Preview save commits to the live site.
   const canDeleteRelease = (r: ProjectDraft) =>
-    !!siblingDraft(rows.drafts, r.branch, projectDefault);
+    !!siblingDraft(all.drafts, r.branch, projectDefault);
 
   const currentLabel = isBase
     ? t("thread.branchPicker.live")
@@ -420,7 +444,7 @@ export function BranchPicker({
     // (non-`sandbox` first, so a CMS chat stays put) — never to production,
     // where a Fast Preview save commits to the live site.
     if (r.branch === value) {
-      const sibling = siblingDraft(rows.drafts, r.branch, projectDefault);
+      const sibling = siblingDraft(all.drafts, r.branch, projectDefault);
       if (sibling) pick(sibling.branch, sibling);
       else setOpen(false);
     } else setOpen(false);
@@ -444,7 +468,9 @@ export function BranchPicker({
       <ReleaseRow
         key={r.branch}
         rowRef={
-          !localActive && r.branch === value ? scrollToSelected : undefined
+          !term && !localActive && r.branch === value
+            ? scrollToSelected
+            : undefined
         }
         dot={draftDotClass(r.color)}
         codeIcon={
@@ -470,7 +496,7 @@ export function BranchPicker({
     setPendingDiscard(null);
     if (!d) return;
     if (d.name === value) {
-      const sibling = siblingDraft(rows.drafts, d.name, projectDefault);
+      const sibling = siblingDraft(all.drafts, d.name, projectDefault);
       if (!sibling) return;
       pick(sibling.branch, sibling);
     }
@@ -493,7 +519,11 @@ export function BranchPicker({
     ) : (
       <ReleaseRow
         key={`store:${d.name}`}
-        rowRef={!localActive && d.name === value ? scrollToSelected : undefined}
+        rowRef={
+          !term && !localActive && d.name === value
+            ? scrollToSelected
+            : undefined
+        }
         dot={draftDotClass(undefined)}
         label={d.name}
         creator={creatorName(d.createdBy)}
@@ -509,7 +539,7 @@ export function BranchPicker({
         }}
         onDelete={() => setPendingDiscard(d)}
         deleteBlocked={
-          d.name === value && !siblingDraft(rows.drafts, d.name, projectDefault)
+          d.name === value && !siblingDraft(all.drafts, d.name, projectDefault)
         }
       />
     );
@@ -620,6 +650,20 @@ export function BranchPicker({
           />
         ) : (
           <>
+            {canSearch && (
+              <SearchInput
+                className="mb-1.5"
+                value={search}
+                onChange={(next) => {
+                  setSearch(next);
+                  listRef.current?.scrollTo({ top: 0 });
+                }}
+                placeholder={t("thread.branchPicker.searchDrafts")}
+                isSearching={!!term && shown.isFetching}
+                // To just type. On touch it would open the keyboard.
+                autoFocus={!window.matchMedia("(pointer: coarse)").matches}
+              />
+            )}
             {/* Scroll the list, not the popover: the rows below must stay reachable. */}
             <div
               ref={listRef}
@@ -629,7 +673,7 @@ export function BranchPicker({
                 isV8 && "gap-1",
               )}
             >
-              {!isV8 && localActive && localUrl && (
+              {!term && !isV8 && localActive && localUrl && (
                 <LocalRow
                   rowRef={scrollToSelected}
                   url={localUrl}
@@ -638,7 +682,8 @@ export function BranchPicker({
                   onTurnOff={() => clearLocal()}
                 />
               )}
-              {unlisted &&
+              {!term &&
+                unlisted &&
                 value &&
                 (editing === value ? (
                   <RenameInput
@@ -662,7 +707,7 @@ export function BranchPicker({
                       setEditing(value);
                       setEditName(
                         nextDraftName(
-                          rows.drafts.map((d) => d.name),
+                          all.drafts.map((d) => d.name),
                           t(draftNameKey(value)),
                         ),
                       );
@@ -684,28 +729,33 @@ export function BranchPicker({
                 </ReleaseGroupHeader>
               )}
               {rows.code.map(releaseRow)}
-              {list.isError ? (
+              {shown.isError ? (
                 <button
                   type="button"
-                  onClick={list.retry}
+                  onClick={shown.retry}
                   className="p-2 text-left text-xs text-muted-foreground hover:text-foreground"
                 >
                   {t("thread.branchPicker.loadError")}
                 </button>
+              ) : shown.hasMore ? (
+                <p
+                  // Drawn again after each page, to load the next one when
+                  // this is still in view.
+                  key={String(shown.isFetching)}
+                  ref={moreRef}
+                  className="p-2 text-xs text-muted-foreground"
+                >
+                  {t("thread.branchPicker.loadingMore")}
+                </p>
               ) : (
-                list.hasMore && (
-                  <p
-                    // Drawn again after each page, to load the next one when
-                    // this is still in view.
-                    key={String(list.isFetching)}
-                    ref={moreRef}
-                    className="p-2 text-xs text-muted-foreground"
-                  >
-                    {t("thread.branchPicker.loadingMore")}
+                term &&
+                rows.drafts.length + rows.cmsDrafts.length === 0 && (
+                  <p className="p-2 text-xs text-muted-foreground">
+                    {t("thread.branchPicker.noDraftsFound")}
                   </p>
                 )
               )}
-              {isV8 && (
+              {!term && isV8 && (
                 <V8LocalhostRow
                   virtualMcpId={virtualMcpId}
                   branch={value}
@@ -715,7 +765,8 @@ export function BranchPicker({
                 />
               )}
             </div>
-            {(unlisted ||
+            {(term ||
+              unlisted ||
               rows.drafts.length > 0 ||
               rows.cmsDrafts.length > 0 ||
               rows.top.draft ||

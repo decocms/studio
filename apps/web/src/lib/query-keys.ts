@@ -223,9 +223,14 @@ export const KEYS = {
   // The draft on one of a project's branches.
   projectDraft: (orgId: string, projectId: string, branch: string) =>
     ["project-draft", orgId, projectId, branch] as const,
-  // The version switcher's pages of drafts; `All` is every kind's prefix.
-  projectDraftPages: (orgId: string, projectId: string, kind: string | null) =>
-    ["project-draft-pages", orgId, projectId, kind] as const,
+  // The version switcher's pages of drafts, all of them or a search's; `All` is
+  // the prefix of every kind and search.
+  projectDraftPages: (
+    orgId: string,
+    projectId: string,
+    kind: string | null,
+    search: string,
+  ) => ["project-draft-pages", orgId, projectId, kind, search] as const,
   projectDraftPagesAll: (orgId: string, projectId: string) =>
     ["project-draft-pages", orgId, projectId] as const,
 

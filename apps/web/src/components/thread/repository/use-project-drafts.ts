@@ -69,16 +69,18 @@ export function useProjectDraft(
   return data;
 }
 
-/** The version switcher's pages of drafts, read while it is `open`. */
+/** The version switcher's pages of drafts, read while it is `open`: all of
+ *  them, or the ones `search` finds by name or author. */
 export function useProjectDraftPages(
   projectId: string,
   kind: DraftKind | null,
   open: boolean,
+  search = "",
 ) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const queryKey = KEYS.projectDraftPages(org.id, projectId, kind);
+  const queryKey = KEYS.projectDraftPages(org.id, projectId, kind, search);
   const query = useInfiniteQuery({
     queryKey,
     enabled: open,
@@ -89,10 +91,18 @@ export function useProjectDraftPages(
       studio.call("PROJECT_DRAFT_LIST", {
         projectId,
         kind: kind ?? undefined,
+        search: search || undefined,
         cursor: pageParam,
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
+    // What was on screen stays while a search loads, but never another
+    // project's drafts or another kind's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === projectId &&
+      previousQuery.queryKey[3] === kind
+        ? previous
+        : undefined,
   });
   return {
     pages: query.data?.pages ?? [],

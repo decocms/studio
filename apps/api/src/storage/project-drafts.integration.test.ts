@@ -120,12 +120,14 @@ describe("ProjectDraftStorage", () => {
     const pages = async (
       limit: number,
       defaultRuntime: "cms" | "sandbox" = "cms",
+      search?: string,
     ) => {
       const branches: string[] = [];
       let cursor: string | undefined;
       do {
         const page = await drafts.list(PROJECT, {
           defaultRuntime,
+          search,
           cursor,
           limit,
         });
@@ -155,6 +157,15 @@ describe("ProjectDraftStorage", () => {
       "earlier",
       "code-old",
     ]);
+    // What a search finds comes in the same order and pages.
+    for (const limit of [1, 3, 4]) {
+      expect(await pages(limit, "cms", "e-")).toEqual([
+        "tie-b",
+        "tie-a",
+        "code-new",
+        "code-old",
+      ]);
+    }
     await expect(
       drafts.list(PROJECT, { defaultRuntime: "cms", cursor: "x", limit: 1 }),
     ).rejects.toThrow("cursor");
@@ -181,6 +192,38 @@ describe("ProjectDraftStorage", () => {
     expect(
       await list({ branches: ["site-1", "blog-draft-1", "gone"] }),
     ).toEqual([["site-1", "blog-draft-1"], false]);
+  });
+
+  test("searches by the draft's name or its author's", async () => {
+    await insertProject("vir_2");
+    await sql`UPDATE "user" SET name = 'Joao Prado' WHERE id = 'user_123'`.execute(
+      database.db,
+    );
+    for (const [projectId, branch, name, createdBy] of [
+      [PROJECT, "promo", "Promoção 100%", USER],
+      [PROJECT, "price", "Price 1000", USER],
+      [PROJECT, "auto-1", "Draft 1", "user_123"],
+      [PROJECT, "auto-2", "Draft 2", null],
+      ["vir_2", "theirs", "Promoção 100%", "user_123"],
+    ] as const) {
+      await drafts.add(projectId, { branch, name, createdBy });
+    }
+    const search = async (term: string) =>
+      (
+        await drafts.list(PROJECT, {
+          defaultRuntime: "cms",
+          limit: 50,
+          search: term,
+        })
+      ).drafts.map((draft) => draft.branch);
+
+    expect(await search("PRICE")).toEqual(["price"]);
+    // With or without accents, on either side.
+    expect(await search("promocao")).toEqual(["promo"]);
+    expect(await search("joão")).toEqual(["auto-1"]);
+    // `%` is only a character. The branch isn't searched.
+    expect(await search("100%")).toEqual(["promo"]);
+    expect(await search("auto-")).toEqual([]);
   });
 
   test("a removed draft can be added again, and goes with its project", async () => {
@@ -254,6 +297,12 @@ describe("ProjectDraftStorage", () => {
     expect(
       await drafts.listUnlistedCmsDrafts(ORG, PROJECT, { kind: "blog" }),
     ).toEqual([all[1]!]);
+    expect(
+      await drafts.listUnlistedCmsDrafts(ORG, PROJECT, { search: "PÚSH" }),
+    ).toEqual([all[2]!]);
+    expect(
+      await drafts.listUnlistedCmsDrafts(ORG, PROJECT, { search: "test user" }),
+    ).toEqual(all);
     expect(await drafts.listUnlistedCmsDrafts("org_123", PROJECT, {})).toEqual(
       [],
     );
