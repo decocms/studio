@@ -582,6 +582,8 @@ export function ArrayField({
               onBreadcrumbChange: (nextPath) => {
                 onBreadcrumbChange?.([...itemPrefix(), ...nextPath]);
               },
+              // Opened by the item's crumb: a section item shows its props, not a row that opens it.
+              focused: compact,
               meta,
               decofile,
               onSaveReferencedBlock,
