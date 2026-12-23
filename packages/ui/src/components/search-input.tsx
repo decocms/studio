@@ -12,6 +12,7 @@ interface SearchInputProps {
   className?: string;
   isSearching?: boolean;
   disabled?: boolean;
+  autoFocus?: boolean;
 }
 
 /** A search field: the glass, or a spinner while results load. */
@@ -23,6 +24,7 @@ function SearchInput({
   className,
   isSearching,
   disabled,
+  autoFocus,
 }: SearchInputProps) {
   return (
     <InputGroup size="sm" className={className}>
@@ -36,6 +38,7 @@ function SearchInput({
         onKeyDown={onKeyDown}
         placeholder={placeholder}
         disabled={disabled}
+        autoFocus={autoFocus}
       />
     </InputGroup>
   );
