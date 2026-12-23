@@ -103,6 +103,8 @@ const INSTALL_VERSION = "v7";
 export async function enqueueInstallStudioPack(
   input: InstallStudioPackInput,
 ): Promise<void> {
+  // DBOS refuses to start a workflow inside a step (a first DM's `provision`).
+  if (DBOS.isInStep()) return installStudioPackWorkflowFn(input);
   await DBOS.startWorkflow(installStudioPackWorkflow, {
     workflowID: `install-studio-pack:${INSTALL_VERSION}:${input.orgId}`,
   })(input);

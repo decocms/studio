@@ -12,6 +12,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
 import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
+import { authOrganizationApi } from "@/auth";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
@@ -32,8 +33,12 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
-import type { ProvisionChannelAccountInput } from "@/tools/channel-accounts/provision";
+import {
+  type ProvisionChannelAccountInput,
+  provisionChannelAccount,
+} from "@/tools/channel-accounts/provision";
 import { allowedMessages } from "@/tools/channels/policy-gate";
+import { STUDIO_PACK_AGENTS } from "@/tools/virtual/studio-pack";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
@@ -1132,28 +1137,14 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     const failures: Error[] = [];
     setChannelEventRuntime({
       db: database.db,
-      // Stands in for `provisionChannelAccount` (its own tests are in
-      // channel-accounts-provision.integration.test.ts): the mapping only.
       provisionAccount: async (input) => {
         provisioned.push(input);
         const failure = failures.shift();
         if (failure) throw failure;
-        await database.db
-          .insertInto("channel_accounts")
-          .values({
-            channel: input.channel,
-            account_id: input.accountId,
-            account_name: input.accountName,
-            user_id: "user_1",
-            organization_id: ORG,
-          })
-          .execute();
-        return {
-          userId: "user_1",
-          organizationId: ORG,
-          organizationSlug: ORG,
-          created: false,
-        };
+        return provisionChannelAccount(
+          { db: database.db, authApi: authOrganizationApi },
+          input,
+        );
       },
     });
     const body = (...events: unknown[]) => JSON.stringify({ events });
@@ -1175,9 +1166,6 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     });
     try {
       // No Dex here: given up at once, and the batch is offered all the same.
-      failures.push(
-        Object.assign(new Error("no Dex"), { name: "DexUserMissingError" }),
-      );
       await ingest(
         connection.id,
         post,
@@ -1191,12 +1179,31 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       expect((await outcomeOf(connection.id)).placed).toContain("g-1");
 
       // A failure that passes is tried again, before the offer.
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+      `.execute(database.db);
       failures.push(new Error("connection reset"));
       await ingest(connection.id, post, body(ana, message("m-2")));
       expect(provisioned.slice(1)).toEqual([
         { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
         { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
       ]);
+      // The org made in the step has its built-in agents.
+      const { organization_id: org } = await database.db
+        .selectFrom("channel_accounts")
+        .select("organization_id")
+        .where("account_id", "=", phone)
+        .executeTakeFirstOrThrow();
+      const agents = await database.db
+        .selectFrom("connections")
+        .select("id")
+        .where("organization_id", "=", org)
+        .execute();
+      expect(agents.map((a) => a.id)).toEqual(
+        expect.arrayContaining(STUDIO_PACK_AGENTS.map((a) => a.getId(org))),
+      );
 
       // Mapped now: its next message provisions nothing, and neither does
       // the number's own message, a group's, a chat with no phone, an old
