@@ -522,6 +522,29 @@ describe("ChannelsStorage: a conversation that changes connection", () => {
     });
   });
 
+  test("an account that stopped receiving it neither takes nor marks another's; a move leaves the mark behind", async () => {
+    const a = await connect();
+    const b = await connect();
+    const id = group();
+    const held = async () =>
+      (await channels.listConversations(orgId, { limit: 100 })).conversations
+        .filter((c) => c.id === id)
+        .map((c) => [c.connection_id, c.not_receiving_since]);
+    await channels.ingest(orgId, a, [conversation(id), message(id, "m-1")]);
+
+    await channels.ingest(orgId, b, [
+      conversation(id, { receiving: false }),
+      message(id, "m-2"),
+    ]);
+    expect(await held()).toEqual([[a, null]]);
+    expect((await messagesOf(a, id)).map((m) => m.id)).toEqual(["m-2", "m-1"]);
+
+    await channels.ingest(orgId, a, [conversation(id, { receiving: false })]);
+    expect(await held()).toEqual([[a, expect.any(String)]]);
+    await channels.ingest(orgId, b, [message(id, "m-3")]);
+    expect(await held()).toEqual([[b, null]]);
+  });
+
   test("merged copies keep the claim, the claimer's mentions, and no mentions once withheld", async () => {
     const a = await connect();
     const b = await connect();

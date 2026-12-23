@@ -106,6 +106,14 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       space: label.optional(),
       started_at: stamp.optional(),
       last_message_at: stamp.optional(),
+      /**
+       * Whether the connected account receives this conversation now. `false`:
+       * it left the conversation or is disconnected, so nothing new arrives.
+       * Omitted keeps what is stored. Each connection speaks for its own
+       * account: its `false` neither takes nor marks a conversation another
+       * connection holds.
+       */
+      receiving: z.boolean().optional(),
       deleted_at: stamp.optional(),
       raw: raw.optional(),
       /**
@@ -363,6 +371,8 @@ export interface ChannelConversation {
   space: string | null;
   started_at: string | null;
   last_message_at: string | null;
+  /** When the connected account stopped receiving it; null while it does. */
+  not_receiving_since: string | null;
   visibility: ChannelVisibility;
   labels: ChannelConversationLabel[];
   /** Its dispatcher's switch; false for a share key, which can't change it. */
@@ -2394,6 +2404,15 @@ export class ChannelsStorage {
       ),
       (c) => c.id,
     );
+    // The last event that says it, even when a later one leaves it out.
+    const receiving = new Map(
+      events.flatMap((e) =>
+        e.type === "conversation.upsert" &&
+        e.conversation.receiving !== undefined
+          ? [[e.conversation.id, e.conversation.receiving] as const]
+          : [],
+      ),
+    );
     // In id order, so concurrent batches take the rows in the same order.
     const people = lastByKey(
       events.flatMap((e) => (e.type === "person.upsert" ? [e.person] : [])),
@@ -2421,6 +2440,11 @@ export class ChannelsStorage {
     const referenced = [
       ...new Set([...claims, ...deletes.map((d) => d.conversation_id)]),
     ];
+    // An account that doesn't receive a conversation doesn't take it from the
+    // connection that holds it.
+    for (const [id, receives] of receiving) {
+      if (!receives) claims.delete(id);
+    }
     const kinds = new Map(
       conversations.flatMap((c) => (c.kind ? [[c.id, c.kind] as const] : [])),
     );
@@ -2451,6 +2475,9 @@ export class ChannelsStorage {
       };
 
       if (conversations.length) {
+        const received = [...receiving.keys()].filter((id) =>
+          receiving.get(id),
+        );
         await trx
           .insertInto("channels.conversations")
           .values(
@@ -2463,6 +2490,11 @@ export class ChannelsStorage {
               space: c.space ?? null,
               started_at: c.started_at ?? null,
               last_message_at: c.last_message_at ?? null,
+              not_receiving_since:
+                receiving.get(c.id) === false &&
+                settled.homeOf(c.id) === connectionId
+                  ? now
+                  : null,
               deleted_at: c.deleted_at ?? null,
               raw: json(c.raw),
               visibility: c.visibility,
@@ -2477,6 +2509,8 @@ export class ChannelsStorage {
               space: keep("conversations", "space"),
               started_at: keep("conversations", "started_at"),
               last_message_at: sql<Date>`greatest(conversations.last_message_at, excluded.last_message_at)`,
+              not_receiving_since: sql<never>`case when excluded.external_id = any(${received}::text[]) then null
+                else coalesce(conversations.not_receiving_since, excluded.not_receiving_since) end`,
               deleted_at: keep("conversations", "deleted_at"),
               raw: keep("conversations", "raw"),
               updated_at: now,
@@ -2834,6 +2868,7 @@ export class ChannelsStorage {
         space: r.space,
         started_at: isoOrNull(r.started_at),
         last_message_at: isoOrNull(r.last_message_at),
+        not_receiving_since: isoOrNull(r.not_receiving_since),
         visibility: r.visibility,
         labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
         dispatcher_enabled: scope ? false : r.dispatcher_enabled,

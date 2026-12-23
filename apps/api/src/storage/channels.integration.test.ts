@@ -827,6 +827,53 @@ describe("ChannelsStorage", () => {
     expect(await lastAt()).toBe("2026-04-01T00:00:00.000Z");
   });
 
+  test("receiving: false keeps when it first stopped, true clears it, omitted keeps what is stored", async () => {
+    const { connection } = await connect();
+    /** One batch, with an event per value. */
+    const say = (...values: (boolean | undefined)[]) =>
+      channels.ingest(
+        orgId,
+        connection.id,
+        values.map((receiving) => ({
+          type: "conversation.upsert" as const,
+          conversation: { id: "chat-1", receiving },
+        })),
+      );
+    const since = async () =>
+      (
+        await channels.listConversations(orgId, {
+          connectionId: connection.id,
+          limit: 1,
+        })
+      ).conversations[0]?.not_receiving_since;
+
+    await say(undefined);
+    expect(await since()).toBeNull();
+    await say(false);
+    expect(await since()).toEqual(expect.any(String));
+
+    const first = "2026-01-01T00:00:00.000Z";
+    await database.db
+      .updateTable("channels.conversations")
+      .set({ not_receiving_since: first })
+      .where("connection_id", "=", connection.id)
+      .execute();
+    await say(false);
+    await say(undefined);
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-02T00:00:00.000Z"),
+    ]);
+    expect(await since()).toBe(first);
+    await say(true);
+    expect(await since()).toBeNull();
+
+    // In one batch, the last event that says it wins.
+    await say(true, false, undefined);
+    expect(await since()).toEqual(expect.any(String));
+    await say(false, true, undefined);
+    expect(await since()).toBeNull();
+  });
+
   test("a delete marks the message deleted and hides it from search", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [

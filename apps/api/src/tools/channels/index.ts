@@ -162,6 +162,11 @@ const ConversationSchema = z.object({
   space: z.string().nullable(),
   started_at: z.string().nullable(),
   last_message_at: z.string().nullable(),
+  /**
+   * When the connected account stopped receiving it (it left the conversation
+   * or is disconnected), so nothing new arrives; null while it does.
+   */
+  not_receiving_since: z.string().nullable(),
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
   labels: z.array(ConversationLabelSchema),
