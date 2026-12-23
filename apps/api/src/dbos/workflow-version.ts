@@ -181,5 +181,12 @@
  * must not run a v25 delivery. v24 runs are started again under v25 by the
  * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
  * sweep's own re-offer applies the policy inside its existing step.
+ *
+ * Version 26 adds a `provision` step (tried again while it fails) to
+ * `channelEventWorkflow`, between `policy` and `offer`, for a batch on the
+ * number's own connection with a recent DM from a phone the policy lets
+ * through: one with no account gets its user and org there. A v25 run
+ * replayed on v26 would find `offer` recorded where `provision` now runs.
+ * v25 runs are started again under v26 by the segment sweep, as for v22.
  */
-export const DBOS_WORKFLOW_VERSION = "25";
+export const DBOS_WORKFLOW_VERSION = "26";
