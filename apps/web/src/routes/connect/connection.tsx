@@ -11,7 +11,10 @@ import { useParams, useSearch } from "@tanstack/react-router";
 import { ConnectScreen } from "@/components/connect-screen";
 import { IntegrationIcon } from "@/components/integration-icon";
 import { useT } from "@/i18n/use-t.ts";
-import { persistOAuthToken } from "@/lib/authenticate-and-persist-oauth";
+import {
+  type ConnectionGrant,
+  persistOAuthToken,
+} from "@/lib/authenticate-and-persist-oauth";
 import { authClient } from "@/lib/auth-client";
 import {
   type AuthenticateMcpResult,
@@ -97,10 +100,12 @@ function ConnectConnection() {
     retry: false,
   });
   const claim = useChannelClaim(org.slug, claimId);
-  // The bot that created the connection gets it once connected, when this
-  // person could approve that; the line below says so.
+  // The bot that created the connection gets it as the token is saved, when
+  // this person could approve that; the line below says so. Asked for here
+  // only when the token wasn't saved that way.
   const grant = useMutation({
-    mutationFn: () =>
+    mutationFn: async (saved: ConnectionGrant | null) =>
+      saved ??
       callStudioTool(org.slug, "PERMISSION_REQUEST_GRANT_CONNECTION", {
         connection_id: connectionId,
       }),
@@ -110,7 +115,7 @@ function ConnectConnection() {
     if (result.error || !result.token) {
       throw new Error(result.error ?? t("common.connectLink.noToken"));
     }
-    await persistOAuthToken({
+    const saved = await persistOAuthToken({
       connectionId,
       orgSlug: org.slug,
       token: result.token,
@@ -125,7 +130,7 @@ function ConnectConnection() {
     await queryClient.invalidateQueries({
       queryKey: KEYS.isMCPAuthenticated(mcpUrl, null),
     });
-    grant.mutate();
+    grant.mutate(saved);
   }
 
   // Back from the provider: the code waits in this browser for one exchange,

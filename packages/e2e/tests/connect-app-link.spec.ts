@@ -132,6 +132,32 @@ async function storeToken(
   expect(saved.ok()).toBe(true);
 }
 
+/** Makes a new bot member of the org the connection's creator. */
+async function madeByBot(connectionId: string, orgSlug: string) {
+  const botId = `user_e2e_bot_${crypto.randomUUID()}`;
+  const db = await connectDevDb();
+  try {
+    const now = new Date().toISOString();
+    await db.query(
+      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+       VALUES ($1, $2, true, 'E2E Bot', $3, $3)`,
+      [botId, `${botId}@e2e.local`, now],
+    );
+    await db.query(
+      `INSERT INTO member (id, "userId", "organizationId", role, "createdAt")
+       SELECT $1, $2, id, 'bot,bot-extras', $3 FROM organization WHERE slug = $4`,
+      [`mem_${botId}`, botId, now, orgSlug],
+    );
+    const moved = await db.query(
+      "UPDATE connections SET created_by = $1 WHERE id = $2",
+      [botId, connectionId],
+    );
+    expect(moved.rowCount).toBe(1);
+  } finally {
+    await db.end();
+  }
+}
+
 /** The Studio tools a page calls from here on, by name. */
 function toolCalls(page: Page): string[] {
   const calls: string[] = [];
@@ -168,29 +194,7 @@ test("a bot's link opened already connected tells and grants the bot only once t
   const request = page.context().request;
   const connectionId = await registryConnection(request, orgSlug);
   await storeToken(request, orgSlug, connectionId);
-  // The bot made it: a bot member of the org.
-  const botId = `user_e2e_bot_${crypto.randomUUID()}`;
-  const db = await connectDevDb();
-  try {
-    const now = new Date().toISOString();
-    await db.query(
-      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
-       VALUES ($1, $2, true, 'E2E Bot', $3, $3)`,
-      [botId, `${botId}@e2e.local`, now],
-    );
-    await db.query(
-      `INSERT INTO member (id, "userId", "organizationId", role, "createdAt")
-       SELECT $1, $2, id, 'bot,bot-extras', $3 FROM organization WHERE slug = $4`,
-      [`mem_${botId}`, botId, now, orgSlug],
-    );
-    const moved = await db.query(
-      "UPDATE connections SET created_by = $1 WHERE id = $2",
-      [botId, connectionId],
-    );
-    expect(moved.rowCount).toBe(1);
-  } finally {
-    await db.end();
-  }
+  await madeByBot(connectionId, orgSlug);
   const calls = toolCalls(page);
 
   await page.goto(`/connect-app/${orgSlug}/${connectionId}`);
@@ -225,6 +229,41 @@ test("a bot's link opened already connected tells and grants the bot only once t
     "PERMISSION_REQUEST_GRANT_CONNECTION",
     "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
   ]);
+});
+
+test("saving a bot connection's token grants it to the bot from a session, never from a key", async ({
+  authedPage: { page, orgSlug },
+  playwright,
+}) => {
+  const request = page.context().request;
+  const connectionId = await registryConnection(request, orgSlug);
+  await madeByBot(connectionId, orgSlug);
+  const { key } = await callSelfMcpTool<{ key: string }>(
+    request,
+    orgSlug,
+    "API_KEY_CREATE",
+    { name: "full", permissions: { "*": ["*"] } },
+  );
+  const withKey = await newApiContext(playwright);
+  const path = `/api/${orgSlug}/connections/${connectionId}/oauth-token`;
+  const data = { accessToken: "provider_token_e2e", expiresIn: 3600 };
+
+  const byKey = await withKey.post(path, {
+    data,
+    headers: { Authorization: `Bearer ${key}` },
+  });
+  expect(byKey.ok()).toBe(true);
+  expect(await byKey.json()).toMatchObject({
+    success: true,
+    grant: { granted: false, grantee: null },
+  });
+  const byOwner = await request.post(path, { data });
+  expect(byOwner.ok()).toBe(true);
+  expect(await byOwner.json()).toMatchObject({
+    success: true,
+    grant: { granted: true, grantee: { name: "E2E Bot" } },
+  });
+  await withKey.dispose();
 });
 
 test("someone outside the org gets an unavailable link, not the connection", async ({

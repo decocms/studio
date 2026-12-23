@@ -36,15 +36,15 @@ import {
   type StudioContext,
 } from "@/core/studio-context";
 import { canRefresh } from "@/oauth/token-refresh";
-import { posthog } from "@/posthog";
 import { isProvisionalUserId } from "@/storage/channel-account-takeover";
-import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import type {
   PermissionRequestStorage,
   PermissionRequestView,
 } from "@/storage/permission-requests";
 import { announceConnected } from "@/tools/channels/provider";
-import { grantConnectionToBot } from "./grant-to-bot";
+import { takeAnnounceSlot } from "./announce-slot";
+import { audit } from "./audit";
+import { creatingBot, grantToCreator, NOT_GRANTED } from "./grant-to-bot";
 
 /** How long a request can be decided. */
 const REQUEST_TTL_MS = 7 * 24 * 60 * 60_000;
@@ -52,8 +52,6 @@ const DURATION_MINUTES_MAX = 7 * 24 * 60;
 
 const RESOURCES_MAX = 10;
 const CONNECTION_ID = /^conn_[\w-]{1,100}$/;
-/** Connections that sign in with OAuth; an agent (VIRTUAL) or STDIO doesn't. */
-const OAUTH_CONNECTION_TYPES = new Set(["HTTP", "SSE", "Websocket"]);
 
 /**
  * What can be asked for: named tools on Studio (`self`) or on one connection
@@ -186,22 +184,6 @@ async function caller(ctx: StudioContext) {
 /** The page where someone decides: a plain id, no secret in it. */
 export const requestLink = (baseUrl: string, orgSlug: string, id: string) =>
   `${baseUrl.replace(/\/+$/, "")}/permission-request/${encodeURIComponent(orgSlug)}/${encodeURIComponent(id)}`;
-
-function audit(event: string, props: Record<string, unknown>) {
-  console.info(
-    JSON.stringify({ audit: `permission_request_${event}`, ...props }),
-  );
-  posthog.capture({
-    distinctId: String(
-      props.actor_user_id ?? props.organization_id ?? "unknown",
-    ),
-    event: `permission_request_${event}`,
-    ...(typeof props.organization_id === "string"
-      ? { groups: { organization: props.organization_id } }
-      : {}),
-    properties: props,
-  });
-}
 
 export const PERMISSION_REQUEST_CREATE = defineTool({
   name: "PERMISSION_REQUEST_CREATE",
@@ -529,73 +511,6 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
   },
 });
 
-const NOT_GRANTED = { granted: false, grantee: null };
-
-function sameOrigin(a: string | null | undefined, b: string): boolean {
-  try {
-    return !!a && new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The bot that created a connection the caller connected, when the bot may
- * be handed it: a person's own session, a bot's (not the caller's) active
- * OAuth connection with a stored token, and not to this Studio.
- */
-async function creatingBot(
-  ctx: StudioContext,
-  organizationId: string,
-  userId: string,
-  connectionId: string,
-) {
-  // As for deciding: a person in their own browser, never an agent or a key.
-  if (ctx.auth.method !== "session") {
-    throw new ForbiddenError("Grant access from Studio, signed in.");
-  }
-  const connection = await ctx.storage.permissionRequests.connectionForGrant(
-    organizationId,
-    connectionId,
-  );
-  if (!connection) throw new Error("Connection not found.");
-  const botId = connection.createdBy;
-  if (
-    botId === userId ||
-    !rolesOf(connection.creatorRole).includes(BOT_ROLE) ||
-    connection.status === "inactive" ||
-    !OAUTH_CONNECTION_TYPES.has(connection.type) ||
-    (await isProvisionalUserId(ctx.db, botId))
-  ) {
-    return null;
-  }
-  // Connected through OAuth, and not to this Studio: a Studio token would
-  // hand the bot the person's own access to all of it. The proxy falls back
-  // to `connection_token` when the OAuth token can't be used, so that one
-  // is checked too.
-  const tokenStorage = new DownstreamTokenStorage(ctx.db, ctx.vault);
-  const token = await tokenStorage.get(connectionId);
-  const stored = await ctx.storage.connections.findById(
-    connectionId,
-    organizationId,
-  );
-  if (
-    !token ||
-    !stored ||
-    sameOrigin(stored.connection_url, ctx.baseUrl) ||
-    (await ctx.storage.permissionRequests.isStudioAccessToken(
-      token.accessToken,
-    )) ||
-    (!!stored.connection_token &&
-      (await ctx.storage.permissionRequests.isStudioAccessToken(
-        stored.connection_token,
-      )))
-  ) {
-    return null;
-  }
-  return { id: botId, name: connection.creatorName, token, tokenStorage };
-}
-
 export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   name: "PERMISSION_REQUEST_GRANT_CONNECTION",
   description:
@@ -617,49 +532,11 @@ export const PERMISSION_REQUEST_GRANT_CONNECTION = defineTool({
   handler: async (input, ctx) => {
     const { userId, org } = await caller(ctx);
     const bot = await creatingBot(ctx, org.id, userId, input.connection_id);
-    if (!bot) return NOT_GRANTED;
-    const botId = bot.id;
-    if (
-      !(await grantConnectionToBot(ctx, org.id, botId, input.connection_id))
-    ) {
-      return NOT_GRANTED;
-    }
-    audit("approved", {
-      organization_id: org.id,
-      actor_user_id: userId,
-      requester_user_id: botId,
-      kind: "role_grant",
-      permissions: { [input.connection_id]: ["*"] },
-      target_role: BOT_EXTRAS_ROLE,
-      via: "connect",
-    });
-    return {
-      granted: true,
-      grantee: { id: botId, name: bot.name },
-    };
+    return bot
+      ? grantToCreator(ctx, org.id, bot, input.connection_id)
+      : NOT_GRANTED;
   },
 });
-
-/** One announcement per connection in this window, however often it's asked. */
-const ANNOUNCE_COOLDOWN_MS = 15_000;
-const ANNOUNCED_MAX = 1_000;
-const announcedAt = new Map<string, number>();
-
-/** Whether `key` may be announced now; records it when so. */
-function takeAnnounceSlot(key: string, now: number): boolean {
-  const last = announcedAt.get(key);
-  if (last !== undefined && now - last < ANNOUNCE_COOLDOWN_MS) return false;
-  announcedAt.delete(key);
-  // Insertion order is time order: drop from the oldest.
-  for (const [k, at] of announcedAt) {
-    if (announcedAt.size < ANNOUNCED_MAX && now - at < ANNOUNCE_COOLDOWN_MS) {
-      break;
-    }
-    announcedAt.delete(k);
-  }
-  announcedAt.set(key, now);
-  return true;
-}
 
 /**
  * The bot to tell, when the caller opens the link of a connection it created
@@ -724,7 +601,7 @@ export const PERMISSION_REQUEST_ANNOUNCE_CONNECTION = defineTool({
     const { userId, org } = await caller(ctx);
     if (
       !(await botToTell(ctx, org.id, userId, input.connection_id)) ||
-      !takeAnnounceSlot(`${org.id}:${input.connection_id}`, Date.now())
+      !takeAnnounceSlot(org.id, input.connection_id)
     ) {
       return { announced: false };
     }

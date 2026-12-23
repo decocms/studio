@@ -15,6 +15,11 @@ import {
   type DownstreamTokenData,
 } from "../../storage/downstream-token";
 import { announceConnected } from "../../tools/channels/provider";
+import { takeAnnounceSlot } from "../../tools/permission-requests/announce-slot";
+import {
+  grantOnTokenSaved,
+  NOT_GRANTED,
+} from "../../tools/permission-requests/grant-to-bot";
 
 // Define Hono variables type
 type Variables = {
@@ -28,7 +33,8 @@ export const createDownstreamTokenRoutes = () => {
    * POST /api/connections/:connectionId/oauth-token
    *
    * Save OAuth tokens after authentication.
-   * Called from frontend after OAuth flow completes.
+   * Called from frontend after OAuth flow completes. `grant` in the answer:
+   * whether the bot that created the connection was given it.
    */
   app.post("/connections/:connectionId/oauth-token", async (c) => {
     const ctx = c.get("studioContext");
@@ -139,12 +145,30 @@ export const createDownstreamTokenRoutes = () => {
     };
 
     const token = await tokenStorage.upsert(tokenData);
-    // A channel bot that sent this connection's link goes on without waiting.
+
+    // Before the announcement: the bot may use the connection as soon as it
+    // hears of it.
+    let grant = NOT_GRANTED;
+    try {
+      grant = await grantOnTokenSaved(ctx, organizationId, connectionId);
+    } catch (error) {
+      console.error("[downstream-token] granting the creating bot failed", {
+        organizationId,
+        connectionId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // The connect page's "continue" doesn't announce again right after this.
+    if (grant.granted) takeAnnounceSlot(organizationId, connectionId);
+    // A channel bot that sent this connection's link goes on without waiting,
+    // also when it wasn't granted: the connection is authorized, and a bot
+    // without access asks for it with a permission request.
     void announceConnected(organizationId, connectionId);
 
     return c.json({
       success: true,
       expiresAt: token.expiresAt,
+      grant,
     });
   });
 
