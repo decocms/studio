@@ -3,7 +3,6 @@ import { findLastThreadForAgent } from "@/lib/find-last-thread-for-agent";
 import { threadRuntimeMatches } from "@/lib/thread-runtime-match";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import { isBlogDraftBranch } from "@decocms/shared/branch-name";
-import type { Release } from "@decocms/shared/sdk/types";
 
 /**
  * The current user's existing empty "New chat" thread for this agent, or
@@ -53,8 +52,28 @@ export function findReusableNewChat(
 export interface AgentEntryOpts {
   /** Production branch, excluded from drafts resume so entry never lands there. */
   baseBranch?: string;
-  /** The project's drafts, to skip a CMS thread left on a `sandbox` draft. */
-  releases?: readonly Pick<Release, "branch" | "runtime">[];
+  /** The branches of the drafts stamped `sandbox`, for a CMS entry to skip. */
+  codeDrafts?: ReadonlySet<string>;
+}
+
+/**
+ * The branches of the drafts a CMS entry can choose from, to look up which are
+ * stamped `sandbox`. The newest first, up to the 100 one lookup takes.
+ */
+export function entryDraftBranches(
+  threads: Task[],
+  agentId: string,
+  userId: string | undefined,
+  baseBranch: string | undefined,
+): string[] {
+  const branches = threads
+    .filter(
+      (t) =>
+        t.virtual_mcp_id === agentId && t.created_by === userId && !t.hidden,
+    )
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .flatMap((t) => (t.branch && t.branch !== baseBranch ? [t.branch] : []));
+  return [...new Set(branches)].slice(0, 100);
 }
 
 /**
@@ -80,14 +99,7 @@ export function findAgentEntryThread(
       undefined
     );
   }
-  const codeDrafts =
-    expectedRuntime === "cms"
-      ? new Set(
-          (opts?.releases ?? [])
-            .filter((r) => r.runtime === "sandbox")
-            .map((r) => r.branch),
-        )
-      : null;
+  const codeDrafts = expectedRuntime === "cms" ? opts?.codeDrafts : undefined;
   const candidates = codeDrafts?.size
     ? threads.filter((t) => !t.branch || !codeDrafts.has(t.branch))
     : threads;

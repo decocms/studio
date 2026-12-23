@@ -32,7 +32,7 @@ export interface SessionRuntime {
   /** Where a publish lands: the project's preview server, whatever the draft
    *  renders on. */
   productionUrl: string | null;
-  /** Set on a pull request draft (`Release.preview`). Until its preview is
+  /** Set on a pull request draft (`ProjectDraft.preview`). Until its preview is
    *  `ready` it renders on `productionUrl`. */
   pullRequestDraft: PrDraftPreview | null;
 }

@@ -27,7 +27,7 @@ import {
   mergeRefusalText,
   squashMergeChangeRequest,
 } from "./change-request-api.ts";
-import { useReleases } from "./use-releases";
+import { useProjectDraftActions } from "./use-project-drafts";
 import { PublishDialog, type CmsPublishMode } from "./publish-dialog.tsx";
 import {
   isPrStateActivelyLoading,
@@ -90,7 +90,7 @@ export function HeaderActions({ virtualMcpId }: Props) {
   const { org } = useProjectContext();
   const { data: session } = authClient.useSession();
   const vm = useVirtualMCP(virtualMcpId);
-  const { deleteRelease } = useReleases(virtualMcpId);
+  const { removeDraft } = useProjectDraftActions(virtualMcpId);
   const {
     currentBranch: branch,
     setCurrentTaskBranch,
@@ -321,7 +321,7 @@ export function HeaderActions({ virtualMcpId }: Props) {
       await setCurrentTaskBranch(next.branch);
     }
     if (published && published !== baseBranch) {
-      await deleteRelease(published);
+      await removeDraft(published);
     }
   };
 

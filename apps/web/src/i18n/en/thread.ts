@@ -49,6 +49,7 @@ export const thread = {
   "thread.branchPicker.last7Days": "Last 7 days",
   "thread.branchPicker.loadMoreBranches": "Load more branches",
   "thread.branchPicker.loadingMore": "Loading more…",
+  "thread.branchPicker.loadError": "Couldn't load your drafts. Try again.",
   "thread.branchPicker.loadingPullRequests": "Loading pull requests…",
   "thread.branchPicker.moreMatches":
     "{count} more match(es) — refine your search",
