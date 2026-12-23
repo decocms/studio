@@ -84,15 +84,30 @@ export function readRepositoryMetadata(
  * A project's metadata as read from its row. `connections.repository_id` is
  * the repository reference; the id in the JSON binding is only the fallback
  * for rows whose column is NULL. The column names no repository by itself, so
- * it is ignored when the row has no binding.
+ * it is ignored when the row has no binding. Without `releases`, which moved
+ * to `project_drafts`.
  */
 export function readProjectRepositoryMetadata(
   value: unknown,
   repositoryId: string | null | undefined,
 ): RepositoryMetadata | null {
   const metadata = readRepositoryMetadata(value);
+  delete metadata?.releases;
   if (!repositoryId || !metadata?.repository) return metadata;
   return { ...metadata, repository: { ...metadata.repository, repositoryId } };
+}
+
+/**
+ * The metadata a project write stores, with the row's `releases`: its drafts
+ * from before `project_drafts` (migration 328). No read returns them, so a
+ * write would drop them, and the previous release needs them after a rollback.
+ */
+export function keepStoredReleases(
+  metadata: Record<string, unknown> | null,
+  stored: unknown,
+): Record<string, unknown> | null {
+  const releases = object(parseStored(stored))?.releases;
+  return releases === undefined ? metadata : { ...metadata, releases };
 }
 
 function bindingForStorage(

@@ -12,12 +12,14 @@ import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
  *   tool's `editorV8` field (tools/virtual/editor-v8-switch.ts).
  * - `decoAnalytics`: a site deco doesn't host's analytics registration; a
  *   client that could rewrite its id could read another site's traffic.
+ * - `releases`: the drafts, before `project_drafts`. An old tab still sends it.
  */
 const SERVER_MANAGED_KEYS = [
   "sandboxMap",
   BLOCKS_V8_METADATA_KEY,
   EDITOR_V8_METADATA_KEY,
   DECO_ANALYTICS_METADATA_KEY,
+  "releases",
 ] as const;
 
 type ServerManagedKey = (typeof SERVER_MANAGED_KEYS)[number];

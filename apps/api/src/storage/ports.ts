@@ -19,6 +19,7 @@ import type {
 import type {
   AsyncResearchJob,
   AsyncResearchJobCitation,
+  CmsDraftListRow,
   CmsDraftRow,
   DomainJoinMode,
   DomainVerificationMethod,
@@ -799,7 +800,7 @@ export interface OrganizationInviteLinkStoragePort {
 /** The hosted CMS's named drafts (`drafts` table, migration 263). */
 export interface DraftStoragePort {
   /** The site's drafts, newest first. */
-  list(site: string): Promise<CmsDraftRow[]>;
+  list(site: string): Promise<CmsDraftListRow[]>;
   get(site: string, name: string): Promise<CmsDraftRow | null>;
   /**
    * Inserts the row unless (site, name) exists, then reads the row that is
