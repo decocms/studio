@@ -308,6 +308,24 @@ describe("blockComparePath (v8)", () => {
     expect(blockComparePath("Footer", BLOCKS, null)).toBe("/about");
   });
 
+  test("skips a page the draft adds while a published page shows the block", () => {
+    const blocks = {
+      ...BLOCKS,
+      "pages-a-new": {
+        __resolveType: PAGE,
+        path: "/a-new",
+        sections: [{ __resolveType: "Footer" }],
+      },
+    };
+    const added = new Set(["pages-a-new"]);
+    expect(blockComparePath("Footer", blocks, null, added)).toBe("/about");
+    const onlyNew = {
+      Footer: BLOCKS.Footer,
+      "pages-a-new": blocks["pages-a-new"],
+    };
+    expect(blockComparePath("Footer", onlyNew, null, added)).toBe("/a-new");
+  });
+
   test("a block used through another saved block compares on that block's page", () => {
     expect(blockComparePath("Promo", BLOCKS, null)).toBe("/men");
   });
