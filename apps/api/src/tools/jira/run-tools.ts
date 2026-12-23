@@ -68,7 +68,6 @@ async function runChannel(
   ctx: StudioContext,
   connection: JiraConnection,
 ): Promise<JiraChannel | null> {
-  if (!connection.connectionId) return null;
   try {
     const settings = await ctx.storage.organizationSettings.get(
       connection.organizationId,
@@ -83,7 +82,7 @@ async function runChannel(
     };
   } catch (err) {
     console.warn(
-      `[jira] channel of connection ${connection.id} unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      `[jira] connection ${connection.connectionId} unavailable: ${err instanceof Error ? err.message : String(err)}`,
     );
     return null;
   }
@@ -139,12 +138,10 @@ async function connectedBoards(
   ctx: StudioContext,
   connection: JiraConnection,
 ): Promise<string[]> {
-  return connection.connectionId
-    ? ctx.storage.jiraConnections.selectedBoardIds(
-        connection.organizationId,
-        connection.connectionId,
-      )
-    : [];
+  return ctx.storage.jiraConnections.selectedBoardIds(
+    connection.organizationId,
+    connection.connectionId,
+  );
 }
 
 async function assertOnBoard(

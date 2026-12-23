@@ -115,6 +115,8 @@ const ConnectionSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   last_event_at: z.string().nullable(),
+  /** When the source first called the connection's webhook; null: never. */
+  webhook_verified_at: z.string().nullable(),
   /**
    * Added with a key (CHANNELS_CONNECTION_ADD) instead of a worker: no
    * ingestion token and no setup actions, and its conversations take no

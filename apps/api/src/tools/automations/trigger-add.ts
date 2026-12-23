@@ -244,7 +244,7 @@ async function checkChannelTrigger(
       );
       if (!site) {
         throw new Error(
-          `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
+          `Channel connection ${input.connection_id} is not this organization's Jira site: its status changes start nothing`,
         );
       }
       const parsed = IssueTransitionParamsSchema.safeParse(written);

@@ -20,6 +20,7 @@ import {
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
   THREAD_GATE_QUEUE,
@@ -104,6 +105,8 @@ const RUN_QUEUES = [
   CHANNEL_EVENTS_QUEUE,
   // A native delivery about one item at its source (a Jira issue).
   CHANNEL_EVENTS_SERIAL_QUEUE,
+  // A Jira board's history.
+  JIRA_BACKFILL_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Every role takes these (see "api" above).
@@ -373,7 +376,7 @@ if (settings.localMode) {
 let shuttingDown = false;
 
 /** The queues whose in-flight runs are handed off: thread gates, channel
- *  events a shutdown stopped mid-retry (`stopPausedRuns`), channel
+ *  events and Jira backfills a shutdown stopped (`dbos/pause.ts`), channel
  *  segment turns, and sandbox runs that left after `handOffSandboxRuns` had
  *  looked. */
 const HANDED_OFF_QUEUES = [
@@ -381,12 +384,13 @@ const HANDED_OFF_QUEUES = [
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
 ];
 
 /** What `handOffInFlightWorkflows` re-enqueues, and onto which queue (none:
  *  DBOS's internal queue): the queues above, and the debouncers of channel
- *  segment turns, found by name. */
+ *  segment turns and Jira's settle waits, found by name. */
 const HANDED_OFF: {
   what: string;
   filter: { queueName: string } | { workflowName: string[] };
@@ -405,6 +409,10 @@ const HANDED_OFF: {
         "_dbos_debouncer_workflow",
       ],
     },
+  },
+  {
+    what: "Jira settle wait",
+    filter: { workflowName: ["jiraSettleWorkflow"] },
   },
 ];
 

@@ -1,9 +1,9 @@
 /**
  * Real-Postgres coverage for what the Jira trigger leans on in storage.
  *
- * The fence is the point: the webhook, its redelivery and the safety-net poll
- * can all report the same transition, and exactly one of them may fire it. That is a conditional insert on a real unique key, which no
- * in-memory fake can be trusted to model.
+ * The fence is the point: the webhook and its redelivery can both report the
+ * same transition, and exactly one of them may fire it. That is a conditional
+ * insert on a real unique key, which no in-memory fake can be trusted to model.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

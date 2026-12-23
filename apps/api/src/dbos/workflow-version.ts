@@ -181,5 +181,13 @@
  * must not run a v25 delivery. v24 runs are started again under v25 by the
  * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
  * sweep's own re-offer applies the policy inside its existing step.
+ *
+ * Version 26 removes Jira's three scheduled sweeps. `jiraSettleWorkflow` and
+ * `jiraChannelBackfillWorkflow` take the organization and the connection
+ * instead of the integration's id, and `jiraTransition` and `settleJiraMove`
+ * are tried again as `parse` is. A v25 settle wait or backfill still running
+ * strands: the move starts nothing, the backfill is asked for again. v25
+ * `channelEventWorkflow` runs are started again under v26 by the segment
+ * sweep, as for v22, v24 and v25.
  */
-export const DBOS_WORKFLOW_VERSION = "25";
+export const DBOS_WORKFLOW_VERSION = "26";

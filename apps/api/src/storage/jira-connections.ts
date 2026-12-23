@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
+import { CredentialStorage, inTransaction } from "./credentials";
 import type { Database, JiraConnection } from "./types";
 
 /** The issue a run's anchor item stands for. */
@@ -11,72 +12,62 @@ export interface JiraIssueLink {
   jiraIssueKey: string;
 }
 
-/**
- * Per-org Jira Cloud integration configs (see migration 171). One row per
- * org; the API token is vault-encrypted at rest and decrypted on read — the
- * server spends it, tools must never echo it. Each row is the credential of
- * its site's native channel connection (migration 301); the boards it reads
- * are that connection's board conversations (`board:<id>`).
- */
-
 /** The site's host, which names its connection. */
 function siteHost(siteUrl: string): string {
   return new URL(siteUrl).host.toLowerCase();
 }
 
-function toIso(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : String(value);
-}
+/** The org's Jira connection. A virtual one reads another org's: no row. */
+const siteOf = (db: Kysely<Database>, organizationId: string) =>
+  db
+    .selectFrom("channels.jira_connections as j")
+    .innerJoin("channels.connections as c", "c.id", "j.connection_id")
+    .select(["connection_id", "webhook_verified_at", "site_url", "email"])
+    .where("c.organization_id", "=", organizationId)
+    .executeTakeFirst();
 
-type Row = {
-  id: string;
-  organization_id: string;
-  site_url: string;
-  email: string;
-  api_token: string;
-  created_by: string;
-  created_at: Date | string;
-  updated_at: Date | string;
-  connection_id: string | null;
-};
+/** One writer per org at a time, until the transaction ends. */
+const lockOrg = (trx: Kysely<Database>, organizationId: string) =>
+  sql`select pg_advisory_xact_lock(hashtext(${`jira-connection:${organizationId}`})::bigint)`.execute(
+    trx,
+  );
 
+/**
+ * An org's Jira site, at most one: a channel connection, whose API token
+ * (`api`) and webhook signing secret (`webhook`) are in `credentials`. The
+ * boards it reads are its board conversations (`board:<id>`).
+ */
 export class JiraConnectionStorage {
   constructor(
     private readonly db: Kysely<Database>,
     private readonly vault: CredentialVault,
   ) {}
 
-  private async toEntity(row: Row): Promise<JiraConnection> {
+  /** Null, too, when its token can't be read. */
+  async getByOrg(organizationId: string): Promise<JiraConnection | null> {
+    const site = await siteOf(this.db, organizationId);
+    if (!site) return null;
+    const token = await new CredentialStorage(this.db, this.vault).read({
+      organizationId,
+      connectionId: site.connection_id,
+      purpose: "api",
+    });
+    if (!token) return null;
     return {
-      id: row.id,
-      organizationId: row.organization_id,
-      siteUrl: row.site_url,
-      email: row.email,
-      apiToken: await this.vault.decrypt(row.api_token),
-      createdBy: row.created_by,
-      createdAt: toIso(row.created_at),
-      updatedAt: toIso(row.updated_at),
-      connectionId: row.connection_id,
+      organizationId,
+      connectionId: site.connection_id,
+      siteUrl: site.site_url,
+      email: site.email,
+      apiToken: token.secret,
+      webhookVerified: site.webhook_verified_at !== null,
     };
   }
 
-  async getByOrg(organizationId: string): Promise<JiraConnection | null> {
-    const row = await this.db
-      .selectFrom("org_jira_integrations")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .executeTakeFirst();
-    return row ? this.toEntity(row as Row) : null;
-  }
-
   /**
-   * A Jira site connected as a channel: its validated credential on the
-   * org's integration, created, or updated in place when the integration is
-   * that same site (its boards stay). Its connection is the one the
-   * integration has, else a new one; its `external_id` becomes the
-   * credential's account (`externalId`, from `/myself`). Another site already
-   * connected is refused: an org has one integration
-   * (`UNIQUE (organization_id)`).
+   * Connects a site with a credential the caller checked, or updates the
+   * credential when the org has that site already, whose boards stay.
+   * `externalId` is the credential's account (`/myself`). Another site is
+   * refused. Returns the connection's id.
    */
   async connectSite(params: {
     organizationId: string;
@@ -85,19 +76,11 @@ export class JiraConnectionStorage {
     apiToken: string;
     externalId: string;
     createdBy: string;
-  }): Promise<JiraConnection> {
-    const encryptedToken = await this.vault.encrypt(params.apiToken);
+  }): Promise<string> {
     const host = siteHost(params.siteUrl);
     return this.db.transaction().execute(async (trx) => {
-      await sql`select pg_advisory_xact_lock(hashtext(${`jira-integration:${params.organizationId}`})::bigint)`.execute(
-        trx,
-      );
-      const existing = await trx
-        .selectFrom("org_jira_integrations")
-        .select(["id", "connection_id", "site_url"])
-        .where("organization_id", "=", params.organizationId)
-        .orderBy("created_at", "asc")
-        .executeTakeFirst();
+      await lockOrg(trx, params.organizationId);
+      const existing = await siteOf(trx, params.organizationId);
       if (existing && siteHost(existing.site_url) !== host) {
         throw new Error(
           `This organization already has Jira connected for ${siteHost(existing.site_url)}: disconnect it before connecting another site.`,
@@ -123,152 +106,64 @@ export class JiraConnectionStorage {
         .where("organization_id", "=", params.organizationId)
         .where("id", "=", connectionId)
         .execute();
-      const values = {
-        site_url: params.siteUrl,
-        email: params.email,
-        api_token: encryptedToken,
-        connection_id: connectionId,
-      };
-      const row = existing
-        ? await trx
-            .updateTable("org_jira_integrations")
-            .set({ ...values, updated_at: new Date() })
-            .where("id", "=", existing.id)
-            .returningAll()
-            .executeTakeFirstOrThrow()
-        : await trx
-            .insertInto("org_jira_integrations")
-            .values({
-              ...values,
-              organization_id: params.organizationId,
-              created_by: params.createdBy,
-            })
-            .returningAll()
-            .executeTakeFirstOrThrow();
-      return this.toEntity(row as Row);
+      const site = { site_url: params.siteUrl, email: params.email };
+      await trx
+        .insertInto("channels.jira_connections")
+        .values({ connection_id: connectionId, ...site })
+        .onConflict((oc) => oc.column("connection_id").doUpdateSet(site))
+        .execute();
+      const { organizationId, apiToken: secret, createdBy } = params;
+      await new CredentialStorage(trx, this.vault).save(
+        { organizationId, connectionId, purpose: "api" },
+        { type: "token", secret, createdBy },
+      );
+      await new JiraConnectionStorage(trx, this.vault).ensureWebhookSecret(
+        organizationId,
+        connectionId,
+      );
+      return connectionId;
     });
   }
 
-  /** The integration behind a channel connection of the org. */
   async getByConnection(
     organizationId: string,
     connectionId: string,
   ): Promise<JiraConnection | null> {
-    const row = await this.db
-      .selectFrom("org_jira_integrations")
-      .selectAll()
-      .where("organization_id", "=", organizationId)
-      .where("connection_id", "=", connectionId)
-      .executeTakeFirst();
-    return row ? this.toEntity(row as Row) : null;
+    const site = await this.getByOrg(organizationId);
+    return site?.connectionId === connectionId ? site : null;
   }
 
-  /**
-   * Ids of the integrations with a channel connection in an org with
-   * `channels_enabled`: the channel sweeps' work list (ids, as
-   * `listWithBoardsIds`).
-   */
-  async listChannelIds(): Promise<string[]> {
-    const rows = await this.db
-      .selectFrom("org_jira_integrations as j")
-      .innerJoin(
-        "organization_settings",
-        "organization_settings.organizationId",
-        "j.organization_id",
-      )
-      .select("j.id")
-      .where("j.connection_id", "is not", null)
-      .where(
-        sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
-      )
-      .orderBy("j.created_at", "asc")
-      .execute();
-    return rows.map((row) => row.id);
-  }
-
-  /** Also deletes its channel connection, which can't act without it. */
-  async delete(organizationId: string): Promise<boolean> {
-    return this.db.transaction().execute(async (trx) => {
-      const rows = await trx
-        .deleteFrom("org_jira_integrations")
-        .where("organization_id", "=", organizationId)
-        .returning("connection_id")
-        .execute();
-      const channels = new ChannelsStorage(trx);
-      for (const { connection_id } of rows) {
-        if (connection_id) {
-          await channels.deleteConnection(organizationId, connection_id);
-        }
+  /** The secret Jira signs the connection's deliveries with, made if missing. */
+  async ensureWebhookSecret(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<string> {
+    return inTransaction(this.db, async (trx) => {
+      await lockOrg(trx, organizationId);
+      const credentials = new CredentialStorage(trx, this.vault);
+      const use = { organizationId, connectionId, purpose: "webhook" };
+      const saved = await credentials.read(use);
+      if (saved) return saved.secret;
+      const secret = randomBytes(32).toString("hex");
+      const made = { type: "webhook" as const, secret, createdBy: null };
+      if (!(await credentials.save(use, made))) {
+        throw new Error("Jira is not connected for this organization");
       }
-      return rows.length > 0;
+      return secret;
     });
   }
 
-  /**
-   * The secret Jira signs this integration's webhook deliveries with, made
-   * the first time it is asked for and the same from then on.
-   */
-  async ensureWebhookSecret(organizationId: string): Promise<string> {
-    const fresh = await this.vault.encrypt(randomBytes(32).toString("hex"));
-    const row = await this.db
-      .updateTable("org_jira_integrations")
-      .set({
-        webhook_signing_secret: sql<string>`coalesce(webhook_signing_secret, ${fresh})`,
-      })
-      .where("organization_id", "=", organizationId)
-      .returning("webhook_signing_secret")
-      .executeTakeFirst();
-    if (!row?.webhook_signing_secret) {
-      throw new Error("Jira is not connected for this organization");
-    }
-    return this.vault.decrypt(row.webhook_signing_secret);
-  }
-
-  /** The secret a delivery's signature is checked against; null until made. */
-  async getWebhookSecret(id: string): Promise<string | null> {
-    const row = await this.db
-      .selectFrom("org_jira_integrations")
-      .select("webhook_signing_secret")
-      .where("id", "=", id)
-      .executeTakeFirst();
-    return row?.webhook_signing_secret
-      ? this.vault.decrypt(row.webhook_signing_secret)
-      : null;
-  }
-
-  async getById(id: string): Promise<JiraConnection | null> {
-    const row = await this.db
-      .selectFrom("org_jira_integrations")
-      .selectAll()
-      .where("id", "=", id)
-      .executeTakeFirst();
-    return row ? this.toEntity(row as Row) : null;
-  }
-
-  /**
-   * Ids of the integrations whose channel connection has a board selected
-   * (a `board:<id>` conversation not deleted): the `issue_transitioned`
-   * sweep's work list. Ids, not entities: a DBOS step's output is
-   * persisted, and an entity carries the decrypted token.
-   */
-  async listWithBoardsIds(): Promise<string[]> {
-    const rows = await this.db
-      .selectFrom("org_jira_integrations as j")
-      .select("j.id")
-      .where("j.connection_id", "is not", null)
-      .where(({ exists, selectFrom }) =>
-        exists(
-          selectFrom("channels.conversations as c")
-            .select("c.external_id")
-            .whereRef("c.connection_id", "=", "j.connection_id")
-            .whereRef("c.organization_id", "=", "j.organization_id")
-            .where("c.external_id", "like", "board:%")
-            .where("c.deleted_at", "is", null),
-        ),
-      )
-      .orderBy("j.created_at", "asc")
-      .execute();
-    return rows.map((row) => row.id);
+  /** What a delivery's signature is checked against; null until made. */
+  async getWebhookSecret(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<string | null> {
+    const saved = await new CredentialStorage(this.db, this.vault).read({
+      organizationId,
+      connectionId,
+      purpose: "webhook",
+    });
+    return saved?.secret ?? null;
   }
 
   /**

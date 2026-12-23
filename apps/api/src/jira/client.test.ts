@@ -766,7 +766,7 @@ describe("JiraClient", () => {
       );
       await expect(client.myself()).rejects.toMatchObject({
         cause: {
-          message: expect.stringContaining("failed to read response body"),
+          message: expect.stringContaining("did not answer"),
         },
       });
       expect(callCount).toBeGreaterThan(1); // Retried as a network failure, not returned as undefined
@@ -1455,6 +1455,39 @@ describe("JiraClient channel reads", () => {
         await expect(client().getChannelBoard("42")).rejects.toThrow(
           "cannot read",
         );
+      },
+    );
+  });
+
+  it("waits out a rate limit on a board's filter, which isn't one it can't read", async () => {
+    await withFetch(
+      (url) =>
+        url.pathname.endsWith("/filter/77")
+          ? new Response("slow down", {
+              status: 429,
+              headers: { "Retry-After": "30" },
+            })
+          : Response.json({ filter: { id: "77" } }),
+      async () => {
+        const err = await client()
+          .getChannelBoard("42")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(30_000);
+      },
+    );
+  });
+
+  it("takes a request the network failed as one to try again", async () => {
+    await withFetch(
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRetryDelayMs(err)).toBe(0);
+        expect(jiraRefusalOf(err)).toBeNull();
       },
     );
   });

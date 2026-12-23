@@ -21,6 +21,7 @@ const connection = (
   created_at: "2026-12-22T00:00:00.000Z",
   updated_at: "2026-12-22T00:00:00.000Z",
   last_event_at: null,
+  webhook_verified_at: null,
   virtual: false,
   ...extra,
 });

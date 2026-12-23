@@ -48,12 +48,13 @@ type JiraChannelOutcome =
 /** A delivery's channel work in one call: its plan, stored in place. */
 async function runJiraChannelEvent(
   rt: Parameters<typeof jiraChannelJob>[0],
-  integrationId: string,
+  connectionId: string,
   event: JiraChannelEvent,
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelOutcome> {
   try {
-    const job = await jiraChannelJob(rt, integrationId, opts);
+    const site = { organizationId: ORG, connectionId };
+    const job = await jiraChannelJob(rt, site, opts);
     if ("skipped" in job) return { status: "skipped", reason: job.skipped };
     const { deps, target } = job;
     const plan =
@@ -175,7 +176,6 @@ describe("Jira issue → channel (real Postgres)", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let jira: ReturnType<typeof fakeJira>;
-  let integrationId: string;
   let connectionId: string;
   const originalFetch = globalThis.fetch;
 
@@ -184,7 +184,7 @@ describe("Jira issue → channel (real Postgres)", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    const integration = await new JiraConnectionStorage(
+    connectionId = await new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     ).connectSite({
@@ -195,8 +195,6 @@ describe("Jira issue → channel (real Postgres)", () => {
       externalId: "acc-bot",
       createdBy: "user_1",
     });
-    integrationId = integration.id;
-    connectionId = integration.connectionId ?? "";
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:42",
       kind: "unknown",
@@ -229,7 +227,7 @@ describe("Jira issue → channel (real Postgres)", () => {
   ) =>
     runJiraChannelEvent(
       { db: database.db, encryptionKey: KEY },
-      integrationId,
+      connectionId,
       event,
     );
 

@@ -5,8 +5,8 @@
  * `parse` step re-reads the issue the delivery names and works out the
  * events that bring the boards in line (`jiraDeliveryEvents`); the run
  * stores and offers them, and its `afterStore` step copies the files and
- * people's pictures they name (`afterJiraEventsStored`). Also the job the channel's
- * sweeps and backfill run with (`dbos-jira-channel-sync.ts`).
+ * people's pictures they name (`afterJiraEventsStored`). Also the job the
+ * backfill runs with (`dbos-jira-channel-sync.ts`).
  *
  * The workflow this file had (`jiraChannelWorkflow`, one run per delivery
  * on the `jira-channel` queue) is gone: the `channelEvent` run does its work.
@@ -18,10 +18,12 @@ import { CredentialVault } from "@/encryption/credential-vault";
 import { type ChannelEvent, ChannelsStorage } from "@/storage/channels";
 import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { Database, JiraConnection } from "@/storage/types";
+import type { Database } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
+import { SourceUnavailableError } from "@/tools/channels/native/webhook";
+import type { ChannelTarget } from "@/tools/channels/provider";
 import {
   copyAttachedMedia,
   type JiraChannelDeps,
@@ -33,7 +35,12 @@ import {
 } from "./channel-ingest";
 import { copyJiraMedia, type JiraMediaDeps } from "./channel-media";
 import { attachmentMessageId, commentMessageId } from "./channel-mapper";
-import { JiraClient, normalizeSiteUrl } from "./client";
+import {
+  JiraClient,
+  jiraRefusalOf,
+  jiraRetryDelayMs,
+  normalizeSiteUrl,
+} from "./client";
 
 /** What a webhook delivery asks the channel to do. */
 export type JiraChannelEvent =
@@ -114,6 +121,21 @@ export function requireJiraChannelRuntime(): JiraChannelRuntime {
   return runtime;
 }
 
+export const jiraConnections = (rt: JiraChannelRuntime) =>
+  new JiraConnectionStorage(rt.db, new CredentialVault(rt.encryptionKey));
+
+/**
+ * Why Jira refused a read. Any other failure is thrown, for its step to be
+ * tried again: as `SourceUnavailableError` when it is Jira's.
+ */
+export function jiraRefusalOrThrow(err: unknown): string {
+  const refusal = jiraRefusalOf(err);
+  if (refusal !== null) return refusal;
+  const retryAfterMs = jiraRetryDelayMs(err);
+  if (retryAfterMs === null) throw err;
+  throw new SourceUnavailableError(retryAfterMs, err);
+}
+
 /** What the channel's jobs run with: the connection, its reads and writes. */
 export interface JiraChannelJob {
   target: JiraChannelTarget;
@@ -123,35 +145,20 @@ export interface JiraChannelJob {
 }
 
 /**
- * The integration's channel job, or why there is none: an org without
+ * The connection's channel job, or why there is none: an org without
  * `channels_enabled` ingests nothing, the same gate as the hub forwarder's.
  * `media: false` leaves files `pending` (a test without object storage).
  */
 export async function jiraChannelJob(
   rt: JiraChannelRuntime,
-  integration: string | { organizationId: string; connectionId: string },
+  { organizationId, connectionId }: ChannelTarget,
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelJob | { skipped: string }> {
-  const store = new JiraConnectionStorage(
-    rt.db,
-    new CredentialVault(rt.encryptionKey),
+  const site = await jiraConnections(rt).getByConnection(
+    organizationId,
+    connectionId,
   );
-  const found =
-    typeof integration === "string"
-      ? await store.getById(integration)
-      : await store.getByConnection(
-          integration.organizationId,
-          integration.connectionId,
-        );
-  return found ? jobOf(rt, found, opts) : { skipped: "no channel connection" };
-}
-
-async function jobOf(
-  rt: JiraChannelRuntime,
-  site: JiraConnection,
-  opts: { avatars?: boolean; media?: boolean },
-): Promise<JiraChannelJob | { skipped: string }> {
-  if (!site.connectionId) return { skipped: "no channel connection" };
+  if (!site) return { skipped: "no Jira connection" };
   const settings = await new OrganizationSettingsStorage(rt.db).get(
     site.organizationId,
   );
@@ -218,11 +225,12 @@ async function planEvent(
  * A verified webhook delivery to a Jira channel connection, as the events
  * that bring its boards in line: the Jira provider's `handleWebhook`, in
  * the `channelEvent` run's `parse` step. None for an event the channel
- * doesn't handle, a connection with no integration, or an org without
+ * doesn't handle, a connection with no credential, or an org without
  * `channels_enabled`. Only ids are taken from the payload: the content is
- * read from Jira with the integration's credential. A read that fails is
- * logged and maps to nothing (the sweep reads the issue again), as is a
- * board skipped.
+ * read from Jira with the connection's credential.
+ *
+ * What Jira refuses maps to nothing and shows on the connection until a
+ * delivery reads well. A failure that may pass throws.
  */
 export async function jiraDeliveryEvents(
   rt: JiraChannelRuntime,
@@ -233,23 +241,21 @@ export async function jiraDeliveryEvents(
   if (!event) return [];
   const job = await jiraChannelJob(rt, target, { media: false });
   if ("skipped" in job) return [];
-  let plan: JiraChannelPlan;
+  let plan: Pick<JiraChannelPlan, "events" | "errors">;
   try {
     plan = await planEvent(job, event);
   } catch (err) {
-    // Not waited out in the run, whose `parse` would try again every few
-    // seconds for hours: Jira refusing, rate-limiting or unreachable, or
-    // the database failing a read here, leaves it to the channel's
-    // 5-minute sweep, which reads the issue again.
-    console.warn(
-      `[jira-channel] connection ${target.connectionId}: ${event.kind} not read: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return [];
+    plan = { events: [], errors: [jiraRefusalOrThrow(err)] };
   }
   if (plan.errors.length) {
     console.warn(
-      `[jira-channel] connection ${target.connectionId}: boards skipped: ${plan.errors.join("; ")}`,
+      `[jira-channel] connection ${target.connectionId}: not read: ${plan.errors.join("; ")}`,
     );
+  }
+  // A delete reads nothing at Jira.
+  if (event.kind === "issue") {
+    const error = plan.errors.join("; ") || null;
+    await job.channels.recordSourceError(target.connectionId, error);
   }
   return plan.events;
 }

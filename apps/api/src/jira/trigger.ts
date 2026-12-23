@@ -5,18 +5,16 @@
  * (`transition-trigger.ts`); a connection with no board selected fires
  * none, and "earlier" and "later" are read off its boards' column order.
  *
- * The one act behind both the webhook and the safety-net poll. This half only
- * decides that a move counts and which trigger it answers; the automation
- * fire workflow runs it on the issue (`automations/jira-run.ts`).
+ * This half only decides that a move counts and which trigger it answers; the
+ * automation fire workflow runs it on the issue (`automations/jira-run.ts`).
  *
  * A trigger reacts to where an issue RESTS, not to each drop (`settle.ts`): a
  * card dragged through a column, or into the wrong one and straight back,
  * fires nothing there and does not supersede the run it was waiting on.
  *
  * Idempotency is per TRANSITION, not per issue: `jira_trigger_claims` holds
- * one row per changelog entry, so a redelivered webhook or the poll finding
- * the same entry fires nothing, while the issue entering the column again
- * later is a new fire.
+ * one row per changelog entry, so a redelivered webhook fires nothing, while
+ * the issue entering the column again later is a new fire.
  */
 
 import { enqueueAutomationFire } from "@/automations/dbos-sync";
@@ -31,9 +29,9 @@ export type TriggerOutcome =
   | "fired"
   | "no_rule"
   | "duplicate"
-  /** The integration has no connection, or the connection no board. */
+  /** The connection has no board. */
   | "disabled"
-  /** Not settled yet, or a later move decides instead — see `settle.ts`. */
+  /** It went back, or a later move decides instead — see `settle.ts`. */
   | Exclude<Settled["kind"], "moved">;
 
 /**
@@ -41,20 +39,17 @@ export type TriggerOutcome =
  * status answers where it came from and nothing fired for this move already.
  *
  * `changelogId` is the move the webhook reported, and the caller has waited
- * the settle window since; the poll omits it and passes `now`, asking about the
- * issue's latest move. Either way the claim is on the move that settled, so
- * the two never both fire it.
+ * the settle window since.
  */
 export async function triggerRunForSettledMove(
   ctx: StudioContext,
   connection: JiraConnection,
-  target: { issueId: string; changelogId?: string; now?: number },
+  target: { issueId: string; changelogId: string },
 ): Promise<TriggerOutcome> {
-  if (!connection.connectionId) return "disabled";
-  const orgId = connection.organizationId;
+  const { organizationId: orgId, connectionId } = connection;
   const boardIds = await ctx.storage.jiraConnections.selectedBoardIds(
     orgId,
-    connection.connectionId,
+    connectionId,
   );
   if (boardIds.length === 0) return "disabled";
   const client = new JiraClient(
@@ -64,7 +59,6 @@ export async function triggerRunForSettledMove(
   );
   const settled = settle(await client.listStatusChanges(target.issueId), {
     changeId: target.changelogId,
-    now: target.now,
     windowMs: settleWindowMs(),
   });
   if (!settled) return "no_rule";
@@ -72,7 +66,7 @@ export async function triggerRunForSettledMove(
   const { change, from } = settled;
   const triggers = (
     await ctx.storage.automations.listIssueTransitionTriggers(orgId, {
-      connectionId: connection.connectionId,
+      connectionId,
       activeOnly: true,
     })
   ).flatMap((trigger) => {

@@ -1293,7 +1293,7 @@ describe("CHANNELS_ACTION tools", () => {
 
     beforeAll(async () => {
       // Connecting the site creates its connection; the boards come below.
-      const integration = await jiraConnections.connectSite({
+      jiraId = await jiraConnections.connectSite({
         organizationId: ORG_ID,
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
@@ -1301,8 +1301,6 @@ describe("CHANNELS_ACTION tools", () => {
         externalId: "acc-bot",
         createdBy: USER_ID,
       });
-      if (!integration.connectionId) throw new Error("no connection");
-      jiraId = integration.connectionId;
       await channels.ingest(ORG_ID, jiraId, [
         {
           type: "conversation.upsert",

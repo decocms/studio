@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { SETTLE_MS } from "@/automations/board-column-transition";
 import type { JiraStatusChange } from "./client";
 import { settle } from "./settle";
 
@@ -25,21 +24,19 @@ function moves(...steps: Array<[at: number, to: string]>): JiraStatusChange[] {
   });
 }
 
+/** The webhook asks about the move that turned out to be the latest. */
+const latest = (changes: JiraStatusChange[]) => ({
+  changeId: changes.at(-1)?.id ?? "",
+});
+
 describe("settle", () => {
   it("reacts to a move once the card stayed put, from where it rested", () => {
     const changes = moves([T0, "Doing"], [T0 + 30 * MIN, "Review"]);
-    const settled = settle(changes, { now: T0 + 32 * MIN });
-    expect(settled).toMatchObject({
+    expect(settle(changes, latest(changes))).toMatchObject({
       kind: "moved",
       change: { to: "Review" },
       from: { id: "s-Doing", name: "Doing" },
     });
-  });
-
-  it("waits while the latest move is younger than the settle window", () => {
-    const changes = moves([T0, "Doing"]);
-    expect(settle(changes, { now: T0 + SETTLE_MS - 1 })?.kind).toBe("moving");
-    expect(settle(changes, { now: T0 + SETTLE_MS })?.kind).toBe("moved");
   });
 
   /** The drag that went wrong: into Review by mistake, straight back. */
@@ -49,12 +46,11 @@ describe("settle", () => {
       [T0 + 20 * MIN, "Review"],
       [T0 + 20 * MIN + 10_000, "Doing"],
     );
-    const [, stray, back] = changes;
     // The stray drop is superseded; the move back returned to where it was.
-    expect(settle(changes, { changeId: stray?.id })?.kind).toBe("superseded");
-    expect(settle(changes, { changeId: back?.id })).toMatchObject({
-      kind: "returned",
-    });
+    expect(settle(changes, latest(changes.slice(0, 2)))?.kind).toBe(
+      "superseded",
+    );
+    expect(settle(changes, latest(changes))?.kind).toBe("returned");
   });
 
   it("skips a status the card only passed through on its way", () => {
@@ -63,7 +59,7 @@ describe("settle", () => {
       [T0 + 20 * MIN, "Review"],
       [T0 + 20 * MIN + 5_000, "QA"],
     );
-    expect(settle(changes, { now: T0 + 30 * MIN })).toMatchObject({
+    expect(settle(changes, latest(changes))).toMatchObject({
       kind: "moved",
       change: { to: "QA" },
       from: { name: "Doing" },
@@ -72,7 +68,7 @@ describe("settle", () => {
 
   it("counts the status an issue was created in as rested", () => {
     const changes = moves([T0, "Doing"], [T0 + 10_000, "Review"]);
-    expect(settle(changes, { now: T0 + 5 * MIN })).toMatchObject({
+    expect(settle(changes, latest(changes))).toMatchObject({
       kind: "moved",
       from: { id: "s-Backlog", name: "Backlog" },
     });
@@ -84,22 +80,17 @@ describe("settle", () => {
       [T0 + 20 * MIN, "Review"],
       [T0 + 20 * MIN + 10_000, "Doing"],
     ).map((c) => ({ ...c, fromId: null, toId: null }));
-    expect(settle(changes, { now: T0 + 30 * MIN })?.kind).toBe("returned");
+    expect(settle(changes, latest(changes))?.kind).toBe("returned");
   });
 
   it("takes the window from the caller when given", () => {
-    const changes = moves([T0, "Doing"]);
-    expect(settle(changes, { now: T0 + 3_000, windowMs: 2_000 })?.kind).toBe(
-      "moved",
-    );
-  });
-
-  it("trusts the caller's own wait when it passes no clock", () => {
-    const changes = moves([T0, "Doing"]);
-    expect(settle(changes, { changeId: changes[0]?.id })?.kind).toBe("moved");
+    const changes = moves([T0, "Doing"], [T0 + 3_000, "Review"]);
+    expect(
+      settle(changes, { ...latest(changes), windowMs: 2_000 }),
+    ).toMatchObject({ from: { name: "Doing" } });
   });
 
   it("has nothing to say about an issue that never moved", () => {
-    expect(settle([], { now: T0 })).toBeNull();
+    expect(settle([], latest([]))).toBeNull();
   });
 });

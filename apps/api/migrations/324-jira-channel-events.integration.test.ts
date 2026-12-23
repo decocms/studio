@@ -14,14 +14,12 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../src/database/test-db-pg";
-import { CredentialVault } from "../src/encryption/credential-vault";
 import { transitionRuleOf } from "../src/jira/transition-trigger";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
 } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { JiraConnectionStorage } from "../src/storage/jira-connections";
 import { up as up323 } from "./323-channel-trigger";
 import { transitionParamsOf, up as up324 } from "./324-jira-channel-events";
 
@@ -39,19 +37,14 @@ describe("migration 324 — Jira's channel events", () => {
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    const integration = await new JiraConnectionStorage(
-      database.db,
-      new CredentialVault("0".repeat(64)),
-    ).connectSite({
-      organizationId: "org_1",
-      siteUrl: "https://example.atlassian.net",
-      email: "bot@example.com",
-      apiToken: "token",
-      externalId: "example.atlassian.net",
-      createdBy: "user_1",
-    });
-    jiraConnection = integration.connectionId ?? "";
-    expect(jiraConnection).not.toBe("");
+    jiraConnection = await connection("org_1", "jira", "example.atlassian.net");
+    await sql`
+      INSERT INTO org_jira_integrations
+        (organization_id, site_url, email, api_token, created_by,
+         connection_id)
+      VALUES ('org_1', 'https://example.atlassian.net', 'bot@example.com',
+        'token', 'user_1', ${jiraConnection})
+    `.execute(database.db);
     whatsapp = await connection("org_1", "whatsapp", "+550000000001");
   });
 
@@ -227,11 +220,9 @@ describe("migration 324 — Jira's channel events", () => {
       kind: "any",
     });
     const onNone = await jiraTransition("org_test", "Doing", { kind: "later" });
-    await database.db
-      .updateTable("org_jira_integrations")
-      .set({ connection_id: null })
-      .where("organization_id", "=", "org_1")
-      .execute();
+    await sql`UPDATE org_jira_integrations SET connection_id = NULL`.execute(
+      database.db,
+    );
     const unlinked = await jiraTransition("org_1", "Doing", { kind: "any" });
     await migrate();
 

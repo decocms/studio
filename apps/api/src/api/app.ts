@@ -189,12 +189,9 @@ import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential
 import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
 import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
-import {
-  registerJiraTriggerSweepWorkflow,
-  setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-settle";
+import { registerJiraSettleWorkflow } from "@/jira/dbos-jira-settle";
 import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
-import { registerJiraChannelSyncWorkflows } from "@/jira/dbos-jira-channel-sync";
+import { registerJiraBackfillWorkflow } from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -1913,14 +1910,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
-  // Every 5 minutes: the Jira transitions the webhook may have missed.
-  setJiraTriggerSweepRuntime({
-    db: database.db,
-    encryptionKey: getSettings().encryptionKey,
-  });
-
   // Per Jira webhook delivery: the issue into its site's channel. The
-  // backfill and the channel sweeps run on the same runtime.
+  // settle waits and the backfill run on the same runtime.
   setJiraChannelRuntime({
     db: database.db,
     encryptionKey: getSettings().encryptionKey,
@@ -2298,8 +2289,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerTrafficMonitorWorkflow();
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
-  registerJiraTriggerSweepWorkflow();
-  registerJiraChannelSyncWorkflows();
+  registerJiraSettleWorkflow();
+  registerJiraBackfillWorkflow();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();

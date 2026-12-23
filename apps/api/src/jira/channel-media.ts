@@ -75,7 +75,7 @@ async function readCapped(
 /**
  * Copies the `pending` files of attachment messages of one conversation.
  * A download that fails stays `pending` with one more `tries`, to be tried
- * when the message is written again or by the sweep. Never throws.
+ * when the message is written again. Never throws.
  */
 export async function copyJiraMedia(
   deps: JiraMediaDeps,
