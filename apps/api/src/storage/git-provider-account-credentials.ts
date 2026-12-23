@@ -5,6 +5,7 @@ import type {
   Database,
   DownstreamToken,
   GitProviderAccountCredentialTable,
+  StoredDownstreamToken,
 } from "./types";
 
 /**
@@ -16,12 +17,14 @@ import type {
  * carries the account id.
  */
 export class GitProviderAccountCredentialStorage {
+  readonly table = "git_provider_account_credentials";
+
   constructor(
     private readonly db: Kysely<Database>,
     private readonly vault: CredentialVault,
   ) {}
 
-  async get(accountId: string): Promise<DownstreamToken | null> {
+  async get(accountId: string): Promise<StoredDownstreamToken | null> {
     const row = await this.db
       .selectFrom("git_provider_account_credentials")
       .selectAll()
@@ -33,37 +36,14 @@ export class GitProviderAccountCredentialStorage {
 
   /** `data.connectionId` is the account id (see module doc). */
   async upsert(data: DownstreamTokenData): Promise<void> {
-    const now = new Date();
-    const accessToken = await this.vault.encrypt(data.accessToken);
-    const refreshToken = data.refreshToken
-      ? await this.vault.encrypt(data.refreshToken)
-      : null;
-    const clientSecret = data.clientSecret
-      ? await this.vault.encrypt(data.clientSecret)
-      : null;
+    const columns = await this.encryptColumns(data);
     await this.db
       .insertInto("git_provider_account_credentials")
-      .values({
-        account_id: data.connectionId,
-        access_token: accessToken,
-        refresh_token: refreshToken,
-        scope: data.scope,
-        expires_at: data.expiresAt,
-        client_id: data.clientId,
-        client_secret: clientSecret,
-        token_endpoint: data.tokenEndpoint,
-      })
+      .values({ account_id: data.connectionId, ...columns })
       .onConflict((oc) =>
-        oc.column("account_id").doUpdateSet({
-          access_token: accessToken,
-          refresh_token: refreshToken,
-          scope: data.scope,
-          expires_at: data.expiresAt,
-          client_id: data.clientId,
-          client_secret: clientSecret,
-          token_endpoint: data.tokenEndpoint,
-          updated_at: now,
-        }),
+        oc
+          .column("account_id")
+          .doUpdateSet({ ...columns, updated_at: new Date() }),
       )
       .execute();
   }
@@ -73,6 +53,46 @@ export class GitProviderAccountCredentialStorage {
       .deleteFrom("git_provider_account_credentials")
       .where("account_id", "=", accountId)
       .execute();
+  }
+
+  /** Save `data` only if the row is still the one `read` came from. */
+  async replaceIfUnchanged(
+    read: StoredDownstreamToken,
+    data: DownstreamTokenData,
+  ): Promise<boolean> {
+    const result = await this.db
+      .updateTable("git_provider_account_credentials")
+      .set({ ...(await this.encryptColumns(data)), updated_at: new Date() })
+      .where("account_id", "=", read.connectionId)
+      .where("access_token", "=", read.version)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  /** Delete the row only if it is still the one `read` came from. */
+  async deleteIfUnchanged(read: StoredDownstreamToken): Promise<boolean> {
+    const result = await this.db
+      .deleteFrom("git_provider_account_credentials")
+      .where("account_id", "=", read.connectionId)
+      .where("access_token", "=", read.version)
+      .executeTakeFirst();
+    return result.numDeletedRows > 0n;
+  }
+
+  private async encryptColumns(data: DownstreamTokenData) {
+    return {
+      access_token: await this.vault.encrypt(data.accessToken),
+      refresh_token: data.refreshToken
+        ? await this.vault.encrypt(data.refreshToken)
+        : null,
+      scope: data.scope,
+      expires_at: data.expiresAt,
+      client_id: data.clientId,
+      client_secret: data.clientSecret
+        ? await this.vault.encrypt(data.clientSecret)
+        : null,
+      token_endpoint: data.tokenEndpoint,
+    };
   }
 
   /** Mirrors `DownstreamTokenStorage.isExpired`: null expiry never expires. */
@@ -118,7 +138,7 @@ export type RawGitProviderAccountCredentialRow = Pick<
 export async function decryptGitProviderAccountCredentialRow(
   vault: CredentialVault,
   row: RawGitProviderAccountCredentialRow,
-): Promise<DownstreamToken | null> {
+): Promise<StoredDownstreamToken | null> {
   try {
     const accessToken = await vault.decrypt(row.access_token);
     const refreshToken = row.refresh_token
@@ -139,6 +159,7 @@ export async function decryptGitProviderAccountCredentialRow(
       clientId: row.client_id,
       clientSecret,
       tokenEndpoint: row.token_endpoint,
+      version: row.access_token,
     };
   } catch (error) {
     console.warn(

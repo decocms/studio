@@ -1280,6 +1280,15 @@ export interface DownstreamToken {
   tokenEndpoint: string | null;
 }
 
+/** A token as read from its row. */
+export interface StoredDownstreamToken extends DownstreamToken {
+  /**
+   * The access token's ciphertext. Every write encrypts with a new IV, so it
+   * changes on every write, even when the token itself does not.
+   */
+  version: string;
+}
+
 // ============================================================================
 // Database Schema
 // ============================================================================

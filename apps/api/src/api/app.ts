@@ -133,7 +133,12 @@ import {
   DownstreamTokenStorage,
   type DownstreamTokenData,
 } from "../storage/downstream-token";
+import {
+  createGrantRefreshStarter,
+  registerTokenRefreshWorkflow,
+} from "../oauth/dbos-token-refresh";
 import { resolveOriginTokenEndpoint } from "../oauth/resolve-token-endpoint";
+import { setGrantRefreshStarter } from "../oauth/token-refresh";
 import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
@@ -336,6 +341,7 @@ import {
   CHANNEL_SEGMENTS_QUEUE,
   DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
 import { setProjectorWorkflowRuntime } from "./routes/decopilot/projector-workflow";
@@ -2303,6 +2309,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
+  registerTokenRefreshWorkflow();
   registerSandboxCredentialPushWorkflow();
   setPlanEngineContextFactory(automationContextFactory);
   registerPlanUxDiagnosisWorkflow();
@@ -2889,6 +2896,9 @@ export async function createApp(options: CreateAppOptions = {}) {
    * — they don't need any setup here.
    */
   const initDbos = async () => {
+    // First: a run recovered at boot can already need a token refreshed.
+    setGrantRefreshStarter(await createGrantRefreshStarter(database.pool));
+    await DBOS.registerQueue(OAUTH_REFRESH_QUEUE);
     // Automation fires run on ONE partitioned queue, partitioned by orgId.
     // Per-partition concurrency gives each org its own fairness cap (a
     // saturated org blocks only its own partition), while a single queue
