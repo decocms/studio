@@ -55,7 +55,7 @@ describe("CredentialStorage", () => {
     await closeTestPgDatabase(database);
   });
 
-  /** A new connection, as the owner of an `api` credential. */
+  /** A new connection's use of an `api` credential. */
   const connect = async (
     externalId: string,
     organizationId = ORG,
@@ -81,11 +81,10 @@ describe("CredentialStorage", () => {
 
     const id = await credentials.save(use, GRANT);
 
-    expect(await credentials.read(use)).toMatchObject({
-      id,
+    expect(await credentials.read(use)).toEqual({
+      id: id!,
       type: "oauth",
       secret: "access-token",
-      createdBy: "user_1",
     });
     expect(await credentials.get(id!)).toMatchObject({
       accessToken: "access-token",
@@ -95,6 +94,7 @@ describe("CredentialStorage", () => {
       expiresAt: GRANT.expiresAt,
     });
     const [row] = await rows();
+    expect(row!.created_by).toBe("user_1");
     for (const stored of [
       row!.secret,
       row!.refresh_token,
