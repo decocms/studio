@@ -5,7 +5,6 @@
  * search params (`?connection=`, `?conversation=`), so a link opens the same
  * conversation and the breadcrumb and the back button walk back up.
  */
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -34,16 +33,14 @@ import { useOrgFlagState } from "@/hooks/use-organization-settings";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { formatRelativeTime } from "@/lib/format-time";
-import { KEYS } from "@/lib/query-keys";
-import { useStudioTools } from "@/lib/studio-tools";
-import { useProjectContext } from "@/sdk";
+import { useChannelConnections } from "@/hooks/use-channel-triggers";
+import { channelConnectionLabel } from "@/lib/channel-accounts";
 import { ChannelMark } from "./channel-mark.tsx";
 import {
   AddWithKeyDialog,
   ConnectDialog,
   type Connection,
   ConnectionConfirm,
-  connectionLabel,
   connectionMeta,
   type Secret,
   TokenOnceDialog,
@@ -92,8 +89,6 @@ export default function ChannelsView() {
 
 function ChannelsBrowser() {
   const t = useT();
-  const { org } = useProjectContext();
-  const studio = useStudioTools();
   const navigate = useNavigate();
   const search = useSearch({ strict: false }) as {
     connection?: string;
@@ -123,11 +118,8 @@ function ChannelsBrowser() {
       }),
     });
 
-  const connections = useQuery({
-    queryKey: KEYS.channelsConnections(org.id),
-    queryFn: () => studio.call("CHANNELS_CONNECTION_LIST", {}),
-  });
-  const list = connections.data?.connections ?? [];
+  const connections = useChannelConnections();
+  const list = connections.data ?? [];
   const connectionId = search.connection;
   // The org's labels and share keys, a level beside the connections.
   const sharing = !connectionId && search.view === "sharing";
@@ -142,7 +134,7 @@ function ChannelsBrowser() {
   if (connectionId) {
     crumbs.push({
       key: "channels-connection",
-      label: current ? connectionLabel(current) : connectionId,
+      label: current ? channelConnectionLabel(current) : connectionId,
       onSelect: () => go({ connection: connectionId }),
     });
   }
@@ -401,7 +393,7 @@ function ConnectionList({
             lead={<ChannelMark source={c.source} />}
             title={
               <span className="font-medium text-foreground">
-                {connectionLabel(c)}
+                {channelConnectionLabel(c)}
               </span>
             }
             meta={connectionMeta(c)}

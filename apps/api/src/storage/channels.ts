@@ -182,7 +182,7 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       restore: z.boolean().optional(),
       /**
        * The Studio thread the source's own agent has for this conversation
-       * (a worker's founder DM). Not stored: a `channel_message` trigger
+       * (a worker's founder DM). Not stored: a message trigger
        * that continues a thread (`thread_id`) continues this one instead,
        * under the same check (`ChannelSegmentsStorage.place`).
        */
@@ -194,6 +194,12 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        * without it, the hub's, starts nothing there).
        */
       handed_over: z.literal(true).optional(),
+      /**
+       * When the source read the message in this state, for a copy that
+       * carries all of it. A copy read before the stored one changes nothing,
+       * so a source's connections share one clock. Without it, a copy applies.
+       */
+      observed_at: stamp.optional(),
     }),
   }),
   z.object({
@@ -241,6 +247,23 @@ export interface ChannelVirtualConnection {
   originId: string;
 }
 
+type PolicyEntryKind = "email_domain" | "email" | "phone";
+
+/**
+ * A connection's policy as storage keeps it (`connection_policies` and
+ * `connection_policy_entries`); its rules are `tools/channels/policy.ts`'s.
+ */
+export interface ConnectionPolicyRecord {
+  allow?: {
+    email_domains?: string[];
+    phones?: string[];
+    scope?: "room" | "author";
+  };
+  addressed_only?: boolean;
+  block?: { emails?: string[]; email_domains?: string[]; phones?: string[] };
+  welcome_message?: string;
+}
+
 /** A message addressed to a connection's bot, neither deleted nor withheld. */
 export interface AddressedMessage {
   /** The connection holding its conversation, where its rows are stored. */
@@ -259,7 +282,7 @@ export interface AddressedMessage {
 
 /**
  * A message this batch stored for the first time, neither deleted nor
- * withheld: what starts a `channel_message` automation. An upsert of a
+ * withheld: what starts a message-trigger automation. An upsert of a
  * stored message (an edit, a retried batch, the hub's later copy) is not one.
  */
 export interface InsertedMessage {
@@ -567,8 +590,15 @@ const addressedBy = (connectionId: string) => {
     // a late copy can't make an old message young for the age gate. A
     // trigger the first offer already started (a shared 1:1 chat counts a
     // message nobody claimed as addressed) takes it once: claimTriggerFire.
-    offered_at: sql<never>`CASE WHEN NOT (${keepStored}) AND excluded.addressed IS TRUE
-      AND messages.addressed IS NULL AND excluded.ts <= messages.ts + interval '1 minute'
+    //
+    // So is a message this connection claimed, by the first copy that says
+    // what it replies to: the WhatsApp worker's hand-over leaves that out,
+    // and stored first it would hide a tap on a permission request
+    // (`permission-requests/grant-tap.ts`).
+    offered_at: sql<never>`CASE WHEN excluded.ts <= messages.ts + interval '1 minute' AND (
+        (NOT (${keepStored}) AND excluded.addressed IS TRUE AND messages.addressed IS NULL)
+        OR (messages.addressed_connection_id = ${connectionId} AND excluded.addressed IS NOT FALSE
+          AND messages.reply_to IS NULL AND excluded.reply_to IS NOT NULL))
       THEN NULL ELSE messages.offered_at END`,
     addressed: sql<never>`CASE WHEN ${keepStored} THEN messages.addressed ELSE excluded.addressed END`,
     addressed_connection_id: sql<never>`CASE WHEN ${keepStored}
@@ -731,6 +761,40 @@ export interface ChannelSourceSync {
   source: string;
   externalId: string;
   cursor: { at: string; id: string } | null;
+}
+
+/**
+ * What a tick fires of the follow-ups due: every one-off one, and one
+ * recurring one. The recurring ones share an hour (every morning at 9:00),
+ * and past about ten sandboxes working at once theirs lose the network
+ * mid-run, so the run ends with nothing sent. The rest stay due for the next
+ * ticks; the minute picks which, so one that keeps failing doesn't hold the
+ * others back.
+ * ponytail: N mornings take N minutes; fire more per tick once the sandbox
+ * provider takes more at a time.
+ */
+export function paceFollowUps<T extends Pick<DueFollowUp, "cron">>(
+  due: T[],
+  tick: Date,
+): T[] {
+  const recurring = due.filter((f) => f.cron);
+  const turn = Math.floor(tick.getTime() / 60_000) % (recurring.length || 1);
+  return [...due.filter((f) => !f.cron), ...recurring.slice(turn, turn + 1)];
+}
+
+/** A follow-up whose time has come (`dueFollowUps`). */
+export interface DueFollowUp {
+  id: string;
+  organizationId: string;
+  automationId: string;
+  /** Who scheduled it: the turn reads the conversation as them. */
+  createdBy: string;
+  connectionId: string;
+  conversationId: string;
+  /** ISO time it was due. */
+  fireAt: string;
+  /** A recurring one's schedule (cron, UTC); null: once. */
+  cron: string | null;
 }
 
 export class ChannelsStorage {
@@ -1413,6 +1477,211 @@ export class ChannelsStorage {
   }
 
   /**
+   * A connection's policy as stored (`connection_policies` and its entries;
+   * null when it was never set), with what reading it needs: its
+   * organization, source and account. Null when there is no such
+   * connection.
+   */
+  async connectionPolicy(connectionId: string): Promise<{
+    organizationId: string;
+    source: string;
+    externalId: string;
+    name: string | null;
+    virtual: boolean;
+    policy: ConnectionPolicyRecord | null;
+  } | null> {
+    const row = await this.db
+      .selectFrom("channels.connections as c")
+      .leftJoin("channels.connection_policies as p", "p.connection_id", "c.id")
+      .select([
+        "c.organization_id",
+        "c.source",
+        "c.external_id",
+        "c.name",
+        "c.virtual_origin_id",
+        "p.connection_id as policy_connection_id",
+        "p.allow_scope",
+        "p.addressed_only",
+        "p.welcome_message",
+      ])
+      .where("c.id", "=", connectionId)
+      .executeTakeFirst();
+    if (!row) return null;
+    let policy: ConnectionPolicyRecord | null = null;
+    if (row.policy_connection_id !== null) {
+      const entries = await this.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+      const values = (list: "allow" | "block", kind: PolicyEntryKind) => {
+        const found = entries
+          .filter((e) => e.list === list && e.kind === kind)
+          .map((e) => e.value);
+        return found.length > 0 ? found : undefined;
+      };
+      const allow = {
+        email_domains: values("allow", "email_domain"),
+        phones: values("allow", "phone"),
+        scope: row.allow_scope ?? undefined,
+      };
+      const block = {
+        emails: values("block", "email"),
+        email_domains: values("block", "email_domain"),
+        phones: values("block", "phone"),
+      };
+      policy = {
+        ...(allow.email_domains || allow.phones || allow.scope
+          ? { allow }
+          : {}),
+        ...(row.addressed_only ? { addressed_only: true } : {}),
+        ...(block.emails || block.email_domains || block.phones
+          ? { block }
+          : {}),
+        ...(row.welcome_message
+          ? { welcome_message: row.welcome_message }
+          : {}),
+      };
+    }
+    return {
+      organizationId: row.organization_id,
+      source: row.source,
+      externalId: row.external_id,
+      name: row.name,
+      virtual: row.virtual_origin_id !== null,
+      policy,
+    };
+  }
+
+  /**
+   * Replaces a connection's policy, its row and every entry, in one
+   * transaction; the values are stored as given (the caller normalizes
+   * them). False when the org has no such connection.
+   */
+  async setConnectionPolicy(
+    organizationId: string,
+    connectionId: string,
+    policy: ConnectionPolicyRecord,
+  ): Promise<boolean> {
+    const entries: {
+      list: "allow" | "block";
+      kind: PolicyEntryKind;
+      value: string;
+    }[] = [
+      ...(policy.allow?.email_domains ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.allow?.phones ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "phone" as const,
+        value,
+      })),
+      ...(policy.block?.emails ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email" as const,
+        value,
+      })),
+      ...(policy.block?.email_domains ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.block?.phones ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "phone" as const,
+        value,
+      })),
+    ];
+    return this.db.transaction().execute(async (trx) => {
+      const connection = await trx
+        .selectFrom("channels.connections")
+        .select("id")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", connectionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!connection) return false;
+      const fields = {
+        allow_scope: policy.allow?.scope ?? null,
+        addressed_only: policy.addressed_only === true,
+        welcome_message: policy.welcome_message ?? null,
+      };
+      await trx
+        .insertInto("channels.connection_policies")
+        .values({ connection_id: connectionId, ...fields })
+        .onConflict((oc) =>
+          oc
+            .column("connection_id")
+            .doUpdateSet({ ...fields, updated_at: sql`now()` }),
+        )
+        .execute();
+      await trx
+        .deleteFrom("channels.connection_policy_entries")
+        .where("connection_id", "=", connectionId)
+        .execute();
+      if (entries.length > 0) {
+        await trx
+          .insertInto("channels.connection_policy_entries")
+          .values(entries.map((e) => ({ connection_id: connectionId, ...e })))
+          .onConflict((oc) => oc.doNothing())
+          .execute();
+      }
+      return true;
+    });
+  }
+
+  /** The kinds of these conversations of a connection, by their id. */
+  async conversationKinds(
+    organizationId: string,
+    connectionId: string,
+    conversationIds: string[],
+  ): Promise<Map<string, string>> {
+    if (conversationIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "kind"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", [...new Set(conversationIds)])
+      .execute();
+    return new Map(
+      rows.flatMap((r) => (r.kind ? [[r.external_id, r.kind] as const] : [])),
+    );
+  }
+
+  /**
+   * Of these messages' conversations, the ones holding a message other than
+   * these: a conversation outside it is one the connection hears from for
+   * the first time.
+   */
+  async conversationsWithOtherMessages(
+    organizationId: string,
+    connectionId: string,
+    messages: { conversationId: string; externalId: string }[],
+  ): Promise<Set<string>> {
+    if (messages.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select("conversation_id")
+      .distinct()
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "in", [
+        ...new Set(messages.map((m) => m.conversationId)),
+      ])
+      .where(
+        "external_id",
+        "not in",
+        messages.map((m) => m.externalId),
+      )
+      .execute();
+    return new Set(rows.map((r) => r.conversation_id));
+  }
+
+  /**
    * A conversation the source hasn't sent yet, stored empty so it can be
    * labeled now. The source's first event for it fills it in (an upsert
    * keeps visibility and labels). One already stored is left as it is.
@@ -1967,6 +2236,76 @@ export class ChannelsStorage {
       : null;
   }
 
+  /**
+   * Messages stored but never offered (`offered_at`): their offer failed, or
+   * the run stopped before it. Dated since `since`, last stored before
+   * `before` (an offer may still be under way), not deleted nor withheld;
+   * oldest first, at most `limit` and at most `perOrganization` of one
+   * organization (one whose offers keep failing doesn't crowd out the
+   * others), with their organization and source. Read by organization
+   * (`messages_org_ts`).
+   */
+  async unofferedMessages(
+    since: Date,
+    before: Date,
+    limit: number,
+    perOrganization: number,
+  ): Promise<(InsertedMessage & { organizationId: string; source: string })[]> {
+    const { rows } = await sql<{
+      organization_id: string;
+      source: string;
+      connection_id: string;
+      conversation_id: string;
+      external_id: string;
+      ts: Date;
+      thread_id: string | null;
+      author_id: string | null;
+      author_name: string | null;
+      kind: string | null;
+      text: string | null;
+      reply_to: string | null;
+      mentions: unknown;
+      addressed: boolean | null;
+      addressed_connection_id: string | null;
+    }>`
+      SELECT c.source, m.organization_id, m.connection_id, m.conversation_id,
+        m.external_id, m.ts, m.thread_id, m.author_id, m.author_name, m.kind,
+        coalesce(m.text, m.derived_text) AS text, m.reply_to, m.mentions,
+        m.addressed, m.addressed_connection_id
+      FROM (SELECT DISTINCT organization_id FROM channels.connections) o
+      CROSS JOIN LATERAL (
+        SELECT * FROM channels.messages m
+        WHERE m.organization_id = o.organization_id AND m.ts >= ${since}
+          AND m.offered_at IS NULL AND m.updated_at < ${before}
+          AND m.deleted_at IS NULL
+          AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
+        ORDER BY m.ts, m.external_id
+        LIMIT ${perOrganization}
+      ) m
+      JOIN channels.connections c ON c.id = m.connection_id
+      ORDER BY m.ts, m.external_id
+      LIMIT ${limit}
+    `.execute(this.db);
+    return rows.map((m) => ({
+      organizationId: m.organization_id,
+      source: m.source,
+      connectionId: m.connection_id,
+      conversationId: m.conversation_id,
+      externalId: m.external_id,
+      ts: new Date(m.ts),
+      threadId: m.thread_id,
+      authorId: m.author_id,
+      authorName: m.author_name,
+      kind: m.kind,
+      text: m.text,
+      replyTo: m.reply_to,
+      mentions: Array.isArray(m.mentions)
+        ? m.mentions.filter((x): x is string => typeof x === "string")
+        : [],
+      addressedConnectionId: m.addressed ? m.addressed_connection_id : null,
+    }));
+  }
+
   /** Record the messages as offered to the triggers: a later batch with
    *  them doesn't offer them again (`ingest`). */
   async markOffered(
@@ -2214,6 +2553,7 @@ export class ChannelsStorage {
               addressed: m.addressed ?? null,
               addressed_connection_id: m.addressed ? connectionId : null,
               mentions: m.raw?.withheld === true ? null : json(m.mentions),
+              observed_at: m.observed_at ?? null,
             })),
           )
           .onConflict((oc) =>
@@ -2233,6 +2573,7 @@ export class ChannelsStorage {
                 duration_ms: keep("messages", "duration_ms"),
                 edited_at: keep("messages", "edited_at"),
                 raw: keep("messages", "raw"),
+                observed_at: keep("messages", "observed_at"),
                 updated_at: now,
                 ...addressedBy(connectionId),
                 ...(restored.length
@@ -2244,7 +2585,11 @@ export class ChannelsStorage {
                       )}) then null else messages.deleted_at end`,
                     }
                   : {}),
-              }),
+              })
+              // Read before the stored copy and stored late: changes nothing.
+              .where(
+                sql<boolean>`(excluded.observed_at < messages.observed_at) is not true`,
+              ),
           )
           .returning([
             "connection_id",
@@ -2570,6 +2915,57 @@ export class ChannelsStorage {
       byConversation.set(key, list);
     }
     return byConversation;
+  }
+
+  /** What the source sent of one author, under the connection holding their
+   *  messages. */
+  async personRow(
+    organizationId: string,
+    connectionId: string,
+    id: string,
+  ): Promise<{ email: string | null; phone: string | null } | undefined> {
+    return this.db
+      .selectFrom("channels.people")
+      .select(["email", "phone"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", id)
+      .executeTakeFirst();
+  }
+
+  /**
+   * The author ids a WhatsApp number's own messages carry. Its phone isn't
+   * stored, but only the number writes in the 1:1 conversations
+   * (`<phone>@s.whatsapp.net`) of two or more other people. Phones compare by
+   * their last 8 digits (a Brazilian ninth digit comes and goes). Among the
+   * newest 50 messages of its latest 100 such conversations.
+   */
+  async ownNumberAuthors(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<Set<string>> {
+    const { rows } = await sql<{ author_id: string }>`
+      SELECT m.author_id
+      FROM (
+        SELECT external_id FROM channels.conversations
+        WHERE organization_id = ${organizationId}
+          AND connection_id = ${connectionId}
+          AND external_id LIKE '%@s.whatsapp.net'
+        ORDER BY last_message_at DESC NULLS LAST LIMIT 100
+      ) c
+      CROSS JOIN LATERAL (
+        SELECT author_id FROM channels.messages
+        WHERE connection_id = ${connectionId} AND conversation_id = c.external_id
+        ORDER BY ts DESC, external_id DESC LIMIT 50
+      ) m
+      JOIN channels.people p
+        ON p.connection_id = ${connectionId} AND p.external_id = m.author_id
+      WHERE right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 8)
+        <> right(split_part(c.external_id, '@', 1), 8)
+      GROUP BY m.author_id
+      HAVING count(DISTINCT c.external_id) > 1
+    `.execute(this.db);
+    return new Set(rows.map((r) => r.author_id));
   }
 
   /** The account each of these connections ingests as, by connection id. */
@@ -3278,6 +3674,132 @@ export class ChannelsStorage {
       );
       return held.size;
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Follow-ups (`CHANNELS_FOLLOW_UP_SCHEDULE`)
+  // -------------------------------------------------------------------------
+
+  /** Stores a follow-up, or says which cap the conversation is at: `pending`
+   *  not fired yet, or `recent` scheduled since `recentSince`, fired or not,
+   *  so runs that each schedule the next one come to an end. */
+  async createFollowUp(input: {
+    organizationId: string;
+    automationId: string;
+    connectionId: string;
+    conversationId: string;
+    fireAt: Date;
+    cron: string | null;
+    maxPending: number;
+    maxRecent: number;
+    recentSince: Date;
+  }): Promise<{ id: string } | { full: "pending" | "recent" }> {
+    // ponytail: count then insert, so concurrent calls can pass a cap by one
+    // each; a lock per conversation if that ever matters.
+    const { pending, recent } = await this.db
+      .selectFrom("channel_follow_ups")
+      .select([
+        sql<number>`count(*) FILTER (WHERE fired_at IS NULL)::int`.as(
+          "pending",
+        ),
+        sql<number>`count(*) FILTER (WHERE created_at >= ${input.recentSince})::int`.as(
+          "recent",
+        ),
+      ])
+      .where("organization_id", "=", input.organizationId)
+      .where("connection_id", "=", input.connectionId)
+      .where("conversation_id", "=", input.conversationId)
+      .executeTakeFirstOrThrow();
+    if (pending >= input.maxPending) return { full: "pending" };
+    if (recent >= input.maxRecent) return { full: "recent" };
+    const id = generatePrefixedId("chfu");
+    await this.db
+      .insertInto("channel_follow_ups")
+      .values({
+        id,
+        organization_id: input.organizationId,
+        automation_id: input.automationId,
+        connection_id: input.connectionId,
+        conversation_id: input.conversationId,
+        fire_at: input.fireAt,
+        cron: input.cron,
+      })
+      .execute();
+    return { id };
+  }
+
+  /** What a tick at `now` fires of the follow-ups due and not run yet
+   *  (`paceFollowUps`): the one-off ones, oldest first, and one recurring
+   *  one's next run. */
+  async dueFollowUps(now: Date, limit: number): Promise<DueFollowUp[]> {
+    const rows = await this.db
+      .selectFrom("channel_follow_ups as f")
+      .innerJoin("automations as a", "a.id", "f.automation_id")
+      .select([
+        "f.id",
+        "f.organization_id",
+        "f.automation_id",
+        "a.created_by",
+        "f.connection_id",
+        "f.conversation_id",
+        "f.fire_at",
+        "f.cron",
+      ])
+      .where("f.fired_at", "is", null)
+      .where("f.fire_at", "<=", now)
+      .orderBy(sql`f.cron is not null`)
+      .orderBy("f.fire_at")
+      .limit(limit)
+      .execute();
+    return paceFollowUps(
+      rows.map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        automationId: r.automation_id,
+        createdBy: r.created_by,
+        connectionId: r.connection_id,
+        conversationId: r.conversation_id,
+        fireAt: new Date(r.fire_at).toISOString(),
+        cron: r.cron,
+      })),
+      now,
+    );
+  }
+
+  /** Deletes the automations of follow-ups fired before `before`, and so
+   *  the follow-ups: what is left would run the old promise again. */
+  async dropFiredFollowUps(before: Date, limit: number): Promise<number> {
+    const result = await this.db
+      .deleteFrom("automations")
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("channel_follow_ups")
+          .select("automation_id")
+          .where("fired_at", "<", before)
+          .limit(limit),
+      )
+      .executeTakeFirst();
+    return Number(result.numDeletedRows ?? 0n);
+  }
+
+  /** A recurring follow-up's next run, once: a tick that read it at `from`
+   *  moves it. */
+  async rescheduleFollowUp(id: string, from: Date, next: Date): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fire_at: next })
+      .where("id", "=", id)
+      .where("fire_at", "=", from)
+      .execute();
+  }
+
+  async markFollowUpFired(id: string): Promise<void> {
+    await this.db
+      .updateTable("channel_follow_ups")
+      .set({ fired_at: new Date() })
+      .where("id", "=", id)
+      .where("fired_at", "is", null)
+      .execute();
   }
 }
 

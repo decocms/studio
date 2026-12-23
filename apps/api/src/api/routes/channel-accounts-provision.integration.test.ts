@@ -25,9 +25,12 @@ import { OrganizationSettingsStorage } from "../../storage/organization-settings
 import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
-  DM_CUTOVER_AT,
+  DM_CUTOVER_PENDING,
   DM_SOURCE_CONNECTION_ENV,
+  dmInstructions,
   dmThreadId,
+  setDmCutoverForTest,
+  triggerStartsAt,
 } from "../../tools/channel-accounts/dm-channel";
 import {
   CHANNELS_ACTION_SEND,
@@ -37,6 +40,13 @@ import {
   eventReadSource,
   forgetOpenedShareKeys,
 } from "../../tools/channels/virtual";
+import { ensureBotExtrasRole, FOUNDER_DEX_TOOLS } from "../../auth/bot-role";
+import { selfToolGrantsFor } from "../../harnesses/org-mcp-grants";
+import { dispatcherAuthority } from "../../harnesses/sandbox-dispatch-client";
+import {
+  resolveRunScopedToolNames,
+  resolveThreadToolNames,
+} from "../../tools/task-board/task-run-context";
 import { createApp } from "../app";
 
 const DEX_ID = "user_dex";
@@ -115,6 +125,7 @@ describe("provisioning a channel account with no Studio user", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    setDmCutoverForTest(null);
     if (app) await app.shutdown();
     if (database) await closeTestPgDatabase(database);
   });
@@ -161,7 +172,12 @@ describe("provisioning a channel account with no Studio user", () => {
       .select(["role", "permission"])
       .where("organizationId", "=", body.org_id)
       .execute();
-    expect(botRole).toEqual([{ role: BOT_EXTRAS_ROLE, permission: "{}" }]);
+    expect(botRole).toEqual([
+      {
+        role: BOT_EXTRAS_ROLE,
+        permission: JSON.stringify({ self: [...FOUNDER_DEX_TOOLS].sort() }),
+      },
+    ]);
     const alerts = await database.db
       .selectFrom("automations")
       .select("active")
@@ -207,6 +223,100 @@ describe("provisioning a channel account with no Studio user", () => {
     ]);
     expect(await count("organization")).toBe(1);
     expect(await count("user")).toBe(2);
+  });
+
+  describe("Dex's bot-extras tools", () => {
+    const extras = (orgId: string) =>
+      database.db
+        .selectFrom("organizationRole")
+        .select("permission")
+        .where("organizationId", "=", orgId)
+        .where("role", "=", BOT_EXTRAS_ROLE)
+        .execute();
+    const granted = [
+      { permission: JSON.stringify({ self: [...FOUNDER_DEX_TOOLS] }) },
+    ];
+
+    it("stay removed on later calls, with the org's other grants kept", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      expect(await extras(first.org_id)).toEqual(granted);
+
+      for (const edited of [
+        {
+          conn_granted: ["*"],
+          self: ["CHANGE_REQUEST_OPEN", "MONITORING_STATS"],
+        },
+        { conn_granted: ["*"] },
+        {},
+      ]) {
+        const permission = JSON.stringify(edited);
+        await database.db
+          .updateTable("organizationRole")
+          .set({ permission })
+          .where("organizationId", "=", first.org_id)
+          .where("role", "=", BOT_EXTRAS_ROLE)
+          .execute();
+        await provision();
+        expect(await extras(first.org_id)).toEqual([{ permission }]);
+
+        // Nor when the account was disconnected and is mapped again.
+        await database.db.deleteFrom("channel_accounts").execute();
+        const again = (await (await provision()).json()) as Provisioned;
+        expect(again).toEqual({ ...first, created: true });
+        expect(await extras(first.org_id)).toEqual([{ permission }]);
+      }
+    });
+
+    it("come with the role when an interrupted call left the org without it", async () => {
+      const first = (await (await provision()).json()) as Provisioned;
+      // As if the call died before Dex joined the org it had just made.
+      await database.db.deleteFrom("channel_accounts").execute();
+      await database.db
+        .deleteFrom("member")
+        .where("organizationId", "=", first.org_id)
+        .where("userId", "=", DEX_ID)
+        .execute();
+      await database.db
+        .deleteFrom("organizationRole")
+        .where("organizationId", "=", first.org_id)
+        .execute();
+
+      await provision();
+      expect(await extras(first.org_id)).toEqual(granted);
+      expect(await membersOf(first.org_id)).toContainEqual({
+        userId: DEX_ID,
+        role: BOT_MEMBER_ROLE,
+      });
+    });
+  });
+
+  it("gives a run Dex dispatches in the founder's org the tools to open a pull request, not to merge it", async () => {
+    const { org_id } = (await (await provision()).json()) as Provisioned;
+    const runKeyTools = async (organizationId: string) =>
+      selfToolGrantsFor({
+        ...(await dispatcherAuthority(database.db, organizationId, DEX_ID)),
+        toolNames: resolveThreadToolNames(null),
+        runScoped: resolveRunScopedToolNames(null),
+      });
+    const founders = await runKeyTools(org_id);
+    expect(founders).toEqual(expect.arrayContaining([...FOUNDER_DEX_TOOLS]));
+    // Nothing checks that the founder approved a merge, so Dex can't make one.
+    expect(founders).not.toContain("CHANGE_REQUEST_MERGE");
+
+    // Any other org Dex joins as `bot,bot-extras` gets none of them.
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "organization" (id, name, slug, "createdAt")
+      VALUES ('org_other', 'Other', 'org_other', ${now})
+    `.execute(database.db);
+    await ensureBotExtrasRole(database.db, "org_other");
+    await sql`
+      INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
+      VALUES ('mem_other', 'org_other', ${DEX_ID}, ${BOT_MEMBER_ROLE}, ${now})
+    `.execute(database.db);
+    const other = await runKeyTools("org_other");
+    expect(other).toContain("MONITORING_STATS");
+    for (const tool of FOUNDER_DEX_TOOLS) expect(other).not.toContain(tool);
   });
 
   it("makes one org when two calls for the same account race", async () => {
@@ -432,7 +542,8 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         SELECT count(*)::int AS n FROM apikey WHERE "userId" = ${DEX_ID}
       `.execute(database.db)
     ).rows[0]?.n;
-  /** The org's automations on channel messages, with their triggers. */
+  /** The org's automations on a channel's messages, with their triggers:
+   *  not the one Dex's built-in has on every connection. */
   const automations = (orgId: string) =>
     database.db
       .selectFrom("automations as a")
@@ -441,13 +552,16 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
         "a.active",
         "a.created_by",
         "a.virtual_mcp_id",
-        "a.messages",
+        "a.system_key",
         "t.type",
+        "t.connection_id",
+        "t.event_type",
         "t.params",
         "t.created_at",
       ])
       .where("a.organization_id", "=", orgId)
-      .where("t.type", "=", "channel_message")
+      .where("t.type", "=", "channel_trigger")
+      .where("t.connection_id", "is not", null)
       .execute();
   const labelValues = async () =>
     Number(
@@ -672,20 +786,25 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
   });
 
   it("adds Dex's automation, on from the cutover, that answers the chat in the worker's thread", async () => {
+    setDmCutoverForTest(Date.now() + 60_000);
     const founder = await provision();
     await provision();
     const [channel] = await virtualConnections(founder.org_id);
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);
+    // A trigger of the org's Dex built-in.
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX_ID,
       virtual_mcp_id: `decopilot_${founder.org_id}`,
-      type: "channel_message",
-      created_at: DM_CUTOVER_AT,
+      system_key: "dex",
+      type: "channel_trigger",
+      connection_id: channel?.id,
+      event_type: "message",
+      created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toEqual({
-      connection_ids: [channel?.id],
+      conversation: true,
       conversation_ids: [DM],
       thread_id: dmThreadId({
         bot: NUMBER,
@@ -697,7 +816,7 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       per_conversation_per_minute: 30,
     });
     // Sent with every turn: how the channel shows an answer, and where it goes.
-    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    const [system, ...rest] = JSON.parse(dmInstructions(channel!.id, DM));
     expect(rest).toEqual([]);
     expect(system).toMatchObject({ role: "system" });
     expect(system.parts[0].text).toContain(
@@ -716,41 +835,104 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(await automations(founder.org_id)).toEqual([]);
   });
 
+  it("one added after the cutover has started already, stamped as those before it", async () => {
+    setDmCutoverForTest(Date.now() - 60_000);
+    const founder = await provision();
+    const [automation] = await automations(founder.org_id);
+    expect(automation).toMatchObject({ created_at: DM_CUTOVER_PENDING });
+    expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBeLessThan(Date.now());
+  });
+
+  it("adds the founder's 9:00 morning as Dex's recurring follow-up, once, and a paused one stays paused", async () => {
+    const founder = await provision();
+    await provision();
+    const [channel] = await virtualConnections(founder.org_id);
+    const morning = () =>
+      database.db
+        .selectFrom("channel_follow_ups as f")
+        .innerJoin("automations as a", "a.id", "f.automation_id")
+        .select([
+          "f.automation_id",
+          "f.connection_id",
+          "f.conversation_id",
+          "f.cron",
+          "f.fire_at",
+          "f.fired_at",
+          "a.active",
+          "a.created_by",
+          "a.virtual_mcp_id",
+          "a.messages",
+        ])
+        .where("f.organization_id", "=", founder.org_id)
+        .execute();
+    const [row, ...others] = await morning();
+    expect(others).toEqual([]);
+    expect(row).toMatchObject({
+      connection_id: channel?.id,
+      conversation_id: DM,
+      cron: "0 12 * * *",
+      fired_at: null,
+      active: true,
+      created_by: DEX_ID,
+      virtual_mcp_id: `decopilot_${founder.org_id}`,
+    });
+    const at = new Date(row!.fire_at);
+    expect(at.getUTCHours()).toBe(12);
+    expect(at.getTime() - Date.now()).toBeLessThanOrEqual(24 * 3_600_000);
+    // The chat's own instructions, then the morning's: sent with daily_ready.
+    const [system, instruction] = JSON.parse(row!.messages as never);
+    expect(system.parts[0].text).toContain(`"connection_id": "${channel?.id}"`);
+    expect(instruction.parts[0].text).toContain("[daily] Prepare a melhoria");
+    expect(instruction.parts[0].text).toContain(`daily_ready (chat ${DM})`);
+    // The founder asked to stop: paused, it isn't made again.
+    await database.db
+      .updateTable("automations")
+      .set({ active: false })
+      .where("id", "=", row!.automation_id)
+      .execute();
+    await provision();
+    expect(await morning()).toMatchObject([{ active: false }]);
+  });
+
   it("makes Dex's, on its next call, the automation an earlier release left on the channel", async () => {
     const founder = await provision();
     const [channel] = await virtualConnections(founder.org_id);
-    // As a pod of the release before Dex's made it: the account's user's,
-    // off, no messages, its trigger with no rate of its own.
-    const asEarlier = async () => {
-      await sql`
-        UPDATE automations SET created_by = ${founder.user_id},
-          active = false, messages = '[]', updated_at = created_at
-        WHERE organization_id = ${founder.org_id}
-      `.execute(database.db);
-      await sql`
-        UPDATE automation_triggers t
-        SET params = (t.params::jsonb - 'per_conversation_per_minute')::text
-        FROM automations a
-        WHERE a.id = t.automation_id AND a.organization_id = ${founder.org_id}
-      `.execute(database.db);
-    };
-    await asEarlier();
+    // As a pod of the release before Dex's made it: an automation of its
+    // own, the account's user's, off, no messages, holding the chat's
+    // trigger with no rate of its own.
+    const earlier = "auto_earlier_dm";
+    await sql`
+      INSERT INTO automations (id, organization_id, name, active, created_by,
+        messages, models, virtual_mcp_id, created_at, updated_at)
+      VALUES (${earlier}, ${founder.org_id}, 'Dex on WhatsApp', false,
+        ${founder.user_id}, '[]', '{"tier":"smart"}',
+        ${`decopilot_${founder.org_id}`}, now(), now())
+    `.execute(database.db);
+    await sql`
+      UPDATE automation_triggers
+      SET automation_id = ${earlier},
+        params = (params::jsonb - 'per_conversation_per_minute')::text
+      WHERE connection_id = ${channel!.id}
+    `.execute(database.db);
     // Changed since in any way (an edit stamps `updated_at`): it stands.
     await sql`
-      UPDATE automations SET updated_at = now()
-      WHERE organization_id = ${founder.org_id}
+      UPDATE automations SET updated_at = now() + interval '1 second'
+      WHERE id = ${earlier}
     `.execute(database.db);
     await provision();
     expect(await automations(founder.org_id)).toMatchObject([
       { active: false, created_by: founder.user_id },
     ]);
-    await asEarlier();
+    await sql`
+      UPDATE automations SET updated_at = created_at WHERE id = ${earlier}
+    `.execute(database.db);
     await provision();
     const [automation, ...others] = await automations(founder.org_id);
     expect(others).toEqual([]);
-    expect(automation).toMatchObject({ active: true, created_by: DEX_ID });
-    expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
-      connection_ids: [channel?.id],
+    expect(automation).toMatchObject({
+      active: true,
+      created_by: DEX_ID,
+      connection_id: channel?.id,
     });
   });
 

@@ -31,6 +31,7 @@ import type {
   HookCallbackMatcher,
   Options,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
   Settings,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -239,12 +240,28 @@ export function userTurn(
           : [{ type: "text", text: prompt }, ...images],
     },
     parent_tool_use_id: null,
-    // Names the turn in the transcript, so a rejected one can be cut out of the session.
-    ...(images.length === 0 ? {} : { uuid: crypto.randomUUID() }),
+    // Names the turn: in the transcript, so a rejected one can be cut out of
+    // the session, and on the results of the CLI turns that read it.
+    uuid: crypto.randomUUID(),
   } as SDKUserMessage;
 }
 
 const noImages = (): ImageBlock[] => [];
+
+/**
+ * Whether a result says it closes a CLI turn other than the one `turnUuid`
+ * started. Only on what the result states: one that names neither a message nor
+ * an origin (an older CLI) is taken as this run's, so no turn waits for a
+ * result that already came.
+ */
+function endsAnotherTurn(
+  result: SDKResultMessage,
+  turnUuid: string | undefined,
+): boolean {
+  const uuids = result.user_message_uuids ?? [];
+  if (turnUuid && uuids.length > 0) return !uuids.includes(turnUuid);
+  return result.origin !== undefined && result.origin.kind !== "human";
+}
 
 /** A turn that carried image blocks was refused by the provider before it produced anything. */
 class ImageTurnRejected extends Error {
@@ -658,6 +675,70 @@ function systemPromptAppend(input: HarnessStreamInputWire): string {
     .join("\n\n");
 }
 
+/** A Bash `timeout` past this is a command meant to wait. */
+const WAIT_TIMEOUT_MS = 60_000;
+/** A `sleep` this long or longer is waiting, not pacing. */
+const WAIT_SLEEP_S = 5;
+const SLEEP_UNIT_S: Record<string, number> = {
+  "": 1,
+  s: 1,
+  m: 60,
+  h: 3600,
+  d: 86400,
+};
+
+/**
+ * Whether a Bash call would hold the turn waiting on something else: a
+ * sleep, a poll loop with one, a watch, a long timeout. Exported for the test.
+ * ponytail: words, not a shell parser; a wait it misses blocks as before.
+ */
+export function waitsInForeground(input: Record<string, unknown>): boolean {
+  if (input.run_in_background === true) return false;
+  if (typeof input.timeout === "number" && input.timeout > WAIT_TIMEOUT_MS) {
+    return true;
+  }
+  const command = typeof input.command === "string" ? input.command : "";
+  for (const m of command.matchAll(/\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b/g)) {
+    if (Number(m[1]) * (SLEEP_UNIT_S[m[2] ?? ""] ?? 1) >= WAIT_SLEEP_S) {
+      return true;
+    }
+  }
+  return /(^|[\s;&|(])(watch\s|tail\s+-\w*[fF])|\s--watch\b|\bgh\s+run\s+watch\b/.test(
+    command,
+  );
+}
+
+/**
+ * Never block the run's turn on a wait: a Bash call that would
+ * (`waitsInForeground`) runs in the background. The turn then ends, a message
+ * sent meanwhile is answered at once (live messages), and Claude Code starts
+ * a turn of this same run when the command settles. Only where live messages
+ * reach the run; a subagent's calls are its own.
+ */
+export const backgroundWaitsHook: HookCallbackMatcher = {
+  matcher: "Bash",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse" || hookInput.agent_id) {
+        return {};
+      }
+      const input = isPlainObject(hookInput.tool_input)
+        ? hookInput.tool_input
+        : {};
+      if (!waitsInForeground(input)) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "allow" as const,
+          updatedInput: { ...input, run_in_background: true },
+          additionalContext:
+            "This command waits, so it runs in the background: you are told when it finishes. Meanwhile, say in a line what you are waiting for and end your turn, so a message sent meanwhile is answered at once.",
+        },
+      };
+    },
+  ],
+};
+
 /** SDK options for one run. Exported for the unit test — it is the whole policy. */
 export function buildOptions(args: {
   input: HarnessStreamInputWire;
@@ -672,6 +753,9 @@ export function buildOptions(args: {
     ...(onAwaitUser ? [interactiveToolHook(onAwaitUser)] : []),
     ...(input.mode === "plan" && input.studioCli
       ? [planModeStudioCliHook]
+      : []),
+    ...(input.liveMessages && input.mode !== "plan"
+      ? [backgroundWaitsHook]
       : []),
   ];
   const cwd = input.workspace.cwd ?? undefined;
@@ -1169,8 +1253,15 @@ export async function runClaudeCode(
   }
 }
 
-/** How long a run waits for the CLI turn a live message starts. */
-const LIVE_MESSAGE_TURN_WAIT_MS = 120_000;
+/**
+ * A turn ended and the run goes on (a live message to read, a background
+ * task to wait for): what the turn wrote is its answer, said now
+ * (`createTurnAnswerTap`). Transient: never a part of the message.
+ */
+const TURN_END = { type: "data-turn-end", data: {}, transient: true };
+
+/** How long a run waits for the CLI to start the turn of a message it was sent. */
+const QUEUED_TURN_WAIT_MS = 120_000;
 
 /** How long a run with background tasks waits on a silent CLI before ending. */
 const BACKGROUND_TASK_WAIT_MS = 30 * 60_000;
@@ -1280,9 +1371,9 @@ async function runTurn(
   /** Emit whatever the coalescer is still holding. Every turn exit owes this. */
   const drain = () => send(coalescer.drain());
   /**
-   * A live message is still queued in the CLI when the turn ends, so the CLI
-   * will run it next on its own: a kept session would hand that output to the
-   * next Studio turn.
+   * The CLI may still start a turn on its own when this one ends (a live
+   * message it never read, a background task to report): a kept session would
+   * hand that output to the next Studio turn.
    */
   let sessionHasQueuedWork = false;
   // The first `init` of the run: a retry or an image resend starts another session with the same options.
@@ -1465,10 +1556,11 @@ async function runTurn(
     live = null;
     mark("reused");
     session.gate.awaitUser = (toolCallId) => translator.awaitUser(toolCallId);
-    session.send(turnForAttempt());
+    const turn = turnForAttempt();
+    session.send(turn);
     liveMessages?.attach(session.send);
     try {
-      await consumeStream(session.stream, session.messages);
+      await consumeStream(session.stream, session.messages, turn.uuid);
       if (sessionHasQueuedWork) await endSession(session.stream);
       else live = session;
       return true;
@@ -1521,7 +1613,11 @@ async function runTurn(
     const messages = stream[Symbol.asyncIterator]();
 
     try {
-      const broken = await consumeStream(stream, messages);
+      const broken = await consumeStream(
+        stream,
+        messages,
+        channel ? turn.uuid : undefined,
+      );
       if (persistent() && channel && broken === null) {
         if (sessionHasQueuedWork) await endSession(stream);
         else {
@@ -1545,8 +1641,14 @@ async function runTurn(
   async function consumeStream(
     stream: ReturnType<typeof query>,
     messages: AsyncIterator<SDKMessage>,
+    /** The uuid this run's message was sent with; none for a string prompt. */
+    turnUuid: string | undefined,
   ): Promise<string | null> {
     const startedAt = Date.now();
+    // The CLI took this run's message: every result from here on is the run's.
+    let ownTurnSeen = false;
+    // Set once another turn's result came first, until this run's turn starts.
+    let awaitingOwnTurn = false;
     // Set once a CLI turn ended with a live message still unread: the CLI runs
     // that message as its next turn, which belongs to this run too.
     let awaitingQueuedTurn = false;
@@ -1559,20 +1661,23 @@ async function runTurn(
     // Not `for await`: leaving that loop at the turn's result would close a
     // session that is kept for the next turn.
     for (;;) {
-      const waitMs: number | null = awaitingQueuedTurn
-        ? LIVE_MESSAGE_TURN_WAIT_MS
-        : awaitingBackground
-          ? BACKGROUND_TASK_WAIT_MS
-          : null;
+      const waitMs: number | null =
+        awaitingOwnTurn || awaitingQueuedTurn
+          ? QUEUED_TURN_WAIT_MS
+          : awaitingBackground
+            ? BACKGROUND_TASK_WAIT_MS
+            : null;
       const next: IteratorResult<SDKMessage> | null =
         waitMs === null
           ? await messages.next()
           : await nextWithin(messages, waitMs);
       if (next === null) {
         // The CLI never started the turn the unread message should have. End
-        // the run on what it has rather than hold the thread forever.
+        // the run on what it has (a failure when that is nothing) rather than
+        // hold the thread forever.
         console.error(
-          `[claude-code] no turn followed in ${waitMs}ms (live message: ` +
+          `[claude-code] no turn followed in ${waitMs}ms (own message: ` +
+            `${awaitingOwnTurn}, live message: ` +
             `${awaitingQueuedTurn}, background tasks: ${background.size})`,
         );
         sessionHasQueuedWork = true;
@@ -1582,6 +1687,20 @@ async function runTurn(
       if (next.done) break;
       const message: SDKMessage = next.value;
       background.observe(message);
+      if (
+        turnUuid &&
+        "user_message_uuids" in message &&
+        message.user_message_uuids?.includes(turnUuid)
+      ) {
+        ownTurnSeen = true;
+      }
+      if (
+        ownTurnSeen ||
+        ((message.type === "stream_event" || message.type === "assistant") &&
+          message.parent_tool_use_id === null)
+      ) {
+        awaitingOwnTurn = false;
+      }
       if (
         liveMessages &&
         message.type === "user" &&
@@ -1622,6 +1741,19 @@ async function runTurn(
       );
       const planAuth = linkedPlanAuthRetryError(message, process.env);
       if (planAuth) throw new Error(planAuth);
+      if (message.type === "result") {
+        // The CLI also runs turns nobody sent: resuming a session whose
+        // background task died with its process reports that task first, in an
+        // empty turn. This run's message is still queued behind it.
+        if (!ownTurnSeen && endsAnotherTurn(message, turnUuid)) {
+          console.error(
+            `[claude-code] result of another turn (${message.origin?.kind ?? "message"}) — waiting for this run's`,
+          );
+          awaitingOwnTurn = true;
+          continue;
+        }
+        ownTurnSeen = true;
+      }
       // A failed MCP connection is not an error the SDK raises — the tools just
       // aren't in the model's list, and the run reads as "the agent ignored its
       // instructions". The init message is the only place that distinguishes
@@ -1748,16 +1880,22 @@ async function runTurn(
         !translator.isAwaitingUser()
       ) {
         awaitingQueuedTurn = true;
+        push([TURN_END]);
         continue;
       }
       awaitingBackground =
         background.size > 0 &&
         !message.is_error &&
         !translator.isAwaitingUser();
-      if (awaitingBackground) continue;
+      if (awaitingBackground) {
+        push([TURN_END]);
+        continue;
+      }
       // Decided: this run finishes. Close BEFORE emitting, so a message that
       // arrives from here on is refused and queued as the next turn instead.
-      if (liveMessages && liveMessages.close().length > 0) {
+      // A task that settled during the last model call is reported in one more
+      // turn, which nothing announces, so no session that ran one is kept.
+      if ((liveMessages?.close().length ?? 0) > 0 || background.any) {
         sessionHasQueuedWork = true;
       }
       return finishTurn(result);

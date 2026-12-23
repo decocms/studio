@@ -10,6 +10,7 @@ import { ProgressBumpThrottle, tapProgressStream } from "./progress-bump";
 import { resolveCleanRunStatus } from "./status";
 import { synthesizedErrorMessageId } from "./message-ids";
 import { foldedToUIMessage } from "./projector-seed";
+import { createTurnAnswerTap, whileWorking } from "./run-notify";
 
 /**
  * Reason string persisted to `failure_reason` when the run's subject went
@@ -114,6 +115,25 @@ export interface ProjectorWorkflowRuntime {
    * (a cancel's force-fail can land first). Keyed by the fence, so a later
    * run on the thread is never taken for this one.
    */
+  /** The run is working, said on a clock (`whileWorking`). Never awaited,
+   *  never fails the projection. */
+  onRunProgress?(input: {
+    runId: string;
+    fenceToken: string;
+    turnId?: string;
+  }): void;
+  /** A turn the run goes on from ended with this answer, or goes on
+   *  itself after this answer to `liveMessageId`. Never awaited. */
+  onRunAnswer?(input: {
+    runId: string;
+    fenceToken: string;
+    /** The user message this run answers, when known. */
+    turnId?: string;
+    text: string;
+    liveMessageId?: string;
+    /** The live message the ended turn read last, before this text. */
+    readId?: string;
+  }): void;
   onRunEnded?(input: {
     runId: string;
     fenceToken: string;
@@ -156,12 +176,60 @@ export function getProjectorWorkflowRuntime(): ProjectorWorkflowRuntime {
  */
 const progressThrottle = new ProgressBumpThrottle();
 
+/**
+ * Each answer of a turn the run goes on from, to `onAnswer`, the stream
+ * passed through as is. A throw in `onAnswer` never fails the projection.
+ */
+function tapTurnAnswers<T extends { type: string }>(
+  stream: ReadableStream<T>,
+  onAnswer: (text: string, liveMessageId?: string, readId?: string) => void,
+): ReadableStream<T> {
+  const tap = createTurnAnswerTap((text, liveMessageId, readId) => {
+    try {
+      onAnswer(text, liveMessageId, readId);
+    } catch {
+      // A turn answer not sent is missed; the run's end still says its own.
+    }
+  });
+  return stream.pipeThrough(
+    new TransformStream<T, T>({
+      transform(chunk, controller) {
+        tap(chunk as { type: string });
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
 export async function projectFromJetStreamStep(
   input: ProjectorWorkflowInput,
   orgId: string,
   currentThreadTitle: string | null,
 ) {
   const rt = requireRuntime();
+  const working = new AbortController();
+  void whileWorking(
+    () =>
+      rt.onRunProgress?.({
+        runId: input.runId,
+        fenceToken: input.fenceToken,
+        turnId: input.turnId,
+      }),
+    working.signal,
+  );
+  try {
+    return await projectRun(rt, input, orgId, currentThreadTitle);
+  } finally {
+    working.abort();
+  }
+}
+
+async function projectRun(
+  rt: ProjectorWorkflowRuntime,
+  input: ProjectorWorkflowInput,
+  orgId: string,
+  currentThreadTitle: string | null,
+) {
   const js = rt.getJetStream();
   if (!js) throw new Error("JetStream unavailable");
   const originalMessages = (
@@ -174,12 +242,23 @@ export async function projectFromJetStreamStep(
     // in-process terminal — so executor heartbeats (data-liveness chunks)
     // reset both automatically.
     chunkStream: tapProgressStream(
-      await createProjectorChunkStream({
-        js,
-        runId: input.runId,
-        fenceToken: input.fenceToken,
-        idleTimeoutMs: input.idleTimeoutMs,
-      }),
+      tapTurnAnswers(
+        await createProjectorChunkStream({
+          js,
+          runId: input.runId,
+          fenceToken: input.fenceToken,
+          idleTimeoutMs: input.idleTimeoutMs,
+        }),
+        (text, liveMessageId, readId) =>
+          rt.onRunAnswer?.({
+            runId: input.runId,
+            fenceToken: input.fenceToken,
+            turnId: input.turnId,
+            text,
+            liveMessageId,
+            readId,
+          }),
+      ),
       input.runId,
       progressThrottle,
       () => {

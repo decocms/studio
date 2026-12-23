@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import type { Permission } from "@/storage/types";
+import { resolveRunCmsKeys } from "@/tools/task-board/task-run-context";
 import {
   cmsKeyGrantsFor,
   connectionGrantsFor,
@@ -187,7 +189,12 @@ describe("selfToolGrantsFor", () => {
 });
 
 describe("cmsKeyGrantsFor", () => {
-  const keys = ["CMS_READ", "CMS_WRITE"];
+  const keys = [
+    "CMS_READ",
+    "CMS_WRITE",
+    "editor:site.read",
+    "editor:draft.write",
+  ];
 
   it("gives an admin's run the keys its surface asks for", () => {
     expect(
@@ -240,6 +247,28 @@ describe("cmsKeyGrantsFor", () => {
     }
   });
 
+  // Not basic usage: a member's run gets an editor admin permission only
+  // when the role lists it.
+  it("keeps a non-default editor permission to roles that grant it", () => {
+    const asked = [...keys, "editor:site.publish"];
+    expect(
+      cmsKeyGrantsFor({
+        role: "user",
+        roleStatements: [],
+        projectScope: null,
+        keys: asked,
+      }),
+    ).toEqual(keys);
+    expect(
+      cmsKeyGrantsFor({
+        role: "admin",
+        roleStatements: [],
+        projectScope: null,
+        keys: asked,
+      }),
+    ).toEqual(asked);
+  });
+
   it("never adds a key the surface did not ask for", () => {
     expect(
       cmsKeyGrantsFor({
@@ -249,5 +278,77 @@ describe("cmsKeyGrantsFor", () => {
         keys: ["CMS_READ"],
       }),
     ).toEqual(["CMS_READ"]);
+  });
+});
+
+// What a chat run's key actually carries: the surface's ask
+// (`resolveRunCmsKeys`) clamped to the dispatcher's own grant.
+describe("a chat run's CMS keys", () => {
+  const asked = resolveRunCmsKeys({ title: "Some chat" });
+  const basic = [
+    "CMS_READ",
+    "CMS_WRITE",
+    "editor:site.read",
+    "editor:draft.write",
+  ];
+  const never = [
+    "CMS_PUBLISH",
+    "editor:site.publish",
+    "editor:release.rollback",
+  ];
+
+  it("carries editor:settings.write for an owner or admin", () => {
+    for (const role of ["owner", "admin", "user,admin"]) {
+      const keys = cmsKeyGrantsFor({
+        role,
+        roleStatements: [],
+        projectScope: null,
+        keys: asked,
+      });
+      expect(keys).toEqual([...basic, "editor:settings.write"]);
+      for (const key of never) expect(keys).not.toContain(key);
+    }
+  });
+
+  it("carries it for a custom role that lists it", () => {
+    expect(
+      cmsKeyGrantsFor({
+        role: "site-manager",
+        roleStatements: [{ self: ["editor:settings.write"] }],
+        projectScope: null,
+        keys: asked,
+      }),
+    ).toEqual([...basic, "editor:settings.write"]);
+  });
+
+  it("leaves it out for a member whose role does not grant it", () => {
+    const members: [string, Permission[]][] = [
+      ["user", []],
+      ["viewer", [{ self: [] }]],
+      ["viewer", [{ self: ["editor:site.publish"] }]],
+    ];
+    for (const [role, roleStatements] of members) {
+      expect(
+        cmsKeyGrantsFor({
+          role,
+          roleStatements,
+          projectScope: null,
+          keys: asked,
+        }),
+      ).toEqual(basic);
+    }
+  });
+
+  it("carries nothing for a dispatcher scoped to some projects, even one whose role grants it", () => {
+    expect(
+      cmsKeyGrantsFor({
+        role: "site-manager",
+        roleStatements: [
+          { self: ["editor:settings.write"], projects: ["vmcp_a"] },
+        ],
+        projectScope: ["vmcp_a"],
+        keys: asked,
+      }),
+    ).toEqual([]);
   });
 });

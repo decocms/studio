@@ -137,5 +137,49 @@
  * there are no v19 instances of it to strand. `fireAutomationWorkflow`'s
  * file changes too, but only to export the model resolution its prepare step
  * already ran: the same steps, recording the same output.
+ *
+ * Version 21 replaces `channelSegmentPumpWorkflow` (its own debounce wait
+ * loop) with `channelSegmentTurnWorkflow` on a new queue
+ * (`channel-segment-turns`), started by DBOS's `Debouncer` from
+ * `channelSegmentDebounceWorkflow`, and adds `channelSegmentSweepWorkflow`.
+ * The steps that store and offer channel messages now record the turns they
+ * placed, for their workflow to debounce: `channelEventWorkflow`'s `offer`,
+ * the hub forwarder's and Jira's. An in-flight v20 pump strands; a v21 turn
+ * waits while a v20 pump of its segment is still live (`oldPumpLive`), and
+ * the sweep debounces what a v20 pump left undelivered.
+ *
+ * Version 22 adds a `parse` step before `store` in `channelEventWorkflow`,
+ * for a native webhook's delivery (input `native`): its provider maps the
+ * raw body to events there, in place of the request. A worker's batch runs
+ * the same steps as in v21, but a v21 pod given a native run would treat
+ * its raw body as a batch. A v21 run a v22 pod no longer runs is started
+ * again under v22 by the segment sweep (`restartStrandedChannelEvents`).
+ *
+ * Version 23 adds a `runToolCall` branch to `fireAutomationWorkflow` for an
+ * automation with a `tool_call`. A v22 fire in flight recorded only the agent
+ * steps, which replay unchanged; the bump keeps the source guard honest about
+ * the new step sequence.
+ *
+ * Version 24 moves Jira's webhook onto the native `channelEventWorkflow`
+ * run: a Jira delivery's run adds a `jiraTransition` step and the settle
+ * wait's start before `parse`, and every native run an `afterStore` step
+ * after `tidy` (the provider's post-store work). A native delivery about one
+ * item (a Jira issue) runs on `channel-events-serial`, one per item at a
+ * time. `jiraChannelWorkflow` (and its `jira-channel` queue) is removed. A
+ * v23 pod would run a Jira run's `parse` with no Jira `handleWebhook` and
+ * drop it, so the bump keeps those runs off v23 pods. A v23
+ * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
+ * sweep reads what it would have. v23 `channelEventWorkflow` runs are
+ * started again under v24 by the segment sweep, as for v22.
+ *
+ * Version 25 adds a `policy` step to `channelEventWorkflow`, between `store`
+ * and `offer`: the connection's policy (`tools/channels/policy-gate.ts`)
+ * records the stored messages it lets through, and the offer takes only
+ * those. A v24 run replayed on v25 would find `offer` where `policy` is
+ * recorded. Native deco.chat runs also stop applying the allowlist in
+ * `parse` (its lines are stored, then judged by the policy), so a v24 pod
+ * must not run a v25 delivery. v24 runs are started again under v25 by the
+ * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
+ * sweep's own re-offer applies the policy inside its existing step.
  */
-export const DBOS_WORKFLOW_VERSION = "20";
+export const DBOS_WORKFLOW_VERSION = "25";

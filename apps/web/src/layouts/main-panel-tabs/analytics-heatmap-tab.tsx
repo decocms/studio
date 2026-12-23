@@ -40,12 +40,15 @@ import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Slider } from "@decocms/ui/components/slider.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
+import { Toggle } from "@decocms/ui/components/toggle.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { TopbarSelect } from "@/components/monitor/topbar-select";
 import { ViewSwitch } from "@/components/monitor/view-switch";
+import { useLocalStorage } from "@/hooks/use-local-storage.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
+import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { fetchJson, isNotConfigured } from "./analytics-tab.tsx";
 import { HeatRangeInput } from "./analytics-heatmap-range.tsx";
@@ -94,6 +97,9 @@ const k = (s: HeatKey): TranslationKey => `${P}.${s}`;
 const DEVICE_ICON = { desktop: Monitor04, tablet: Tablet01, mobile: Phone02 };
 /** The site answers `init` once its lazy view-mode chunk has loaded; give up after this. */
 const HANDSHAKE_MS = 20_000;
+/** A frame fires `load` even when the site's `frame-ancestors` refuses it, so
+ *  this long after `load` without an answer the page is taken as refused. */
+const AFTER_LOAD_MS = 5_000;
 /** One heatmap window per Studio tab: a new page or device replaces it. */
 const WINDOW_NAME = "decocms-heatmap";
 
@@ -109,6 +115,7 @@ type Hover = {
   x: number;
   y: number;
   pct?: number;
+  reach?: number;
 };
 
 export function HeatmapView({
@@ -152,6 +159,10 @@ export function HeatmapView({
   const enabled = modules.includes("heatmap");
   const origins = [...new Set(domains.flatMap((d) => siteOrigin(d) ?? []))];
   const origin = origins[0];
+  const [refused, setRefused] = useLocalStorage(
+    LOCALSTORAGE_KEYS.heatmapFrameRefused(origin ?? ""),
+    false,
+  );
 
   const query = useQuery({
     queryKey: KEYS.analyticsHeatmap(orgSlug, site, period ?? "", page, device),
@@ -329,6 +340,8 @@ export function HeatmapView({
           fill={fill}
           inWindow={inWindow}
           onInWindow={setInWindow}
+          refused={refused}
+          onRefused={setRefused}
         />
       )}
     </div>
@@ -455,6 +468,8 @@ function Viewer({
   fill,
   inWindow,
   onInWindow,
+  refused,
+  onRefused,
 }: {
   t: TFunction;
   locale: string;
@@ -476,12 +491,15 @@ function Viewer({
   /** Show the page in a window Studio opens instead of the frame. */
   inWindow: boolean;
   onInWindow: (v: boolean) => void;
+  /** The frame was refused last time: offer the window at once, and keep trying behind it. */
+  refused: boolean;
+  onRefused: (v: boolean) => void;
 }) {
   const [ramp, setRamp] = useState<HeatRamp>("thermal");
   const [opacity, setOpacity] = useState(0.85);
   const [zoom, setZoom] = useState<"fit" | 1>("fit");
   const [status, setStatus] = useState<"loading" | "ready" | "timeout">(
-    "loading",
+    refused ? "timeout" : "loading",
   );
   const [attempt, setAttempt] = useState(0);
   const [win, setWin] = useState<"none" | "open" | "blocked" | "closed">(
@@ -494,6 +512,10 @@ function Viewer({
   const [railOpen, setRailOpen] = useState(false);
   const [rankBy, setRankBy] = useState<"clicks" | "ctr">("clicks");
   const [avail, setAvail] = useState({ w: 1000, h: 640 });
+  const [canInteract, setCanInteract] = useState(false);
+  // The page draws its own interact switch: in a window the reader is there, not here.
+  const [ownSwitch, setOwnSwitch] = useState(false);
+  const [interact, setInteract] = useState(false);
 
   // Lives as long as this document (the Viewer is keyed by it); talks to the frame or the window.
   const [bridge] = useState(() => {
@@ -501,6 +523,14 @@ function Viewer({
     let popup: Window | null = null;
     let timer = 0;
     let watch = 0;
+    let loads = 0;
+    let loadedAt = 0;
+    let remembered = refused;
+    const remember = (v: boolean) => {
+      if (remembered === v) return;
+      remembered = v;
+      onRefused(v);
+    };
     // Pinned by `ready`; until then only `init` goes out, to every registered origin.
     let peer: string | null = null;
     const target = () => popup ?? frame?.contentWindow;
@@ -516,7 +546,10 @@ function Viewer({
       if (m.t === "ready") {
         peer = e.origin;
         window.clearInterval(timer);
+        setCanInteract(m.features.includes("interact"));
+        setOwnSwitch(!!popup && m.features.includes("controls"));
         setStatus("ready");
+        if (!popup) remember(false);
       } else if (m.t === "placed") {
         setPlaced(m);
       } else if (m.t === "hover") {
@@ -531,8 +564,15 @@ function Viewer({
                 x: m.x,
                 y: m.y ?? 0,
                 pct: m.pct,
+                reach: m.reach,
               },
         );
+      } else if (m.t === "interact") {
+        setInteract(m.on);
+      } else if (m.t === "leave") {
+        // A window gives no load event to read: the runtime says the page went.
+        setInteract(false);
+        handshake();
       } else {
         setPinned(m.key);
         setRailOpen(true);
@@ -546,14 +586,20 @@ function Viewer({
     const handshake = () => {
       window.clearInterval(timer);
       peer = null;
-      setStatus("loading");
+      loadedAt = 0;
+      setStatus(!popup && remembered ? "timeout" : "loading");
       const started = Date.now();
       // Keeps asking past the timeout: a storefront may load its analytics
       // tag only after the first interaction or a cookie consent, both of
       // which the user can still give inside the page.
       timer = window.setInterval(() => {
-        if (Date.now() - started > HANDSHAKE_MS) {
+        const now = Date.now();
+        const late = loadedAt
+          ? now - loadedAt > AFTER_LOAD_MS
+          : now - started > HANDSHAKE_MS;
+        if (late) {
           setStatus((s) => (s === "ready" ? s : "timeout"));
+          if (!popup) remember(true);
         }
         post({ t: "init" });
       }, 400);
@@ -586,9 +632,22 @@ function Viewer({
       }, 1000);
     };
     const focusWindow = () => popup?.focus();
+    // A load after the first is the frame on another document: a script in
+    // the page navigated, which interact cannot block. Ask again, so a page
+    // without the runtime ends in "timeout" instead of passing for the old one.
+    const frameLoaded = () => {
+      if (loads++ === 0) {
+        loadedAt = Date.now();
+        return;
+      }
+      setInteract(false);
+      handshake();
+      loadedAt = Date.now();
+    };
     // React 19 ref callbacks: the returned function runs on detach.
     const frameRef = (el: HTMLIFrameElement) => {
       frame = el;
+      loads = 0;
       handshake();
       return () => {
         frame = null;
@@ -612,15 +671,36 @@ function Viewer({
         closeWindow();
       };
     };
-    return { frameRef, stageRef, post, openWindow, focusWindow, closeWindow };
+    return {
+      frameRef,
+      frameLoaded,
+      remember,
+      stageRef,
+      post,
+      openWindow,
+      focusWindow,
+      closeWindow,
+    };
   });
-  const { frameRef, stageRef, post, openWindow, focusWindow, closeWindow } =
-    bridge;
+  const {
+    frameRef,
+    frameLoaded,
+    remember,
+    stageRef,
+    post,
+    openWindow,
+    focusWindow,
+    closeWindow,
+  } = bridge;
+  // A page that moves between the frame and a window starts with clicks
+  // blocked: in a window it runs on the reader's own store session.
   const toWindow = (url: string) => {
+    setInteract(false);
     onInWindow(true);
     openWindow(url, width);
   };
   const toFrame = () => {
+    setInteract(false);
     closeWindow();
     setWin("none");
     onInWindow(false);
@@ -637,6 +717,17 @@ function Viewer({
   useEffect(() => {
     if (status === "ready") post({ t: "data", d: payload });
   }, [status, payload, post]);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system); a page reopened in a window starts with interact off and is told again
+  useEffect(() => {
+    if (status === "ready" && canInteract)
+      post({ t: "interact", on: interact });
+  }, [status, canInteract, interact, post]);
+  const switchLabel = t(k("interact"));
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system): a window shows the switch itself, labelled in the reader's language
+  useEffect(() => {
+    if (status === "ready" && ownSwitch)
+      post({ t: "controls", interact: switchLabel });
+  }, [status, ownSwitch, switchLabel, post]);
 
   const highlight = (key: string | null, scroll: boolean) =>
     post({ t: "highlight", key, scroll });
@@ -837,6 +928,7 @@ function Viewer({
                 <iframe
                   key={attempt}
                   ref={frameRef}
+                  onLoad={frameLoaded}
                   title={t(k("frameTitle"))}
                   src={src}
                   // oxlint-disable-next-line react/iframe-missing-sandbox -- the site is cross-origin to Studio and keeps its own origin: its runtime draws the overlay and answers from it; the sandbox still blocks top navigation, popups and forms
@@ -877,7 +969,10 @@ function Viewer({
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setAttempt((n) => n + 1)}
+                      onClick={() => {
+                        remember(false);
+                        setAttempt((n) => n + 1);
+                      }}
                     >
                       {t(k("timeoutRetry"))}
                     </Button>
@@ -979,7 +1074,11 @@ function Viewer({
                       <strong className="block text-sm">
                         {t(k("tipReach"), {
                           pct: fmtPct(
-                            reachAt(model.scroll, Math.floor(hover.pct * 100)),
+                            hover.reach ??
+                              reachAt(
+                                model.scroll,
+                                Math.floor(hover.pct * 100),
+                              ),
                             locale,
                           ),
                         })}
@@ -1012,6 +1111,24 @@ function Viewer({
                 <span>{legend[1]}</span>
               </div>
             </div>
+            {status === "ready" && canInteract && !ownSwitch && (
+              <Toggle
+                size="sm"
+                pressed={interact}
+                onPressedChange={(on) => {
+                  setInteract(on);
+                  if (on) {
+                    setPinned(null);
+                    highlight(null, false);
+                  }
+                }}
+                title={t(k("interactHint"))}
+                className="gap-1.5 font-normal text-muted-foreground"
+              >
+                <CursorClick01 className="size-3.5" />
+                {t(k("interact"))}
+              </Toggle>
+            )}
             <Popover>
               <PopoverTrigger asChild>
                 <Button

@@ -53,6 +53,17 @@ import * as migration313channelsegmentturns from "./313-channel-segment-turns";
 import * as migration314orgingestionconsent from "./314-org-ingestion-consent";
 import * as migration316alertemailfilters from "./316-alert-email-filters";
 import * as migration317mcpoauthprovider from "./317-mcp-oauth-provider";
+import * as migration318channelfollowups from "./318-channel-follow-ups";
+import * as migration319morningfollowups from "./319-morning-follow-ups";
+import * as migration320channelsegmenttake from "./320-channel-segment-take";
+import * as migration321founderdexprtools from "./321-founder-dex-pr-tools";
+import * as migration322automationtoolcall from "./322-automation-tool-call";
+import * as migration323channeltrigger from "./323-channel-trigger";
+import * as migration324jirachannelevents from "./324-jira-channel-events";
+import * as migration325retirelegacytriggers from "./325-retire-legacy-triggers";
+import * as migration326channelconnectionpolicy from "./326-channel-connection-policy";
+import * as migration327channelmessageobservedat from "./327-channel-message-observed-at";
+import * as migration328projectdrafts from "./328-project-drafts";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -669,6 +680,17 @@ const migrations: Record<string, Migration> = {
   "315-channel-offered-at": migration315channelofferedat,
   "316-alert-email-filters": migration316alertemailfilters,
   "317-mcp-oauth-provider": migration317mcpoauthprovider,
+  "318-channel-follow-ups": migration318channelfollowups,
+  "319-morning-follow-ups": migration319morningfollowups,
+  "320-channel-segment-take": migration320channelsegmenttake,
+  "321-founder-dex-pr-tools": migration321founderdexprtools,
+  "322-automation-tool-call": migration322automationtoolcall,
+  "323-channel-trigger": migration323channeltrigger,
+  "324-jira-channel-events": migration324jirachannelevents,
+  "325-retire-legacy-triggers": migration325retirelegacytriggers,
+  "326-channel-connection-policy": migration326channelconnectionpolicy,
+  "327-channel-message-observed-at": migration327channelmessageobservedat,
+  "328-project-drafts": migration328projectdrafts,
 };
 
 export default migrations;

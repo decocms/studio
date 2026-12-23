@@ -6,13 +6,23 @@
  * "can this token even be refreshed" predicate, and a helper that refreshes
  * then persists (or deletes on failure).
  *
+ * Every pod can want the same refresh at once, and a rotating provider accepts
+ * a refresh token only once. So a refresh runs as a DBOS workflow, one per
+ * grant (`./dbos-token-refresh`), and it only replaces or deletes the grant it
+ * read: a user who reconnects meanwhile keeps the new one.
+ *
  * The primitive lives in a sibling file so that `mock.module` on
  * `./refresh-access-token` intercepts calls made from inside
  * `refreshAndStore` here — same-module references cannot be mocked.
  */
 
-import { exponentialBackoffWithJitter } from "@decocms/shared/std";
-import type { DownstreamToken } from "../storage/types";
+import { createHash } from "node:crypto";
+import {
+  exponentialBackoffWithJitter,
+  retry,
+  RetryError,
+} from "@decocms/shared/std";
+import type { DownstreamToken, StoredDownstreamToken } from "../storage/types";
 import type {
   DownstreamTokenData,
   DownstreamTokenStorage,
@@ -31,8 +41,10 @@ export type { TokenRefreshResult } from "./refresh-access-token";
  */
 export type OAuthGrantStore = Pick<
   DownstreamTokenStorage,
-  "get" | "delete" | "isExpired"
-> & { upsert(data: DownstreamTokenData): Promise<unknown> };
+  "get" | "isExpired" | "replaceIfUnchanged" | "deleteIfUnchanged"
+> & {
+  readonly table: "downstream_tokens" | "git_provider_account_credentials";
+};
 
 export const PROACTIVE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
@@ -135,30 +147,42 @@ export function isRefreshBackedOff(connectionId: string): boolean {
   return !!backoff && Date.now() < backoff.nextAttemptAt;
 }
 
-async function refreshAndStoreOnce(
-  token: DownstreamToken,
+/** Which refresh to run. Nothing secret: DBOS stores it in plain text. */
+export interface GrantRefresh {
+  table: OAuthGrantStore["table"];
+  grantId: string;
+  /** Short hash of the version the caller read. */
+  versionHash: string;
+  tokenEndpoint: string | null;
+}
+
+function hashVersion(token: StoredDownstreamToken): string {
+  return createHash("sha256").update(token.version).digest("hex").slice(0, 16);
+}
+
+/** Refresh a grant, if it is still the one the caller read. DBOS stores the
+ *  result, so it is one word, and an error is logged here instead of thrown. */
+export async function refreshGrant(
   tokenStorage: OAuthGrantStore,
-): Promise<{ accessToken: string | null; permanent: boolean }> {
-  const result = await refreshAccessToken(token);
-  if (!result.success || !result.accessToken) {
-    // Only delete the cached row when the OAuth server told us the
-    // refresh_token is permanently invalid (RFC 6749: 400 invalid_grant).
-    // Transient failures (5xx, network, parse errors, non-spec status codes)
-    // must not nuke the user's auth — that turns every blip in the upstream
-    // OAuth server into a forced manual reconnect.
-    if (result.permanent === true) {
-      // Don't let a storage blip surface as an uncaught rejection to callers.
-      await tokenStorage.delete(token.connectionId).catch((error) => {
-        console.warn("[TokenRefresh] failed to delete dead token row", {
-          connectionId: token.connectionId,
-          message: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
-    return { accessToken: null, permanent: result.permanent === true };
-  }
+  refresh: GrantRefresh,
+): Promise<"refreshed" | "rejected" | "failed" | "changed"> {
   try {
-    await tokenStorage.upsert({
+    const token = await tokenStorage.get(refresh.grantId);
+    if (!token || hashVersion(token) !== refresh.versionHash) return "changed";
+
+    const { tokenEndpoint } = refresh;
+    const result = await refreshAccessToken({ ...token, tokenEndpoint });
+    if (!result.success || !result.accessToken) {
+      // Only delete the cached row when the OAuth server told us the
+      // refresh_token is permanently invalid (RFC 6749: 400 invalid_grant).
+      // Transient failures (5xx, network, parse errors, non-spec status codes)
+      // must not nuke the user's auth — that turns every blip in the upstream
+      // OAuth server into a forced manual reconnect.
+      if (result.permanent !== true) return "failed";
+      const deleted = await tokenStorage.deleteIfUnchanged(token);
+      return deleted ? "rejected" : "changed";
+    }
+    const refreshed: DownstreamTokenData = {
       connectionId: token.connectionId,
       accessToken: result.accessToken,
       refreshToken: result.refreshToken ?? token.refreshToken,
@@ -172,24 +196,69 @@ async function refreshAndStoreOnce(
             : null,
       clientId: token.clientId,
       clientSecret: token.clientSecret,
-      tokenEndpoint: token.tokenEndpoint,
-    });
+      tokenEndpoint,
+    };
+    // The old refresh token may be spent: without this write the grant is lost.
+    const saved = await retry(
+      () => tokenStorage.replaceIfUnchanged(token, refreshed),
+      { maxAttempts: 3, minTimeout: 500 },
+    );
+    return saved ? "refreshed" : "changed";
   } catch (error) {
-    // A cache miss, not a failure — the token is already valid on the upstream.
-    console.warn("[TokenRefresh] failed to persist refreshed token", {
+    console.warn("[TokenRefresh] failed to read or save the grant", {
+      connectionId: refresh.grantId,
+      message: String(error instanceof RetryError ? error.cause : error),
+    });
+    return "failed";
+  }
+}
+
+/** Runs a refresh, on any pod, and returns once it ended. */
+export type GrantRefreshStarter = (refresh: GrantRefresh) => Promise<void>;
+
+let startRefresh: GrantRefreshStarter | null = null;
+
+/** Set once DBOS is up (`initDbos`). Unset (scripts and tests that never
+ *  launch DBOS), the caller runs the refresh itself. */
+export function setGrantRefreshStarter(start: GrantRefreshStarter | null) {
+  startRefresh = start;
+}
+
+async function refreshAndStoreOnce(
+  token: StoredDownstreamToken,
+  tokenStorage: OAuthGrantStore,
+): Promise<{ accessToken: string | null; permanent: boolean }> {
+  const refresh: GrantRefresh = {
+    table: tokenStorage.table,
+    grantId: token.connectionId,
+    versionHash: hashVersion(token),
+    tokenEndpoint: token.tokenEndpoint,
+  };
+  try {
+    if (startRefresh) await startRefresh(refresh);
+    else await refreshGrant(tokenStorage, refresh);
+  } catch (error) {
+    console.warn("[TokenRefresh] no result from the refresh queue", {
       connectionId: token.connectionId,
       message: error instanceof Error ? error.message : String(error),
     });
-    return { accessToken: result.accessToken, permanent: false };
   }
-  return { accessToken: result.accessToken, permanent: false };
+  // The row says how it went, whichever pod ran it. One that cannot be read
+  // counts as unchanged.
+  const stored = await tokenStorage.get(token.connectionId).catch(() => token);
+  return stored?.version === token.version
+    ? { accessToken: null, permanent: false }
+    : { accessToken: stored?.accessToken ?? null, permanent: !stored };
 }
 
 export function refreshAndStore(
-  token: DownstreamToken,
+  token: StoredDownstreamToken,
   tokenStorage: OAuthGrantStore,
 ): Promise<string | null> {
-  const existing = inflightRefreshes.get(token.connectionId);
+  // By version: a caller whose new token was rejected needs another refresh,
+  // not the one that produced that token.
+  const flight = `${token.connectionId}:${token.version}`;
+  const existing = inflightRefreshes.get(flight);
   if (existing) return existing;
 
   const backoff = refreshBackoff.get(token.connectionId);
@@ -221,9 +290,9 @@ export function refreshAndStore(
       return accessToken;
     })
     .finally(() => {
-      inflightRefreshes.delete(token.connectionId);
+      inflightRefreshes.delete(flight);
     });
-  inflightRefreshes.set(token.connectionId, refresh);
+  inflightRefreshes.set(flight, refresh);
   return refresh;
 }
 
@@ -268,7 +337,7 @@ export async function getValidDownstreamAccessToken(params: {
 
   if (!refreshable) {
     // A forced call on a live token must not delete the user's credential.
-    if (expired) await tokenStorage.delete(connectionId);
+    if (expired) await tokenStorage.deleteIfUnchanged(token);
     return { state: "expired_without_refresh", accessToken: null };
   }
 
@@ -287,8 +356,8 @@ export async function getValidDownstreamAccessToken(params: {
     tokenStorage,
   );
   if (!accessToken) return { state: "refresh_failed", accessToken: null };
-  // The refresh stored the new expiry; a store that failed keeps the old
-  // one, which only understates the new token's life.
+  // The new expiry is in the row. If that can't be read, the old one only
+  // understates the new token's life.
   const stored = await tokenStorage.get(connectionId).catch(() => null);
   return {
     state: "refreshed",

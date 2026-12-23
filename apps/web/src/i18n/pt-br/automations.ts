@@ -14,8 +14,6 @@ export const automations = {
   "automations.addStarterPopover.webhook": "Webhook",
   "automations.addStarterPopover.cardEntersColumn":
     "Quando um card entra numa coluna",
-  "automations.addStarterPopover.jiraIssueEntersStatus":
-    "Quando uma issue do Jira entra num status",
   "automations.addStarterPopover.githubPullRequest":
     "Num pull request do GitHub",
   "automations.addStarterPopover.webhookStarterAdded":
@@ -105,6 +103,7 @@ export const automations = {
   "automations.automationDetail.improve": "Melhorar",
   "automations.automationDetail.inactive": "Inativo",
   "automations.automationDetail.instructions": "Instruções",
+  "automations.automationDetail.callsTool": "Chama a ferramenta",
   "automations.automationDetail.instructionsPlaceholder":
     "O que esta automação deve fazer?",
   "automations.automationDetail.invalid": "inválido",
@@ -215,6 +214,8 @@ export const automations = {
     "Mencione o Super Agent nos comentários de um card para rodá-lo ali. Sem run no card, o comentário começa um, e o agente responde na thread desse comentário; com um run em andamento, o comentário vai para esse run. Uma resposta na thread de um run vai para esse run, e retoma um que já terminou. Um run por vez em cada card. Desligada, uma menção é um comentário comum.",
   "automations.builtin.dexAlertsDescription":
     "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e posta nos grupos de WhatsApp da organização (ou onde a skill de alertas dela disser). Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
+  "automations.builtin.dexDescription":
+    "O Dex responde o que é dito a ele nos canais desta organização: uma mensagem direta, uma menção ou uma resposta, um chat por conversa. Roda como o Dex, com o papel dele nesta organização. Por padrão responde no deco.chat e no Jira, canais compartilhados incluídos, e ainda não no WhatsApp nem no Slack, cujos bots ainda respondem sozinhos; outra automação no mesmo canal responde junto com ele; o chat direto de um founder com o número de WhatsApp do Dex também é um dos acionadores dela. Desligada, o Dex não responde nenhum deles.",
   "automations.builtin.description":
     "O Studio roda esta automação para o board. Ela segue as instruções e skills das colunas do board; mude lá.",
   "automations.columnTransitionDialog.title":
@@ -233,24 +234,17 @@ export const automations = {
     "Roda num card sem dono, ou que já é do agente, depois que ele fica 20 segundos na coluna; um card de uma pessoa fica de fora. A origem é a última coluna onde ele ficou, não uma pela qual só foi arrastado.",
   "automations.columnTransitionDialog.cancel": "Cancelar",
   "automations.columnTransitionDialog.add": "Adicionar gatilho",
-  "automations.jiraTransitionDialog.title":
-    "Quando uma issue do Jira entra num status",
-  "automations.jiraTransitionDialog.description":
-    "Roda esta automação em cada issue que entra no status, no board que a integração com o Jira acompanha.",
   "automations.jiraTransitionDialog.status": "Status",
   "automations.jiraTransitionDialog.noStatuses":
-    "Não foi possível ler os status do board do Jira. Confira a integração em Configurações.",
+    "Nenhum board está selecionado neste canal do Jira, ou não foi possível ler os status: só dá para escolher qualquer status. Escolha os boards em Canais.",
   "automations.jiraTransitionDialog.origin": "Vindo de",
   "automations.jiraTransitionDialog.fromAny": "Qualquer status",
+  "automations.jiraTransitionDialog.anyStatus": "Qualquer status",
   "automations.jiraTransitionDialog.fromEarlier": "Um status anterior",
   "automations.jiraTransitionDialog.fromLater":
     "Um status posterior (devolvida)",
   "automations.jiraTransitionDialog.fromStatuses": "Status específicos",
   "automations.jiraTransitionDialog.statusesPlaceholder": "Escolha os status",
-  "automations.jiraTransitionDialog.help":
-    "Roda quando a issue fica no status por 20 segundos, na própria issue; nada é copiado para o quadro. Um status pode ter um gatilho por origem. De onde ela veio é o último status em que ficou parada, não um pelo qual foi arrastada.",
-  "automations.jiraTransitionDialog.cancel": "Cancelar",
-  "automations.jiraTransitionDialog.add": "Adicionar gatilho",
   "automations.githubPullRequestDialog.title": "Num pull request do GitHub",
   "automations.githubPullRequestDialog.description":
     "Roda esta automação quando acontece um evento de pull request num dos repositórios do GitHub desta organização.",
@@ -282,8 +276,6 @@ export const automations = {
   "automations.triggerCard.fromEarlier": "De uma coluna anterior",
   "automations.triggerCard.fromLater": "De uma coluna posterior (devolvido)",
   "automations.triggerCard.fromColumns": "De {columns}",
-  "automations.triggerCard.issueEntersJiraStatus":
-    "Quando uma issue do Jira entra em {status}",
   "automations.triggerCard.cardEntersColumn": "Quando um card entra em {lane}",
   "automations.webhookSecretDialog.copied": "Copiado",
   "automations.webhookSecretDialog.copy": "Copiar",
@@ -297,4 +289,57 @@ export const automations = {
   "automations.setupRequired.description":
     "Automações ainda não estão disponíveis. Por favor, conclua a configuração do MCP Studio primeiro.",
   "automations.setupRequired.goToSetup": "Ir para configuração",
+  "automations.addStarterPopover.channelEvent": "Num evento de canal",
+  "automations.channelTriggerDialog.title": "Num evento de canal",
+  "automations.channelTriggerDialog.description":
+    "Inicia esta automação quando uma das suas conexões de canal recebe um evento.",
+  "automations.channelTriggerDialog.connection": "Canal",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Escolha uma conexão de canal",
+  "automations.channelTriggerDialog.noConnections":
+    "Nenhuma conexão de canal ainda. Conecte uma em Canais.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Não foi possível carregar as conexões de canal. Feche e tente de novo.",
+  "automations.channelTriggerDialog.event": "Evento",
+  "automations.channelTriggerDialog.noEvents":
+    "Esta conexão não tem eventos para iniciar.",
+  "automations.channelTriggerDialog.conversation": "Conversa",
+  "automations.channelTriggerDialog.conversationHelp":
+    "As mensagens são agrupadas por conversa e esperam uma pausa; cada conversa ganha seu próprio chat.",
+  "automations.channelTriggerDialog.conversationOffHelp":
+    "Cada mensagem inicia uma execução própria, com a mensagem nela.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Sempre ligado neste evento.",
+  "automations.channelTriggerDialog.addressed": "Quais mensagens",
+  "automations.channelTriggerDialog.addressedAll":
+    "Mensagens diretas, menções e respostas",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Só menções e respostas",
+  "automations.channelTriggerDialog.conversations": "Conversas",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "Todas as conversas",
+  "automations.channelTriggerDialog.quiet": "Esperar após a última mensagem",
+  "automations.channelTriggerDialog.perMinute":
+    "Mensagens por conversa por minuto",
+  "automations.channelTriggerDialog.maxAge":
+    "Ignorar mensagens mais antigas que",
+  "automations.channelTriggerDialog.seconds": "segundos",
+  "automations.channelTriggerDialog.minutes": "minutos",
+  "automations.channelTriggerDialog.cancel": "Cancelar",
+  "automations.channelTriggerDialog.add": "Adicionar acionador",
+  "automations.triggerCard.channelConversation": "Conversa",
+  "automations.triggerCard.channelMentionsOnly": "Só menções e respostas",
+  "automations.triggerCard.channelConversationsOne": "1 conversa",
+  "automations.triggerCard.channelConversations": "{count} conversas",
+  "automations.triggerCard.channelConnectionMissing": "Conexão não encontrada",
+  "automations.triggerCard.channelRunPerEvent": "Uma execução por evento",
+  "automations.triggerCard.channelEntersStatus": "Para {status}",
+  "automations.triggerCard.channelAnyStatus": "Para qualquer status",
+  "automations.triggerCard.channelEveryConnection": "Todos os canais",
+  "automations.triggerCard.dexEventsOn": "Responde em {list}",
+  "automations.triggerCard.dexEventsOff": "Desligado em {list}",
+  "automations.triggerCard.dexEventsNone": "Não responde em nenhum canal",
+  "automations.triggerCard.dexOff": "Desligado: não responde em nenhum canal",
+  "automations.triggerCard.dexEventOverridden":
+    "{name} (definido nesta organização)",
 } satisfies Record<keyof typeof automationsEn, string>;

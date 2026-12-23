@@ -1,4 +1,5 @@
 import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { getDecopilotId } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
@@ -69,10 +70,17 @@ import {
   virtualExternalId,
   virtualFileUrl,
   virtualMessages,
+  eventReadSource,
 } from "./virtual";
+import { keepSentGrantMessage } from "./sent-grant-message";
+import { Cron } from "croner";
+import { normalizeMessages } from "../automations/normalize-messages";
+import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
+import { ChannelPolicySchema, tidyPolicy } from "./policy";
+import { effectivePolicy } from "./policy-gate";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
@@ -82,7 +90,7 @@ import {
   providerOf,
   runProviderCall,
 } from "./provider";
-import { ChannelRefusal } from "./refusal";
+import { CHANNEL_BROKE, CHANNEL_REFUSED, ChannelRefusal } from "./refusal";
 import { withSentFile } from "./send-file";
 import type { WorkerActor } from "./worker";
 
@@ -1966,16 +1974,34 @@ async function sendThroughShareKey(
     // not how the owner's channel is set up. A founder's tool's refusal is
     // about that organization's own DM: what to tell the founder, ids out.
     if (error instanceof ChannelRefusal) {
-      throw new Error(
-        bound.spec.virtualOnly
-          ? error.message
-          : "The channel didn't take this message.",
-      );
+      if (bound.spec.virtualOnly) throw new Error(error.message);
+      throw new Error(error.mayHaveRun ? CHANNEL_BROKE : CHANNEL_REFUSED);
     }
     throw error;
   }
+  await keepSentGrantMessage(
+    ctx.storage.channels,
+    async (args) =>
+      runProviderCall(
+        target.provider,
+        { ctx, target, tool: "list_outbox", args, actor: await key.actor() },
+        SENT_LOOKUP_TIMEOUT_MS,
+      ),
+    {
+      organizationId: key.organizationId,
+      connectionId: key.connectionId,
+      account: target.account,
+      conversationId: bound.conversationId,
+      tool: input.tool,
+      text: input.arguments.text,
+      result,
+    },
+  );
   return { result: shareSendResult(result) };
 }
+
+/** How long a send waits to have its message stored (`keepSentGrantMessage`). */
+const SENT_LOOKUP_TIMEOUT_MS = 10_000;
 
 const VIRTUAL_READ_ONLY = "This channel can't send messages.";
 
@@ -2253,10 +2279,53 @@ export const CHANNELS_ACTION_CALL = defineTool({
   },
 });
 
+export const CHANNELS_EVENT_LIST = defineTool({
+  name: "CHANNELS_EVENT_LIST",
+  description:
+    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation; `conversation_optional`: it may be turned off, one run per event), and the JSON schema of the `params` that narrow it. An event that isn't conversational starts one run per event.",
+  annotations: {
+    title: "List Channel Events",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ connection_id: z.string().min(1).max(100) }),
+  outputSchema: z.object({
+    events: z.array(
+      z.object({
+        type: z.string(),
+        label: z.string(),
+        description: z.string(),
+        conversational: z.boolean(),
+        conversation_optional: z.boolean(),
+        params_schema: z.unknown(),
+      }),
+    ),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    const connection = (
+      await ctx.storage.channels.listConnections(org.id, scope)
+    ).find((c) => c.id === input.connection_id);
+    if (!connection) throw new Error(NOT_FOUND);
+    return {
+      events: providerOf(connection.source).events.map((e) => ({
+        type: e.type,
+        label: e.label,
+        description: e.description,
+        conversational: e.conversational,
+        conversation_optional: e.conversational && e.conversationOptional,
+        params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
+      })),
+    };
+  },
+});
+
 export const CHANNELS_ACTION_SEND = defineTool({
   name: "CHANNELS_ACTION_SEND",
   description:
-    "Send, edit or cancel a message through a channel connection of this organization, or run a live read on it (a `channels:read` action), as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack or jira `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, image_path?}; bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. Studio takes no image in base64 (`image`). A channel added with a key sends `image_path` from your own organization's files; a share key used directly sends no image. A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads (and, from a connection added with a key, on a WhatsApp Cloud API number's DM: invite {chat, phone}, daily_ready {chat, image_url, preview_url, summary}, daily_mute {chat, muted}, preview_link {chat, preview_url}); on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file. On jira (a conversation is a board, `board:<id>`; an issue is its thread, root message `issue:<id>`): send_message {conversation_id, thread, text} comments on the issue, and transition_issue, assign_issue, edit_labels, add_remote_link, create_issue, plus the reads list_transitions and search_issues, as CHANNELS_ACTION_LIST shows them; a key sends only send_message.",
+    "Send, edit or cancel a message through a channel connection of this organization, or run a live read on it (a `channels:read` action), as you: `connection_id` is the channel connection here (CHANNELS_CONNECTION_LIST), one a deployment admin linked or one added with a key. Leave `connection_id` out when the arguments name the conversation (whatsapp `group_jid` or `chat`, discord `channel_id`, slack or jira `conversation_id`, each the conversation's `id` as CHANNELS_CONVERSATION_LIST returns it): Studio sends through the one connection you can send through that holds it, and asks for `connection_id` when none or several do, so a stored conversation id is enough to send to it later. `tool` is one of what CHANNELS_ACTION_LIST shows for the connection, with its inputs. It goes out as the connection's own account (never name the account: Studio fills it), to a conversation that connection holds; the queue shows only that account's messages. On whatsapp (chats are groups, …@g.us; on a Cloud API number also its customer chats, <digits>@s.whatsapp.net, for send_message): send_message {group_jid, text, reply_to?, image_path?, template?} (`template`, on a Cloud API customer chat more than 24 hours after their last message: the approved template `text` fills, one of dex_daily, dex_update, dex_follow_up, as CHANNELS_ACTION_LIST describes them); bot_say {chat, text}, one short line right away, only where someone wrote to the bot in the last day; react_message {chat, message_id, participant?, emoji}, an emoji on a message of that group (participant: who wrote it; an empty emoji removes the reaction). To send an image, save it in the organization's home folder and pass its path as `image_path` (`/app/org/home/<path>`): Studio reads it with your access and sends it if it is a JPEG, PNG or WebP of at most 5 MB, with `text` as its caption. Studio takes no image in base64 (`image`). A channel added with a key sends `image_path` from your own organization's files; a share key used directly sends no image. A connection added with a key, or a share key, created with `can_send` runs only send_message, bot_say and react_message, in a conversation it reads (and, from a connection added with a key, on a WhatsApp Cloud API number's DM: invite {chat, phone}, daily_ready {chat, image_url, preview_url, summary}, daily_mute {chat, muted}, preview_link {chat, preview_url}); on discord and slack only send_message (`channel_id` / `conversation_id`, `text`, optionally `reply_to` / `thread`), which take no file. On jira (a conversation is a board, `board:<id>`; an issue is its thread, root message `issue:<id>`): send_message {conversation_id, thread, text} comments on the issue, and transition_issue, assign_issue, edit_labels, add_remote_link, create_issue, plus the reads list_transitions and search_issues, as CHANNELS_ACTION_LIST shows them; a key sends only send_message.",
   annotations: {
     title: "Send Through a Channel",
     readOnlyHint: false,
@@ -2315,6 +2384,151 @@ export const CHANNELS_ACTION_SEND = defineTool({
         );
       }
     });
+  },
+});
+
+/** At least this far ahead: a follow-up is not a way to send now. */
+const FOLLOW_UP_MIN_AHEAD_MS = 60_000;
+const FOLLOW_UP_MAX_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+/** A recurring follow-up's runs are at least this far apart. */
+const FOLLOW_UP_MIN_EVERY_MS = 12 * 60 * 60 * 1000;
+/** Pending per conversation, recurring ones included, so an agent in a loop
+ *  can't pile up turns. */
+const FOLLOW_UP_MAX_PENDING = 5;
+/** Scheduled per conversation in a week, fired or not: a follow-up's run
+ *  can schedule the next one, and the chain has to end. */
+const FOLLOW_UP_MAX_WEEKLY = 10;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The cron's first run, refused when it has none or runs too often. */
+function recurringStart(every: string): Date {
+  let runs: Date[];
+  try {
+    runs = new Cron(every, { timezone: "UTC" }).nextRuns(4);
+  } catch {
+    throw new Error("`every` isn't a cron expression (5 fields, in UTC).");
+  }
+  const [first] = runs;
+  if (!first) throw new Error("`every` has no future runs.");
+  for (let i = 1; i < runs.length; i++) {
+    if (runs[i]!.getTime() - runs[i - 1]!.getTime() < FOLLOW_UP_MIN_EVERY_MS) {
+      throw new Error(
+        "A recurring follow-up runs at most every 12 hours: widen `every`.",
+      );
+    }
+  }
+  return first;
+}
+
+export const CHANNELS_FOLLOW_UP_SCHEDULE = defineTool({
+  name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+  description:
+    'Schedule a message you will send to a channel conversation later, once (`at`) or on a schedule (`every`). Never tell someone you will write back at a time ("tomorrow at 9 I\'ll send you…", "every day at 9…") without scheduling it here in the same turn. Each time, a new chat of your agent starts with `note` and the conversation\'s latest messages, and sends it through the channel. `at` is an ISO time with its offset, from a minute to 30 days ahead. `every` is a cron in UTC (9:00 in Brasília is `0 12 * * *`), at most every 12 hours, and repeats until cancelled; it skips its runs while nobody but you has written in the conversation for 7 days, and AUTOMATION_UPDATE with `active: false` pauses it. A conversation holds 5 pending, and 10 scheduled in a week, at most. `note` says what you promised, for a run that won\'t see this chat. Returns `automation_id`: AUTOMATION_DELETE on it cancels the follow-up.',
+  annotations: {
+    title: "Schedule a Channel Follow-up",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  inputSchema: z
+    .object({
+      connection_id: z.string().min(1).max(100),
+      conversation_id: z.string().min(1).max(512),
+      at: z.iso.datetime({ offset: true }).optional(),
+      every: z.string().trim().min(1).max(100).optional(),
+      note: z.string().trim().min(1).max(2000),
+    })
+    .refine((i) => (i.at === undefined) !== (i.every === undefined), {
+      message: "Give `at` for once or `every` for a schedule, not both.",
+    }),
+  outputSchema: z.object({
+    id: z.string(),
+    automation_id: z.string(),
+    at: z.string().describe("When it first runs."),
+  }),
+  handler: async (input, ctx) => {
+    const { org, scope } = await channelsRead(ctx);
+    if (scope) {
+      throw new Error("A shared channels key can't schedule follow-ups.");
+    }
+    const userId = getUserId(ctx);
+    if (!userId) throw new Error("Unable to determine user identity");
+    const at = input.every ? recurringStart(input.every) : new Date(input.at!);
+    if (!input.every) {
+      const ahead = at.getTime() - Date.now();
+      if (ahead < FOLLOW_UP_MIN_AHEAD_MS || ahead > FOLLOW_UP_MAX_AHEAD_MS) {
+        throw new Error(
+          "`at` must be between a minute and 30 days from now. To write now, use CHANNELS_ACTION_SEND.",
+        );
+      }
+    }
+    // Scheduled is cancellable: whoever can't delete automations can't make one.
+    if (!(await ctx.access.can("AUTOMATION_DELETE"))) {
+      throw new Error(
+        "Scheduling a follow-up needs permission to delete automations, which is how one is cancelled.",
+      );
+    }
+    const target = {
+      connectionId: input.connection_id,
+      conversationId: input.conversation_id,
+    };
+    if (!(await eventReadSource(ctx, org.id, target))) {
+      throw new Error(
+        "You can't read that conversation through that connection: check both ids with CHANNELS_CONVERSATION_LIST.",
+      );
+    }
+    // The agent of the chat that promised it; Decopilot outside one.
+    const threadId = ctx.auth.boundThreadId ?? ctx.metadata?.threadId;
+    const thread = threadId ? await ctx.storage.threads.get(threadId) : null;
+    const note = input.note;
+    const automation = await ctx.storage.automations.create({
+      organization_id: org.id,
+      created_by: userId,
+      name: `Follow-up: ${note.length > 60 ? `${note.slice(0, 60)}…` : note}`,
+      messages: JSON.stringify(
+        normalizeMessages(
+          followUpInstruction({
+            note,
+            scheduledAt: new Date().toISOString(),
+            when: input.every
+              ? `on the schedule \`${input.every}\` (cron, UTC)`
+              : `at ${at.toISOString()}`,
+            connectionId: input.connection_id,
+            conversationId: input.conversation_id,
+          }),
+        ),
+      ),
+      models: JSON.stringify({ tier: "smart" }),
+      tools: null,
+      max_agent_steps: null,
+      temperature: 0.5,
+      active: true,
+      virtual_mcp_id: thread?.virtual_mcp_id ?? getDecopilotId(org.id),
+    });
+    const followUp = await ctx.storage.channels.createFollowUp({
+      organizationId: org.id,
+      automationId: automation.id,
+      ...target,
+      fireAt: at,
+      cron: input.every ?? null,
+      maxPending: FOLLOW_UP_MAX_PENDING,
+      maxRecent: FOLLOW_UP_MAX_WEEKLY,
+      recentSince: new Date(Date.now() - WEEK_MS),
+    });
+    if ("full" in followUp) {
+      await ctx.storage.automations.delete(automation.id, org.id);
+      throw new Error(
+        followUp.full === "pending"
+          ? `This conversation already has ${FOLLOW_UP_MAX_PENDING} follow-ups pending: cancel one with AUTOMATION_DELETE first.`
+          : `This conversation already had ${FOLLOW_UP_MAX_WEEKLY} follow-ups scheduled this week: wait for the person to write back.`,
+      );
+    }
+    return {
+      id: followUp.id,
+      automation_id: automation.id,
+      at: at.toISOString(),
+    };
   },
 });
 
@@ -2484,10 +2698,81 @@ export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
   },
 });
 
+/** Why a virtual connection has no policy of its own. */
+const VIRTUAL_POLICY =
+  "A channel added with a key follows the policy of the connection it reads, which the organization that shared it sets.";
+
+export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
+  name: "CHANNELS_CONNECTION_POLICY_GET",
+  description:
+    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is answered by nobody. A deco.chat connection with no policy saved shows the reply settings it kept before.",
+  annotations: {
+    title: "Get Channel Connection Policy",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({ policy: ChannelPolicySchema }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.id, VIRTUAL_POLICY);
+    const row = await ctx.storage.channels.connectionPolicy(input.id);
+    if (!row || row.organizationId !== org.id) throw new Error(NOT_FOUND);
+    const policy = await effectivePolicy(
+      {
+        channels: ctx.storage.channels,
+        credentials: ctx.storage.channelCredentials,
+      },
+      input.id,
+    );
+    return { policy: policy ?? {} };
+  },
+});
+
+export const CHANNELS_CONNECTION_POLICY_SET = defineTool({
+  name: "CHANNELS_CONNECTION_POLICY_SET",
+  description:
+    "Replace a channel connection's policy (null clears it: every message is offered). `allow`: only people matching one of `email_domains` (exact, no subdomains) or `phones` (with the country code, as +15550000000) are answered; `scope` `room` (the default) needs everyone in the conversation to match, `author` only each message's author. `addressed_only`: only messages addressed to the account (a 1:1 conversation, a mention, a reply to it); with `allow` in `author` scope, only mentions from those people. `block`: authors never answered, by email, email domain or phone; with it on, an author the channel can't identify isn't answered either, but one it knows only by phone isn't caught by a blocked email or domain, nor one it knows only by email by a blocked phone. A Brazilian mobile matches with or without its ninth digit. `welcome_message`: said on first contact where the channel can (deco.chat today). Who people are comes from the channel: deco.chat by email; WhatsApp by the phone and email Studio stored for them, or in a 1:1 conversation by its phone. In `room` scope a WhatsApp conversation's people are those who wrote among its newest messages, and the account's own number can count as one of them: add it to `phones` too, or use `author`. An allowlist fails closed: someone the channel can't name is not answered. Messages are checked as they arrive; one already offered is not checked again. The policy decides which messages start a run, not what an agent can read. It covers messages only: a Jira issue changing status still starts the automations on that event.",
+  annotations: {
+    title: "Set Channel Connection Policy",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    id: z.string().min(1).max(100),
+    policy: ChannelPolicySchema.nullable(),
+  }),
+  outputSchema: z.object({ policy: ChannelPolicySchema }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.id, VIRTUAL_POLICY);
+    const policy = tidyPolicy(input.policy ?? {});
+    const set = await ctx.storage.channels.setConnectionPolicy(
+      org.id,
+      input.id,
+      policy,
+    );
+    if (!set) throw new Error(NOT_FOUND);
+    const saved = await ctx.storage.channels.connectionPolicy(input.id);
+    if (saved) {
+      await nativeProviderOf(saved.source)?.policySaved?.(
+        ctx,
+        { organizationId: org.id, connectionId: input.id },
+        policy,
+      );
+    }
+    return { policy };
+  },
+});
+
 export const CHANNELS_SHARE_KEY_CREATE = defineTool({
   name: "CHANNELS_SHARE_KEY_CREATE",
   description:
-    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. With `events`, new messages there also start the channel_message automations of the organization that adds the key. Revoke it like any API key. The key is shown only this once.",
+    "Create an API key another organization can save as an MCP connection to read this organization's external conversations that carry one of the given label values, and nothing else. With `can_send` the key also posts messages to those same conversations through CHANNELS_ACTION_SEND; they go out as the channel's bot, recorded under your name. With `events`, new messages there also start the message-trigger automations of the organization that adds the key. Revoke it like any API key. The key is shown only this once.",
   annotations: {
     title: "Create Channel Share Key",
     readOnlyHint: false,
@@ -2508,7 +2793,7 @@ export const CHANNELS_SHARE_KEY_CREATE = defineTool({
       .boolean()
       .optional()
       .describe(
-        "Also let new messages in the conversations it reads start the channel_message automations of the organization that adds the key. Off: that organization only reads.",
+        "Also let new messages in the conversations it reads start the message-trigger automations of the organization that adds the key. Off: that organization only reads.",
       ),
     expires_in_days: z
       .number()

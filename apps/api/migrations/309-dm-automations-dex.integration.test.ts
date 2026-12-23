@@ -18,6 +18,8 @@ import { ChannelsStorage } from "../src/storage/channels";
 import {
   DM_CUTOVER_AT,
   DM_CUTOVER_PENDING,
+  dmInstructions,
+  setDmCutoverForTest,
   triggerStartsAt,
 } from "../src/tools/channel-accounts/dm-channel";
 import { up as up309 } from "./309-dm-automations-dex";
@@ -34,6 +36,8 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   let n = 0;
 
   beforeEach(async () => {
+    // As when the migration ran: before the cutover.
+    setDmCutoverForTest(Date.now() + 60_000);
     database ??= await connectTestPgDatabase();
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
@@ -53,6 +57,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   afterAll(async () => {
+    setDmCutoverForTest(null);
     await closeTestPgDatabase(database);
   });
 
@@ -105,8 +110,9 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   };
 
   /** The automation provisioning or 308 made before: the account's user's,
-   *  off, on `chat`. With `trigger` false, one whose trigger a takeover
-   *  removed. */
+   *  off, on `chat`, its trigger as migration 323 copied it (migration 325
+   *  deleted the `channel_message` row 323 kept). With `trigger` false, one
+   *  whose trigger a takeover removed. */
   const before = async (
     org: string,
     channel: string,
@@ -123,16 +129,18 @@ describe("migration 309 — direct chat automations act as Dex", () => {
       models: JSON.stringify({ tier: "smart" }),
       virtual_mcp_id: `decopilot_${org}`,
     });
+    const config = {
+      conversation_ids: [chat],
+      thread_id: crypto.randomUUID(),
+      segmentation: { idle_gap_s: null },
+    };
     if (trigger) {
       await automations.addTrigger({
         automation_id: automation.id,
-        type: "channel_message",
-        params: JSON.stringify({
-          connection_ids: [channel],
-          conversation_ids: [chat],
-          thread_id: crypto.randomUUID(),
-          segmentation: { idle_gap_s: null },
-        }),
+        type: "channel_trigger",
+        connection_id: channel,
+        event_type: "message",
+        params: JSON.stringify({ ...config, conversation: true }),
       });
     }
     return automation.id;
@@ -146,11 +154,17 @@ describe("migration 309 — direct chat automations act as Dex", () => {
         "a.id",
         "a.active",
         "a.created_by",
-        "a.messages",
+        "a.system_key",
+        "t.type",
+        "t.connection_id",
         "t.params",
         "t.created_at",
       ])
       .where("a.organization_id", "=", org)
+      // Not the trigger Dex's built-in has on every connection.
+      .where((eb) =>
+        eb.or([eb("t.id", "is", null), eb("t.connection_id", "is not", null)]),
+      )
       .orderBy("a.created_at")
       .execute();
 
@@ -172,14 +186,17 @@ describe("migration 309 — direct chat automations act as Dex", () => {
     expect(automation).toMatchObject({
       active: true,
       created_by: DEX,
-      created_at: DM_CUTOVER_AT,
+      system_key: "dex",
+      type: "channel_trigger",
+      connection_id: channel,
+      created_at: DM_CUTOVER_PENDING,
     });
     expect(JSON.parse(automation?.params ?? "null")).toMatchObject({
-      connection_ids: [channel],
       conversation_ids: [chat],
       per_conversation_per_minute: 30,
     });
-    const [system, ...rest] = JSON.parse(automation?.messages ?? "[]");
+    // What its turns are told in place of the built-in's prompt.
+    const [system, ...rest] = JSON.parse(dmInstructions(channel, chat));
     expect(rest).toEqual([]);
     expect(system.role).toBe("system");
     expect(system.parts[0].text).toContain(
@@ -304,6 +321,7 @@ describe("migration 309 — direct chat automations act as Dex", () => {
   });
 
   it("a trigger stamped pending starts at the cutover the code names now", () => {
+    setDmCutoverForTest(null);
     expect(triggerStartsAt(DM_CUTOVER_PENDING)).toBe(Date.parse(DM_CUTOVER_AT));
     expect(triggerStartsAt("2026-01-02T03:04:05.000Z")).toBe(
       Date.parse("2026-01-02T03:04:05.000Z"),

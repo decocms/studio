@@ -109,7 +109,7 @@ describe("resolveThreadToolNames", () => {
   // The Super Agent on Claude Code reaches Studio and Jira directly, not
   // through the connection search/call gateway.
   test("a chat gets the Studio catalog, Jira included", () => {
-    for (const name of [...JIRA_RUN_TOOL_NAMES, "JIRA_BOARDS_LIST"] as const) {
+    for (const name of JIRA_RUN_TOOL_NAMES) {
       expect(THREAD_TOOL_NAMES).toContain(name);
     }
     expect(THREAD_TOOL_NAMES.length).toBe(TOOL_BY_NAME.size - 4);
@@ -237,13 +237,27 @@ describe("a run's key covers the surface its endpoint serves", () => {
 });
 
 describe("resolveRunCmsKeys", () => {
-  test("a chat or Super Agent run asks for CMS read and write, never publish", () => {
+  test("a chat or Super Agent run asks for CMS read and write, the member editor permissions and settings, never publish", () => {
     for (const thread of [
       { title: "Some chat" },
       { title: "Super Agent: Add an H1" },
       null,
     ]) {
-      expect(resolveRunCmsKeys(thread)).toEqual(["CMS_READ", "CMS_WRITE"]);
+      const keys = resolveRunCmsKeys(thread);
+      expect(keys).toEqual([
+        "CMS_READ",
+        "CMS_WRITE",
+        "editor:site.read",
+        "editor:draft.write",
+        "editor:settings.write",
+      ]);
+      for (const denied of [
+        "CMS_PUBLISH",
+        "editor:site.publish",
+        "editor:release.rollback",
+      ]) {
+        expect(keys).not.toContain(denied);
+      }
     }
   });
 
@@ -259,7 +273,14 @@ describe("resolveRunCmsKeys", () => {
 
   // Resource keys of an HTTP API, not tools: the endpoint must not serve them.
   test("the CMS keys are not on any served surface", () => {
-    for (const key of ["CMS_READ", "CMS_WRITE", "CMS_PUBLISH"]) {
+    for (const key of [
+      "CMS_READ",
+      "CMS_WRITE",
+      "CMS_PUBLISH",
+      "editor:site.read",
+      "editor:draft.write",
+      "editor:settings.write",
+    ]) {
       expect(THREAD_TOOL_NAMES as readonly string[]).not.toContain(key);
     }
   });

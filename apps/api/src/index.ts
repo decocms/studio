@@ -14,10 +14,13 @@ import {
   BACKGROUND_TOOLS_QUEUE,
   BOARD_TRANSITIONS_QUEUE,
   CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
+  OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
   THREAD_GATE_QUEUE,
 } from "./dispatch-queue/queue-names";
@@ -69,8 +72,10 @@ function withSslmode(url: string, ssl: boolean): string {
 //   - "worker" — dequeue only the agent/automation RUN queues, so these pods
 //                execute decopilot streams + automation fires. Scale these on
 //                CPU (the LLM-stream load) without touching API pods.
-//   - "api"    — dequeue NOTHING (only DBOS's internal queue still runs). These
-//                pods serve HTTP, enqueue runs, and tail NATS for /stream, but
+//   - "api"    — dequeue only OAuth token refreshes (and DBOS's internal
+//                queue): one short HTTP call each, and a request with an
+//                expired token must not wait for a free worker. These pods
+//                serve HTTP, enqueue runs, and tail NATS for /stream, but
 //                never run the heavy agent loop.
 // Scheduled (cron) workflows and enqueueing are unaffected — they run on every
 // pod and stay exactly-once via DBOS's row-locked schedule, so an "api" pod can
@@ -91,19 +96,25 @@ const RUN_QUEUES = [
   GITHUB_READS_QUEUE,
   // A board settle wait ends by dispatching an automation run.
   BOARD_TRANSITIONS_QUEUE,
-  // A channel segment's pump ends by delivering a turn to its thread.
+  // A channel segment's turn ends by delivering it to its thread.
   CHANNEL_SEGMENTS_QUEUE,
+  // A failed DM turn's re-run dispatches it again on its thread.
+  DM_TURN_RETRIES_QUEUE,
   // A worker's batch of channel events, stored and offered.
   CHANNEL_EVENTS_QUEUE,
+  // A native delivery about one item at its source (a Jira issue).
+  CHANNEL_EVENTS_SERIAL_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
+  // Every role takes these (see "api" above).
+  OAUTH_REFRESH_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.
 ];
 const listenQueues: string[] | undefined =
   settings.dispatchRole === "worker"
     ? RUN_QUEUES
     : settings.dispatchRole === "api"
-      ? []
+      ? [OAUTH_REFRESH_QUEUE]
       : undefined; // "all" → omit → DBOS listens to every queue
 
 DBOS.setConfig(
@@ -361,6 +372,42 @@ if (settings.localMode) {
 
 let shuttingDown = false;
 
+/** The queues whose in-flight runs are handed off: thread gates, channel
+ *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), channel
+ *  segment turns, and sandbox runs that left after `handOffSandboxRuns` had
+ *  looked. */
+const HANDED_OFF_QUEUES = [
+  THREAD_GATE_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
+  HOSTED_HARNESS_SANDBOXED_QUEUE,
+];
+
+/** What `handOffInFlightWorkflows` re-enqueues, and onto which queue (none:
+ *  DBOS's internal queue): the queues above, and the debouncers of channel
+ *  segment turns, found by name. */
+const HANDED_OFF: {
+  what: string;
+  filter: { queueName: string } | { workflowName: string[] };
+  queueName?: string;
+}[] = [
+  ...HANDED_OFF_QUEUES.map((queueName) => ({
+    what: `${queueName} run`,
+    filter: { queueName },
+    queueName,
+  })),
+  {
+    what: "channel segment debouncer",
+    filter: {
+      workflowName: [
+        "channelSegmentDebounceWorkflow",
+        "_dbos_debouncer_workflow",
+      ],
+    },
+  },
+];
+
 /**
  * Hand off this executor's in-flight thread-gate gates so a live pod adopts
  * them, instead of leaving them PENDING on this (dying) executor forever.
@@ -393,6 +440,12 @@ let shuttingDown = false;
  * standalone `DBOSClient` (its own sysdb connection) because studio's DBOS
  * executor is already torn down at this point.
  *
+ * The same holds for a channel segment's turns (CHANNEL_SEGMENTS_QUEUE, also
+ * concurrency=1 per partition), for the debouncers that start them (on DBOS's
+ * internal queue: a stranded one keeps its segment's debounce key, so every
+ * later message of the segment waits on it). Those go back to DBOS's
+ * internal queue, which every pod dequeues whatever its role.
+ *
  * Best-effort: any failure is logged and swallowed so shutdown still completes.
  * Only covers GRACEFUL termination — a hard SIGKILL (OOM, node loss) skips this
  * handler, and those orphans still need Conductor recovery or a sweep.
@@ -407,15 +460,6 @@ let shuttingDown = false;
  * it after shutdown would filter on the wrong id. Filtering on the wrong id
  * silently matches zero gates and the handoff no-ops (the original bug).
  */
-/** The queues whose in-flight runs are handed off: thread gates, channel
- *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), and sandbox
- *  runs that left after `handOffSandboxRuns` had looked. */
-const HANDED_OFF_QUEUES = [
-  THREAD_GATE_QUEUE,
-  CHANNEL_EVENTS_QUEUE,
-  HOSTED_HARNESS_SANDBOXED_QUEUE,
-];
-
 async function handOffInFlightWorkflows(executorId: string) {
   let client: Awaited<ReturnType<typeof DBOSClient.create>> | undefined;
   try {
@@ -426,31 +470,35 @@ async function handOffInFlightWorkflows(executorId: string) {
       ),
       systemDatabaseSchemaName: "dbos",
     });
-    for (const queueName of HANDED_OFF_QUEUES) {
-      const orphaned = await client.listWorkflows({
-        status: "PENDING",
-        queueName,
-        executorId,
-        loadInput: false,
-        loadOutput: false,
-      });
-      // Always log the count (even 0) so the handoff is observable — a silent
-      // early-return is exactly what hid the executor-id filter bug the first time.
-      if (orphaned.length === 0) {
+    for (const { what, filter, queueName } of HANDED_OFF) {
+      try {
+        const orphaned = await client.listWorkflows({
+          status: "PENDING",
+          ...filter,
+          executorId,
+          loadInput: false,
+          loadOutput: false,
+        });
+        // Always log the count (even 0) so the handoff is observable — a silent
+        // early-return is exactly what hid the executor-id filter bug the first time.
+        if (orphaned.length === 0) {
+          console.log(
+            `[shutdown] no in-flight ${what}s to hand off (executor ${executorId})`,
+          );
+          continue;
+        }
+        const ids = orphaned.map((w) => w.workflowID);
+        await client.resumeWorkflows(ids, queueName ? { queueName } : {});
         console.log(
-          `[shutdown] no in-flight ${queueName} runs to hand off (executor ${executorId})`,
+          `[shutdown] re-enqueued ${ids.length} in-flight ${what}(s) for re-adoption by a live executor (from ${executorId}):`,
+          ids,
         );
-        continue;
+      } catch (err) {
+        console.error(`[shutdown] ${what} handoff failed:`, err);
       }
-      const ids = orphaned.map((w) => w.workflowID);
-      await client.resumeWorkflows(ids, { queueName });
-      console.log(
-        `[shutdown] re-enqueued ${ids.length} in-flight ${queueName} run(s) for re-adoption by a live executor (from ${executorId}):`,
-        ids,
-      );
     }
   } catch (err) {
-    console.error("[shutdown] handoff failed:", err);
+    console.error("[shutdown] workflow handoff failed:", err);
   } finally {
     await client?.destroy().catch(() => {});
   }
@@ -528,10 +576,11 @@ async function gracefulShutdown(signal: string) {
     const executorId = DBOS.executorID;
     // Drain DBOS before app.shutdown closes studio's pg pool — in-flight steps use it.
     await DBOS.shutdown();
-    // Re-enqueue our own in-flight thread-gate gates (and channel events left
-    // mid-retry) so a live pod adopts them instead of stranding them PENDING
-    // on this dead executor (which bricks the thread). Runs after DBOS.shutdown() so our stopped poller can't re-grab
-    // them. See handOffInFlightWorkflows for the full rationale.
+    // Re-enqueue our own in-flight gates, channel turns, debouncers and
+    // channel events so a live pod adopts them instead of stranding them
+    // PENDING on this dead executor (which bricks the thread or segment).
+    // Runs after DBOS.shutdown() so our stopped poller can't re-grab them.
+    // See handOffInFlightWorkflows for the full rationale.
     await handOffInFlightWorkflows(executorId);
     await app.shutdown();
   } catch (err) {

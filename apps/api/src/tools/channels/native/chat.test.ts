@@ -1,18 +1,31 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
 import type { NativeCredential } from "@/storage/channel-credentials";
+import type { InsertedMessage } from "@/storage/channels";
 import { bindAction, inventory } from "../action-binding";
+import { ChannelEventsBodySchema } from "../ingest-events";
+import {
+  type ChannelPolicy,
+  emailAtDomains,
+  judgeMessage,
+  type PolicyVerdict,
+} from "../policy";
+import type { PolicyContext } from "../provider";
 import { ChannelRefusal } from "../refusal";
 import {
   authorNameOf,
   BOT_NOT_IN_ROOM,
   chatEvents,
   chatProvider,
+  chatSettingsOf,
   connectionOfState,
   finishReaderConnect,
+  legacyChatPolicy,
   messageOf,
   READER_NOT_IN_ROOM,
+  ROOM_NOT_ALLOWED_NOTICE,
+  ROOM_UNCHECKED_NOTICE,
   threadIdOf,
   threadOfId,
   UNNAMED_AUTHOR,
@@ -40,12 +53,20 @@ const signed = (body: string, timestamp: number, secret = SECRET) =>
   });
 
 /**
- * A context with only what the provider reads: the connection's credential
- * and whether Studio holds a room already.
+ * A context with only what the provider reads: the connection's credential,
+ * its stored policy, and whether Studio holds a room already.
  */
-function fakeContext(initial: NativeCredential | null, held: string[] = []) {
-  const store: { credential: NativeCredential | null } = {
+function fakeContext(
+  initial: NativeCredential | null,
+  held: string[] = [],
+  policy: ChannelPolicy | null = null,
+) {
+  const store: {
+    credential: NativeCredential | null;
+    policy: ChannelPolicy | null;
+  } = {
     credential: initial,
+    policy,
   };
   const ctx = {
     baseUrl: BASE,
@@ -56,6 +77,21 @@ function fakeContext(initial: NativeCredential | null, held: string[] = []) {
           _org: string,
           target: { conversationId: string },
         ) => held.includes(target.conversationId),
+        connectionPolicy: async () => ({
+          organizationId: TARGET.organizationId,
+          source: "chat",
+          externalId: "bot-example",
+          virtual: false,
+          policy: store.policy,
+        }),
+        setConnectionPolicy: async (
+          _org: string,
+          _conn: string,
+          next: ChannelPolicy,
+        ) => {
+          store.policy = next;
+          return true;
+        },
       },
       channelCredentials: {
         get: async () => store.credential,
@@ -255,11 +291,25 @@ describe("what a delivery stores", () => {
     });
     expect(events[1]).toMatchObject({
       type: "message.upsert",
-      message: { raw: { thread: "main", from_kind: "agent" } },
+      // A person's agent: the room draws its tile.
+      message: { kind: "agent", raw: { thread: "main", from_kind: "agent" } },
     });
     expect(
       (events[1] as { message: Record<string, unknown> }).message.thread_id,
     ).toBeUndefined();
+  });
+
+  test("a send time past year 9999 is taken as now, so the batch stays storable", () => {
+    const now = new Date("2026-12-02T00:00:00.000Z");
+    const events = chatEvents(
+      message({ kind: "person", name: "Ana" }, { ts: 253_402_300_800_000 }),
+      now,
+    );
+    expect(events[1]).toMatchObject({ message: { ts: now } });
+    expect(
+      ChannelEventsBodySchema.safeParse(JSON.parse(JSON.stringify({ events })))
+        .success,
+    ).toBe(true);
   });
 
   test("a bot's line, an empty one, a test and anything unknown store nothing", () => {
@@ -334,6 +384,19 @@ describe("a line read live", () => {
       messageOf(TARGET, ROOM, { ...line, agent_id: "a_example" }, people)
         ?.author_id,
     ).toBe("a_example");
+    // Who posted it: a person (no kind), a person's agent, or a bot.
+    expect(messageOf(TARGET, ROOM, line)?.kind).toBeNull();
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "claude" })
+        ?.kind,
+    ).toBe("agent");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "channel" })
+        ?.kind,
+    ).toBe("bot");
+    expect(
+      messageOf(TARGET, ROOM, { ...line, agent_kind: "webhook" })?.kind,
+    ).toBe("bot");
   });
 });
 
@@ -385,7 +448,6 @@ describe("the room's title", () => {
       ctx,
       target: TARGET,
       credential,
-      headers: new Headers(),
     });
   const bare = (room: string) => ({
     type: "conversation.upsert" as const,
@@ -473,7 +535,9 @@ describe("the chat provider", () => {
       "save_bot",
       "connect_reader",
       "disconnect_reader",
+      "save_settings",
       "send_message",
+      "open_thread",
       "ack",
     ]);
     expect(
@@ -488,7 +552,9 @@ describe("the chat provider", () => {
       ["save_bot", "channels:manage"],
       ["connect_reader", "channels:manage"],
       ["disconnect_reader", "channels:manage"],
+      ["save_settings", "channels:manage"],
       ["send_message", "channels:send"],
+      ["open_thread", "channels:send"],
       ["ack", "channels:send"],
     ]);
   });
@@ -519,6 +585,23 @@ describe("the chat provider", () => {
         { share: true },
       ),
     ).toThrow("can't set 'client_id'");
+    expect(
+      bindAction(
+        "chat",
+        "open_thread",
+        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
+        "bot-x",
+      ),
+    ).toMatchObject({ conversationId: ROOM, messageId: null });
+    expect(() =>
+      bindAction(
+        "chat",
+        "open_thread",
+        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
+        "bot-x",
+        { share: true },
+      ),
+    ).toThrow("not run 'open_thread'");
     // The ack names a line Studio stored: the one sent to the bot.
     expect(
       bindAction(
@@ -546,6 +629,12 @@ describe("the chat provider", () => {
       bot_saved: false,
       bot_id: null,
       reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
+      // Both reply settings start off.
+      welcome_message: null,
+      allowed_email_domains: null,
+      allowlist_mode: "room",
     });
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM, text: "hi" }),
@@ -627,6 +716,91 @@ describe("the chat provider", () => {
     });
     await expect(sent).rejects.toBeInstanceOf(ChannelRefusal);
     await expect(sent).rejects.toThrow("HTTP 429: rate limited");
+  });
+
+  test("open_thread opens a thread from the bot's line and returns its id", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json({ ok: true, thread: "0a1b2c3d", created: true, id: 9 }),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    expect(
+      await call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "  A task  ",
+        text: "first line",
+        client_id: "task-0001",
+      }),
+    ).toEqual({ ok: true, thread: "0a1b2c3d", created: true, id: "9" });
+    expect(seen[0]).toMatchObject({
+      url: `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/thread`,
+      method: "POST",
+      auth: "Bearer t-example",
+      body: JSON.stringify({
+        from_message_id: 7,
+        title: "A task",
+        text: "first line",
+        client_id: "task-0001",
+      }),
+    });
+  });
+
+  test("open_thread returns the thread a line already has", async () => {
+    fakeDecoChat(() =>
+      Response.json({ ok: true, thread: "0a1b2c3d", id: null }),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    expect(
+      await call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "A task",
+      }),
+    ).toEqual({ ok: true, thread: "0a1b2c3d", created: false });
+  });
+
+  test("open_thread refuses bad input and passes on deco.chat's refusal", async () => {
+    const seen = fakeDecoChat(() =>
+      Response.json(
+        { error: "not the bot's line", code: "not_own" },
+        { status: 403 },
+      ),
+    );
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "x".repeat(201),
+      }),
+    ).rejects.toThrow("title");
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "   ",
+      }),
+    ).rejects.toThrow("title");
+    expect(seen).toHaveLength(0);
+    const opened = call(ctx, "open_thread", {
+      conversation_id: ROOM,
+      from_message_id: "7",
+      title: "A task",
+    });
+    await expect(opened).rejects.toBeInstanceOf(ChannelRefusal);
+    await expect(opened).rejects.toThrow("HTTP 403: not the bot's line");
+  });
+
+  test("open_thread refuses an answer without a thread id", async () => {
+    fakeDecoChat(() => Response.json({ ok: true }));
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    await expect(
+      call(ctx, "open_thread", {
+        conversation_id: ROOM,
+        from_message_id: "7",
+        title: "A task",
+      }),
+    ).rejects.toThrow("gave no id");
   });
 
   test("ack marks the line", async () => {
@@ -714,6 +888,12 @@ describe("the reader", () => {
       reader_refresh_token: "refresh-1",
     });
     expect(store.credential?.reader_state).toBeUndefined();
+    // Setup names the Studio user who connected the reader, and when.
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: true,
+      reader_connected_by: USER,
+      reader_connected_at: expect.any(String),
+    });
     // Used once.
     expect(
       await finishReaderConnect(ctx, TARGET, {
@@ -733,6 +913,16 @@ describe("the reader", () => {
     expect(seen.filter((s) => s.url.endsWith("/oauth/register"))).toHaveLength(
       1,
     );
+
+    // Disconnecting forgets the reader and who connected it.
+    await call(ctx, "disconnect_reader", { confirm: true });
+    expect(store.credential?.reader_access_token).toBeUndefined();
+    expect(store.credential?.reader_connected_by).toBeUndefined();
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      reader_connected: false,
+      reader_connected_by: null,
+      reader_connected_at: null,
+    });
   });
 
   test("the link is finished only by the Studio user who asked for it, and used up by anyone else", async () => {
@@ -953,6 +1143,617 @@ describe("the reader", () => {
     expect(store.credential).toMatchObject({
       reader_access_token: "access-concurrent",
       reader_refresh_token: "refresh-concurrent",
+    });
+  });
+});
+
+describe("the reply settings", () => {
+  let n = 0;
+  /** Each test its own room: whether the bot is in one is kept a while. */
+  const nextRoom = () => `room_settings_${++n}`;
+  const bot = {
+    bot_id: BOT_ID,
+    bot_token: "bot-token-example",
+    signing_secret: SECRET,
+  };
+  const reader = {
+    reader_access_token: "access-1",
+    reader_expires_at: String(Date.now() + 60 * 60_000),
+  };
+  const lineIn = (room: string, thread = "main") => ({
+    event_id: "e",
+    type: "message",
+    room,
+    thread,
+    message: { id: 7, text: "@bot hi", from: { kind: "person", name: "Ana" } },
+  });
+  const deliver = (
+    ctx: StudioContext,
+    payload: unknown,
+    credential: NativeCredential,
+  ) =>
+    chatProvider.handleWebhook?.(payload, {
+      ctx,
+      target: TARGET,
+      credential,
+    });
+  /** A line as the store gave it to the policy step. */
+  const stored = (room: string, id = 7): InsertedMessage => ({
+    connectionId: TARGET.connectionId,
+    conversationId: room,
+    externalId: String(id),
+    ts: new Date(),
+    threadId: null,
+    authorId: null,
+    authorName: "Ana",
+    kind: null,
+    text: "@bot hi",
+    replyTo: null,
+    mentions: [],
+    addressedConnectionId: TARGET.connectionId,
+  });
+  /**
+   * The policy step on one stored line: the verdict with deco.chat's
+   * identity, then the provider's hook (welcome, notice). The policy is the
+   * credential's legacy settings unless one is given.
+   */
+  const judged = async (
+    credential: NativeCredential,
+    room: string,
+    opts: { id?: number; policy?: ChannelPolicy; first?: boolean } = {},
+  ): Promise<PolicyVerdict> => {
+    const { ctx } = fakeContext(credential, [room]);
+    const context: PolicyContext = { ctx, target: TARGET, credential };
+    const policy = opts.policy ?? legacyChatPolicy(credential) ?? {};
+    const message = stored(room, opts.id);
+    const identity = chatProvider.policyIdentity?.(context);
+    if (!identity) throw new Error("deco.chat names people");
+    const verdict = await judgeMessage(policy, message, identity);
+    await chatProvider.policyApplied?.({ ...context, policy }, [
+      { message, verdict, first: opts.first ?? false },
+    ]);
+    return verdict;
+  };
+  /** A room where the line is `author`'s; posts answer an id. */
+  const roomWith = (
+    author: string,
+    override?: (seen: Seen) => Response | undefined,
+  ) =>
+    fakeRoom({
+      page: {
+        messages: [{ id: 7, thread: "main", author, ts: 1, text: "@bot hi" }],
+        more: false,
+      },
+      override: (seen) =>
+        override?.(seen) ??
+        (seen.url.endsWith("/post")
+          ? Response.json({ ok: true, id: 8 })
+          : undefined),
+    });
+  const posts = (seen: Seen[]) => seen.filter((r) => r.url.endsWith("/post"));
+  const kinds = (events: unknown) =>
+    (events as { type: string }[] | undefined)?.map((e) => e.type);
+  let warned: string[] = [];
+  let restoreWarn = () => {};
+  beforeEach(() => {
+    warned = [];
+    const spy = spyOn(console, "warn").mockImplementation(
+      (...args: unknown[]) => {
+        warned.push(String(args[0]));
+      },
+    );
+    restoreWarn = () => spy.mockRestore();
+  });
+  afterEach(() => restoreWarn());
+  const logged = () =>
+    warned.flatMap((line) => {
+      try {
+        return [JSON.parse(line) as Record<string, unknown>];
+      } catch {
+        return [];
+      }
+    });
+  const lookupFailures = () =>
+    logged().filter((l) => l.event === "channels_chat_lookup_failed");
+
+  test("both are off until set: no welcome, and every line is stored without a read", async () => {
+    expect(chatSettingsOf(null)).toEqual({
+      welcome: null,
+      allowedDomains: null,
+      allowlistMode: "room",
+    });
+    expect(legacyChatPolicy(null)).toBeNull();
+    expect(legacyChatPolicy(bot)).toBeNull();
+    const seen = fakeDecoChat(() => Response.json({ ok: true, id: 8 }));
+    const room = nextRoom();
+    const installed = await deliver(
+      fakeContext(bot).ctx,
+      { event_id: "e", type: "installed", room },
+      bot,
+    );
+    expect(kinds(installed)).toEqual(["conversation.upsert"]);
+    const line = await deliver(fakeContext(bot, [room]).ctx, lineIn(room), bot);
+    expect(kinds(line)).toEqual(["conversation.upsert", "message.upsert"]);
+    expect(seen).toEqual([]);
+  });
+
+  test("a credential's settings from before are read as the connection's policy", () => {
+    expect(
+      legacyChatPolicy({
+        ...bot,
+        welcome_message: "Hi, room!",
+        allowed_email_domains: "example.com,example.org",
+      }),
+    ).toEqual({
+      allow: { email_domains: ["example.com", "example.org"] },
+      welcome_message: "Hi, room!",
+    });
+    expect(
+      legacyChatPolicy({
+        ...bot,
+        allowed_email_domains: "example.com",
+        allowlist_mode: "author",
+      }),
+    ).toEqual({ allow: { email_domains: ["example.com"], scope: "author" } });
+  });
+
+  test("save_settings writes the connection's policy, normalized; null turns one off", async () => {
+    const { ctx, store } = fakeContext(bot);
+    expect(
+      await call(ctx, "save_settings", {
+        welcome_message: "  Hi, room!  ",
+        allowed_email_domains: ["Example.COM", "@example.org", "example.com"],
+      }),
+    ).toEqual({
+      saved: true,
+      welcome_message: "Hi, room!",
+      allowed_email_domains: ["example.com", "example.org"],
+      // No mode saved: the whole room.
+      allowlist_mode: "room",
+    });
+    expect(store.policy).toEqual({
+      allow: { email_domains: ["example.com", "example.org"] },
+      welcome_message: "Hi, room!",
+    });
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      welcome_message: "Hi, room!",
+      allowed_email_domains: ["example.com", "example.org"],
+      allowlist_mode: "room",
+    });
+    expect(
+      await call(ctx, "save_settings", { allowlist_mode: "author" }),
+    ).toMatchObject({
+      allowed_email_domains: ["example.com", "example.org"],
+      allowlist_mode: "author",
+    });
+    expect(store.policy?.allow?.scope).toBe("author");
+    await expect(
+      call(ctx, "save_settings", { allowlist_mode: "anyone" }),
+    ).rejects.toThrow("arguments");
+    // Left out keeps it; null turns it off.
+    expect(
+      await call(ctx, "save_settings", { welcome_message: null }),
+    ).toMatchObject({
+      welcome_message: null,
+      allowed_email_domains: ["example.com", "example.org"],
+    });
+    expect(store.policy?.welcome_message).toBeUndefined();
+    expect(
+      await call(ctx, "save_settings", { allowed_email_domains: null }),
+    ).toMatchObject({ allowed_email_domains: null, allowlist_mode: "author" });
+    await expect(
+      call(ctx, "save_settings", { allowed_email_domains: ["not a domain"] }),
+    ).rejects.toThrow("Not a domain");
+    await expect(
+      call(ctx, "save_settings", { allowed_email_domains: [] }),
+    ).rejects.toThrow("arguments");
+    await expect(
+      call(ctx, "save_settings", { welcome_message: "" }),
+    ).rejects.toThrow("arguments");
+    // The bot's own credential is untouched; the scope stays beside it, for
+    // the previous release.
+    expect(store.credential).toEqual({ ...bot, allowlist_mode: "author" });
+  });
+
+  test("save_settings starts from a credential's settings, and keeps both the policy and them", async () => {
+    const { ctx, store } = fakeContext({
+      ...bot,
+      welcome_message: "Hi, room!",
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+    });
+    expect(
+      await call(ctx, "save_settings", { welcome_message: "Hello!" }),
+    ).toEqual({
+      saved: true,
+      welcome_message: "Hello!",
+      allowed_email_domains: ["example.com"],
+      allowlist_mode: "author",
+    });
+    expect(store.policy).toEqual({
+      allow: { email_domains: ["example.com"], scope: "author" },
+      welcome_message: "Hello!",
+    });
+    // The previous release reads these: without them it answers everyone.
+    expect(store.credential).toEqual({
+      ...bot,
+      welcome_message: "Hello!",
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+    });
+  });
+
+  test("a policy set on the connection is kept in the credential's settings, as far as they can say it", async () => {
+    const { ctx, store } = fakeContext({
+      ...bot,
+      ...reader,
+      welcome_message: "Old line",
+      allowlist_mode: "author",
+    });
+    const policy: ChannelPolicy = {
+      allow: {
+        email_domains: ["example.com", "example.org"],
+        phones: ["15550000001"],
+      },
+      addressed_only: true,
+      block: { emails: ["someone@example.org"] },
+    };
+    await chatProvider.policySaved?.(ctx, TARGET, policy);
+    expect(store.credential).toEqual({
+      ...bot,
+      ...reader,
+      allowed_email_domains: "example.com,example.org",
+    });
+    expect(legacyChatPolicy(store.credential)).toEqual({
+      allow: { email_domains: ["example.com", "example.org"] },
+    });
+    // Cleared: nothing is left for the previous release either.
+    await chatProvider.policySaved?.(ctx, TARGET, {});
+    expect(store.credential).toEqual({ ...bot, ...reader });
+  });
+
+  test("a policy saved on the connection wins over a credential's settings", async () => {
+    const { ctx } = fakeContext({ ...bot, welcome_message: "Old line" }, [], {
+      welcome_message: "New line",
+    });
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      welcome_message: "New line",
+    });
+  });
+
+  test("an email is allowed only at a listed domain, exactly", () => {
+    const domains = ["example.com"];
+    expect(emailAtDomains("Ana@Example.com", domains)).toBe(true);
+    expect(emailAtDomains("ana@sub.example.com", domains)).toBe(false);
+    expect(emailAtDomains("ana@example.com.evil.test", domains)).toBe(false);
+    expect(
+      emailAtDomains("bot@example.com.invalid", ["example.com.invalid"]),
+    ).toBe(false);
+    expect(emailAtDomains("not-an-email", domains)).toBe(false);
+  });
+
+  test("the welcome is said once a room gets the bot, or on a room's first answered line", async () => {
+    const credential = { ...bot, welcome_message: "Hi, room!" };
+    let room = nextRoom();
+    let seen = fakeDecoChat(() => Response.json({ ok: true, id: 8 }));
+    await deliver(
+      fakeContext(credential).ctx,
+      { event_id: "e", type: "installed", room },
+      credential,
+    );
+    expect(posts(seen).map((r) => JSON.parse(r.body))).toEqual([
+      { text: "Hi, room!", client_id: `welcome-${BOT_ID}-${room}` },
+    ]);
+    expect(posts(seen)[0]?.auth).toBe("Bearer bot-token-example");
+
+    // A line is stored as it comes; the welcome waits for the policy.
+    room = nextRoom();
+    seen = fakeDecoChat(() => Response.json({ ok: true, id: 8 }));
+    const first = await deliver(
+      fakeContext(credential).ctx,
+      lineIn(room),
+      credential,
+    );
+    expect(kinds(first)).toEqual(["conversation.upsert", "message.upsert"]);
+    expect(posts(seen)).toHaveLength(0);
+    expect(await judged(credential, room, { first: true })).toBe("allowed");
+    expect(posts(seen).map((r) => JSON.parse(r.body))).toEqual([
+      { text: "Hi, room!", client_id: `welcome-${BOT_ID}-${room}` },
+    ]);
+
+    // A room the bot heard from before had it.
+    seen = fakeDecoChat(() => Response.json({ ok: true, id: 8 }));
+    await judged(credential, room, { first: false });
+    expect(posts(seen)).toHaveLength(0);
+
+    // A failed welcome never fails the step.
+    room = nextRoom();
+    fakeDecoChat(() => Response.json({ error: "gone" }, { status: 404 }));
+    expect(await judged(credential, room, { first: true })).toBe("allowed");
+    expect(logged().map((l) => l.event)).toContain(
+      "channels_chat_welcome_failed",
+    );
+  });
+
+  test("author scope takes a line from an allowed author, read with the reader's token", async () => {
+    const credential = {
+      ...bot,
+      ...reader,
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+    };
+    const room = nextRoom();
+    const seen = roomWith("ana@example.com");
+    expect(await judged(credential, room)).toBe("allowed");
+    const read = seen.find((r) => r.url.includes("/messages?"));
+    expect(read?.auth).toBe("Bearer access-1");
+    const query = new URL(read?.url ?? "http://x").searchParams;
+    expect(query.get("thread")).toBe("main");
+    expect(query.get("before")).toBe("8");
+    // The room isn't asked about.
+    expect(pathsOf(seen).some((p) => p.endsWith("/members"))).toBe(false);
+  });
+
+  test("author scope refuses a line from anyone else, and says nothing to them", async () => {
+    const credential = {
+      ...bot,
+      ...reader,
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+      welcome_message: "Hi, room!",
+    };
+    const room = nextRoom();
+    const seen = roomWith("someone@example.org");
+    expect(await judged(credential, room, { first: true })).toBe("not_allowed");
+    // No welcome on a line that isn't answered, and no notice.
+    expect(posts(seen)).toHaveLength(0);
+  });
+
+  test("author scope fails closed: no reader, a reader outside the room, a failure, a line not found", async () => {
+    const on = {
+      ...bot,
+      allowed_email_domains: "example.com",
+      allowlist_mode: "author",
+    };
+    const verdicts: PolicyVerdict[] = [];
+    const check = async (credential: NativeCredential) => {
+      verdicts.push(await judged(credential, nextRoom()));
+    };
+
+    fakeDecoChat(() => Response.json({ ok: true }));
+    await check(on);
+
+    roomWith("ana@example.com", (seen) =>
+      seen.url.includes("/messages?")
+        ? Response.json({ error: "forbidden" }, { status: 403 })
+        : undefined,
+    );
+    await check({ ...on, ...reader });
+
+    roomWith("ana@example.com", (seen) =>
+      seen.url.includes("/messages?")
+        ? new Response("down", { status: 502 })
+        : undefined,
+    );
+    await check({ ...on, ...reader });
+
+    fakeRoom({ page: { messages: [], more: false } });
+    await check({ ...on, ...reader });
+
+    expect(verdicts).toEqual([
+      "unchecked",
+      "unchecked",
+      "unchecked",
+      "unchecked",
+    ]);
+    // Why is logged, never who wrote it.
+    expect(lookupFailures()).toEqual(
+      ["no_reader", "reader_not_in_room", "error", "not_found"].map(
+        (reason) => ({
+          event: "channels_chat_lookup_failed",
+          connection_id: TARGET.connectionId,
+          lookup: "author",
+          reason,
+        }),
+      ),
+    );
+  });
+
+  test("a blocked author is refused whatever the allowlist, and told nothing", async () => {
+    const credential = { ...bot, ...reader };
+    const seen = roomWith("someone@example.org");
+    expect(
+      await judged(credential, nextRoom(), {
+        policy: { block: { email_domains: ["example.org"] } },
+      }),
+    ).toBe("blocked");
+    expect(posts(seen)).toHaveLength(0);
+  });
+
+  test("with a block list, a line whose author can't be read is refused, and nobody is told", async () => {
+    const seen = roomWith("someone@example.org");
+    // No reader: nobody can say who wrote it.
+    expect(
+      await judged(bot, nextRoom(), {
+        policy: { block: { email_domains: ["example.net"] } },
+      }),
+    ).toBe("unknown_author");
+    expect(posts(seen)).toHaveLength(0);
+  });
+
+  test("a phone allowlist matches nobody in deco.chat", async () => {
+    const seen = fakeDecoChat(() => Response.json({ ok: true, id: 8 }));
+    expect(
+      await judged(bot, nextRoom(), {
+        policy: { allow: { phones: ["15550000000"] } },
+      }),
+    ).toBe("not_allowed");
+    // Nothing was asked; the room is told why.
+    expect(pathsOf(seen).some((p) => p.endsWith("/members"))).toBe(false);
+    expect(JSON.parse(posts(seen)[0]?.body ?? "{}").text).toBe(
+      ROOM_NOT_ALLOWED_NOTICE,
+    );
+  });
+
+  describe("room scope", () => {
+    const on = { ...bot, allowed_email_domains: "example.com" };
+    /**
+     * A room where deco.chat's members check answers `members` (a status, or
+     * `all_match`), the reader's snapshot lists `emails`, and posts answer an
+     * id.
+     */
+    const roomOf = (
+      opts: {
+        members?: number | boolean | "hang";
+        emails?: unknown[];
+        snapshot?: number;
+      } = {},
+    ) =>
+      fakeDecoChat((seen) => {
+        const path = new URL(seen.url).pathname;
+        if (path.endsWith("/post")) return Response.json({ ok: true, id: 8 });
+        if (path.endsWith("/members")) {
+          const m = opts.members ?? 404;
+          if (m === "hang") return new Promise<Response>(() => {}) as never;
+          return typeof m === "boolean"
+            ? Response.json({ all_match: m })
+            : Response.json({ error: "not found" }, { status: m });
+        }
+        if (path.endsWith("/room")) {
+          return opts.snapshot
+            ? Response.json({ error: "no" }, { status: opts.snapshot })
+            : Response.json({ members: opts.emails ?? [] });
+        }
+        return Response.json({ messages: [], more: false });
+      });
+    const take = (room: string, credential: NativeCredential, id = 7) =>
+      judged(credential, room, { id });
+
+    test("is the default: a credential with domains and no mode checks the room", async () => {
+      const room = nextRoom();
+      const seen = roomOf({ members: true });
+      expect(await take(room, on)).toBe("allowed");
+      // Asked with the bot's token, never the line read back.
+      const asked = seen.find((r) => r.url.includes("/members?"));
+      expect(new URL(asked?.url ?? "http://x").pathname).toBe(
+        `/bot/${BOT_ID}/rooms/${room}/members`,
+      );
+      expect(asked?.auth).toBe("Bearer bot-token-example");
+      expect(
+        new URL(asked?.url ?? "http://x").searchParams.get("domains"),
+      ).toBe("example.com");
+      expect(seen.some((r) => r.url.includes("/messages?"))).toBe(false);
+      expect(posts(seen)).toHaveLength(0);
+    });
+
+    test("refuses the line when someone in the room is outside, and says why once", async () => {
+      const room = nextRoom();
+      const seen = roomOf({ members: false });
+      expect(await take(room, { ...on, ...reader })).toBe("not_allowed");
+      expect(posts(seen).map((r) => JSON.parse(r.body))).toEqual([
+        {
+          text: ROOM_NOT_ALLOWED_NOTICE,
+          thread: "main",
+          reply_to: 7,
+          client_id: expect.stringMatching(/^notice-[0-9a-f]{40}$/),
+        },
+      ]);
+      expect(posts(seen)[0]?.auth).toBe("Bearer bot-token-example");
+      // A no from deco.chat isn't asked of the reader.
+      expect(pathsOf(seen).some((p) => p.endsWith("/room"))).toBe(false);
+    });
+
+    test("without deco.chat's answer, reads the members with the reader's token; bots don't count", async () => {
+      let room = nextRoom();
+      let seen = roomOf({
+        emails: ["Ana@Example.com", `bot-${BOT_ID}@channel.invalid`],
+      });
+      expect(await take(room, { ...on, ...reader })).toBe("allowed");
+      expect(seen.find((r) => r.url.endsWith("/room"))?.auth).toBe(
+        "Bearer access-1",
+      );
+
+      room = nextRoom();
+      seen = roomOf({ emails: ["ana@example.com", "bia@example.org"] });
+      expect(await take(room, { ...on, ...reader })).toBe("not_allowed");
+      expect(JSON.parse(posts(seen)[0]?.body ?? "{}").text).toBe(
+        ROOM_NOT_ALLOWED_NOTICE,
+      );
+
+      // A room with no person in it isn't all at the domains.
+      room = nextRoom();
+      roomOf({ emails: [`bot-${BOT_ID}@channel.invalid`] });
+      expect(await take(room, { ...on, ...reader })).toBe("not_allowed");
+
+      // More domains than deco.chat's route takes: the reader is asked alone.
+      room = nextRoom();
+      seen = roomOf({ members: true, emails: ["ana@example.com"] });
+      const many = Array.from({ length: 11 }, (_, i) => `example${i}.com`);
+      await take(room, {
+        ...on,
+        ...reader,
+        allowed_email_domains: ["example.com", ...many].join(","),
+      });
+      expect(pathsOf(seen).some((p) => p.endsWith("/members"))).toBe(false);
+      expect(pathsOf(seen).some((p) => p.endsWith("/room"))).toBe(true);
+    });
+
+    test("fails closed: no reader, a reader outside the room, an error, a timeout", async () => {
+      const verdicts: PolicyVerdict[] = [];
+      const check = async (
+        credential: NativeCredential,
+        opts: Parameters<typeof roomOf>[0],
+      ) => {
+        const seen = roomOf(opts);
+        verdicts.push(await take(nextRoom(), credential));
+        expect(JSON.parse(posts(seen)[0]?.body ?? "{}").text).toBe(
+          ROOM_UNCHECKED_NOTICE,
+        );
+      };
+      await check(on, { members: 404 });
+      await check({ ...on, ...reader }, { members: 429, snapshot: 403 });
+      await check({ ...on, ...reader }, { members: 502, snapshot: 502 });
+      // A member list with anything but emails in it can't be read.
+      await check(
+        { ...on, ...reader },
+        { emails: ["ana@example.com", { email: "bia@example.org" }] },
+      );
+      await check({ ...on, ...reader }, { members: "hang" });
+      expect(verdicts.every((v) => v === "unchecked")).toBe(true);
+      expect(lookupFailures().map((l) => l.reason)).toEqual([
+        "no_reader",
+        "reader_not_in_room",
+        "error",
+        "error",
+        "timeout",
+      ]);
+      // Why deco.chat's check didn't answer is logged, never who is in the room.
+      expect(
+        logged().filter(
+          (l) => l.event === "channels_chat_members_check_failed",
+        ),
+      ).toHaveLength(4);
+    });
+
+    test("keeps the room's answer a minute, and says why at most once in it", async () => {
+      const room = nextRoom();
+      let seen = roomOf({ members: false });
+      // Lines that arrive together share one check.
+      await Promise.all([take(room, on, 7), take(room, on, 8)]);
+      expect(await take(room, on, 9)).toBe("not_allowed");
+      expect(seen.filter((r) => r.url.includes("/members?"))).toHaveLength(1);
+      expect(posts(seen)).toHaveLength(1);
+
+      // Another list of domains is asked again.
+      seen = roomOf({ members: true });
+      const other = { ...on, allowed_email_domains: "example.org" };
+      expect(await take(room, other, 10)).toBe("allowed");
+      expect(seen.filter((r) => r.url.includes("/members?"))).toHaveLength(1);
+
+      // A yes is kept too.
+      seen = roomOf({ members: false });
+      expect(await take(room, other, 11)).toBe("allowed");
+      expect(seen).toEqual([]);
     });
   });
 });

@@ -8,7 +8,10 @@ import {
 } from "bun:test";
 import { sql } from "kysely";
 import {
+  createRunAnswerNotifier,
   createRunEndNotifier,
+  createRunProgressNotifier,
+  PROGRESS_EVERY_MS,
   type RunEndStatus,
   type RunNotifyPayload,
 } from "@/api/routes/decopilot/run-notify";
@@ -182,5 +185,111 @@ describe("run-end notify", () => {
       .where("thread_id", "=", id)
       .execute();
     expect(left).toEqual([]);
+  });
+
+  it("while a run works, its target hears in_progress at most every 10 s, once per try, until the run ends", async () => {
+    const id = await newThread();
+    await arm(id, "fence-1", "msg-1");
+    let t = 1_000_000;
+    const tries: Record<string, unknown>[] = [];
+    const progress = createRunProgressNotifier({
+      db: database.db,
+      vault,
+      now: () => t,
+      send: async (target, payload, deps) => {
+        sent.push({ target, payload });
+        tries.push({ attempts: deps?.attempts });
+      },
+    });
+    const settle = () => new Promise((r) => setTimeout(r, 50));
+    progress({ runId: id, fenceToken: "fence-1" });
+    t += 3_000;
+    progress({ runId: id, fenceToken: "fence-1" });
+    await settle();
+    t += PROGRESS_EVERY_MS;
+    progress({ runId: id, fenceToken: "fence-1" });
+    await settle();
+    expect(sent).toEqual([
+      {
+        target: { url: URL_A, secret: SECRET },
+        payload: {
+          thread_id: id,
+          message_id: "msg-1",
+          status: "in_progress",
+          org: ORG,
+        },
+      },
+      {
+        target: { url: URL_A, secret: SECRET },
+        payload: {
+          thread_id: id,
+          message_id: "msg-1",
+          status: "in_progress",
+          org: ORG,
+        },
+      },
+    ]);
+    expect(tries).toEqual([{ attempts: 1 }, { attempts: 1 }]);
+    // A run posted without notify, or another fence: nothing.
+    const other = await newThread();
+    progress({ runId: other, fenceToken: "fence-1" });
+    progress({ runId: id, fenceToken: "fence-2" });
+    await settle();
+    expect(sent).toHaveLength(2);
+    // The run's end still fires, once, with its target.
+    await runEnded({ runId: id, fenceToken: "fence-1", status: "completed" });
+    expect(sent.map((s) => s.payload.status)).toEqual([
+      "in_progress",
+      "in_progress",
+      "completed",
+    ]);
+  });
+
+  it("a turn's answer goes to the target as in_progress with its text, in order, and the run's end waits for them", async () => {
+    const id = await newThread();
+    await arm(id, "fence-1", "msg-1");
+    const order: string[] = [];
+    let release: () => void = () => {};
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    const send = async (
+      target: { url: string; secret: string },
+      payload: RunNotifyPayload,
+    ) => {
+      if (payload.text === "first") await slow;
+      order.push(payload.text ?? payload.status);
+      sent.push({ target, payload });
+    };
+    const answer = createRunAnswerNotifier({ db: database.db, vault, send });
+    const ended = createRunEndNotifier({ db: database.db, vault, send });
+    answer({ runId: id, fenceToken: "fence-1", text: "first" });
+    answer({ runId: id, fenceToken: "fence-1", text: "second" });
+    const end = ended({
+      runId: id,
+      fenceToken: "fence-1",
+      status: "completed",
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]);
+    release();
+    await end;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual(["first", "second", "completed"]);
+    expect(sent[0]).toEqual({
+      target: { url: URL_A, secret: SECRET },
+      payload: {
+        thread_id: id,
+        message_id: "msg-1",
+        status: "in_progress",
+        org: ORG,
+        text: "first",
+      },
+    });
+    // A run posted without notify sends nothing.
+    const other = await newThread();
+    answer({ runId: other, fenceToken: "fence-1", text: "nobody" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toHaveLength(3);
   });
 });

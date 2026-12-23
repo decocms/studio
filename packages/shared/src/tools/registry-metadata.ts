@@ -170,6 +170,11 @@ const ALL_TOOL_NAMES = [
   "USER_GET",
   "USER_MODEL_PREFERENCES_GET",
   "USER_MODEL_PREFERENCES_UPDATE",
+  // Project draft tools
+  "PROJECT_DRAFT_LIST",
+  "PROJECT_DRAFT_ADD",
+  "PROJECT_DRAFT_UPDATE",
+  "PROJECT_DRAFT_REMOVE",
   // Project sidebar tools
   "SIDEBAR_GET",
   "PROJECT_FOLDERS_SET",
@@ -209,6 +214,8 @@ const ALL_TOOL_NAMES = [
   "AUTOMATION_TRIGGER_ROTATE_TOKEN",
   "AUTOMATION_RUN",
   "AUTOMATION_RUN_STATS",
+  "AUTOMATION_DEX_CHANNELS_GET",
+  "AUTOMATION_DEX_CHANNELS_SET",
   // Virtual MCP plugin config and pinned views tools
   "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
   "VIRTUAL_MCP_LAST_USED_LIST",
@@ -262,6 +269,7 @@ const ALL_TOOL_NAMES = [
   "FILE_CONFIG_UPDATE",
   "FILE_CONFIG_DELETE",
   "FILE_OBJECTS_LIST",
+  "FILE_VTEX_MEDIA_LIST",
   "FILE_OBJECT_DELETE",
   "FILE_OBJECT_UPLOAD",
 
@@ -275,15 +283,7 @@ const ALL_TOOL_NAMES = [
   "ORG_REPO_SYNC_DELETE",
   "ORG_REPO_SYNC_RUN",
 
-  // Per-org Jira integration (pull sync into the task board)
-  "JIRA_INTEGRATION_GET",
-  "JIRA_INTEGRATION_UPSERT",
-  "JIRA_INTEGRATION_DELETE",
-  "JIRA_BOARDS_LIST",
-  "JIRA_BOARD_COLUMNS_LIST",
-  "JIRA_AUTOMATION_LIST",
-  "JIRA_AUTOMATION_UPSERT",
-  "JIRA_RUN_START",
+  // Jira: what a run reaches the org's Jira site with
   "JIRA_ISSUE_GET",
   "JIRA_COMMENT_ADD",
   "JIRA_ISSUE_TRANSITION",
@@ -432,13 +432,17 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_MESSAGE_SEARCH",
   "CHANNELS_MESSAGE_FEED",
   "CHANNELS_ACTION_LIST",
+  "CHANNELS_EVENT_LIST",
   "CHANNELS_ACTION_CALL",
   "CHANNELS_ACTION_SEND",
+  "CHANNELS_FOLLOW_UP_SCHEDULE",
   "CHANNELS_LABEL_LIST",
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
   "CHANNELS_CONVERSATION_DISPATCHER_SET",
+  "CHANNELS_CONNECTION_POLICY_GET",
+  "CHANNELS_CONNECTION_POLICY_SET",
   "CHANNELS_SHARE_KEY_CREATE",
   "CHANNELS_SHARE_KEY_LIST",
   "CHANNELS_SHARE_KEY_REVOKE",
@@ -1042,6 +1046,27 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     description: "Set the calling user's chat tier → model overrides",
     category: "Users",
   },
+  // Project draft tools
+  {
+    name: "PROJECT_DRAFT_LIST",
+    description: "List a project's drafts",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_ADD",
+    description: "List a branch as a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_UPDATE",
+    description: "Rename a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_REMOVE",
+    description: "Take a draft off a project's list",
+    category: "Virtual MCPs",
+  },
   // Project sidebar tools
   {
     name: "SIDEBAR_GET",
@@ -1221,6 +1246,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "AUTOMATION_RUN_STATS",
     description: "View aggregated run counts and token/cost for an automation",
+    category: "Automations",
+  },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_GET",
+    description: "View where the built-in Dex automation answers",
+    category: "Automations",
+  },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_SET",
+    description: "Turn the built-in Dex automation on or off per channel",
     category: "Automations",
   },
   // Virtual MCP plugin config and pinned views tools
@@ -1455,46 +1490,6 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "File Configs",
   },
   {
-    name: "JIRA_INTEGRATION_GET",
-    description: "Get the org's Jira integration config",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_UPSERT",
-    description: "Connect or update the org's Jira integration",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_DELETE",
-    description: "Disconnect Jira (already-synced cards are kept)",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARDS_LIST",
-    description: "List Jira boards visible to the connected credentials",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARD_COLUMNS_LIST",
-    description: "List a Jira board's columns and statuses for the mapping",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_LIST",
-    description: "List the automations Jira status changes fire",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_UPSERT",
-    description: "Fire an automation on issues entering a Jira status",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_RUN_START",
-    description: "Fire an automation on Jira issues now",
-    category: "Jira",
-  },
-  {
     name: "JIRA_ISSUE_GET",
     description: "Read a Jira issue on the board from a run",
     category: "Jira",
@@ -1544,6 +1539,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "FILE_OBJECTS_LIST",
     description: "List existing objects in a configured bucket",
+    category: "File Configs",
+  },
+  {
+    name: "FILE_VTEX_MEDIA_LIST",
+    description:
+      "List the images and videos in a project's VTEX Multimedia gallery",
     category: "File Configs",
   },
   {
@@ -2002,6 +2003,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Connections",
   },
   {
+    name: "CHANNELS_EVENT_LIST",
+    description: "List the events a channel connection emits",
+    category: "Connections",
+  },
+  {
     name: "CHANNELS_ACTION_CALL",
     description: "Run a channel worker's setup action",
     category: "Connections",
@@ -2010,6 +2016,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "CHANNELS_ACTION_SEND",
     description: "Send, react to, edit or cancel a message through a channel",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+    description: "Schedule a message to send to a channel conversation later",
     category: "Connections",
     dangerous: true,
   },
@@ -2038,6 +2050,19 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
     description: "Turn a channel conversation's dispatcher on or off",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONNECTION_POLICY_GET",
+    description:
+      "Get whose messages a channel connection offers to automations",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_POLICY_SET",
+    description:
+      "Set whose messages a channel connection offers to automations",
     category: "Connections",
     dangerous: true,
   },
@@ -2345,6 +2370,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_LIST",
       "COLLECTION_VIRTUAL_MCP_GET",
       "VIRTUAL_MCP_LAST_USED_LIST",
+      "PROJECT_DRAFT_LIST",
       // Project sidebar: org folders are readable, pins/hides are the caller's own.
       "SIDEBAR_GET",
       "SIDEBAR_PREFERENCES_SET",
@@ -2354,6 +2380,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_GET",
       "AUTOMATION_LIST",
       "AUTOMATION_RUN_STATS",
+      "AUTOMATION_DEX_CHANNELS_GET",
       // View AI providers (read-only — every member needs to know which
       // providers are configured so chat / agents can use them). KEY_LIST
       // returns metadata only (no secret material); CREDITS is the balance
@@ -2384,6 +2411,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // Neither listing returns credentials.
       "FILE_CONFIG_LIST",
       "FILE_OBJECTS_LIST",
+      // The Assets screen lists the project's VTEX gallery next to the bucket.
+      "FILE_VTEX_MEDIA_LIST",
       // Read-only list of synced repos — every member needs it so the
       // Library can mark mirror volumes read-only (management stays gated
       // behind file-configs:manage).
@@ -2567,14 +2596,6 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_DOMAIN_UPDATE",
       "ORGANIZATION_DOMAIN_VERIFY",
       "ORGANIZATION_DOMAIN_REMOVE",
-      "JIRA_INTEGRATION_GET",
-      "JIRA_INTEGRATION_UPSERT",
-      "JIRA_INTEGRATION_DELETE",
-      "JIRA_BOARDS_LIST",
-      "JIRA_BOARD_COLUMNS_LIST",
-      "JIRA_AUTOMATION_LIST",
-      "JIRA_AUTOMATION_UPSERT",
-      "JIRA_RUN_START",
     ],
   },
   {
@@ -2637,7 +2658,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:manage",
     label: "Manage channels",
     description:
-      "Connect and remove channel accounts, issue their tokens, change their setup, edit the label vocabulary, and turn a conversation's dispatcher on or off",
+      "Connect and remove channel accounts, issue their tokens, change their setup and policy, edit the label vocabulary, and turn a conversation's dispatcher on or off",
     section: "Connections & Agents",
     tools: [
       // A channel connection's token lets its worker write into the org.
@@ -2653,6 +2674,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_LABEL_DELETE",
       // Whether the bot answers in a conversation, as the organization.
       "CHANNELS_CONVERSATION_DISPATCHER_SET",
+      // Whose messages a connection answers; its lists name people.
+      "CHANNELS_CONNECTION_POLICY_GET",
+      "CHANNELS_CONNECTION_POLICY_SET",
     ],
     dangerous: true,
   },
@@ -2672,6 +2696,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_MESSAGE_SEARCH",
       "CHANNELS_MESSAGE_FEED",
       "CHANNELS_ACTION_LIST",
+      "CHANNELS_EVENT_LIST",
       "CHANNELS_LABEL_LIST",
     ],
   },
@@ -2682,7 +2707,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     description:
       "Send, react to, edit and cancel messages in outside channels as yourself",
     section: "Connections & Agents",
-    tools: ["CHANNELS_ACTION_SEND"],
+    tools: ["CHANNELS_ACTION_SEND", "CHANNELS_FOLLOW_UP_SCHEDULE"],
     dangerous: true,
   },
   // Owners and admins only by default: what it decides is read outside the
@@ -2712,6 +2737,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_UPDATE",
       "COLLECTION_VIRTUAL_MCP_DELETE",
       "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
+      "PROJECT_DRAFT_ADD",
+      "PROJECT_DRAFT_UPDATE",
+      "PROJECT_DRAFT_REMOVE",
       // Folders are org-wide structure, so they sit with managing projects.
       "PROJECT_FOLDERS_SET",
     ],
@@ -2731,6 +2759,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_TRIGGER_REMOVE",
       "AUTOMATION_TRIGGER_ROTATE_TOKEN",
       "AUTOMATION_RUN",
+      "AUTOMATION_DEX_CHANNELS_SET",
     ],
     dangerous: true,
   },
@@ -2808,6 +2837,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "FILE_CONFIG_UPDATE",
       "FILE_CONFIG_DELETE",
       "FILE_OBJECTS_LIST",
+      "FILE_VTEX_MEDIA_LIST",
       "FILE_OBJECT_DELETE",
       "FILE_OBJECT_UPLOAD",
       "ORG_REPO_SYNC_CREATE",

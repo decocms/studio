@@ -47,8 +47,6 @@ export interface VmcpRuntimeMetadata {
    *  `@decocms/shared/blocks-major`), which only an org admin turns on.
    *  Absent on every v7 site. */
   blocksV8?: boolean | null;
-  /** The named drafts (`ReleaseSchema`); only `branch` and `preview` are read. */
-  releases?: readonly unknown[] | null;
 }
 
 /**
@@ -108,23 +106,5 @@ export function pullRequestDraftsCapability(
 ): boolean {
   return (
     fastPreviewCapability(vmcpMetadata) && !isBlocksV8Project(vmcpMetadata)
-  );
-}
-
-/** Whether `branch` is one of the project's pull request drafts: a release
- *  marked `preview: "pull-request"`, with the capability on. */
-export function isPullRequestDraftBranch(
-  vmcpMetadata: VmcpRuntimeMetadata | null | undefined,
-  branch: string | null | undefined,
-): boolean {
-  if (!branch || !pullRequestDraftsCapability(vmcpMetadata)) return false;
-  return (vmcpMetadata?.releases ?? []).some(
-    (release) =>
-      typeof release === "object" &&
-      release !== null &&
-      "branch" in release &&
-      release.branch === branch &&
-      "preview" in release &&
-      release.preview === "pull-request",
   );
 }

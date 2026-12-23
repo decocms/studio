@@ -29,6 +29,8 @@ const HANDLE = computeHandle(ID);
 const calls: string[] = [];
 let ensureFails: Error | null = null;
 let ensureWaitMs = 0;
+/** Holds an ensure open until it settles, when set. */
+let ensureGate: Promise<void> | null = null;
 let lastEnsureOpts: unknown = null;
 let hostRecovered: "restarted" | undefined;
 const store = new PushedCredentials();
@@ -53,6 +55,7 @@ const fake = {
     calls.push("ensure");
     lastEnsureOpts = opts;
     if (ensureWaitMs) await Bun.sleep(ensureWaitMs);
+    if (ensureGate) await ensureGate;
     if (ensureFails) throw ensureFails;
     return {
       handle: HANDLE,
@@ -68,6 +71,10 @@ const fake = {
     return { url: daemonUrl, token: "d-tok" };
   },
   wake: async () => void calls.push("wake"),
+  stale: async () => {
+    calls.push("stale");
+    return true;
+  },
   delete: async () => void calls.push("delete"),
   alive: async () => {
     calls.push("alive");
@@ -180,6 +187,7 @@ afterEach(() => {
   daemonUrl = DEAD_DAEMON;
   watchRoute = null;
   ensureWaitMs = 0;
+  ensureGate = null;
   ensureFails = null;
 });
 
@@ -266,6 +274,16 @@ describe("RemoteSandboxProvider against the host tools", () => {
     await provider.renewTtl(HANDLE);
     await provider.releaseAfter(HANDLE, 1500.4);
     expect(calls).toEqual(["renew", "release:1500"]);
+  });
+
+  it("asks the host for staleness over the status tool", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    expect(await provider.stale(HANDLE)).toBe(true);
+    expect(calls).toContain("stale");
+    calls.length = 0;
+    await provider.alive(HANDLE);
+    expect(calls).not.toContain("stale");
   });
 
   it("retries a call the host turned away with 503", async () => {
@@ -445,17 +463,39 @@ describe("RemoteSandboxProvider against the host tools", () => {
   });
 
   it("waits out a long ensure while the host's watch keeps talking", async () => {
-    ensureWaitMs = STALL_MS * 3;
-    watchRoute = () =>
-      sse(async (send) => {
-        send(data({ kind: "pulling-image", since: 1 }));
-        for (let i = 0; i < 12; i++) {
-          await Bun.sleep(STALL_MS / 4);
-          send(": keepalive\n\n");
-        }
-      });
-    const sandbox = await provider.ensure(ID);
-    expect(sandbox.handle).toBe(HANDLE);
+    // Keepalives come 20 times faster than the idle cut, so a busy runner
+    // that delays a timer does not read as a silent host. The ensure answers
+    // only once the watch has talked for longer than the stall bound.
+    const stallMs = 1_000;
+    const patient = new RemoteSandboxProvider({
+      baseUrl: `http://127.0.0.1:${host.port}`,
+      token: TOKEN,
+      stallMs,
+    });
+    let talking = true;
+    let release = () => {};
+    ensureGate = new Promise<void>((pastStall) => {
+      release = pastStall;
+      watchRoute = () =>
+        sse(async (send) => {
+          send(data({ kind: "pulling-image", since: 1 }));
+          const opened = Date.now();
+          while (talking) {
+            await Bun.sleep(stallMs / 40);
+            if (!talking) return;
+            if (Date.now() - opened > stallMs * 1.5) pastStall();
+            send(": keepalive\n\n");
+          }
+        });
+    });
+    try {
+      const sandbox = await patient.ensure(ID);
+      expect(sandbox.handle).toBe(HANDLE);
+    } finally {
+      talking = false;
+      release();
+      patient.close();
+    }
   });
 
   it("gives up on an ensure once the host goes silent", async () => {
@@ -621,5 +661,18 @@ describe("the status tool", () => {
     calls.length = 0;
     await tool().execute({ handle: HANDLE, resurrect: false } as never);
     expect(calls).not.toContain("wake");
+    expect(calls).not.toContain("stale");
+  });
+
+  it("asks the provider for staleness only when the caller does", async () => {
+    calls.length = 0;
+    const out = (await tool().execute({
+      handle: HANDLE,
+      stale: true,
+    } as never)) as {
+      stale: boolean;
+    };
+    expect(out.stale).toBe(true);
+    expect(calls).toContain("stale");
   });
 });

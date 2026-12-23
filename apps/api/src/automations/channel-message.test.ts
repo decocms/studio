@@ -1,77 +1,24 @@
 import { describe, expect, it } from "bun:test";
+import { DEX_DEFAULT_EVENTS } from "@decocms/shared/automations/channel-trigger";
+import { type InsertedMessage, NATIVE_SOURCES } from "@/storage/channels";
+import { sourceEvents } from "@/tools/channels/trigger-events";
 import {
+  catchAllOffered,
   channelMessageConfig,
+  type ChannelMessageDeps,
   channelMessageEventKey,
-  debounceWaitMs,
-  pumpWorkflowId,
+  dispatchIngestedMessages,
+  handOverAnswer,
   segmentTurnParts,
+  setChannelMessageDispatcher,
   topLevelThreads,
   turnMessageId,
   writtenByOwnAccount,
 } from "./channel-message";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 14, 12, 0, s));
-const debounce = { quiet_ms: 2500, max_wait_ms: 10_000 };
-
-describe("debounceWaitMs", () => {
-  it("waits quiet_ms after the newest message", () => {
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(1), threadStatus: null },
-        debounce,
-        at(2).getTime(),
-      ),
-    ).toBe(1500);
-  });
-
-  it("never past max_wait_ms after the first one", () => {
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(9), threadStatus: null },
-        debounce,
-        at(9).getTime(),
-      ),
-    ).toBe(1000);
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: at(0), lastPendingAt: at(12), threadStatus: null },
-        debounce,
-        at(12).getTime(),
-      ),
-    ).toBe(0);
-  });
-
-  it("doesn't wait with a run working on the thread, or nothing pending", () => {
-    for (const threadStatus of ["in_progress", "requires_action"]) {
-      expect(
-        debounceWaitMs(
-          { firstPendingAt: at(0), lastPendingAt: at(1), threadStatus },
-          debounce,
-          at(1).getTime(),
-        ),
-      ).toBe(0);
-    }
-    expect(
-      debounceWaitMs(
-        { firstPendingAt: null, lastPendingAt: null, threadStatus: null },
-        debounce,
-        at(1).getTime(),
-      ),
-    ).toBe(0);
-  });
-});
 
 describe("ids", () => {
-  it("one pump per segment and first undelivered message", () => {
-    expect(
-      pumpWorkflowId({
-        organizationId: "org_1",
-        segmentId: "chs_1",
-        firstMessageId: "m-1",
-      }),
-    ).toBe("chseg-pump:chs_1:m-1");
-  });
-
   it("one claim per message of a conversation of a connection", () => {
     expect(
       channelMessageEventKey({
@@ -97,6 +44,82 @@ describe("topLevelThreads", () => {
     expect(topLevelThreads("slack", "im")).toBe(false);
     expect(topLevelThreads("slack", null)).toBe(false);
     expect(topLevelThreads("whatsapp", "group")).toBe(false);
+  });
+});
+
+describe("catchAllOffered", () => {
+  const catchAll = (
+    params: Record<string, unknown> = { conversation: true },
+    system_key: string | null = "dex",
+  ) => ({ params: JSON.stringify(params), automation: { system_key } });
+  const on = (
+    trigger: ReturnType<typeof catchAll>,
+    source: string,
+    kind?: string | null,
+    connectionId = "chan_a",
+  ) => catchAllOffered(trigger, { source, connectionId, kind });
+
+  it("by default deco.chat messages and Jira comments, on any connection, virtual ones too", () => {
+    expect(on(catchAll(), "chat", "text")).toBe(true);
+    expect(on(catchAll(), "jira", "comment")).toBe(true);
+    // A new issue is no comment: Jira's conversational event is comments.
+    expect(on(catchAll(), "jira", "issue")).toBe(false);
+    expect(on(catchAll(), "whatsapp", "text")).toBe(false);
+    expect(on(catchAll(), "slack", "text")).toBe(false);
+    // With no kind (a virtual connection's listening): any of its events.
+    expect(on(catchAll(), "jira")).toBe(true);
+    expect(on(catchAll(), "whatsapp")).toBe(false);
+  });
+
+  it("with the org's overrides on top: a connection's entry, then the source and event's", () => {
+    const overridden = catchAll({
+      conversation: true,
+      overrides: {
+        sources: {
+          whatsapp: { message: true },
+          chat: { message: false },
+          // Not an event Jira declares: changes nothing.
+          jira: { message: false },
+        },
+        connections: { chan_quiet: false, chan_slack: true },
+      },
+    });
+    expect(on(overridden, "whatsapp", "text")).toBe(true);
+    expect(on(overridden, "chat", "text")).toBe(false);
+    expect(on(overridden, "jira", "comment")).toBe(true);
+    expect(on(overridden, "slack", "text")).toBe(false);
+    expect(on(overridden, "slack", "text", "chan_slack")).toBe(true);
+    expect(on(overridden, "jira", "comment", "chan_quiet")).toBe(false);
+    // A connection on takes only what is one of its source's conversational
+    // events: not a new Jira issue.
+    expect(
+      on(
+        catchAll({
+          conversation: true,
+          overrides: { connections: { chan_a: true } },
+        }),
+        "jira",
+        "issue",
+      ),
+    ).toBe(false);
+  });
+
+  it("only the built-in Dex's", () => {
+    expect(on(catchAll(undefined, null), "chat", "text")).toBe(false);
+    expect(on(catchAll(undefined, "dex_alerts"), "chat", "text")).toBe(false);
+  });
+
+  it("defaults name real sources and their conversational events, and no worker's", () => {
+    for (const [source, events] of Object.entries(DEX_DEFAULT_EVENTS)) {
+      expect(NATIVE_SOURCES as readonly string[]).toContain(source);
+      for (const eventType of Object.keys(events)) {
+        expect(
+          sourceEvents(source).some(
+            (e) => e.type === eventType && e.conversational,
+          ),
+        ).toBe(true);
+      }
+    }
   });
 });
 
@@ -200,6 +223,69 @@ describe("segmentTurnParts", () => {
     expect(parts[0]?.type === "text" && parts[0].text).toContain(
       "New messages in a channel conversation",
     );
+  });
+
+  it("says the final text answers only where Studio sends it", () => {
+    const intro = (finalTextAnswers?: boolean) => {
+      const [first] = segmentTurnParts({
+        instruction: [],
+        connectionId: "chan_a",
+        conversationId: "dm-1",
+        segmentKey: "chseg:chan_a:dm-1",
+        messages,
+        finalTextAnswers,
+      });
+      return first?.type === "text" ? first.text : "";
+    };
+    expect(intro(true)).toContain("your text reaches nobody");
+    expect(intro(true)).toContain("while you are still working");
+    expect(intro(true)).toContain("CHANNELS_ACTION_SEND");
+    expect(intro()).toContain("Answer with CHANNELS_ACTION_SEND");
+  });
+});
+
+describe("a hand-over's answer", () => {
+  it("counts a refused one, so the source's agent stays silent, and says it was refused", () => {
+    expect(handOverAnswer(0, 0)).toEqual({ handed: 0 });
+    expect(handOverAnswer(1, 0)).toEqual({ handed: 1 });
+    expect(handOverAnswer(0, 1)).toEqual({ handed: 1, policyRefused: 1 });
+    // Not settled: sent again.
+    expect(handOverAnswer(null, 1)).toEqual({ handed: null });
+  });
+
+  it("in the request too: one the policy refuses is offered to nothing and counted", async () => {
+    const message = (
+      externalId: string,
+      handedOver: boolean,
+    ): InsertedMessage => ({
+      connectionId: "chan_a",
+      conversationId: "chat-1",
+      externalId,
+      ts: at(0),
+      threadId: null,
+      authorId: "u-1",
+      authorName: null,
+      kind: null,
+      text: "hi",
+      replyTo: null,
+      mentions: [],
+      addressedConnectionId: "chan_a",
+      handedOver,
+    });
+    // Nothing is left to offer, so the policy is all of it that runs.
+    setChannelMessageDispatcher({
+      policy: async () => [],
+    } as unknown as ChannelMessageDeps);
+    try {
+      expect(
+        await dispatchIngestedMessages("org_example", "whatsapp", {
+          addressed: [],
+          inserted: [message("m-1", true), message("m-2", false)],
+        }),
+      ).toEqual({ handed: 0, refused: 1 });
+    } finally {
+      setChannelMessageDispatcher(null);
+    }
   });
 });
 

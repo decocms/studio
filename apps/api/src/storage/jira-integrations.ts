@@ -15,8 +15,8 @@ export interface JiraIssueLink {
  * Per-org Jira Cloud integration configs (see migration 171). One row per
  * org; the API token is vault-encrypted at rest and decrypted on read — the
  * server spends it, tools must never echo it. Each row is the credential of
- * its site's native channel connection (migration 301), which saving keeps
- * in step.
+ * its site's native channel connection (migration 301); the boards it reads
+ * are that connection's board conversations (`board:<id>`).
  */
 
 /** The site's channel account id: its host, as migration 301 writes it. */
@@ -34,10 +34,6 @@ type Row = {
   site_url: string;
   email: string;
   api_token: string;
-  board_id: string | null;
-  board_name: string | null;
-  webhook_secret: string;
-  enabled: boolean;
   created_by: string;
   created_at: Date | string;
   updated_at: Date | string;
@@ -57,10 +53,6 @@ export class JiraIntegrationStorage {
       siteUrl: row.site_url,
       email: row.email,
       apiToken: await this.vault.decrypt(row.api_token),
-      boardId: row.board_id,
-      boardName: row.board_name,
-      webhookSecret: row.webhook_secret,
-      enabled: row.enabled,
       createdBy: row.created_by,
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at),
@@ -78,111 +70,9 @@ export class JiraIntegrationStorage {
   }
 
   /**
-   * Full-value upsert (one integration per org) — callers merge partials.
-   * Also ensures the site's channel connection and, with a board, the
-   * board's conversation. A new site gets a new connection and the old one
-   * goes: a board id names a board of one site only.
-   */
-  async upsert(params: {
-    organizationId: string;
-    siteUrl: string;
-    email: string;
-    apiToken: string;
-    boardId: string | null;
-    boardName: string | null;
-    enabled: boolean;
-    createdBy: string;
-  }): Promise<OrgJiraIntegration> {
-    const encryptedToken = await this.vault.encrypt(params.apiToken);
-    const host = siteHost(params.siteUrl);
-    const row = await this.db.transaction().execute(async (trx) => {
-      // Before the first save there is no row to lock FOR UPDATE.
-      await sql`select pg_advisory_xact_lock(hashtext(${`jira-integration:${params.organizationId}`})::bigint)`.execute(
-        trx,
-      );
-      const existing = await trx
-        .selectFrom("org_jira_integrations")
-        .select(["id", "connection_id", "site_url"])
-        .where("organization_id", "=", params.organizationId)
-        .orderBy("created_at", "asc")
-        .executeTakeFirst();
-      const channels = new ChannelsStorage(trx);
-      // The same site keeps its connection, whatever names it (a host, or
-      // the cloud id a channel connect gives it).
-      const connection =
-        existing?.connection_id && siteHost(existing.site_url) === host
-          ? { id: existing.connection_id }
-          : await channels.createNativeConnection(params.organizationId, {
-              source: "jira",
-              externalId: host,
-              name: host,
-              kind: "api_token",
-              createdBy: params.createdBy,
-            });
-      if (params.boardId) {
-        await channels.ensureConversation(
-          params.organizationId,
-          connection.id,
-          // Ingestion reads the board's type.
-          {
-            id: `board:${params.boardId}`,
-            kind: "unknown",
-            title: params.boardName,
-          },
-        );
-      }
-      const values = {
-        site_url: params.siteUrl,
-        email: params.email,
-        api_token: encryptedToken,
-        board_id: params.boardId,
-        board_name: params.boardName,
-        enabled: params.enabled,
-        connection_id: connection.id,
-      };
-      const saved = existing
-        ? await trx
-            .updateTable("org_jira_integrations")
-            .set({ ...values, updated_at: new Date() })
-            .where("id", "=", existing.id)
-            .returningAll()
-            .executeTakeFirstOrThrow()
-        : await trx
-            .insertInto("org_jira_integrations")
-            .values({
-              ...values,
-              organization_id: params.organizationId,
-              created_by: params.createdBy,
-            })
-            .returningAll()
-            .executeTakeFirstOrThrow();
-      if (existing?.connection_id && existing.connection_id !== connection.id) {
-        await channels.deleteConnection(
-          params.organizationId,
-          existing.connection_id,
-        );
-      }
-      return saved;
-    });
-    return this.toEntity(row as Row);
-  }
-
-  /** Webhook-route lookup — the secret IS the authentication, so this is the
-   *  only method keyed by something other than the org. */
-  async getByWebhookSecret(secret: string): Promise<OrgJiraIntegration | null> {
-    const row = await this.db
-      .selectFrom("org_jira_integrations")
-      .selectAll()
-      .where("webhook_secret", "=", secret)
-      .executeTakeFirst();
-    return row ? this.toEntity(row as Row) : null;
-  }
-
-  /**
    * A Jira site connected as a channel: its validated credential on the
-   * org's integration, created with no board and the run trigger off, or
-   * updated in place when the integration is that same site (its board and
-   * trigger stay). Its connection is the one the integration has, else a
+   * org's integration, created, or updated in place when the integration is
+   * that same site (its boards stay). Its connection is the one the integration has, else a
    * new one named `externalId`. Another site already connected is refused:
    * an org has one integration (`UNIQUE (organization_id)`).
    */
@@ -243,9 +133,6 @@ export class JiraIntegrationStorage {
             .values({
               ...values,
               organization_id: params.organizationId,
-              board_id: null,
-              board_name: null,
-              enabled: false,
               created_by: params.createdBy,
             })
             .returningAll()
@@ -271,7 +158,7 @@ export class JiraIntegrationStorage {
   /**
    * Ids of the integrations with a channel connection in an org with
    * `channels_enabled`: the channel sweeps' work list (ids, as
-   * `listEnabledIds`).
+   * `listWithBoardsIds`).
    */
   async listChannelIds(): Promise<string[]> {
     const rows = await this.db
@@ -329,34 +216,16 @@ export class JiraIntegrationStorage {
     return this.vault.decrypt(row.webhook_signing_secret);
   }
 
-  /**
-   * What the webhook route checks a delivery against: the signing secret
-   * (null until made) and when a validly signed delivery first arrived.
-   */
-  async getWebhookSigning(
-    id: string,
-  ): Promise<{ secret: string | null; signedAt: string | null }> {
+  /** The secret a delivery's signature is checked against; null until made. */
+  async getWebhookSigningSecret(id: string): Promise<string | null> {
     const row = await this.db
       .selectFrom("org_jira_integrations")
-      .select(["webhook_signing_secret", "webhook_signed_at"])
+      .select("webhook_signing_secret")
       .where("id", "=", id)
       .executeTakeFirst();
-    return {
-      secret: row?.webhook_signing_secret
-        ? await this.vault.decrypt(row.webhook_signing_secret)
-        : null,
-      signedAt: row?.webhook_signed_at ? toIso(row.webhook_signed_at) : null,
-    };
-  }
-
-  /** The first validly signed delivery: unsigned ones are refused after it. */
-  async markWebhookSigned(id: string): Promise<void> {
-    await this.db
-      .updateTable("org_jira_integrations")
-      .set({ webhook_signed_at: sql`now()` })
-      .where("id", "=", id)
-      .where("webhook_signed_at", "is", null)
-      .execute();
+    return row?.webhook_signing_secret
+      ? this.vault.decrypt(row.webhook_signing_secret)
+      : null;
   }
 
   async getById(id: string): Promise<OrgJiraIntegration | null> {
@@ -369,18 +238,52 @@ export class JiraIntegrationStorage {
   }
 
   /**
-   * Ids of every enabled integration — the safety-net poll's work list. Ids,
-   * not entities: a DBOS step's output is persisted, and an entity carries
-   * the decrypted token.
+   * Ids of the integrations whose channel connection has a board selected
+   * (a `board:<id>` conversation not deleted): the `issue_transitioned`
+   * sweep's work list. Ids, not entities: a DBOS step's output is
+   * persisted, and an entity carries the decrypted token.
    */
-  async listEnabledIds(): Promise<string[]> {
+  async listWithBoardsIds(): Promise<string[]> {
     const rows = await this.db
-      .selectFrom("org_jira_integrations")
-      .select("id")
-      .where("enabled", "=", true)
-      .orderBy("created_at", "asc")
+      .selectFrom("org_jira_integrations as j")
+      .select("j.id")
+      .where("j.connection_id", "is not", null)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("channels.conversations as c")
+            .select("c.external_id")
+            .whereRef("c.connection_id", "=", "j.connection_id")
+            .whereRef("c.organization_id", "=", "j.organization_id")
+            .where("c.external_id", "like", "board:%")
+            .where("c.deleted_at", "is", null),
+        ),
+      )
+      .orderBy("j.created_at", "asc")
       .execute();
     return rows.map((row) => row.id);
+  }
+
+  /**
+   * The boards a channel connection reads: its `board:<id>` conversations
+   * not deleted (the board selection), as Jira board ids, in id order.
+   */
+  async selectedBoardIds(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<string[]> {
+    const rows = await this.db
+      .selectFrom("channels.conversations")
+      .select("external_id")
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "like", "board:%")
+      .where("deleted_at", "is", null)
+      .orderBy("external_id")
+      .execute();
+    return rows.flatMap((row) => {
+      const id = /^board:(\d+)$/.exec(row.external_id)?.[1];
+      return id ? [id] : [];
+    });
   }
 
   async getLinkByIssueId(

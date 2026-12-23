@@ -84,4 +84,34 @@ export class RunNotifyStorage {
         }
       : null;
   }
+
+  /** This run's target, kept: what an `in_progress` notify is sent to. */
+  async peek(
+    threadId: string,
+    fenceToken: string,
+  ): Promise<RunNotifyTarget | null> {
+    const row = await this.db
+      .selectFrom("thread_run_notify")
+      .select([
+        "thread_id",
+        "organization_id",
+        "message_id",
+        "fence_token",
+        "url",
+        "encrypted_secret",
+      ])
+      .where("thread_id", "=", threadId)
+      .where("fence_token", "=", fenceToken)
+      .executeTakeFirst();
+    return row
+      ? {
+          threadId: row.thread_id,
+          organizationId: row.organization_id,
+          messageId: row.message_id,
+          fenceToken: row.fence_token,
+          url: row.url,
+          encryptedSecret: row.encrypted_secret,
+        }
+      : null;
+  }
 }

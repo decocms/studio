@@ -88,6 +88,26 @@ describe("the inventory", () => {
     expect(actionOf("discord", "update_message").scope).toBe("channels:send");
     expect(actionOf("whatsapp", "set_profile").scope).toBe("channels:manage");
   });
+
+  test("a bot number's founder funnel is a setup-scope read of the connection's own number", () => {
+    expect(actionOf("whatsapp", "get_bot_funnel").scope).toBe(
+      "channels:manage",
+    );
+    expect(
+      bindAction(
+        "whatsapp",
+        "get_bot_funnel",
+        { account: "other", include_team: true, _viewer: "x@example.com" },
+        ACCOUNT,
+      ).arguments,
+    ).toEqual({ account: ACCOUNT, include_team: true });
+    expect(() =>
+      bindAction("whatsapp", "get_bot_funnel", { days: 7 }, ACCOUNT),
+    ).toThrow("doesn't take 'days' through Studio");
+    expect(() =>
+      bindAction("whatsapp", "get_bot_funnel", {}, ACCOUNT, { share: true }),
+    ).toThrow("can only send into a conversation it reads");
+  });
 });
 
 describe("bindAction", () => {
@@ -523,6 +543,28 @@ describe("bindAction", () => {
           share,
         ),
       ).toThrow("can't set 'bot'");
+    });
+
+    test("passes on the idempotency key of a WhatsApp send, the one worker that takes it", () => {
+      const args = { text: "hi", idempotency_key: "k-1" };
+      expect(
+        bindAction(
+          "whatsapp",
+          "send_message",
+          { group_jid: "g1@g.us", ...args },
+          ACCOUNT,
+          share,
+        ).arguments,
+      ).toEqual({ group_jid: "g1@g.us", ...args, bot: ACCOUNT });
+      expect(() =>
+        bindAction(
+          "discord",
+          "send_message",
+          { channel_id: "c1", ...args },
+          ACCOUNT,
+          share,
+        ),
+      ).toThrow("can't set 'idempotency_key'");
     });
 
     test("refuses the sending account, another target and fields only Studio writes", () => {
@@ -1077,6 +1119,7 @@ describe("the jira inventory", () => {
       list_boards: "channels:manage",
       save_board_selection: "channels:manage",
       backfill_board: "channels:manage",
+      webhook_setup: "channels:manage",
       disconnect: "channels:manage",
       send_message: "channels:send",
       transition_issue: "channels:send",
@@ -1085,6 +1128,7 @@ describe("the jira inventory", () => {
       add_remote_link: "channels:send",
       create_issue: "channels:send",
       list_transitions: "channels:read",
+      list_statuses: "channels:read",
       search_issues: "channels:read",
     });
   });

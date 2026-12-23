@@ -110,6 +110,7 @@ import { RuntimeCommandsField } from "@/components/sandbox/runtime-card/runtime-
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
 import { FieldDescriptionTooltipsField } from "@/components/sandbox/runtime-card/field-description-tooltips-field";
+import { VtexMediaUploadField } from "@/components/sandbox/runtime-card/vtex-media-upload-field";
 import { LegacyBlogPostFormatField } from "@/components/sandbox/runtime-card/legacy-blog-post-format-field";
 import { PublishPolicyField } from "./publish-policy-field";
 import { ContentEditingField } from "./content-editing-field";
@@ -1162,6 +1163,11 @@ function VirtualMcpDetailViewWithData({
                     {!cmsOff && (
                       <SettingsCardRow>
                         <FieldDescriptionTooltipsField control={form.control} />
+                      </SettingsCardRow>
+                    )}
+                    {!cmsOff && (
+                      <SettingsCardRow>
+                        <VtexMediaUploadField control={form.control} />
                       </SettingsCardRow>
                     )}
                     {!cmsOff && (

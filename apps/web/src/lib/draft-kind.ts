@@ -59,38 +59,17 @@ export function branchDraftKind(branch: string | null | undefined): DraftKind {
   return isBlogDraftBranch(branch) ? "blog" : "site";
 }
 
-/**
- * The drafts a view lists: its own kind, plus the current one whatever its
- * kind (it is still where the user is); every draft for `null` (no kinds).
- * Anything counting or naming drafts reads the whole list instead.
- */
-export function draftsForView<T extends { branch: string }>(
-  releases: readonly T[],
-  kind: DraftKind | null,
-  current: string | null | undefined,
-): T[] {
-  if (kind === null) return [...releases];
-  return releases.filter(
-    (r) => branchDraftKind(r.branch) === kind || r.branch === current,
-  );
-}
-
-/** The draft to move to when `deleted` (the current one) goes: another of the
- *  same kind (any, for `null`), a non-`sandbox` one first so a CMS chat stays
- *  put, or `undefined`. An unstamped draft runs in `projectDefault`. */
+/** The draft to move to when `deleted` (the current one) goes: another of
+ *  `drafts`, a non-`sandbox` one first so a CMS chat stays put, or
+ *  `undefined`. An unstamped draft runs in `projectDefault`. */
 export function siblingDraft<
-  T extends { branch: string; runtime?: ThreadRuntime },
+  T extends { branch: string; runtime: ThreadRuntime | null },
 >(
-  releases: readonly T[],
+  drafts: readonly T[],
   deleted: string,
-  kind: DraftKind | null,
   projectDefault: ThreadRuntime,
 ): T | undefined {
-  const siblings = releases.filter(
-    (r) =>
-      r.branch !== deleted &&
-      (kind === null || branchDraftKind(r.branch) === kind),
-  );
+  const siblings = drafts.filter((r) => r.branch !== deleted);
   return (
     siblings.find((r) => (r.runtime ?? projectDefault) !== "sandbox") ??
     siblings[0]

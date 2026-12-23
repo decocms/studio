@@ -90,6 +90,7 @@ import {
   RunDetachedError,
 } from "@/harnesses/sandbox-dispatch-client";
 import type { WithLastAckSeq } from "@/api/routes/decopilot/ingest-run";
+import { SANDBOX_UNREACHABLE_PREFIX } from "@decocms/sandbox/dispatch/error-codes";
 import type { StudioContext } from "@/core/studio-context";
 import { meter } from "@/observability";
 import { sleep } from "@decocms/shared/std";
@@ -457,6 +458,20 @@ export async function publishHostedHarnessFailure(
   await streamBuffer.publishDone(input.runId, input.fenceToken, finalSeq);
 }
 
+/**
+ * The run lost its sandbox and the dispatch client gave up on it: the stream
+ * could not be re-attached and continuing on a replacement did not help either.
+ * Unlike a harness's own failure this is not a verdict on the turn, so the
+ * workflow ends in ERROR instead of SUCCESS once the terminal is out. Read from
+ * the message marker, not `instanceof`: the error crosses a DBOS step, which
+ * replays it as a plain `Error`.
+ */
+export function lostSandbox(err: unknown): boolean {
+  return (
+    err instanceof Error && err.message.includes(SANDBOX_UNREACHABLE_PREFIX)
+  );
+}
+
 /** Children that left their run going in its sandbox, PENDING on this pod. */
 const leftRuns: string[] = [];
 
@@ -567,11 +582,12 @@ async function hostedHarnessWorkflowFn(
       return;
     }
     // Second step, only reached on failure: publish the fence-scoped error +
-    // {done} terminal, then RETURN NORMALLY — do not rethrow. The child's
-    // DBOS status becoming SUCCESS here is intentional: run OUTCOME lives on
-    // the thread via the projector's fold of what's on the stream (an in-band
-    // error chunk with no following finish → failed), not on this workflow's
-    // DBOS status. Appending a step only on this (previously-terminal, never
+    // {done} terminal, then RETURN NORMALLY — do not rethrow — unless the
+    // sandbox was lost (see `lostSandbox` below). The child's DBOS status
+    // becoming SUCCESS here is intentional: run OUTCOME lives on the thread
+    // via the projector's fold of what's on the stream (an in-band error chunk
+    // with no following finish → failed), not on this workflow's DBOS status.
+    // Appending a step only on this (previously-terminal, never
     // replayed) failure branch doesn't retroactively change any ALREADY
     // recorded step for an in-flight workflow being recovered, so this is
     // recovery-compatible — no DBOS_WORKFLOW_VERSION bump needed (only a
@@ -602,6 +618,10 @@ async function hostedHarnessWorkflowFn(
         publishErr,
       );
     });
+    // After the terminal, so the thread settles exactly as before; this only
+    // stops an infrastructure failure from reading as SUCCESS in DBOS. No new
+    // step, and the recorded ones replay identically: no version bump.
+    if (lostSandbox(err)) throw err;
   }
 }
 

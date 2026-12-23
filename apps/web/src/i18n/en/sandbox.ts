@@ -1305,6 +1305,9 @@ export const sandbox = {
   "sandbox.fieldDescriptionTooltipsField.label": "Compact descriptions",
   "sandbox.fieldDescriptionTooltipsField.description":
     "In the blocks form, show a field's description as a hover tooltip on its title instead of text below the title.",
+  "sandbox.vtexMediaUploadField.label": "Media on the store's VTEX",
+  "sandbox.vtexMediaUploadField.description":
+    "Images up to 4 MB and MP4 videos up to 30 MB go to the store's VTEX File Manager through the project's one VTEX connection. Anything else, or any failure, saves to the project's storage.",
   "sandbox.legacyBlogPostFormatField.label": "Legacy blog post editor",
   "sandbox.legacyBlogPostFormatField.description":
     "Edit a blog post's body via HTML, in one rich-text editor saved to its content field, the format older blog templates read, instead of as blocks.",

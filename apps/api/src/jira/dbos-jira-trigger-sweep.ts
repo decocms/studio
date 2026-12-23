@@ -6,8 +6,9 @@
  * pod restarting mid-wait resumes it instead of dropping the move; keyed by the
  * changelog entry, so a redelivered webhook joins the wait already running.
  *
- * The safety net: every five minutes, ask each enabled integration which issues
- * changed status recently and settle each one's latest move. A webhook the
+ * The safety net: every five minutes, ask each integration whose connection
+ * has a board selected which issues of those boards changed status recently,
+ * and settle each one's latest move. A webhook the
  * tenant never configured, or one Jira dropped, costs latency instead of a
  * missed fire; the per-transition claim makes the overlap free. Same shape as
  * `dbos-archive-sweep.ts`: one pod per tick, the work list read inside a step,
@@ -17,16 +18,18 @@
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
+import { createAutomationsStorage } from "@/storage/automations";
+import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
 import type { Database } from "@/storage/types";
 import { buildOrgContext } from "@/tools/task-board/org-context";
 import { JiraClient } from "./client";
 import { settleWindowMs } from "./settle";
+import { type TriggerOutcome, triggerRunForSettledMove } from "./trigger";
 import {
   type IssueTransition,
-  type TriggerOutcome,
-  triggerRunForSettledMove,
-} from "./trigger";
+  parseWebhookTransition,
+} from "./webhook-transition";
 
 /** Every five minutes. */
 const SWEEP_CRONTAB = "*/5 * * * *";
@@ -37,7 +40,7 @@ const SWEEP_CRONTAB = "*/5 * * * *";
  *  the overlap. */
 const LOOKBACK_MINUTES = 20;
 
-/** Pages of 100 issues per integration per tick. Past this the tenant has a
+/** Pages of 100 issues per board per tick. Past this the tenant has a
  *  problem this sweep should not paper over. */
 const MAX_PAGES = 5;
 
@@ -79,17 +82,20 @@ async function sweepOneIntegration(
 ): Promise<{ integrationId: string; fired: number; error?: string }> {
   try {
     const integration = await storage().getById(integrationId);
-    if (!integration?.enabled || !integration.boardId) {
-      return { integrationId, fired: 0 };
-    }
+    if (!integration?.connectionId) return { integrationId, fired: 0 };
+    const boardIds = await storage().selectedBoardIds(
+      integration.organizationId,
+      integration.connectionId,
+    );
+    if (boardIds.length === 0) return { integrationId, fired: 0 };
     const ctx = await buildOrgContext(
       requireRuntime().db,
       integration.organizationId,
     );
     if (!ctx) return { integrationId, fired: 0 };
-    const triggers = await ctx.storage.automations.listJiraTransitionTriggers(
+    const triggers = await ctx.storage.automations.listIssueTransitionTriggers(
       integration.organizationId,
-      { activeOnly: true },
+      { connectionId: integration.connectionId, activeOnly: true },
     );
     if (triggers.length === 0) return { integrationId, fired: 0 };
 
@@ -98,23 +104,29 @@ async function sweepOneIntegration(
       integration.email,
       integration.apiToken,
     );
-    const scope = await client.getBoardScopeJql(integration.boardId);
-    const jql = `(${scope}) AND status CHANGED AFTER "-${LOOKBACK_MINUTES}m"`;
     let fired = 0;
-    let nextPageToken: string | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const result = await client.searchIssues({ jql, nextPageToken });
-      for (const issue of result.issues) {
-        // Only the latest move can still start anything; one younger than
-        // the window is the webhook's wait's to decide, or the next tick's.
-        const outcome = await triggerRunForSettledMove(ctx, integration, {
-          issueId: issue.id,
-          now: Date.now(),
-        });
-        if (outcome === "fired") fired++;
+    // An issue on two of the boards is settled once.
+    const seen = new Set<string>();
+    for (const boardId of boardIds) {
+      const scope = await client.getBoardScopeJql(boardId);
+      const jql = `(${scope}) AND status CHANGED AFTER "-${LOOKBACK_MINUTES}m"`;
+      let nextPageToken: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const result = await client.searchIssues({ jql, nextPageToken });
+        for (const issue of result.issues) {
+          if (seen.has(issue.id)) continue;
+          seen.add(issue.id);
+          // Only the latest move can still start anything; one younger than
+          // the window is the webhook's wait's to decide, or the next tick's.
+          const outcome = await triggerRunForSettledMove(ctx, integration, {
+            issueId: issue.id,
+            now: Date.now(),
+          });
+          if (outcome === "fired") fired++;
+        }
+        nextPageToken = result.nextPageToken ?? undefined;
+        if (!nextPageToken) break;
       }
-      nextPageToken = result.nextPageToken ?? undefined;
-      if (!nextPageToken) break;
     }
     return { integrationId, fired };
   } catch (err) {
@@ -130,7 +142,7 @@ async function jiraTriggerSweepWorkflowFn(
   _scheduledTime: Date,
   _currentTime: Date,
 ): Promise<void> {
-  const ids = await DBOS.runStep(() => storage().listEnabledIds(), {
+  const ids = await DBOS.runStep(() => storage().listWithBoardsIds(), {
     name: "loadJiraIntegrations",
   });
   if (ids.length === 0) return;
@@ -161,7 +173,7 @@ async function settleReportedMove(
 ): Promise<TriggerOutcome | "error"> {
   try {
     const integration = await storage().getById(integrationId);
-    if (!integration?.enabled) return "disabled";
+    if (!integration) return "disabled";
     const ctx = await buildOrgContext(
       requireRuntime().db,
       integration.organizationId,
@@ -204,10 +216,10 @@ let registeredSettle: typeof jiraSettleWorkflowFn | null = null;
 
 /**
  * Wait for the move the webhook reported to settle, then trigger on it. Called
- * from a request handler, never from a step, where DBOS rejects starting a
- * workflow; the sweep settles its moves in place instead.
+ * from a request handler or a workflow's body, never from a step, where DBOS
+ * rejects starting a workflow; the sweep settles its moves in place instead.
  */
-export async function enqueueJiraSettle(
+async function enqueueJiraSettle(
   integrationId: string,
   transition: IssueTransition,
 ): Promise<void> {
@@ -217,6 +229,77 @@ export async function enqueueJiraSettle(
   await DBOS.startWorkflow(registeredSettle, {
     workflowID: `jira-settle:${integrationId}:${transition.changelogId}`,
   })(integrationId, transition);
+}
+
+/**
+ * The move a Jira delivery reports, with the integration behind its channel
+ * connection, when the move may be answered: a status change, a board
+ * selected on the connection, and an active `issue_transitioned` trigger
+ * on it (any status's: the card may settle somewhere else). Null otherwise.
+ */
+async function deliveredMove(
+  connectionId: string,
+  body: string,
+): Promise<{ integrationId: string; transition: IssueTransition } | null> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const transition = parseWebhookTransition(payload);
+  if (!transition) return null;
+  const { db } = requireRuntime();
+  const connection = await new ChannelWebhookStorage(db).connection(
+    connectionId,
+  );
+  if (!connection) return null;
+  const integration = await storage().getByConnection(
+    connection.organizationId,
+    connectionId,
+  );
+  if (!integration) return null;
+  const boardIds = await storage().selectedBoardIds(
+    integration.organizationId,
+    connectionId,
+  );
+  if (boardIds.length === 0) return null;
+  const triggers = await createAutomationsStorage(
+    db,
+  ).listIssueTransitionTriggers(integration.organizationId, {
+    connectionId,
+    activeOnly: true,
+  });
+  return triggers.length > 0
+    ? { integrationId: integration.id, transition }
+    : null;
+}
+
+/**
+ * The status change a Jira webhook delivery reports, from the body of its
+ * `channelEvent` run (`channelEventWorkflow`, before `parse`): a step reads
+ * whether it is one the connection's `issue_transitioned` triggers may
+ * answer, and
+ * the run starts its settle wait, which fires at most one rule for the move
+ * once the card rests (`settleReportedMove`). Nothing else is fired.
+ *
+ * Idempotent on retries: DBOS records the step and the start once per run,
+ * and the wait's id is the move's (`jira-settle:<integration>:<changelog>`),
+ * so a run started again or a redelivery's run finds the wait already
+ * there.
+ */
+export async function settleDeliveredTransition(
+  connectionId: string,
+  body: string,
+): Promise<void> {
+  const move = await DBOS.runStep(() => deliveredMove(connectionId, body), {
+    name: "jiraTransition",
+    retriesAllowed: true,
+    maxAttempts: 3,
+    intervalSeconds: 1,
+    backoffRate: 2,
+  });
+  if (move) await enqueueJiraSettle(move.integrationId, move.transition);
 }
 
 let registeredWorkflow: typeof jiraTriggerSweepWorkflowFn | null = null;

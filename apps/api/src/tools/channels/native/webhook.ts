@@ -4,8 +4,11 @@
  * given. The route is `api/routes/channels-native-webhook.ts`.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { StudioContext } from "@/core/studio-context";
-import type { NativeCredential } from "@/storage/channel-credentials";
+import type {
+  ChannelCredentialStorage,
+  NativeCredential,
+} from "@/storage/channel-credentials";
+import type { ChannelsStorage } from "@/storage/channels";
 import type { ChannelTarget } from "../provider";
 
 /** One delivery as it arrived: the exact bytes, before anything is parsed. */
@@ -50,12 +53,82 @@ export function isFreshDelivery(
   );
 }
 
-/** What `handleWebhook` runs with, the organization already bound on `ctx`. */
+/**
+ * All `handleWebhook` (and a provider's policy hooks) may reach: whether
+ * Studio holds a conversation, the connection's policy as stored, and its
+ * credential (read, and rewritten when a token is refreshed). No caller, no
+ * access control, no tools: it runs in the `channelEvent` workflow, on a
+ * worker, for a delivery nobody signed in for.
+ */
+export interface NativeWebhookScope {
+  storage: {
+    channels: Pick<ChannelsStorage, "holdsConversation" | "connectionPolicy">;
+    channelCredentials: Pick<
+      ChannelCredentialStorage,
+      "get" | "set" | "delete"
+    >;
+  };
+}
+
+/**
+ * The storage a provider gets for one connection (`NativeWebhookScope`): a
+ * call about any other org or connection throws.
+ */
+export function webhookScope(
+  deps: {
+    channels: Pick<ChannelsStorage, "holdsConversation" | "connectionPolicy">;
+    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  },
+  target: ChannelTarget,
+): NativeWebhookScope {
+  const own = (organizationId: string, connectionId: string) => {
+    if (
+      organizationId !== target.organizationId ||
+      connectionId !== target.connectionId
+    ) {
+      throw new Error("Outside the delivery's connection");
+    }
+  };
+  const { channels, credentials } = deps;
+  return {
+    storage: {
+      channels: {
+        holdsConversation: (organizationId, conversation, viewer) => {
+          own(organizationId, conversation.connectionId);
+          return channels.holdsConversation(
+            organizationId,
+            conversation,
+            viewer,
+          );
+        },
+        connectionPolicy: (connectionId) => {
+          own(target.organizationId, connectionId);
+          return channels.connectionPolicy(connectionId);
+        },
+      },
+      channelCredentials: {
+        get: (organizationId, connectionId) => {
+          own(organizationId, connectionId);
+          return credentials.get(organizationId, connectionId);
+        },
+        set: (organizationId, connectionId, credential) => {
+          own(organizationId, connectionId);
+          return credentials.set(organizationId, connectionId, credential);
+        },
+        delete: (organizationId, connectionId) => {
+          own(organizationId, connectionId);
+          return credentials.delete(organizationId, connectionId);
+        },
+      },
+    },
+  };
+}
+
+/** What `handleWebhook` runs with: the connection's org is `target`'s. */
 export interface NativeWebhookContext {
-  ctx: StudioContext;
+  ctx: NativeWebhookScope;
   target: ChannelTarget;
   credential: NativeCredential | null;
-  headers: Headers;
 }
 
 /**

@@ -1,0 +1,48 @@
+name: Smoke-test the sandbox image
+description: >
+  Boots the given studio-sandbox-go image with no env naming the daemon and
+  asserts it answers /health with our boot id and logs `impl=go`. An image that
+  shipped the wrong binary fails here rather than in a canary panel.
+inputs:
+  image:
+    description: Image reference to test (must be loaded into the local daemon)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Boot the image and probe /health
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -uo pipefail
+        name=sandbox-smoke-go
+        port=19998
+        cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
+        trap cleanup EXIT
+        docker run -d --name "$name" -p "$port:9000" \
+          -e DAEMON_TOKEN="$(printf 't%.0s' {1..32})" \
+          -e DAEMON_BOOT_ID=ci-smoke-go \
+          -e APP_ROOT=/app \
+          -e PROXY_PORT=9000 \
+          -e DAEMON_NO_AUTOSTART=1 \
+          "$IMAGE"
+        # Captured before grepping: under pipefail, `grep -q` exiting early
+        # would SIGPIPE the writer and fail a pipeline that matched.
+        for _ in $(seq 1 30); do
+          health=$(curl -fsS "http://localhost:$port/health" 2>/dev/null || true)
+          if grep -q '"bootId":"ci-smoke-go"' <<< "$health"; then
+            logs=$(docker logs "$name" 2>&1)
+            if grep -q "impl=go" <<< "$logs"; then
+              echo "go ok"
+              exit 0
+            fi
+            echo "$IMAGE answered /health but did not log impl=go"
+            docker logs "$name"
+            exit 1
+          fi
+          sleep 1
+        done
+        echo "smoke test failed — /health did not report ci-smoke-go"
+        docker logs "$name"
+        exit 1

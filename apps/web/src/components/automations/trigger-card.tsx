@@ -4,9 +4,9 @@
  */
 
 import { GitHubIcon } from "@/components/icons/github-icon";
-import { JiraIcon } from "@/components/icons/jira-icon";
 import {
   useAutomationActions,
+  useDexChannels,
   type AutomationTrigger,
 } from "@/hooks/use-automations";
 import { useT } from "@/i18n/use-t.ts";
@@ -42,6 +42,17 @@ import {
 import { useState } from "react";
 import { toast } from "sonner";
 import { laneHeader } from "@/layouts/task-board/config";
+import {
+  useChannelConnections,
+  useChannelEvents,
+} from "@/hooks/use-channel-triggers";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
+import { ChannelMark } from "@/views/channels/channel-mark.tsx";
+import {
+  type DexChannelEntry,
+  summarizeChannelParams,
+  summarizeDexChannels,
+} from "./channel-trigger-params.ts";
 
 /**
  * Cron triggers have no update endpoint: a new schedule is added, then the
@@ -136,9 +147,9 @@ export function TriggerCard({
             : trigger.type === "card_mention"
               ? t("automations.triggerCard.cardMention")
               : null;
-  const isJiraTransition = trigger.type === "jira_transition";
   const isGithubPullRequest = trigger.type === "github_pull_request";
   const isAlertOpened = trigger.type === "alert_opened";
+  const isChannelTrigger = trigger.type === "channel_trigger";
 
   const handleRemove = async () => {
     try {
@@ -210,10 +221,8 @@ export function TriggerCard({
   return (
     <>
       <div className="flex items-center gap-2.5 px-3 py-2.5 surface group">
-        {isCron ? (
+        {isChannelTrigger ? null : isCron ? (
           <Clock size={14} className="text-muted-foreground shrink-0" />
-        ) : isJiraTransition ? (
-          <JiraIcon size={14} className="shrink-0" />
         ) : isGithubPullRequest ? (
           <GitHubIcon size={14} className="text-muted-foreground shrink-0" />
         ) : isColumnTransition || prStarter ? (
@@ -267,6 +276,11 @@ export function TriggerCard({
               </span>
             )}
           </>
+        ) : isChannelTrigger ? (
+          <ChannelTriggerSummary
+            trigger={trigger}
+            automationId={automationId}
+          />
         ) : (
           <div className="flex flex-col gap-0.5 flex-1 min-w-0">
             <span className="text-sm font-mono text-xs text-muted-foreground truncate">
@@ -278,23 +292,17 @@ export function TriggerCard({
                     })
                   : prStarter
                     ? prStarter
-                    : isJiraTransition
-                      ? t("automations.triggerCard.issueEntersJiraStatus", {
-                          status: trigger.column_key ?? "",
-                        })
-                      : isWebhook
-                        ? t("automations.triggerCard.webhookPostToFire")
-                        : isAlertOpened
-                          ? t("automations.triggerCard.alertOpened")
-                          : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
+                    : isWebhook
+                      ? t("automations.triggerCard.webhookPostToFire")
+                      : isAlertOpened
+                        ? t("automations.triggerCard.alertOpened")
+                        : `${trigger.event_type}${connectionName ? ` · ${connectionName}` : ""}`}
             </span>
             {isColumnTransition && <ColumnOrigin from={trigger.from} />}
-            {isJiraTransition && <JiraOrigin from={trigger.from} />}
             {!isCron &&
               !isWebhook &&
               !isColumnTransition &&
               !prStarter &&
-              !isJiraTransition &&
               trigger.params &&
               Object.keys(trigger.params).length > 0 && (
                 <span className="text-xs text-muted-foreground/60 truncate">
@@ -409,6 +417,137 @@ export function TriggerCard({
   );
 }
 
+/**
+ * A `channel_trigger`: its channel's mark, the event and the connection by
+ * name, and its settings in words rather than its raw params.
+ */
+function ChannelTriggerSummary({
+  trigger,
+  automationId,
+}: {
+  trigger: AutomationTrigger;
+  automationId: string;
+}) {
+  const t = useT();
+  const connections = useChannelConnections();
+  const events = useChannelEvents(trigger.connection_id);
+  const connection = connections.data?.find(
+    (c) => c.id === trigger.connection_id,
+  );
+  const event = events.data?.find((e) => e.type === trigger.event_type);
+  const summary = summarizeChannelParams(trigger.params);
+
+  // None: every connection of the org (the built-in Dex's).
+  const connectionText = !trigger.connection_id
+    ? t("automations.triggerCard.channelEveryConnection")
+    : connection
+      ? channelConnectionLabel(connection)
+      : connections.isSuccess
+        ? t("automations.triggerCard.channelConnectionMissing")
+        : null;
+  // The built-in Dex's stored event only selects it: its events are listed
+  // below (`DexEventsSummary`).
+  const title = [
+    trigger.connection_id ? (event?.label ?? trigger.event_type) : null,
+    connectionText,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const transition = trigger.event_type === "issue_transitioned";
+  const details = [
+    transition &&
+      (summary.toStatus
+        ? t("automations.triggerCard.channelEntersStatus", {
+            status: summary.toStatus,
+          })
+        : t("automations.triggerCard.channelAnyStatus")),
+    transition && jiraOriginText(trigger.params?.from, t),
+    summary.conversation && t("automations.triggerCard.channelConversation"),
+    !summary.conversation &&
+      !transition &&
+      t("automations.triggerCard.channelRunPerEvent"),
+    summary.mentionsOnly && t("automations.triggerCard.channelMentionsOnly"),
+    summary.conversationCount === 1 &&
+      t("automations.triggerCard.channelConversationsOne"),
+    summary.conversationCount > 1 &&
+      t("automations.triggerCard.channelConversations", {
+        count: summary.conversationCount,
+      }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <>
+      {connection ? (
+        <ChannelMark source={connection.source} className="size-3.5" />
+      ) : (
+        <Zap size={14} className="text-muted-foreground shrink-0" />
+      )}
+      <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+        <span className="text-sm truncate">{title}</span>
+        {details && (
+          <span className="text-xs text-muted-foreground/60 truncate">
+            {details}
+          </span>
+        )}
+        {!trigger.connection_id && (
+          <DexChannelsSummary automationId={automationId} />
+        )}
+      </div>
+    </>
+  );
+}
+
+/**
+ * The built-in Dex's catch-all (no connection): where it answers and where
+ * the org turned it off, as the server matches messages
+ * (AUTOMATION_DEX_CHANNELS_GET: the default in code with the org's
+ * overrides), each entry the org set marked; nowhere while Dex is off.
+ * Read-only: AUTOMATION_DEX_CHANNELS_SET changes it.
+ */
+function DexChannelsSummary({ automationId }: { automationId: string }) {
+  const t = useT();
+  const view = useDexChannels(automationId);
+  if (!view.data) return null;
+  if (!view.data.active) {
+    return (
+      <span className="text-xs text-muted-foreground/60 truncate">
+        {t("automations.triggerCard.dexOff")}
+      </span>
+    );
+  }
+  const { on, off } = summarizeDexChannels(view.data);
+  const label = (e: DexChannelEntry) => {
+    const name =
+      e.connection ??
+      (e.eventType && e.eventType !== "message"
+        ? `${channelName(e.source ?? "")} (${e.eventType})`
+        : channelName(e.source ?? ""));
+    return e.overridden
+      ? t("automations.triggerCard.dexEventOverridden", { name })
+      : name;
+  };
+  return (
+    <>
+      <span className="text-xs text-muted-foreground/60 truncate">
+        {on.length > 0
+          ? t("automations.triggerCard.dexEventsOn", {
+              list: on.map(label).join(", "),
+            })
+          : t("automations.triggerCard.dexEventsNone")}
+      </span>
+      {off.length > 0 && (
+        <span className="text-xs text-muted-foreground/60 truncate">
+          {t("automations.triggerCard.dexEventsOff", {
+            list: off.map(label).join(", "),
+          })}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** Which cards the starter runs on: where they came from, and only ones
  *  nobody owns. */
 function ColumnOrigin({ from }: { from: AutomationTrigger["from"] }) {
@@ -436,20 +575,22 @@ function ColumnOrigin({ from }: { from: AutomationTrigger["from"] }) {
   );
 }
 
-function JiraOrigin({ from }: { from: AutomationTrigger["from"] }) {
-  const t = useT();
-  if (!from || from.kind === "any") return null;
-  return (
-    <span className="text-xs text-muted-foreground/60 truncate">
-      {from.kind === "earlier"
-        ? t("automations.triggerCard.fromEarlier")
-        : from.kind === "later"
-          ? t("automations.triggerCard.fromLater")
-          : from.kind === "statuses"
-            ? t("automations.triggerCard.fromColumns", {
-                columns: from.statuses.join(", "),
-              })
-            : null}
-    </span>
-  );
+/** Where a Jira trigger's issues come from, in words; null for any. */
+function jiraOriginText(
+  from: unknown,
+  t: ReturnType<typeof useT>,
+): string | null {
+  if (!from || typeof from !== "object" || !("kind" in from)) return null;
+  if (from.kind === "earlier") return t("automations.triggerCard.fromEarlier");
+  if (from.kind === "later") return t("automations.triggerCard.fromLater");
+  if (
+    from.kind === "statuses" &&
+    "statuses" in from &&
+    Array.isArray(from.statuses)
+  ) {
+    return t("automations.triggerCard.fromColumns", {
+      columns: from.statuses.join(", "),
+    });
+  }
+  return null;
 }

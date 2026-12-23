@@ -1,21 +1,27 @@
 /**
  * Events into one connection, the same way for every source: a worker posts
  * them (`POST …/events`, `channels-events.ts`, through the `channelEvent`
- * workflow) and a native source writes them itself (Jira,
- * `jira/channel-ingest.ts`). A blocked organization's writes are refused;
+ * workflow), a native source's webhook delivers them (the native webhook
+ * route, through the same workflow; Jira's too), and Jira's sweeps, backfill
+ * and write read-backs write them themselves (`jira/channel-ingest.ts`). A
+ * blocked organization's writes are refused;
  * every file path an event names is checked against the one Studio builds
  * (`resolveEventFiles`); people's pictures are noted and the folders of
  * messages that keep no file removed, after the messages. The messages a
- * batch stores for the first time start the org's `channel_message`
+ * batch stores for the first time start the org's message
  * automations (`automations/channel-message.ts`), and so does one handed
  * over: only the number's own connection hands a founder's DM over
  * (`handed_over`, `agent_thread_id`; dropped from any other), and then hears
- * how many Dex's DM automation took (`handed`).
+ * how many it must not answer (`handed`): the ones Dex's DM automation took
+ * and the ones the connection's policy refused (`handOverAnswer`).
  */
 
 import type { Kysely } from "kysely";
 import { z } from "zod";
-import { dispatchIngestedMessages } from "@/automations/channel-message";
+import {
+  dispatchIngestedMessages,
+  handOverAnswer,
+} from "@/automations/channel-message";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import type { OrgFs } from "@/file-storage/org-fs";
@@ -49,6 +55,23 @@ export const ChannelEventsBodySchema = z.object({
   events: z.array(ChannelEventSchema.transform(withoutRestore)).min(1).max(500),
 });
 
+/** The events one native delivery may map to (`MAX_NATIVE_EVENTS`). */
+const MAX_NATIVE_EVENTS = 20_000;
+
+/**
+ * A native source's delivery as its provider mapped it (`handleWebhook`, in
+ * the `channelEvent` run's `parse`). Studio's own code wrote it, so it keeps
+ * `restore` (a Jira issue back on a board shows again), and it may hold more
+ * than a worker's batch: a Jira issue re-read whole, on every board that
+ * shows it. The store writes it `STORE_CHUNK` events at a time.
+ */
+export const NativeChannelEventsSchema = z.object({
+  events: z.array(ChannelEventSchema).min(1).max(MAX_NATIVE_EVENTS),
+});
+
+/** Events per `ingest` call: a worker's batch is one. */
+const STORE_CHUNK = 500;
+
 export interface ChannelIngestDeps {
   db: Kysely<Database>;
   channels: Pick<ChannelsStorage, "ingest" | "recordAvatarPaths">;
@@ -63,6 +86,8 @@ export type ChannelIngestResult =
       pending: number;
       /** Set when the batch hands a message over. */
       handed?: number;
+      /** Of those, the ones the connection's policy refused. */
+      policyRefused?: number;
     }
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
@@ -134,11 +159,16 @@ export async function storeChannelEvents(
     return { ok: false, blocked: false, issues: resolved.issues };
   }
   const { files } = resolved;
-  const stored = await deps.channels.ingest(
-    connection.organizationId,
-    connection.id,
-    files.events,
-  );
+  const stored: IngestResult = { addressed: [], inserted: [] };
+  for (let at = 0; at < files.events.length; at += STORE_CHUNK) {
+    const chunk = await deps.channels.ingest(
+      connection.organizationId,
+      connection.id,
+      files.events.slice(at, at + STORE_CHUNK),
+    );
+    stored.addressed.push(...chunk.addressed);
+    stored.inserted.push(...chunk.inserted);
+  }
   return {
     ok: true,
     stored,
@@ -165,7 +195,7 @@ export async function tidyChannelFiles(
 }
 
 /** Store a batch, offer what it stored first and tidy its files, all in
- *  place: Jira, the native webhooks, and the worker's route before DBOS is
+ *  place: Jira, and the worker's and native webhook routes before DBOS is
  *  up. */
 export async function ingestChannelEvents(
   deps: ChannelIngestDeps,
@@ -174,7 +204,7 @@ export async function ingestChannelEvents(
 ): Promise<ChannelIngestResult> {
   const batch = await storeChannelEvents(deps, connection, received);
   if (!batch.ok) return batch;
-  const handed = await dispatchIngestedMessages(
+  const { handed: taken, refused } = await dispatchIngestedMessages(
     connection.organizationId,
     connection.source,
     batch.stored,
@@ -189,8 +219,9 @@ export async function ingestChannelEvents(
     if (!batch.handsOver) throw err;
     console.error("[channels] after a hand-over, files not tidied", err);
   }
-  // Not settled (its pump didn't start): an error, so the source asks
-  // again, and the retry starts it.
+  // Not settled (its turn wasn't debounced): an error, so the source asks
+  // again, and the retry debounces it.
+  const { handed, policyRefused } = handOverAnswer(taken, refused);
   if (batch.handsOver && handed === null) {
     throw new Error("A hand-over's outcome is not settled; send it again.");
   }
@@ -198,6 +229,8 @@ export async function ingestChannelEvents(
     ok: true,
     copied: batch.copied,
     pending: batch.pending,
-    ...(batch.handsOver ? { handed: handed ?? 0 } : {}),
+    ...(batch.handsOver
+      ? { handed: handed ?? 0, ...(policyRefused ? { policyRefused } : {}) }
+      : {}),
   };
 }

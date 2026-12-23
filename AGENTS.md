@@ -34,6 +34,13 @@ Investigate failing checks. Before calling a failure pre-existing, reproduce
 it on the base revision or provide equivalent evidence. Report what passed,
 what failed, and what was not run.
 
+Fix or delete a flaky test. Do not re-run it until it passes, skip or
+quarantine the test indefinitely, or add retries in code. Whoever meets one in
+CI fixes the root cause (wall-clock assertions, real network, shared state,
+unawaited promises) or deletes the test in the same PR or a follow-up PR the
+same day, and names the deleted coverage in the PR body. Tests must not
+depend on third-party servers on the internet; mock them with a local fixture.
+
 ## Shared decisions
 
 - Use `@decocms/shared/std` for sleep, retry, and backoff across runtimes.

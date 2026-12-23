@@ -256,6 +256,31 @@ describe("notifyConnected", () => {
     expect("app" in (withoutApp ?? {})).toBe(false);
   });
 
+  test("bounds and cleans what it names, and leaves out a name with nothing in it", async () => {
+    configure({ whatsapp: { url: worker.url.origin, token: "wa-token" } });
+    const long = `github.com/octo/${"x".repeat(300)}`;
+    const names = [
+      "github.com/octo/site",
+      long,
+      "github.com/octo/\nsi\u0000t\u202ee\u2028",
+      "\n\u202e",
+      "",
+      undefined,
+    ];
+    for (const name of names)
+      await notifyConnected("org_1", "repo_1", "repository", name);
+    expect(
+      received.map((r) => (r.body as Record<string, unknown>).name),
+    ).toEqual([
+      "github.com/octo/site",
+      long.slice(0, 200),
+      "github.com/octo/site",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   test("sends nothing when this Studio has no WhatsApp worker", async () => {
     configure({ discord: { url: worker.url.origin, token: "discord-token" } });
     await notifyConnected("org_1", "conn_1");

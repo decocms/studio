@@ -24,6 +24,7 @@ import type {
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
 import { MEDIA_VOLUME } from "./hub-media";
+import { whatsappPhone } from "./whatsapp-phone";
 
 /** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
 export const ChannelsScopeSchema = z.object({
@@ -32,7 +33,7 @@ export const ChannelsScopeSchema = z.object({
   /** Also post to the conversations it reads; keys without it only read. */
   canSend: z.boolean().optional(),
   /**
-   * Also start the `channel_message` automations of the organization that
+   * Also start the message-trigger automations of the organization that
    * added it, on new messages of the conversations it reads.
    */
   events: z.boolean().optional(),
@@ -82,7 +83,7 @@ export interface OpenedShareKey {
   keyId: string;
   /** Who created the key: a send goes out under their name. */
   keyUserId: string;
-  /** New messages it reads start the holder's `channel_message` triggers. */
+  /** New messages it reads start the holder's message triggers. */
   events: boolean;
   /** Whether the key's own permission list lets it run this tool. */
   permits(tool: string): boolean;
@@ -241,7 +242,7 @@ function keyScope(raw: unknown): { labelValueIds: string[] } | null {
  *
  * Every provisioned account's direct chat shares one source, so a key is
  * opened (decrypted, verified, which Better Auth records as a use) only
- * after two cheap checks pass: its organization has a `channel_message`
+ * after two cheap checks pass: its organization has a message
  * trigger that may take the virtual connection (`listening`), and one of
  * the key's labels is on one of the batch's external conversations, read
  * from the stored key row by its hash. The checks that decide stay on the
@@ -258,10 +259,11 @@ export async function eventShares(
       | "connectionAccounts"
       | "channelAccountChats"
     >;
-    /** Of these virtual connections, the ids a `channel_message` trigger of
-     *  their organization may take messages from. */
+    /** Of these virtual connections, the ids a message trigger of
+     *  their organization may take messages from (their `source` is their
+     *  origin's). */
     listening: (
-      virtuals: { organizationId: string; id: string }[],
+      virtuals: { organizationId: string; id: string; source: string }[],
     ) => Promise<Set<string>>;
     context: () => Promise<StudioContext | null>;
   },
@@ -369,15 +371,6 @@ export async function eventShares(
 const conversationKey = (c: { connectionId: string; conversationId: string }) =>
   `${c.connectionId}\u0000${c.conversationId}`;
 
-/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
- *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
-function whatsappPhone(id: string): string | null {
-  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
-    id.trim(),
-  );
-  return match?.[1] ?? null;
-}
-
 /**
  * Whether a message was written by the connection's own account: its id is
  * the account's (or ends with it), or, on WhatsApp, both are the same phone
@@ -405,7 +398,7 @@ export function isOwnAuthor(
 
 /**
  * Where `organizationId` reads a conversation's messages for its
- * `channel_message` triggers: its own connection's rows, or, for a virtual
+ * message triggers: its own connection's rows, or, for a virtual
  * connection, the issuing organization's, while the key still opens, grants
  * `events` and reads that conversation. Null when it reads nothing there.
  */

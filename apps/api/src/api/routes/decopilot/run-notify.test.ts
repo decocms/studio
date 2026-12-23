@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
-import { refuseNotifyUrl, sendRunNotify, signRunNotify } from "./run-notify";
+import {
+  createTurnAnswerTap,
+  refuseNotifyUrl,
+  sendRunNotify,
+  signRunNotify,
+  whileWorking,
+} from "./run-notify";
 import { StreamRequestSchema } from "./schemas";
 
 const SECRET = "s".repeat(32);
@@ -190,5 +196,95 @@ describe("sendRunNotify", () => {
       ),
     ).rejects.toThrow();
     expect(received).toHaveLength(0);
+  });
+});
+
+describe("createTurnAnswerTap", () => {
+  const text = (id: string, ...deltas: string[]) => [
+    { type: "text-start", id },
+    ...deltas.map((delta) => ({ type: "text-delta", id, delta })),
+    { type: "text-end", id },
+  ];
+  it("a turn's answer is what it wrote after its last tool call, said at the turn's end only", () => {
+    const answers: string[] = [];
+    const tap = createTurnAnswerTap((t) => answers.push(t));
+    for (const chunk of [
+      { type: "start" },
+      ...text("t1", "Looking at ", "the build"),
+      { type: "tool-input-start", id: "c1" },
+      { type: "tool-output-available", id: "c1" },
+      ...text("t2", "Vou acompanhar o deploy."),
+      { type: "reasoning-start", id: "r1" },
+      ...text("t3", "Te aviso quando subir."),
+      { type: "data-turn-end" },
+      // The next turn: nothing written, then the run's last answer, which
+      // the run's end says.
+      { type: "data-turn-end" },
+      ...text("t4", "Está no ar."),
+      { type: "finish" },
+    ])
+      tap(chunk);
+    expect(answers).toEqual([
+      "Vou acompanhar o deploy.\nTe aviso quando subir.",
+    ]);
+  });
+
+  it("what it wrote right after reading a live message is said before it goes on, and only that", () => {
+    const answers: (string | undefined)[][] = [];
+    const tap = createTurnAnswerTap((...answer) => answers.push(answer));
+    const read = { type: "data-live-message", data: { messageId: "m1" } };
+    const call = { type: "tool-input-start", id: "c1" };
+    const output = { type: "tool-output-available", id: "c1" };
+    for (const chunk of [
+      ...text("t1", "Vou gerar o banner."),
+      call,
+      read,
+      // An earlier call's output, after the message was read.
+      output,
+      ...text("t2", "Sim, dá para trocar a cor."),
+      call,
+      output,
+      ...text("t3", "Agora o rodapé."),
+      call,
+      read,
+      // Nothing written before the next call: no answer to say.
+      call,
+      ...text("t4", "Quase lá."),
+      call,
+      read,
+      ...text("t5", "O banner fica pronto já."),
+      { type: "data-turn-end" },
+      ...text("t6", "Pronto."),
+      { type: "finish" },
+    ])
+      tap(chunk);
+    expect(answers).toEqual([
+      ["Sim, dá para trocar a cor.", "m1"],
+      ["O banner fica pronto já.", undefined, "m1"],
+    ]);
+  });
+});
+
+describe("whileWorking", () => {
+  it("tells at once and on its clock with nothing streamed, and stops when the run does", async () => {
+    const run = new AbortController();
+    let told = 0;
+    const three = Promise.withResolvers<void>();
+    const done = whileWorking(
+      () => {
+        told += 1;
+        if (told === 3) three.resolve();
+        throw new Error("a failed one doesn't stop the next");
+      },
+      run.signal,
+      1,
+    );
+    expect(told).toBe(1);
+    await three.promise;
+    run.abort();
+    await done;
+    const atEnd = told;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(told).toBe(atEnd);
   });
 });

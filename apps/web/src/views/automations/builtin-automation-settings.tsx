@@ -80,7 +80,9 @@ export function BuiltinAutomationSettings({
                       ? t("automations.builtin.mentionsDescription")
                       : automation.system_key === "dex_alerts"
                         ? t("automations.builtin.dexAlertsDescription")
-                        : t("automations.builtin.description")}
+                        : automation.system_key === "dex"
+                          ? t("automations.builtin.dexDescription")
+                          : t("automations.builtin.description")}
         </p>
       </div>
     </div>

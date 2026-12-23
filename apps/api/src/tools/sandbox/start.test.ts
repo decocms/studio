@@ -38,6 +38,7 @@ const mockRunner: Pick<
   | "getPreviewUrl"
   | "hasSchedulableCapacity"
   | "proxyDaemonRequest"
+  | "stale"
   | "watchClaimLifecycle"
 > = {
   ensure: (id, opts) => mockEnsure(id, opts),
@@ -82,7 +83,10 @@ const { DownstreamTokenStorage: RealDownstreamTokenStorage } = await import(
   "../../storage/downstream-token"
 );
 import type { DownstreamTokenData } from "../../storage/downstream-token";
-import type { DownstreamToken } from "../../storage/types";
+import type {
+  DownstreamToken,
+  StoredDownstreamToken,
+} from "../../storage/types";
 
 const mockTokenGet = mock(
   async (_connectionId: string): Promise<DownstreamToken | null> => ({
@@ -107,7 +111,11 @@ mock.module("../../storage/downstream-token", () => ({
   DownstreamTokenStorage: class MockDownstreamTokenStorage extends RealDownstreamTokenStorage {
     override async get(connectionId: string) {
       if (connectionId === "conn_github_1") {
-        return mockTokenGet(connectionId);
+        const token = await mockTokenGet(connectionId);
+        if (!token || mockTokenDelete.mock.calls.length > 0) return null;
+        // What a refresh saved, once it saved something.
+        const { calls } = mockTokenUpsert.mock;
+        return { ...token, ...calls.at(-1)?.[0], version: `v${calls.length}` };
       }
       return super.get(connectionId);
     }
@@ -136,6 +144,17 @@ mock.module("../../storage/downstream-token", () => ({
         return;
       }
       return super.delete(connectionId);
+    }
+    override async replaceIfUnchanged(
+      _read: StoredDownstreamToken,
+      data: DownstreamTokenData,
+    ) {
+      await mockTokenUpsert(data);
+      return true;
+    }
+    override async deleteIfUnchanged(read: StoredDownstreamToken) {
+      await mockTokenDelete(read.connectionId);
+      return true;
     }
   },
 }));
@@ -787,6 +806,33 @@ describe("SANDBOX_START", () => {
     );
     expect(mockEnsure).toHaveBeenCalledTimes(1);
     expect(entry.createdAt).toBe(1_000);
+  });
+
+  it("ensureSandbox ensures a live sandbox its provider calls stale", async () => {
+    const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
+    mockEnsure.mockImplementation(async () => ({
+      handle: recorded.sandboxHandle,
+      workdir: "/app",
+      previewUrl: recorded.previewUrl,
+      warmPoolAdopted: false,
+      provider: "freestyle",
+    }));
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      ...BASE_METADATA,
+      sandboxMap: { [USER_ID]: { [BRANCH]: { "agent-sandbox": recorded } } },
+    });
+    mockRunner.stale = async () => true;
+    try {
+      const entry = await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH },
+        makeCtx({ virtualMcp }),
+      );
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(entry.sandboxHandle).toBe(recorded.sandboxHandle);
+    } finally {
+      delete mockRunner.stale;
+    }
   });
 
   it("ensureSandbox rebinds a live sandbox whose daemon rejects Studio's token", async () => {

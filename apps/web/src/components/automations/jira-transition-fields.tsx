@@ -1,0 +1,190 @@
+/**
+ * The fields of the channel event dialog's `issue_transitioned`: the status
+ * an issue enters (a status of a board selected on the Jira connection, or
+ * any status), and which moves into it count: from any status, an earlier
+ * or a later one, or named statuses.
+ */
+
+import { useJiraStatuses } from "@/hooks/use-jira-statuses";
+import { useT } from "@/i18n/use-t.ts";
+import { MultiSelect } from "@decocms/ui/components/multi-select.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@decocms/ui/components/select.tsx";
+import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
+import type { ReactNode } from "react";
+
+const ORIGIN_KINDS = ["any", "earlier", "later", "statuses"] as const;
+type OriginKind = (typeof ORIGIN_KINDS)[number];
+
+const isOriginKind = (value: string): value is OriginKind =>
+  ORIGIN_KINDS.some((kind) => kind === value);
+
+/** The Select value standing for "any status". */
+const ANY_STATUS = "__any_status__";
+
+export interface TransitionChoice {
+  /** The status picked; null for any status. */
+  status: string | null;
+  kind: OriginKind;
+  statuses: string[];
+}
+
+export const DEFAULT_TRANSITION_CHOICE: TransitionChoice = {
+  status: null,
+  kind: "any",
+  statuses: [],
+};
+
+type TransitionOrigin =
+  | { kind: "any" | "earlier" | "later" }
+  | { kind: "statuses"; statuses: string[] };
+
+/** What a choice makes: the status (null for any) and the origin. */
+interface TransitionRuleChoice {
+  status: string | null;
+  from: TransitionOrigin;
+}
+
+/**
+ * The connection's statuses and what the choice makes of them; `rule` is
+ * null while it isn't complete (no status named for "specific statuses").
+ */
+export function useTransitionChoice(
+  connectionId: string | null,
+  choice: TransitionChoice,
+) {
+  const columns = useJiraStatuses(connectionId);
+  // A Jira column is a bucket of statuses; a starter names a status.
+  const options = columns.data ?? [];
+  const status = choice.status;
+  const otherStatuses = options
+    .map((o) => o.status)
+    .filter((s) => s !== status);
+  const chosen = choice.statuses.filter((s) => s !== status);
+  const complete = choice.kind !== "statuses" || chosen.length > 0;
+  const rule: TransitionRuleChoice | null = complete
+    ? {
+        status,
+        from:
+          choice.kind === "statuses"
+            ? { kind: "statuses", statuses: chosen }
+            : { kind: choice.kind },
+      }
+    : null;
+  return { columns, options, status, otherStatuses, chosen, rule };
+}
+
+export function JiraTransitionFields({
+  connectionId,
+  choice,
+  onChange,
+}: {
+  connectionId: string | null;
+  choice: TransitionChoice;
+  onChange: (choice: TransitionChoice) => void;
+}) {
+  const t = useT();
+  const { columns, options, status, otherStatuses, chosen } =
+    useTransitionChoice(connectionId, choice);
+
+  const originLabel = (k: OriginKind) =>
+    k === "any"
+      ? t("automations.jiraTransitionDialog.fromAny")
+      : k === "earlier"
+        ? t("automations.jiraTransitionDialog.fromEarlier")
+        : k === "later"
+          ? t("automations.jiraTransitionDialog.fromLater")
+          : t("automations.jiraTransitionDialog.fromStatuses");
+
+  let statusField: ReactNode;
+  if (connectionId !== null && columns.isPending) {
+    statusField = <Skeleton className="h-9 w-full" />;
+  } else {
+    statusField = (
+      <>
+        <Select
+          value={status ?? ANY_STATUS}
+          onValueChange={(v) =>
+            onChange({ ...choice, status: v === ANY_STATUS ? null : v })
+          }
+        >
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY_STATUS}>
+              {t("automations.jiraTransitionDialog.anyStatus")}
+            </SelectItem>
+            {options.map((o) => (
+              <SelectItem key={o.status} value={o.status}>
+                {o.status}
+                {o.column !== o.status && (
+                  <span className="text-muted-foreground">{o.column}</span>
+                )}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {/* With no board selected, or none readable, only "any status". */}
+        {columns.isError || options.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("automations.jiraTransitionDialog.noStatuses")}
+          </p>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-semibold text-muted-foreground">
+          {t("automations.jiraTransitionDialog.status")}
+        </span>
+        {statusField}
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-semibold text-muted-foreground">
+          {t("automations.jiraTransitionDialog.origin")}
+        </span>
+        <Select
+          value={choice.kind}
+          onValueChange={(v) => {
+            if (isOriginKind(v)) onChange({ ...choice, kind: v });
+          }}
+        >
+          <SelectTrigger className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {ORIGIN_KINDS.map((k) => (
+              <SelectItem key={k} value={k}>
+                {originLabel(k)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {choice.kind === "statuses" && (
+          <MultiSelect
+            key={status ?? ANY_STATUS}
+            options={otherStatuses.map((s) => ({ label: s, value: s }))}
+            defaultValue={chosen}
+            onValueChange={(statuses) => onChange({ ...choice, statuses })}
+            placeholder={t(
+              "automations.jiraTransitionDialog.statusesPlaceholder",
+            )}
+            // Inside a modal dialog, a non-modal popover can't be clicked.
+            modalPopover
+            className="max-w-none"
+          />
+        )}
+      </div>
+    </>
+  );
+}

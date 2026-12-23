@@ -7,6 +7,14 @@ import {
 } from "./fold-parts";
 import type { Database, ThreadMessage } from "./types";
 
+/** A message that carried instruction files: their version, and whether a
+ *  run that answered it ended well. */
+export interface InstructionCarrier {
+  messageId: string;
+  hash: string;
+  read: boolean;
+}
+
 // Last-resort circuit breaker only — legitimate tool output (a large file
 // read, a big stdout capture) is stored in full. A single part this size
 // is almost certainly a runaway/erroneous payload, not real content worth
@@ -330,6 +338,61 @@ export class SqlThreadMessagePartStorage {
       .deleteFrom("thread_message_parts")
       .where("thread_id", "=", threadId)
       .where("message_id", "=", messageId)
+      .execute();
+  }
+
+  /**
+   * The thread's messages that carried instruction files, newest first
+   * (`turn-instructions.ts`). `window`: only those among the thread's newest
+   * `window` messages, counted as `loadWindow` does for a prompt; without it,
+   * the newest ten.
+   */
+  async instructionCarriers(
+    threadId: string,
+    window?: number,
+  ): Promise<InstructionCarrier[]> {
+    const messages = this.db
+      .selectFrom("thread_message_parts")
+      .select([
+        "message_id",
+        sql<string | null>`metadata->>'instructionsHash'`.as("hash"),
+        sql<boolean>`coalesce(metadata->>'instructionsRead' = 'true', false)`.as(
+          "read",
+        ),
+      ])
+      .where("thread_id", "=", threadId)
+      .where("kind", "=", "finish")
+      .where(sql<boolean>`metadata->>'subtaskJobId' IS NULL`)
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc");
+    const rows = await (window === undefined
+      ? messages
+          .where(sql<boolean>`metadata->>'instructionsHash' IS NOT NULL`)
+          .limit(10)
+      : messages.limit(window)
+    ).execute();
+    return rows.flatMap((row) =>
+      row.hash
+        ? [{ messageId: row.message_id, hash: row.hash, read: row.read }]
+        : [],
+    );
+  }
+
+  /** The run answering the message ended well: its model has the instruction
+   *  files the message carried. Nothing for a message that carried none. */
+  async markInstructionsRead(
+    threadId: string,
+    messageId: string,
+  ): Promise<void> {
+    await this.db
+      .updateTable("thread_message_parts")
+      .set({
+        metadata: sql`metadata || '{"instructionsRead": true}'::jsonb`,
+      })
+      .where("thread_id", "=", threadId)
+      .where("message_id", "=", messageId)
+      .where("kind", "=", "finish")
+      .where(sql<boolean>`metadata->>'instructionsHash' IS NOT NULL`)
       .execute();
   }
 

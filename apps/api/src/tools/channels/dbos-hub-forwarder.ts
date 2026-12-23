@@ -18,6 +18,7 @@
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
 import type { Kysely } from "kysely";
 import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
@@ -90,8 +91,8 @@ async function hubForwarderWorkflowFn(
   // ponytail: every connection every tick, one after another (each capped at
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
-    const result = await DBOS.runStep(
-      async () => {
+    const { result, turns } = await DBOS.runStep(
+      placingTurns(async () => {
         const forwarded = await forwardConnection(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
@@ -106,9 +107,10 @@ async function hubForwarderWorkflowFn(
           avatarsDeadline,
         );
         return forwarded;
-      },
+      }),
       { name: `forwardChannelConnection:${connection.id}` },
     );
+    await debounceTurns(turns);
     if (result.error) {
       console.warn(
         `[channels-forwarder] connection ${connection.id} failed: ${result.error}`,

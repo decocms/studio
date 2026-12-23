@@ -22,7 +22,12 @@ export interface ChatMessage {
   forwarded?: boolean;
   /** A notice from the channel itself ("Ana added Rafael"), not from a person. */
   system?: string | null;
-  reply?: { author: string | null; text: string | null } | null;
+  reply?: {
+    author: string | null;
+    text: string | null;
+    /** The quoted line is a coding agent's (deco.chat): its name in the agent's colour. */
+    agent?: boolean;
+  } | null;
   reactions?: ChatReaction[];
   media?: ChatMedia[];
   /** Link previews and bots' cards (Discord's embeds). Skins without them ignore it. */
@@ -81,6 +86,8 @@ export interface ChatAuthor {
   /** A small label after the name: how we classify them ("deco", "Cliente"). Ours, not the channel's. */
   tag?: string | null;
   bot?: boolean;
+  /** A coding agent posted it, not the person (deco.chat): the skin draws its tile. */
+  agent?: boolean;
 }
 
 export interface ChatReaction {
@@ -118,7 +125,8 @@ export type Skin =
   | "slack"
   | "gchat"
   | "transcript"
-  | "jira";
+  | "jira"
+  | "chat";
 
 export interface SkinProps {
   /** Oldest first, as a conversation reads. */

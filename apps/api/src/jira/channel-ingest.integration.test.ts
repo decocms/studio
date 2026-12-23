@@ -25,10 +25,64 @@ import { ChannelsStorage } from "../storage/channels";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
-import { ingestJiraIssue } from "./channel-ingest";
-import { JiraClient } from "./client";
-import { runJiraChannelEvent } from "./dbos-jira-channel";
+import {
+  ingestInBatches,
+  ingestJiraIssue,
+  planJiraIssue,
+  planJiraIssueDelete,
+  planJiraMessageDelete,
+} from "./channel-ingest";
+import { JiraClient, jiraRetryDelayMs } from "./client";
+import { jiraChannelJob, type parseChannelWebhook } from "./dbos-jira-channel";
 import fixture from "./fixtures/channel-issue.json";
+
+type JiraChannelEvent = NonNullable<ReturnType<typeof parseChannelWebhook>>;
+
+/** One delivery's outcome in place, as the `channelEvent` run would leave it. */
+type JiraChannelOutcome =
+  | { status: "done"; on: number; removed: number; errors: string[] }
+  | { status: "skipped"; reason: string }
+  | { status: "retry"; delayMs: number; error: string }
+  | { status: "error"; error: string };
+
+/** A delivery's channel work in one call: its plan, stored in place. */
+async function runJiraChannelEvent(
+  rt: Parameters<typeof jiraChannelJob>[0],
+  integrationId: string,
+  event: JiraChannelEvent,
+  opts: { avatars?: boolean; media?: boolean } = {},
+): Promise<JiraChannelOutcome> {
+  try {
+    const job = await jiraChannelJob(rt, integrationId, opts);
+    if ("skipped" in job) return { status: "skipped", reason: job.skipped };
+    const { deps, target } = job;
+    const plan =
+      event.kind === "issue"
+        ? await planJiraIssue(deps, target, event.issueId)
+        : {
+            ...(event.kind === "issue_deleted"
+              ? await planJiraIssueDelete(deps, target, event.issueId)
+              : await planJiraMessageDelete(deps, target, event.messageId)),
+            on: [],
+            errors: [],
+            people: false,
+          };
+    await ingestInBatches(deps, target, plan.events);
+    if (plan.people) await deps.afterPeople?.();
+    return {
+      status: "done",
+      on: plan.on.length,
+      removed: plan.removed.length,
+      errors: plan.errors,
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    const delayMs = jiraRetryDelayMs(err);
+    return delayMs === null
+      ? { status: "error", error }
+      : { status: "retry", delayMs, error };
+  }
+}
 
 const ORG = "org_1";
 const KEY = "0".repeat(64);
@@ -133,18 +187,21 @@ describe("Jira issue → channel (real Postgres)", () => {
     const integration = await new JiraIntegrationStorage(
       database.db,
       new CredentialVault(KEY),
-    ).upsert({
+    ).connectSite({
       organizationId: ORG,
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      boardId: "42",
-      boardName: "Board 42",
-      enabled: false,
+      externalId: "example.atlassian.net",
       createdBy: "user_1",
     });
     integrationId = integration.id;
     connectionId = integration.connectionId ?? "";
+    await channels.ensureConversation(ORG, connectionId, {
+      id: "board:42",
+      kind: "unknown",
+      title: "Board 42",
+    });
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:43",
       kind: "unknown",

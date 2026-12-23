@@ -135,22 +135,22 @@ export interface AutomationTrigger {
     | "board_pr_merged"
     | "chat_pr_opened"
     | "card_mention"
-    | "jira_transition"
     | "github_pull_request"
     | "alert_opened"
-    | "channel_message";
+    // On a channel connection's event (CHANNELS_EVENT_LIST).
+    | "channel_trigger";
   cron_expression: string | null;
   connection_id: string | null;
   event_type: string | null;
-  /** Not only strings: a `channel_message` config nests objects. */
+  /** Not only strings: a `channel_trigger`'s params nest objects. */
   params: Record<string, unknown> | null;
   last_run_at: string | null;
   next_run_at: string | null;
   api_key_id: string | null;
-  /** For `board_column_transition`: the board column a card enters; for
-   *  `jira_transition`: the Jira status an issue enters. */
+  /** For `board_column_transition`: the board column a card enters. */
   column_key: string | null;
-  /** For both: which moves count, by where the card came from. */
+  /** For `board_column_transition`: which moves count, by where the card
+   *  came from. */
   from:
     | { kind: "any" | "earlier" | "later" }
     | { kind: "statuses"; statuses: string[] }
@@ -182,6 +182,12 @@ export interface AutomationDetail {
   // Parent agent-loop step cap. null = platform default (PARENT_STEP_LIMIT).
   maxAgentSteps: number | null;
   temperature: number;
+  /** Set when a fire calls this tool instead of running the agent. */
+  tool_call: {
+    connection_id: string;
+    tool: string;
+    arguments: Record<string, unknown>;
+  } | null;
   triggers: AutomationTrigger[];
 }
 
@@ -225,6 +231,21 @@ export function useAutomation(id: string) {
       return payload.automation;
     },
     enabled: !!id,
+    staleTime: 10_000,
+  });
+}
+
+/**
+ * Where the org's built-in Dex answers (AUTOMATION_DEX_CHANNELS_GET): the
+ * default in code with the org's overrides, as the server matches messages.
+ */
+export function useDexChannels(automationId: string, enabled = true) {
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  return useQuery({
+    queryKey: KEYS.automationDexChannels(org.id, automationId),
+    queryFn: () => studio.call("AUTOMATION_DEX_CHANNELS_GET", {}),
+    enabled,
     staleTime: 10_000,
   });
 }
@@ -300,12 +321,8 @@ export function useAutomationActions() {
   const studio = useStudioTools();
   const queryClient = useQueryClient();
 
-  // The Jira settings list automations by their Jira starter.
   const invalidateAll = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: KEYS.automationsAll(org.id) }),
-      queryClient.invalidateQueries({ queryKey: KEYS.jiraAutomations(org.id) }),
-    ]);
+    queryClient.invalidateQueries({ queryKey: KEYS.automationsAll(org.id) });
 
   const invalidateOne = (id: string) =>
     queryClient.invalidateQueries({ queryKey: KEYS.automation(org.id, id) });

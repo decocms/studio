@@ -93,6 +93,11 @@ export interface DeliverToThreadInput<M extends DeliverableMessage> {
     agentId: string;
     harnessId: string | null;
     runBranch: string;
+    /** What goes into the run, for a message with parts only a chat shows;
+     *  without it such a message is queued. */
+    text?: string;
+    /** Whether the run working now may take the message; any may when unset. */
+    canJoin?: () => Promise<boolean>;
   };
   /**
    * What a message already stored under the same id means:
@@ -111,6 +116,13 @@ export interface DeliverToThreadInput<M extends DeliverableMessage> {
   /** Where to signal the queued run's end. A live delivery joins a run already going and arms nothing. */
   notify?: ThreadGateContext["notify"];
   /**
+   * What the message becomes when it is queued instead of joining a run, for
+   * parts only a turn of its own carries. Asked once: a message already
+   * stored is queued as it was stored, so the stored row says what the
+   * model gets.
+   */
+  whenQueued?: (message: M) => Promise<M>;
+  /**
    * The dispatch request for the queued turn. Called after the message is
    * stored and only when it is queued.
    */
@@ -120,6 +132,26 @@ export interface DeliverToThreadInput<M extends DeliverableMessage> {
 export type DeliverOutcome<M> =
   | { delivery: "live"; liveRunId: string | null; message: M }
   | { delivery: "queued"; workflowID: string; message: M };
+
+/** The message with the parts and metadata stored under its id. */
+async function asStored<M extends DeliverableMessage>(
+  ctx: StudioContext,
+  threadId: string,
+  message: M,
+): Promise<M> {
+  const rows = await ctx.db
+    .selectFrom("thread_message_parts")
+    .select(["kind", "payload", "metadata"])
+    .where("thread_id", "=", threadId)
+    .where("message_id", "=", message.id)
+    .orderBy("seq", "asc")
+    .execute();
+  return {
+    ...message,
+    parts: rows.filter((r) => r.kind !== "finish").map((r) => r.payload),
+    metadata: rows.find((r) => r.kind === "finish")?.metadata ?? undefined,
+  };
+}
 
 export async function deliverToThread<M extends DeliverableMessage>(
   ctx: StudioContext,
@@ -141,12 +173,15 @@ export async function deliverToThread<M extends DeliverableMessage>(
     : [];
   let alreadyPersisted = storedRows.length > 0;
 
-  const emitter = new PartEmitter({
-    storage: ctx.storage.threads.messageParts(),
-    orgId: organizationId,
-    threadId,
-    runId: threadId,
-  });
+  // One per write: a message written again with other parts numbers its rows
+  // from 0, as the run that reads it does.
+  const persist = (m: M) =>
+    new PartEmitter({
+      storage: ctx.storage.threads.messageParts(),
+      orgId: organizationId,
+      threadId,
+      runId: threadId,
+    }).emitRequestMessage(m);
 
   // Whatever the working run cannot take is queued below.
   if (live) {
@@ -158,11 +193,13 @@ export async function deliverToThread<M extends DeliverableMessage>(
       userId: live.userId,
       agentId: live.agentId,
       runBranch: live.runBranch,
+      text: live.text,
+      canJoin: live.canJoin,
       message,
       storedLiveRunId: alreadyPersisted
         ? liveRunIdOf(storedRows.find((row) => row.kind === "finish")?.metadata)
         : undefined,
-      persist: (m) => emitter.emitRequestMessage(m),
+      persist,
     });
     if (attempt.outcome === "delivered") {
       return {
@@ -173,8 +210,14 @@ export async function deliverToThread<M extends DeliverableMessage>(
     }
     if (attempt.outcome === "queue-persisted") {
       message = attempt.message;
-      alreadyPersisted = true;
+      // Stored as it was for the run: written again as its own turn.
+      alreadyPersisted = !input.whenQueued;
     }
+  }
+  if (input.whenQueued) {
+    message = alreadyPersisted
+      ? await asStored(ctx, threadId, message)
+      : await input.whenQueued(message);
   }
 
   // The run fence is not minted here: `claimRunFenceForDispatch` mints it
@@ -189,7 +232,7 @@ export async function deliverToThread<M extends DeliverableMessage>(
     input.persist === "always" ||
     shouldPersistRequestMessage({ alreadyPersisted, role: message.role })
   ) {
-    await emitter.emitRequestMessage(message);
+    await persist(message);
   }
 
   const request = await input.buildRequest(message);

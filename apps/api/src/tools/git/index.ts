@@ -38,6 +38,7 @@ import {
   providerCapabilities,
 } from "@/git-providers";
 import type { GitProviderAccountRecord } from "@/storage/git-provider-accounts";
+import { announceConnected } from "@/tools/channels/provider";
 import { listRecentPushes } from "@/monitoring/order-pushes";
 import type { RepositoryRecord } from "@/storage/repositories";
 
@@ -410,7 +411,7 @@ export const REPOSITORY_LINK = defineTool({
         ref,
         createdBy: userId,
       });
-      return { repository: toRepositoryOutput(repository) };
+      return linked(repository);
     }
 
     const account = await requireAccount(ctx, organization.id, input.accountId);
@@ -440,9 +441,26 @@ export const REPOSITORY_LINK = defineTool({
       visibility: summary.visibility,
       createdBy: userId,
     });
-    return { repository: toRepositoryOutput(repository) };
+    return linked(repository);
   },
 });
+
+/**
+ * A linked repository is what a bot's connect-repo link waits for: the
+ * conversation that sent it goes on (`announceConnected`, never throws). The
+ * wait belongs to the org, not to the link or the person who opened it: any
+ * successful link in the org, by any member and also of a repository already
+ * linked, continues it, and a call with no wait left does nothing.
+ */
+function linked(repository: RepositoryRecord) {
+  void announceConnected(
+    repository.organizationId,
+    repository.id,
+    "repository",
+    `${repository.host}/${repository.path}`,
+  );
+  return { repository: toRepositoryOutput(repository) };
+}
 
 export const REPOSITORY_CREATE_FROM_TEMPLATE = defineTool({
   name: "REPOSITORY_CREATE_FROM_TEMPLATE",

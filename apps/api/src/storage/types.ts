@@ -574,6 +574,26 @@ export interface ChannelsConnectionCredentialTable {
   updated_at: ChannelsStamp;
 }
 
+/** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
+export interface ChannelsConnectionPolicyTable {
+  connection_id: string;
+  allow_scope: ChannelsOptional<"room" | "author">;
+  addressed_only: ColumnType<boolean, boolean | undefined, boolean>;
+  welcome_message: ChannelsOptional<string>;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 326: one normalized entry of a connection policy's allow or block list. */
+export interface ChannelsConnectionPolicyEntryTable {
+  id: ColumnType<string, never, never>;
+  connection_id: string;
+  list: "allow" | "block";
+  kind: "email_domain" | "email" | "phone";
+  value: string;
+  created_at: ChannelsStamp;
+}
+
 /** Migration 312: a webhook delivery a native connection already took in. */
 export interface ChannelsWebhookDeliveryTable {
   connection_id: string;
@@ -618,9 +638,11 @@ export interface ChannelsMessageTable {
   addressed_connection_id: ChannelsOptional<string>;
   /** Migration 292: the source ids it mentions (a JSON array). */
   mentions: ChannelsJsonb;
-  /** Migration 315: when it was offered to the `channel_message` triggers;
+  /** Migration 315: when it was offered to the message triggers;
    *  null while it never was. */
   offered_at: ChannelsOptionalStamp;
+  /** Migration 327: when its source last read it; null if it didn't say. */
+  observed_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */
@@ -1258,6 +1280,15 @@ export interface DownstreamToken {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+}
+
+/** A token as read from its row. */
+export interface StoredDownstreamToken extends DownstreamToken {
+  /**
+   * The access token's ciphertext. Every write encrypts with a new IV, so it
+   * changes on every write, even when the token itself does not.
+   */
+  version: string;
 }
 
 // ============================================================================
@@ -1975,6 +2006,13 @@ export interface AutomationTable {
   // Parent agent-loop step cap (AI SDK stopWhen). null = PARENT_STEP_LIMIT.
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  /** JSON `{connection_id, tool, arguments}`: a fire calls this tool itself
+   *  instead of running the agent. null on an agent automation. */
+  tool_call: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Set on a built-in automation Studio seeds in every org (see
    *  `automations/builtin.ts`); null on the ones people create. */
   system_key: ColumnType<string | null, string | null | undefined, never>;
@@ -1997,6 +2035,7 @@ export interface Automation {
   temperature: number;
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  tool_call: string | null;
   system_key: string | null;
   created_at: string;
   updated_at: string;
@@ -2027,8 +2066,7 @@ export interface AutomationTriggerTable {
   // For webhook triggers: Better Auth apikey.id used to authenticate POSTs.
   // Null for cron/event triggers.
   api_key_id: string | null;
-  // For board_column_transition triggers: the column a card entered; for
-  // jira_transition triggers: the Jira status an issue entered. Both say
+  // For board_column_transition triggers: the column a card entered, and
   // which moves count by where it came from. Null / '{}' for the others.
   column_key: string | null;
   from_kind: BoardTransitionFromKind | null;
@@ -2041,7 +2079,7 @@ export interface AutomationTriggerTable {
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
 
 /**
- * A `channel_message` automation's segment of a channel conversation, and the
+ * A message-trigger automation's segment of a channel conversation, and the
  * Studio thread its turns go to (migration 305). One per (automation, segment
  * key): each automation has its own threads.
  */
@@ -2072,6 +2110,19 @@ export interface ChannelSegmentTable {
     Date | string | null
   >;
   delivered_through_id: string | null;
+  /** Migration 320: a turn took through `delivered_through` (from
+   *  `taken_after_*`) and hasn't finished; the next turn takes it again. */
+  taken_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_id: ColumnType<string | null, string | null | undefined>;
   closed_at: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -2106,6 +2157,20 @@ export interface ChannelSegmentTurnTable {
   segment_id: string;
   automation_id: string;
   organization_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A message an agent will send to a channel conversation later — see migration 318. */
+export interface ChannelFollowUpTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  connection_id: string;
+  conversation_id: string;
+  fire_at: ColumnType<Date, Date | string, Date | string>;
+  /** A recurring one's schedule (cron, UTC): `fire_at` is its next run. */
+  cron: string | null;
+  fired_at: ColumnType<Date | null, never, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
@@ -2146,10 +2211,9 @@ export type AutomationTriggerType =
   | "board_pr_merged"
   | "chat_pr_opened"
   | "card_mention"
-  | "jira_transition"
   | "github_pull_request"
   | "alert_opened"
-  | "channel_message";
+  | "channel_trigger";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks
@@ -2376,6 +2440,54 @@ export interface CmsDraftRow {
   slug: string;
   createdBy: string;
   via: CmsVia;
+  createdAt: string;
+}
+
+/** A site's draft as the list answers it: with the name and dot color its
+ *  `project_drafts` row gives it, null without one. */
+export interface CmsDraftListRow extends CmsDraftRow {
+  label: string | null;
+  color: string | null;
+}
+
+// ============================================================================
+// A project's named drafts (migration 328)
+// ============================================================================
+
+export interface ProjectDraftTable {
+  /** The project, a VIRTUAL row in `connections`. */
+  project_id: string;
+  /** The branch the draft is on; for a hosted CMS draft, its name. */
+  branch: string;
+  name: string;
+  /** Dot color token in the version switcher, e.g. `orange`. */
+  color: string;
+  /** The runtime a session on it opens in; null: the project's default. */
+  runtime: "cms" | "sandbox" | null;
+  /** `pull-request`: a CMS session on it renders on the deploy preview of the
+   *  branch's open pull request, so its code changes show. */
+  preview: "pull-request" | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A project's named draft, as the version switcher lists it. */
+export interface ProjectDraft {
+  branch: string;
+  name: string;
+  color: string;
+  runtime: "cms" | "sandbox" | null;
+  preview: "pull-request" | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** A draft in the hosted CMS that no `project_drafts` row names. */
+export interface UnlistedCmsDraft {
+  name: string;
+  color: string;
+  via: CmsVia;
+  createdBy: string;
   createdAt: string;
 }
 
@@ -3001,13 +3113,6 @@ export interface OrgJiraIntegrationTable {
   email: string;
   /** Vault-encrypted Jira API token (Basic auth pairs it with `email`). */
   api_token: string;
-  /** Agile board the integration watches. */
-  board_id: string | null;
-  board_name: string | null;
-  /** Capability URL segment for `/api/_jira/webhook/<secret>` — DB-generated,
-   *  never updated. */
-  webhook_secret: ColumnType<string, string | undefined, never>;
-  enabled: ColumnType<boolean, boolean | undefined, boolean>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -3023,12 +3128,6 @@ export interface OrgJiraIntegrationTable {
     string | null | undefined,
     string | null
   >;
-  /** Migration 302: the first validly signed delivery. */
-  webhook_signed_at: ColumnType<
-    Date | null,
-    Date | string | null | undefined,
-    Date | string | null
-  >;
 }
 
 export interface OrgJiraIntegration {
@@ -3038,10 +3137,6 @@ export interface OrgJiraIntegration {
   email: string;
   /** Decrypted — never include in tool outputs. */
   apiToken: string;
-  boardId: string | null;
-  boardName: string | null;
-  webhookSecret: string;
-  enabled: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -3354,6 +3449,8 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.connection_policies": ChannelsConnectionPolicyTable;
+  "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
   alert_rule_settings: AlertRuleSettingsTable;
   alert_email_subscriptions: AlertEmailSubscriptionsTable;
@@ -3377,6 +3474,7 @@ export interface Database {
   channel_segment_messages: ChannelSegmentMessageTable;
   channel_handovers: ChannelHandoverTable;
   channel_segment_turns: ChannelSegmentTurnTable;
+  channel_follow_ups: ChannelFollowUpTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
@@ -3399,6 +3497,7 @@ export interface Database {
   // Asset tenancy: org ownership of globally-unique site slugs
   org_sites: OrgSiteTable;
   drafts: CmsDraftTable;
+  project_drafts: ProjectDraftTable;
   decofile_pending_blocks: DecofilePendingBlockTable;
   experiments: ExperimentTable;
 

@@ -25,10 +25,14 @@ import { codexEnvFromCredential } from "./codex-env";
  * reclaim, an eviction, a node loss — and that is NOT the harness failing. The
  * daemon marks its last frame `done`, so a body that ends without one means the
  * transport died, and a run that goes silent past `DAEMON_SILENCE_TIMEOUT_MS`
- * means the pod stopped answering (its keepalive is every 15s). Either way this
- * client re-provisions and CONTINUES the turn once, telling the harness to pick
- * up the work in the checkout rather than redo it — the dying daemon commits and
- * pushes the worktree on SIGTERM, so a replacement pod clones it back.
+ * means no byte reached Studio (the daemon's keepalive is every 15s). Neither
+ * proves the pod is gone: the stream can stall in the proxy path while the
+ * harness keeps working. So this client first asks the daemon to let go of the
+ * lost stream and re-attaches to the same run, which replays what the daemon
+ * buffered meanwhile. Only when the daemon does not answer does it re-provision
+ * and CONTINUE the turn, telling the harness to pick up the work in the checkout
+ * rather than redo it — the dying daemon commits and pushes the worktree on
+ * SIGTERM, so a replacement pod clones it back.
  */
 
 import { createHash } from "node:crypto";
@@ -89,6 +93,7 @@ import {
 } from "@decocms/shared/sdk";
 import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
+import { isDexDmRun } from "@/tools/channel-accounts/dm-channel";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
@@ -97,7 +102,13 @@ import {
   unionProjectScopes,
 } from "@decocms/shared/auth/project-scope";
 import { fetchRolePermissions } from "@/core/context-factory";
-import type { OrganizationSettings, Permission, Thread } from "@/storage/types";
+import type { Kysely } from "kysely";
+import type {
+  Database,
+  OrganizationSettings,
+  Permission,
+  Thread,
+} from "@/storage/types";
 import {
   cmsKeyGrantsFor,
   connectionGrantsFor,
@@ -166,9 +177,25 @@ const MAX_DISPATCH_ATTEMPTS = 2;
 const MAX_TOTAL_DISPATCH_ATTEMPTS = 5;
 
 /**
- * How long Studio waits for ANY byte from the daemon before calling the pod
- * gone. The daemon writes a keepalive newline every 15s while the harness is
- * quiet, so silence past this is the pod not answering — not a slow model.
+ * Re-attaches in a row, without a chunk between them, before a lost stream is
+ * treated as a lost sandbox. A re-attach costs no model budget (the daemon's
+ * run keeps going), so it is tried before the continuation path, which can
+ * restart or replace the pod. Two covers a proxy blip and its retry; a path
+ * that drops every stream needs the continuation instead.
+ */
+const MAX_REATTACHES = 2;
+
+/**
+ * Re-attaches per run however much each one streams: a daemon that replays a
+ * frame and drops the connection again would otherwise loop for the whole run.
+ */
+const MAX_TOTAL_REATTACHES = 10;
+
+/**
+ * How long Studio waits for ANY byte from the daemon before calling the stream
+ * lost. The daemon writes a keepalive newline every 15s while the harness is
+ * quiet, so silence past this is the stream not delivering — not a slow model.
+ * Whether the pod is gone too is asked separately (see `dispatchWithContinuation`).
  *
  * This is the ONLY thing that bounds a lost node: `withLivenessHeartbeat`
  * upstream injects its heartbeat on Studio's own clock, so it keeps a run that
@@ -200,11 +227,20 @@ export class SandboxUnreachableError extends Error {
    */
   readonly reason: string;
 
+  /** Set when an open stream went silent: since when, epoch ms. */
+  readonly silentSince?: number;
+
+  /**
+   * The daemon had the run and its stream to Studio stopped delivering (silence,
+   * a broken socket, a body cut short). The run may still be going in the pod,
+   * so a re-attach is worth trying before a continuation.
+   */
+  readonly streamLost: boolean;
+
   constructor(
     reason: string,
     infra?: string,
-    /** Set when an open stream went silent: since when, epoch ms. */
-    readonly silentSince?: number,
+    opts: { silentSince?: number; streamLost?: boolean } = {},
   ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
     // downstream cannot be forgotten by a new throw site. See
@@ -214,6 +250,9 @@ export class SandboxUnreachableError extends Error {
     );
     this.name = "SandboxUnreachableError";
     this.reason = reason;
+    this.silentSince = opts.silentSince;
+    this.streamLost =
+      opts.streamLost === true || opts.silentSince !== undefined;
   }
 }
 
@@ -313,11 +352,54 @@ export function harnessRunsInSandbox(
   return harnessId === SANDBOX_HOSTED_HARNESS || harnessId === "codex";
 }
 
+/**
+ * The dispatching user's role and custom-role statements — the authority the
+ * run's key is cut down to, for its connections and its Studio tools.
+ *
+ * The role is read from the member row rather than taken off the context: a
+ * dispatch can arrive from the board or a worker, where the context was not
+ * built from that user's session, and a missing role would silently strip
+ * every grant.
+ */
+export async function dispatcherAuthority(
+  db: Kysely<Database>,
+  organizationId: string,
+  dispatcherUserId: string,
+): Promise<{
+  role: string | undefined;
+  roleStatements: Permission[];
+  projectScope: string[] | null;
+}> {
+  const member = await db
+    .selectFrom("member")
+    .select(["role"])
+    .where("organizationId", "=", organizationId)
+    .where("userId", "=", dispatcherUserId)
+    .executeTakeFirst();
+  const role = member?.role;
+  if (hasAdminRole(role ?? undefined)) {
+    return { role, roleStatements: [], projectScope: null };
+  }
+  const statements = await Promise.all(
+    rolesOf(role).map((one) => fetchRolePermissions(db, organizationId, one)),
+  );
+  return {
+    role,
+    roleStatements: statements.filter((statement): statement is Permission =>
+      Boolean(statement),
+    ),
+    // As `resolveCallerProjectScope` reads it: a built-in role (no stored
+    // statement) is unrestricted.
+    projectScope: unionProjectScopes(statements.map(getProjectScope)),
+  };
+}
+
 export class SandboxDispatchClient {
   private readonly ctx: StudioContext;
   private readonly harnessId: HarnessId;
   private readonly virtualMcpId: string;
   private readonly branch: string;
+  private readonly triggerId: string | undefined;
   private readonly fenceToken: string;
   private readonly credential: ClaudeCodeCredential | null;
   private readonly resume: { reason: string } | null;
@@ -330,6 +412,8 @@ export class SandboxDispatchClient {
     harnessId: HarnessId;
     virtualMcpId: string;
     branch: string;
+    /** The automation trigger that started the run, if one did. */
+    triggerId: string | undefined;
     /** The turn's fence token; with the thread id it names the daemon run. */
     fenceToken: string;
     /** Resolved thinking-slot credential; becomes the sandbox's model env. */
@@ -359,6 +443,7 @@ export class SandboxDispatchClient {
     this.harnessId = args.harnessId;
     this.virtualMcpId = args.virtualMcpId;
     this.branch = args.branch;
+    this.triggerId = args.triggerId;
     this.fenceToken = args.fenceToken;
     this.credential = args.credential;
     this.resume = args.resume ?? null;
@@ -456,8 +541,14 @@ export class SandboxDispatchClient {
     const organization = access.host;
     const [{ candidates, homeChat }, authority, thread, ownAgent, settings] =
       await Promise.all([
-        this.orgMcpConnections(organization, agent, settingsRead, threadRead),
-        this.dispatcherAuthority(organization.id, dispatcherUserId),
+        this.orgMcpConnections(
+          organization,
+          dispatcherUserId,
+          agent,
+          settingsRead,
+          threadRead,
+        ),
+        dispatcherAuthority(this.ctx.db, organization.id, dispatcherUserId),
         threadRead,
         agent,
         settingsRead,
@@ -613,52 +704,10 @@ export class SandboxDispatchClient {
     };
   }
 
-  /**
-   * The dispatching user's role and custom-role statements — the authority the
-   * run's key is cut down to, for its connections and its Studio tools.
-   *
-   * The role is read from the member row rather than taken off the context: a
-   * dispatch can arrive from the board or a worker, where the context was not
-   * built from that user's session, and a missing role would silently strip
-   * every grant.
-   */
-  private async dispatcherAuthority(
-    organizationId: string,
-    dispatcherUserId: string,
-  ): Promise<{
-    role: string | undefined;
-    roleStatements: Permission[];
-    projectScope: string[] | null;
-  }> {
-    const member = await this.ctx.db
-      .selectFrom("member")
-      .select(["role"])
-      .where("organizationId", "=", organizationId)
-      .where("userId", "=", dispatcherUserId)
-      .executeTakeFirst();
-    const role = member?.role;
-    if (hasAdminRole(role ?? undefined)) {
-      return { role, roleStatements: [], projectScope: null };
-    }
-    const statements = await Promise.all(
-      rolesOf(role).map((one) =>
-        fetchRolePermissions(this.ctx.db, organizationId, one),
-      ),
-    );
-    return {
-      role,
-      roleStatements: statements.filter((statement): statement is Permission =>
-        Boolean(statement),
-      ),
-      // As `resolveCallerProjectScope` reads it: a built-in role (no stored
-      // statement) is unrestricted.
-      projectScope: unionProjectScopes(statements.map(getProjectScope)),
-    };
-  }
-
   /** This run's {@link runConnectionCandidates}, read from storage. */
   private orgMcpConnections(
     organization: { id: string; slug?: string },
+    dispatcherUserId: string,
     agentRead: Promise<VirtualMCPEntity | null>,
     settingsRead: Promise<OrganizationSettings | null>,
     threadRead: Promise<HomeChatThread | null>,
@@ -675,6 +724,13 @@ export class SandboxDispatchClient {
         (await this.ctx.storage.connections.list(organization.id)).items,
       linkedTaskIds: (threadId) =>
         this.ctx.storage.taskBoard.linkedTaskIds(threadId, organization.id),
+      isDexDmRun: (automationId) =>
+        isDexDmRun(this.ctx.db, {
+          organizationId: organization.id,
+          userId: dispatcherUserId,
+          triggerId: this.triggerId,
+          automationId,
+        }),
     });
   }
 
@@ -809,6 +865,7 @@ export class SandboxDispatchClient {
       resume: { reason: string } | null,
       revalidate: boolean,
       recover: EnsureOptions["recover"],
+      reattach: boolean,
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
         recovered = undefined;
@@ -847,7 +904,9 @@ export class SandboxDispatchClient {
         // The daemon deep-merges its config, so re-running on an already-claimed
         // sandbox just rotates the credential.
         // A rebound daemon may have booted without the env the cache says it has.
-        if (revalidate)
+        // So may one a re-attach probe reached: the proxy resurrects a pod it
+        // cannot reach, behind the same handle.
+        if (revalidate || reattach)
           await pushSandboxEnv(provider, sandbox.sandboxHandle, runEnv);
         else await pushEnvIfChanged(provider, sandbox, runEnv);
         markTurn(runId, "env-pushed");
@@ -909,6 +968,9 @@ export class SandboxDispatchClient {
         dispatchOnce,
         lastHandle: () => lastHandle,
         recovered: () => recovered,
+        releaseLostStream: async () =>
+          lastHandle !== null &&
+          daemonHoldsRun(await detachDaemonRun(provider, lastHandle, runId)),
         describeTermination: async (handle) =>
           handle === null
             ? null
@@ -969,6 +1031,13 @@ export class SandboxDispatchClient {
  *
  * What it does NOT do is re-run the task: `resume` tells the harness its own
  * context is gone but the work is in the checkout, so it continues from there.
+ *
+ * A lost STREAM is tried as a re-attach first (`releaseLostStream`): when the
+ * daemon still answers, the run is most likely still going in it, so the next
+ * dispatch of the same runId re-attaches to it on the same sandbox — no ensure
+ * revalidation, no restart — and replays what the daemon buffered. Re-attaches
+ * have their own budget and spend none of the continuation's; only once they
+ * fail does the loss count as an attempt without progress.
  */
 export async function* dispatchWithContinuation(args: {
   runId: string;
@@ -980,7 +1049,20 @@ export async function* dispatchWithContinuation(args: {
     resume: { reason: string } | null,
     revalidate: boolean,
     recover: EnsureOptions["recover"],
+    /** Re-attach to the daemon's run on the sandbox that just lost the stream. */
+    reattach: boolean,
   ) => AsyncIterable<UIMessageChunk>;
+  /**
+   * Ask the daemon behind the failed attempt to let go of the lost stream, so
+   * the next dispatch re-attaches instead of taking the run over. True when the
+   * daemon answered — the pod is up — false when it could not be reached.
+   * Absent: every lost stream goes straight to the continuation path.
+   */
+  releaseLostStream?: () => Promise<boolean>;
+  /** Consecutive re-attaches without progress allowed. */
+  maxReattaches?: number;
+  /** Re-attaches allowed in total. */
+  maxTotalReattaches?: number;
   /**
    * Ask the infrastructure why the sandbox went away, once it has. Answers the
    * question the broken stream cannot: an OOM kill leaves no trace in the
@@ -1002,19 +1084,28 @@ export async function* dispatchWithContinuation(args: {
 }): AsyncIterable<UIMessageChunk> {
   const maxAttempts = args.maxAttempts ?? MAX_DISPATCH_ATTEMPTS;
   const maxTotalAttempts = args.maxTotalAttempts ?? MAX_TOTAL_DISPATCH_ATTEMPTS;
+  const maxReattaches = args.maxReattaches ?? MAX_REATTACHES;
+  const maxTotalReattaches = args.maxTotalReattaches ?? MAX_TOTAL_REATTACHES;
   let resume = args.resume;
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
   let stalled = 0;
   let recover: EnsureOptions["recover"];
+  /** Consecutive re-attaches that streamed nothing, and all of them. */
+  let reattachesInARow = 0;
+  let reattaches = 0;
+  let reattach = false;
 
-  for (let attempt = 1; ; attempt++) {
+  // `attempt` counts provisioning dispatches only; a re-attach is not one.
+  for (let attempt = 1; ; ) {
     let progressed = false;
+    const startedAt = Date.now();
     try {
       for await (const chunk of args.dispatchOnce(
         resume,
-        attempt > 1 || args.resume !== null,
-        recover,
+        !reattach && (attempt > 1 || args.resume !== null),
+        reattach ? undefined : recover,
+        reattach,
       )) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
@@ -1026,19 +1117,60 @@ export async function* dispatchWithContinuation(args: {
       return;
     } catch (err) {
       if (args.aborted()) throw err;
+      if (progressed) reattachesInARow = 0;
+      if (
+        err instanceof SandboxUnreachableError &&
+        err.streamLost &&
+        args.releaseLostStream &&
+        reattachesInARow < maxReattaches &&
+        reattaches < maxTotalReattaches &&
+        (await args.releaseLostStream().catch(() => false))
+      ) {
+        reattachesInARow++;
+        reattaches++;
+        if (progressed) stalled = 0;
+        console.warn(
+          "[sandbox-dispatch] stream lost but the daemon answers; re-attaching",
+          {
+            runId: args.runId,
+            attempt,
+            reattach: reattaches,
+            progressed,
+            reason: err.message,
+          },
+        );
+        // Ignored when the daemon re-attaches. Read only if it no longer has
+        // the run and starts it fresh, which is then a continuation.
+        if (forwardedStart) {
+          resume = { reason: resumeReason(err.message, null) };
+        }
+        reattach = true;
+        continue;
+      }
+      reattach = false;
       stalled = progressed ? 0 : stalled + 1;
       const silentSince =
         err instanceof SandboxUnreachableError ? err.silentSince : undefined;
       // Restarting the sandbox did not help, so a new one gets an attempt of
       // its own. Only a provider that restarts reports it.
-      const replace =
-        silentSince !== undefined &&
+      const replace = !progressed && args.recovered?.() === "restarted";
+      // A silent stream, or an attempt that never got a stream at all — a VM
+      // still waking times out the env push, then goes silent on the next
+      // dispatch. Without the restart there, the no-progress budget ran out
+      // before the restart was ever tried. A stream that BROKE proves the
+      // sandbox answered, so it gets no restart. Since when the sandbox has
+      // been failing us: the silence, or the start of the failed attempt.
+      const neverStreamed =
         !progressed &&
-        args.recovered?.() === "restarted";
+        err instanceof SandboxUnreachableError &&
+        !err.streamLost;
       recover =
-        silentSince === undefined
+        silentSince === undefined && !neverStreamed
           ? undefined
-          : { step: replace ? "replace" : "restart", silentSince };
+          : {
+              step: replace ? "replace" : "restart",
+              silentSince: silentSince ?? startedAt,
+            };
       const infra =
         err instanceof SandboxUnreachableError
           ? ((await args
@@ -1069,6 +1201,7 @@ export async function* dispatchWithContinuation(args: {
       if (forwardedStart) {
         resume = { reason: resumeReason(err.message, infra) };
       }
+      attempt++;
     }
   }
 }
@@ -1376,12 +1509,15 @@ export async function cancelDaemonRun(
   }
 }
 
-/** Ask the daemon to end this pod's stream of `runId` and keep the run going. */
+/**
+ * Ask the daemon to end its stream of `runId` and keep the run going. Returns
+ * the daemon's status, or null when the request never got an answer.
+ */
 async function detachDaemonRun(
   provider: Pick<SandboxProvider, "proxyDaemonRequest">,
   handle: string,
   runId: string,
-): Promise<boolean> {
+): Promise<number | null> {
   try {
     const res = await provider.proxyDaemonRequest(
       handle,
@@ -1393,15 +1529,27 @@ async function detachDaemonRun(
         signal: AbortSignal.timeout(CANCEL_RUN_TIMEOUT_MS),
       },
     );
+    await res.body?.cancel().catch(() => {});
     console.log("[sandbox-dispatch] detach run", { runId, status: res.status });
-    return res.ok;
+    return res.status;
   } catch (err) {
     console.warn("[sandbox-dispatch] detach run failed", {
       runId,
       err: err instanceof Error ? err.message : String(err),
     });
-    return false;
+    return null;
   }
+}
+
+/**
+ * Whether a detach answer comes from a daemon our dispatch can re-attach on:
+ * 204 (it let go of the stream it was still writing) or 409 (no stream
+ * attached — it already saw the drop, or no longer has the run). A 401 is a
+ * daemon recreated under the claim, and 404/5xx or no answer is a pod that is
+ * not there: those need the continuation's ensure, not a re-attach.
+ */
+export function daemonHoldsRun(status: number | null): boolean {
+  return status === 204 || status === 409;
 }
 
 /**
@@ -1535,7 +1683,8 @@ export async function* dispatchToDaemon(args: {
   // Only once the harness's `start` is out: the next attempt drops the one it
   // sees, and a reply without any gets a new id on every projection.
   const allowLeaving = () => {
-    const leave = () => detachDaemonRun(args.provider, args.handle, args.runId);
+    const leave = async () =>
+      (await detachDaemonRun(args.provider, args.handle, args.runId)) === 204;
     liveRuns.set(args.runId, leave);
     if (leaving) void leave();
   };
@@ -1614,6 +1763,8 @@ export async function* dispatchToDaemon(args: {
   if (!done && !error) {
     throw new SandboxUnreachableError(
       `the sandbox stopped streaming after ${total} chunks without finishing the run`,
+      undefined,
+      { streamLost: true },
     );
   }
   if (error) throw errorForTerminal(error.code, error.message);
@@ -1755,15 +1906,17 @@ export async function* ndjsonLines(
         if (!isTransientStreamError(message)) throw err;
         throw new SandboxUnreachableError(
           `the sandbox stream broke mid-run: ${message}`,
+          undefined,
+          { streamLost: true },
         );
       });
       if (step === "silent") {
         if (signal?.aborted) return;
         throw new SandboxUnreachableError(
           `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
-            `(its keepalive is every 15s, so the pod is gone)`,
+            `(its keepalive is every 15s)`,
           undefined,
-          lastRead,
+          { silentSince: lastRead },
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.
@@ -1812,7 +1965,7 @@ export function selectRunConnections<
   organizationId: string;
   /** The org opted into every connection (`coding_agent_org_mcps`). */
   orgWide: boolean;
-  /** The run is an interactive home chat (see {@link isInteractiveHomeChat}). */
+  /** The run reaches what a home chat does (see {@link isInteractiveHomeChat}). */
   homeChat?: boolean;
   /** Connections aggregated on the agent itself; always mounted. */
   ownIds: ReadonlySet<string>;
@@ -1869,6 +2022,10 @@ function errorKind(error: unknown): string {
  * undecided asks whether its thread is linked to a card, so a board or
  * triggered run never pays for that query. A lookup that throws answers "no":
  * the run keeps the connections it had without this feature.
+ *
+ * Dex's two runs in a founder's direct chat (`isDexDmRun`) count as one: that
+ * chat is the same conversation the channels worker drives as a home chat.
+ * The run stays unattended for everything else (priority, memory, model).
  */
 async function isInteractiveHomeChat(args: {
   flags: Record<string, unknown> | null | undefined;
@@ -1877,13 +2034,23 @@ async function isInteractiveHomeChat(args: {
   runClass: string | undefined;
   threadRead: Promise<HomeChatThread | null>;
   linkedTaskIds: (threadId: string) => Promise<readonly string[]>;
+  isDexDmRun: (automationId: string | undefined) => Promise<boolean>;
 }): Promise<boolean> {
   if (!orgFlagEnabled(args.flags, "home_chat_org_connections")) return false;
   if (args.agentId !== getDecopilotId(args.organizationId)) return false;
-  if (args.runClass) return false;
   const thread = await args.threadRead.catch(() => null);
+  const automationId = thread?.metadata?.[AUTOMATION_THREAD_KEY];
+  if (args.runClass || automationId != null) {
+    return args
+      .isDexDmRun(typeof automationId === "string" ? automationId : undefined)
+      .catch((error) => {
+        console.warn(
+          `[${SANDBOX_HOSTED_HARNESS}] direct chat lookup failed (${errorKind(error)}); the run keeps only its agent's connections`,
+        );
+        return false;
+      });
+  }
   if (!thread || thread.trigger_id || thread.metadata?.source) return false;
-  if (thread.metadata?.[AUTOMATION_THREAD_KEY] != null) return false;
   try {
     return (await args.linkedTaskIds(thread.id)).length === 0;
   } catch (error) {
@@ -1933,6 +2100,9 @@ export async function runConnectionCandidates<
   listConnections: () => Promise<readonly T[]>;
   /** Ids of the task-board items a thread is linked to. */
   linkedTaskIds: (threadId: string) => Promise<readonly string[]>;
+  /** Whether the run, of its thread's automation, is one of Dex's in a
+   *  founder's direct chat. */
+  isDexDmRun: (automationId: string | undefined) => Promise<boolean>;
 }): Promise<{ candidates: T[]; homeChat: boolean }> {
   // Also keeps `home_chat_org_connections` off the slug-less path, which would mount every candidate.
   if (!args.organization.slug) return { candidates: [], homeChat: false };
@@ -1948,6 +2118,7 @@ export async function runConnectionCandidates<
       runClass: args.runClass,
       threadRead: args.threadRead,
       linkedTaskIds: args.linkedTaskIds,
+      isDexDmRun: args.isDexDmRun,
     }),
     args.listConnections(),
   ]);

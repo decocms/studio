@@ -41,8 +41,6 @@ export const thread = {
   "thread.branchPicker.localTurnOff": "Desligar",
   "thread.branchPicker.moreActions": "Mais ações",
   "thread.branchPicker.newVersion": "Novo Draft",
-  "thread.branchPicker.capReached":
-    "Limite de {max} versões atingido. Exclua uma versão para criar outra.",
   "thread.branchPicker.rename": "Renomear",
   "thread.branchPicker.save": "Salvar",
   "thread.branchPicker.saveError":
@@ -55,11 +53,14 @@ export const thread = {
   "thread.branchPicker.last7Days": "Últimos 7 dias",
   "thread.branchPicker.loadMoreBranches": "Carregar mais branches",
   "thread.branchPicker.loadingMore": "Carregando mais…",
+  "thread.branchPicker.loadError":
+    "Não foi possível carregar seus rascunhos. Tente de novo.",
   "thread.branchPicker.loadingPullRequests": "Carregando pull requests…",
   "thread.branchPicker.moreMatches":
     "Mais {count} resultado(s) — refine sua busca",
   "thread.branchPicker.new": "Nova",
   "thread.branchPicker.noBranchesFound": "Nenhuma branch encontrada.",
+  "thread.branchPicker.noDraftsFound": "Nenhum draft encontrado.",
   "thread.branchPicker.noPullRequestsFound":
     "Nenhum pull request corresponde à sua busca.",
   "thread.branchPicker.noOpenPullRequests": "Nenhum pull request aberto.",
@@ -67,6 +68,7 @@ export const thread = {
   "thread.branchPicker.otherBranchesInRepo": "Outras branches no repositório",
   "thread.branchPicker.prsTab": "PRs",
   "thread.branchPicker.searchBranches": "Pesquisar branches…",
+  "thread.branchPicker.searchDrafts": "Buscar por nome ou pessoa",
   "thread.branchPicker.searchingBranches": "Pesquisando branches…",
   "thread.branchPicker.searchPullRequests": "Pesquisar pull requests…",
   "thread.branchPicker.selectBranch": "Selecione uma branch…",

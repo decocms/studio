@@ -1,6 +1,9 @@
 /**
- * "An issue entered a Jira status that a `jira_transition` trigger watches —
- * fire its automation on the issue."
+ * "An issue entered a Jira status that an `issue_transitioned` trigger
+ * watches — fire its automation on the issue." The triggers are
+ * `channel_trigger`s on the integration's channel connection
+ * (`transition-trigger.ts`); a connection with no board selected fires
+ * none, and "earlier" and "later" are read off its boards' column order.
  *
  * The one act behind both the webhook and the safety-net poll. This half only
  * decides that a move counts and which trigger it answers; the automation
@@ -20,67 +23,15 @@ import { enqueueAutomationFire } from "@/automations/dbos-sync";
 import type { StudioContext } from "@/core/studio-context";
 import type { OrgJiraIntegration } from "@/storage/types";
 import { JiraClient } from "./client";
-import {
-  directionOf,
-  needsDirection,
-  pickRule,
-  ruleFromColumns,
-} from "./rule-from";
+import { type Direction, directionAcross, needsDirection } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
-
-/** A status change the webhook reported. Only its identity: what the change
- *  amounts to is read back from the issue's history once it has settled. */
-export interface IssueTransition {
-  issueId: string;
-  issueKey: string;
-  /** The status NAME the issue landed in, for logs; a rule reacts to where
-   *  the issue rests, which a later drop may change. */
-  toStatus: string;
-  /** Jira's id for this changelog entry: the transition's identity. */
-  changelogId: string;
-}
-
-/**
- * The status change a Jira webhook payload reports, or null when the event is
- * not one (a comment, a field edit, an unrelated event type).
- */
-export function parseWebhookTransition(
-  payload: unknown,
-): IssueTransition | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  const p = payload as {
-    webhookEvent?: unknown;
-    issue?: { id?: unknown; key?: unknown };
-    changelog?: {
-      id?: unknown;
-      items?: Array<{ field?: unknown; toString?: unknown }>;
-    };
-  };
-  if (p.webhookEvent !== "jira:issue_updated") return null;
-  const issueId = p.issue?.id;
-  const issueKey = p.issue?.key;
-  const changelogId = p.changelog?.id;
-  if (
-    (typeof issueId !== "string" && typeof issueId !== "number") ||
-    typeof issueKey !== "string" ||
-    (typeof changelogId !== "string" && typeof changelogId !== "number")
-  ) {
-    return null;
-  }
-  const status = p.changelog?.items?.find((item) => item.field === "status");
-  if (!status || typeof status.toString !== "string") return null;
-  return {
-    issueId: String(issueId),
-    issueKey,
-    toStatus: status.toString,
-    changelogId: String(changelogId),
-  };
-}
+import { pickTransitionTrigger, transitionRuleOf } from "./transition-trigger";
 
 export type TriggerOutcome =
   | "fired"
   | "no_rule"
   | "duplicate"
+  /** The integration has no connection, or the connection no board. */
   | "disabled"
   /** Not settled yet, or a later move decides instead — see `settle.ts`. */
   | Exclude<Settled["kind"], "moved">;
@@ -99,8 +50,13 @@ export async function triggerRunForSettledMove(
   integration: OrgJiraIntegration,
   target: { issueId: string; changelogId?: string; now?: number },
 ): Promise<TriggerOutcome> {
-  if (!integration.enabled) return "disabled";
+  if (!integration.connectionId) return "disabled";
   const orgId = integration.organizationId;
+  const boardIds = await ctx.storage.jiraIntegrations.selectedBoardIds(
+    orgId,
+    integration.connectionId,
+  );
+  if (boardIds.length === 0) return "disabled";
   const client = new JiraClient(
     integration.siteUrl,
     integration.email,
@@ -115,20 +71,31 @@ export async function triggerRunForSettledMove(
   if (settled.kind !== "moved") return settled.kind;
   const { change, from } = settled;
   const triggers = (
-    await ctx.storage.automations.listJiraTransitionTriggers(orgId, {
-      jiraStatus: change.to,
+    await ctx.storage.automations.listIssueTransitionTriggers(orgId, {
+      connectionId: integration.connectionId,
       activeOnly: true,
     })
-  ).map((trigger) => ({ ...trigger, from: ruleFromColumns(trigger) }));
-  const direction =
-    needsDirection(triggers) && integration.boardId
-      ? directionOf(
-          await client.getBoardColumnStatusIds(integration.boardId),
-          from.id,
-          change.toId,
-        )
-      : null;
-  const trigger = pickRule(triggers, from.name, direction);
+  ).flatMap((trigger) => {
+    const rule = transitionRuleOf(trigger.params);
+    return rule ? [{ ...trigger, rule }] : [];
+  });
+  const candidates = triggers.filter(
+    (t) => t.rule.toStatus === null || t.rule.toStatus === change.to,
+  );
+  let direction: Direction = null;
+  if (needsDirection(candidates.map((t) => t.rule))) {
+    const boards = [];
+    for (const boardId of boardIds) {
+      boards.push(await client.getBoardColumnStatusIds(boardId));
+    }
+    direction = directionAcross(boards, from.id, change.toId);
+  }
+  const trigger = pickTransitionTrigger(
+    candidates,
+    change.to,
+    from.name,
+    direction,
+  );
   if (!trigger) return "no_rule";
 
   // Shared with the release before triggers, which claimed here too.

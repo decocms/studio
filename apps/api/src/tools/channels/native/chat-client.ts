@@ -7,8 +7,10 @@
  *   body, and as `X-Deco-Delivery-Id`) is the same on each retry; a retry
  *   is signed again with a new timestamp.
  * - The bot's own calls, with its bearer token: post a line in a room where
- *   it has a seat, and ack one (`doing` / `done` / `idle`). The token does
- *   nothing else: it reads no history.
+ *   it has a seat, ack one (`doing` / `done` / `idle`), open a thread from
+ *   one of its own lines in main, and ask whether
+ *   every person in the room is at some email domains (a yes or a no). The
+ *   token does nothing else: it reads no history and no member.
  * - The reader's calls: a person's OAuth token (scope `person`, the one who
  *   connected the channel's reader) reads a room's messages, one thread at a
  *   time, as that person sees them, its members' names and its title.
@@ -21,6 +23,7 @@
  * deco.chat's short error and the HTTP status only.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { z } from "zod";
 import { ChannelRefusal } from "../refusal";
 import { hmacSha256Matches } from "./webhook";
 
@@ -113,7 +116,11 @@ async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
   );
 }
 
-const botPath = (botId: string, room: string, action: "post" | "ack") =>
+const botPath = (
+  botId: string,
+  room: string,
+  action: "post" | "ack" | "members" | "thread",
+) =>
   `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
 
 export interface BotPost {
@@ -147,6 +154,55 @@ export async function botPost(
   };
 }
 
+/** deco.chat's longest thread title. */
+export const MAX_THREAD_TITLE = 200;
+
+export interface BotThread {
+  /** One of the bot's own lines in the room's main conversation. */
+  from_message_id: number;
+  title: string;
+  why?: string;
+  /** The thread's first line, posted by the bot right after it opens. */
+  text?: string;
+  /** 8–64 of `[A-Za-z0-9_-]`: a retry with the same one opens one thread. */
+  client_id?: string;
+}
+
+const OpenedThread = z.object({
+  thread: z.string().min(1),
+  created: z.boolean().optional(),
+  id: z.union([z.number(), z.string()]).nullish(),
+});
+
+/**
+ * Opens a thread from one of the bot's lines in main, or returns the one that
+ * line already has. `id` is the first line's message id when `text` was posted.
+ */
+export async function botThread(
+  bot: { id: string; token: string },
+  room: string,
+  open: BotThread,
+): Promise<{ thread: string; created: boolean; id?: string }> {
+  const r = await call(botPath(bot.id, room, "thread"), {
+    method: "POST",
+    token: bot.token,
+    body: JSON.stringify({
+      ...open,
+      ...(open.text ? { text: open.text.slice(0, MAX_TEXT) } : {}),
+    }),
+  });
+  if (!r.ok) throw await refusal(r, "the thread");
+  const parsed = OpenedThread.safeParse(await r.json().catch(() => null));
+  if (!parsed.success) {
+    throw new ChannelRefusal("deco.chat opened the thread but gave no id.");
+  }
+  return {
+    thread: parsed.data.thread,
+    created: parsed.data.created === true,
+    ...(parsed.data.id != null ? { id: String(parsed.data.id) } : {}),
+  };
+}
+
 export type AckStatus = "doing" | "done" | "idle";
 
 /** Marks a line as being worked on (`doing`), finished, or neither. */
@@ -164,6 +220,41 @@ export async function botAck(
   if (!r.ok) throw await refusal(r, "the ack");
 }
 
+/** The most domains deco.chat's members route takes in one call. */
+export const MAX_MEMBER_DOMAINS = 10;
+
+const MembersAnswer = z.object({ all_match: z.boolean() });
+/** Every member must be an email: anything else makes the room unreadable. */
+const RoomMembers = z.object({ members: z.array(z.string()) });
+
+/**
+ * Whether the room has at least one person and every person has an email at
+ * one of `domains` (`GET /bot/:id/rooms/:room/members?domains=`). deco.chat
+ * answers the bot a yes or a no, never who is in the room, and skips bots
+ * and webhooks (the `.invalid` addresses). Throws when it doesn't answer: a
+ * bot without a seat in the room (404), more than 10 domains (400), a rate
+ * limit (429), an error, or a deco.chat without the route.
+ */
+export async function botRoomAllMatch(
+  bot: { id: string; token: string },
+  room: string,
+  domains: readonly string[],
+  timeoutMs?: number,
+): Promise<boolean> {
+  const query = new URLSearchParams({ domains: domains.join(",") });
+  const r = await call(`${botPath(bot.id, room, "members")}?${query}`, {
+    method: "GET",
+    token: bot.token,
+    timeoutMs,
+  });
+  if (!r.ok) throw await refusal(r, "the members check");
+  const body = MembersAnswer.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's members check gave no answer.");
+  }
+  return body.data.all_match;
+}
+
 /** A message as `GET /api/books/:room/messages` returns it (what is read of it). */
 export interface DecoChatMessage {
   id: number;
@@ -175,6 +266,8 @@ export interface DecoChatMessage {
   agent_name?: string;
   /** The agent (an `a_` id) that posted it; absent on a person's line. */
   agent_id?: string;
+  /** What kind of agent posted it (claude, codex…; `webhook` or `channel` for a bot). */
+  agent_kind?: string | null;
   reply_to?: number | null;
   for_who?: string | null;
   edited?: number | null;
@@ -286,6 +379,31 @@ export async function readPeople(
     handles: textRecord(body?.handles),
     uids: textRecord(body?.uids),
   };
+}
+
+/**
+ * The emails of the room's members, from its snapshot
+ * (`GET /api/books/:room/room`), as the reader reads it. Throws when the
+ * snapshot has no member list, or one with anything but emails in it.
+ */
+export async function readMemberEmails(
+  accessToken: string,
+  room: string,
+  timeoutMs?: number,
+): Promise<string[]> {
+  const r = await readerAnswer(
+    await call(`/api/books/${encodeURIComponent(room)}/room`, {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the room",
+  );
+  const body = RoomMembers.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's room snapshot has no member list.");
+  }
+  return body.data.members;
 }
 
 /** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */

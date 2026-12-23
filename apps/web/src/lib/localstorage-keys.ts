@@ -29,6 +29,9 @@ export const LOCALSTORAGE_KEYS = {
   /** The assignee filter the org's task board opens on for this user. */
   taskBoardAssignee: (orgId: string, userId: string) =>
     `studio:task-board-assignee:${orgId}:${userId}`,
+  /** Whether a site's pages refused to load in the heatmap's frame last time. */
+  heatmapFrameRefused: (origin: string) =>
+    `studio:heatmap:frame-refused:${origin}`,
   /** The projects last opened in the org, newest first — the rail's recents. */
   recentProjects: (orgSlug: string) => `studio:recent-projects:${orgSlug}`,
   /** Not scoped to an org — this is the list of orgs themselves. */

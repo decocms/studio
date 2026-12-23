@@ -656,6 +656,42 @@ describe("ChannelsStorage", () => {
     ]);
   });
 
+  test("a copy read before the stored one changes nothing; a later one applies, and so does one that doesn't say when", async () => {
+    const { connection } = await connect();
+    const read = (minute: string) => ({
+      observed_at: new Date(`2026-01-01T10:${minute}:00.000Z`),
+    });
+    const send = (extra: Record<string, unknown>) =>
+      channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", "2026-01-01T10:00:00.000Z", extra),
+      ]);
+    const stored = async () => {
+      const { messages } = await channels.listMessages(orgId, {
+        connectionId: connection.id,
+        conversationId: "chat-1",
+        limit: 10,
+      });
+      return messages.map((m) => [m.text, m.withheld]);
+    };
+
+    await send({ text: "first", ...read("01") });
+    await send({ raw: { withheld: true }, ...read("05") });
+    // Stored late: the content doesn't come back, and nothing is offered.
+    expect(
+      await send({ text: "first", raw: { withheld: false }, ...read("03") }),
+    ).toEqual({ addressed: [], inserted: [] });
+    expect(await stored()).toEqual([[null, true]]);
+
+    await send({ text: "newer", raw: { withheld: false }, ...read("06") });
+    expect(await stored()).toEqual([["newer", false]]);
+
+    await send({ text: "no time" });
+    expect(await stored()).toEqual([["no time", false]]);
+    // The stored time stays after a copy that doesn't say.
+    await send({ text: "first", ...read("03") });
+    expect(await stored()).toEqual([["no time", false]]);
+  });
+
   test("an issue's root lists its card from what the source kept; other messages none", async () => {
     const { connection } = await connect();
     const issueRaw = {
@@ -1053,6 +1089,34 @@ describe("ChannelsStorage", () => {
     expect(
       (await channels.connectionAccounts(otherOrg, [connection.id])).size,
     ).toBe(0);
+  });
+
+  test("a number's own authors: who wrote in the 1:1 chats of two or more other people", async () => {
+    const { connection } = await connect();
+    const ts = "2026-01-01T00:00:00.000Z";
+    const ana = "5511980000001@s.whatsapp.net";
+    const bia = "5511980000002@s.whatsapp.net";
+    await channels.ingest(orgId, connection.id, [
+      // Stored without the ninth digit her chat has.
+      { type: "person.upsert", person: { id: "p-ana", phone: "551180000001" } },
+      { type: "person.upsert", person: { id: "p-own", phone: "15550000009" } },
+      // Her number changed: once in a chat that isn't hers now.
+      { type: "person.upsert", person: { id: "p-bia", phone: "15550000002" } },
+      message(ana, "m-1", ts, { author_id: "p-ana" }),
+      message(ana, "m-2", ts, { author_id: "p-own" }),
+      message(bia, "m-3", ts, { author_id: "p-bia" }),
+      message(bia, "m-4", ts, { author_id: "p-own" }),
+    ]);
+    expect(await channels.ownNumberAuthors(orgId, connection.id)).toEqual(
+      new Set(["p-own"]),
+    );
+    expect(await channels.personRow(orgId, connection.id, "p-own")).toEqual({
+      email: null,
+      phone: "15550000009",
+    });
+    expect(
+      await channels.personRow(otherOrg, connection.id, "p-own"),
+    ).toBeUndefined();
   });
 
   test("messages page newest first through the cursor, ties broken by id", async () => {
@@ -1696,6 +1760,120 @@ describe("ChannelsStorage", () => {
       expect(
         Object.fromEntries(page.conversations.map((c) => [c.id, c.visibility])),
       ).toEqual({ same: "external", changes: "internal" });
+    });
+  });
+
+  describe("a connection's policy", () => {
+    const entries = (connectionId: string) =>
+      database.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+
+    test("none until set; set with no rules reads as an empty policy", async () => {
+      const { connection } = await connect();
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await channels.setConnectionPolicy(orgId, connection.id, {})).toBe(
+        true,
+      );
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual(
+        {},
+      );
+      expect(await channels.connectionPolicy("chan_missing")).toBeNull();
+    });
+
+    test("stores one normalized row per entry and reads the policy back", async () => {
+      const { connection } = await connect();
+      const policy = {
+        allow: {
+          email_domains: ["example.com"],
+          phones: ["15550000001"],
+          scope: "author" as const,
+        },
+        addressed_only: true,
+        block: {
+          emails: ["someone@example.org"],
+          email_domains: ["example.net"],
+          phones: ["15550000002"],
+        },
+        welcome_message: "Hi!",
+      };
+      await channels.setConnectionPolicy(orgId, connection.id, policy);
+      expect(await channels.connectionPolicy(connection.id)).toEqual({
+        organizationId: orgId,
+        source: "whatsapp",
+        externalId: expect.any(String),
+        name: "Support line",
+        virtual: false,
+        policy,
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "allow", kind: "email_domain", value: "example.com" },
+        { list: "allow", kind: "phone", value: "15550000001" },
+        { list: "block", kind: "email", value: "someone@example.org" },
+        { list: "block", kind: "email_domain", value: "example.net" },
+        { list: "block", kind: "phone", value: "15550000002" },
+      ]);
+    });
+
+    test("a set replaces the row and every entry", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001", "15550000002"], scope: "author" },
+        addressed_only: true,
+        welcome_message: "Hi!",
+      });
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        block: { phones: ["15550000001"] },
+      });
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual({
+        block: { phones: ["15550000001"] },
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "block", kind: "phone", value: "15550000001" },
+      ]);
+    });
+
+    test("another org's connection is not set, and nothing is written", async () => {
+      const { connection } = await connect(otherOrg);
+      expect(
+        await channels.setConnectionPolicy(orgId, connection.id, {
+          allow: { phones: ["15550000001"] },
+        }),
+      ).toBe(false);
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await entries(connection.id)).toEqual([]);
+    });
+
+    test("the schema refuses an email on the allowlist and an unknown scope", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {});
+      await expect(
+        sql`INSERT INTO channels.connection_policy_entries (connection_id, list, kind, value)
+          VALUES (${connection.id}, 'allow', 'email', 'someone@example.org')`.execute(
+          database.db,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        sql`UPDATE channels.connection_policies SET allow_scope = 'anyone'
+          WHERE connection_id = ${connection.id}`.execute(database.db),
+      ).rejects.toThrow();
+    });
+
+    test("goes with its connection", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001"] },
+      });
+      await channels.deleteConnection(orgId, connection.id);
+      expect(await count("connection_policies", connection.id)).toBe(0);
+      expect(await count("connection_policy_entries", connection.id)).toBe(0);
     });
   });
 });

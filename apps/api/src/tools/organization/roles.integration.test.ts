@@ -45,6 +45,7 @@ const CHANNELS_READ = [
   "CHANNELS_CONNECTION_GET",
   "CHANNELS_CONNECTION_LIST",
   "CHANNELS_CONVERSATION_LIST",
+  "CHANNELS_EVENT_LIST",
   "CHANNELS_LABEL_LIST",
   "CHANNELS_MESSAGE_FEED",
   "CHANNELS_MESSAGE_LIST",
@@ -214,6 +215,7 @@ describe("custom roles through the tools", () => {
       self: [
         ...CHANNELS_READ,
         "CHANNELS_ACTION_SEND",
+        "CHANNELS_FOLLOW_UP_SCHEDULE",
         "MONITORING_STATS",
       ].sort(),
       conn_a: ["X"],

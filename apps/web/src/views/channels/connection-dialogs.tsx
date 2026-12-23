@@ -32,7 +32,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -59,6 +59,7 @@ const SOURCES = [
   "grain",
   "teams",
   "jira",
+  "chat",
 ] as const;
 type Source = (typeof SOURCES)[number];
 
@@ -97,12 +98,16 @@ const isSiteUrl = (value: string) => {
 /**
  * What the form sends, or null while it can't be sent. A worker's source
  * names its account; Jira sends the site's credential, which the server
- * checks against Jira (its error says what was wrong).
+ * checks against Jira (its error says what was wrong); a deco.chat bot
+ * sends only its name, since deco.chat names the bot after its install.
  */
 export function connectInput(
   source: Source,
   fields: ConnectFields,
 ): StudioToolIO["CHANNELS_CONNECTION_CREATE"]["input"] | null {
+  if (source === "chat") {
+    return { source, name: fields.name.trim() || undefined };
+  }
   if (source === "jira") {
     const site_url = fields.siteUrl.trim();
     const email = fields.email.trim();
@@ -119,10 +124,6 @@ export function connectInput(
     name: fields.name.trim() || undefined,
   };
 }
-
-/** A connection added with a key has no account id of its own to show. */
-export const connectionLabel = (c: Connection) =>
-  c.name ?? (c.virtual ? channelName(c.source) : c.external_id);
 
 /** Where the connection is at its source, beside its name. */
 export const connectionMeta = (c: Connection) =>
@@ -145,7 +146,10 @@ export function ConnectDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (secret: Secret) => void;
-  /** A Jira site is connected and its boards picked: open it. */
+  /**
+   * A Jira site is connected and its boards picked, or a deco.chat bot is
+   * made: open it (a bot's setup is on its page).
+   */
   onDone?: (connection: Connection) => void;
 }) {
   const t = useT();
@@ -169,19 +173,25 @@ export function ConnectDialog({
     ) => studio.call("CHANNELS_CONNECTION_CREATE", request),
     onSuccess: async ({ connection, token }) => {
       setFields(EMPTY_FIELDS);
-      // Every source this picker offers gets a token; only Jira gets none.
+      // A worker's source gets a token; Jira and deco.chat get none.
       if (token) {
         onCreated({
           token,
-          name: connectionLabel(connection),
+          name: channelConnectionLabel(connection),
           rotated: false,
         });
-      } else {
+      } else if (connection.source !== "chat") {
         setConnected(connection);
       }
       await queryClient.invalidateQueries({
         queryKey: KEYS.channelsConnections(org.id),
       });
+      if (connection.source === "chat") {
+        // Its webhook URL and bot form are on its page, once the list the
+        // page is found in has it.
+        close(false);
+        onDone?.(connection);
+      }
     },
   });
 
@@ -200,7 +210,7 @@ export function ConnectDialog({
           <DialogHeader>
             <DialogTitle>
               {t("channels.jira.boardsTitle", {
-                name: connectionLabel(connected),
+                name: channelConnectionLabel(connected),
               })}
             </DialogTitle>
             <DialogDescription>
@@ -239,7 +249,9 @@ export function ConnectDialog({
               {t(
                 source === "jira"
                   ? "channels.jira.formDescription"
-                  : "channels.form.description",
+                  : source === "chat"
+                    ? "channels.chat.formDescription"
+                    : "channels.form.description",
               )}
             </DialogDescription>
           </DialogHeader>
@@ -330,6 +342,16 @@ export function ConnectDialog({
                 </p>
               </div>
             </>
+          ) : source === "chat" ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
+              <Input
+                id="channel-name"
+                maxLength={200}
+                value={fields.name}
+                onChange={set("name")}
+              />
+            </div>
           ) : (
             <>
               <div className="flex flex-col gap-2">
@@ -561,7 +583,7 @@ export function ConnectionConfirm({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const name = connection ? connectionLabel(connection) : "";
+  const name = connection ? channelConnectionLabel(connection) : "";
 
   const rotate = useMutation({
     mutationFn: (id: string) =>

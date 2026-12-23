@@ -6,7 +6,12 @@ import {
   BOT_ROLE,
   type BuiltinRole,
 } from "@decocms/shared/auth/roles";
-import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
+import {
+  BOT_ROLE_TOOLS,
+  type ToolName,
+} from "@decocms/shared/tools/registry-metadata";
+import { ensureDexAutomation } from "../automations/builtin";
+import { isProvisionalUserId } from "../storage/channel-account-takeover";
 import type { Database, Permission } from "../storage/types";
 import {
   addMemberIdempotent,
@@ -34,12 +39,28 @@ export function assignableAdminRole(
 }
 
 /**
- * Creates the org's empty `bot-extras` role when it has none, before the bot
- * joins with `BOT_MEMBER_ROLE`. An existing row is left as the org edited it.
+ * What Dex may do in a founder's org beyond the `bot` role: open a pull
+ * request on the org's repository (`changes:propose`). In the org's
+ * `bot-extras`, not in `bot`: Dex is a member of every org. Not merge it:
+ * nothing in Studio checks that the founder approved, and a merge publishes
+ * the site. Migration 321 gave the orgs provisioned before.
+ */
+export const FOUNDER_DEX_TOOLS: readonly ToolName[] = [
+  "CHANGE_REQUEST_OPEN",
+  "REPOSITORY_COMMIT_FILES",
+  "REPOSITORY_READ_FILE",
+];
+
+/**
+ * Creates the org's `bot-extras` role when it has none, before the bot joins
+ * with `BOT_MEMBER_ROLE`: empty, or holding `selfTools` (a founder org's
+ * `FOUNDER_DEX_TOOLS`), written in the same insert so the role never exists
+ * without them. An existing row is left as the org edited it.
  */
 export async function ensureBotExtrasRole(
   db: Kysely<Database>,
   organizationId: string,
+  selfTools: readonly ToolName[] = [],
 ): Promise<void> {
   // No unique (organizationId, role) index: serialize concurrent adds.
   await db.transaction().execute(async (trx) => {
@@ -59,7 +80,9 @@ export async function ensureBotExtrasRole(
         id: crypto.randomUUID(),
         organizationId,
         role: BOT_EXTRAS_ROLE,
-        permission: JSON.stringify({}),
+        permission: JSON.stringify(
+          selfTools.length > 0 ? { self: selfTools } : {},
+        ),
         createdAt: new Date().toISOString(),
       })
       .execute();
@@ -80,9 +103,11 @@ export async function dexUserId(db: Kysely<Database>): Promise<string | null> {
 }
 
 /**
- * Adds Dex to an org that was just created, as every org has it. Skipped
- * where Dex doesn't exist or created the org itself. Never throws: an org is
- * created whether or not Dex joins it.
+ * Adds Dex to an org that was just created, as every org has it, with its
+ * built-in automation (`ensureDexAutomation`). One a channel account's
+ * provisional user created is a founder org, whose `bot-extras` starts with
+ * `FOUNDER_DEX_TOOLS`. Skipped where Dex doesn't exist or created the org
+ * itself. Never throws: an org is created whether or not Dex joins it.
  */
 export async function addDexToNewOrg(
   db: Kysely<Database>,
@@ -93,8 +118,14 @@ export async function addDexToNewOrg(
   try {
     const dexId = await dexUserId(db);
     if (!dexId || dexId === creatorId) return;
-    await ensureBotExtrasRole(db, organizationId);
+    const founderOrg = await isProvisionalUserId(db, creatorId);
+    await ensureBotExtrasRole(
+      db,
+      organizationId,
+      founderOrg ? FOUNDER_DEX_TOOLS : [],
+    );
     await addMemberIdempotent(authApi, dexId, organizationId, BOT_MEMBER_ROLE);
+    await ensureDexAutomation(db, { organizationId, dexId });
   } catch (err) {
     console.error("Failed to add Dex to the new organization:", err);
   }
