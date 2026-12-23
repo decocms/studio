@@ -88,6 +88,7 @@ describe("what a virtual connection shows", () => {
         space: null,
         started_at: null,
         last_message_at: null,
+        not_receiving_since: "2026-11-03T10:00:00.000Z",
         visibility: "external",
         labels: [
           {
@@ -102,6 +103,7 @@ describe("what a virtual connection shows", () => {
       }),
     ).toMatchObject({
       id: "c1",
+      not_receiving_since: "2026-11-03T10:00:00.000Z",
       visibility: "internal",
       labels: [],
       dispatcher_enabled: false,

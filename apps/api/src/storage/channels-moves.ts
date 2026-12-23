@@ -356,7 +356,8 @@ async function moveConversations(
   });
 
   // Listed column by column: a new column of `conversations` that should
-  // follow a move has to be added here.
+  // follow a move has to be added here. `not_receiving_since` doesn't: it is
+  // about the account the conversation leaves.
   await sql`
     INSERT INTO channels.conversations
       (connection_id, organization_id, external_id, kind, title, parent_id, space,
