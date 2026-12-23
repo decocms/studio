@@ -171,5 +171,15 @@
  * `jiraChannelWorkflow` run still queued strands; the channel's 5-minute
  * sweep reads what it would have. v23 `channelEventWorkflow` runs are
  * started again under v24 by the segment sweep, as for v22.
+ *
+ * Version 25 adds a `policy` step to `channelEventWorkflow`, between `store`
+ * and `offer`: the connection's policy (`tools/channels/policy-gate.ts`)
+ * records the stored messages it lets through, and the offer takes only
+ * those. A v24 run replayed on v25 would find `offer` where `policy` is
+ * recorded. Native deco.chat runs also stop applying the allowlist in
+ * `parse` (its lines are stored, then judged by the policy), so a v24 pod
+ * must not run a v25 delivery. v24 runs are started again under v25 by the
+ * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
+ * sweep's own re-offer applies the policy inside its existing step.
  */
-export const DBOS_WORKFLOW_VERSION = "24";
+export const DBOS_WORKFLOW_VERSION = "25";

@@ -241,6 +241,23 @@ export interface ChannelVirtualConnection {
   originId: string;
 }
 
+type PolicyEntryKind = "email_domain" | "email" | "phone";
+
+/**
+ * A connection's policy as storage keeps it (`connection_policies` and
+ * `connection_policy_entries`); its rules are `tools/channels/policy.ts`'s.
+ */
+export interface ConnectionPolicyRecord {
+  allow?: {
+    email_domains?: string[];
+    phones?: string[];
+    scope?: "room" | "author";
+  };
+  addressed_only?: boolean;
+  block?: { emails?: string[]; email_domains?: string[]; phones?: string[] };
+  welcome_message?: string;
+}
+
 /** A message addressed to a connection's bot, neither deleted nor withheld. */
 export interface AddressedMessage {
   /** The connection holding its conversation, where its rows are stored. */
@@ -1451,6 +1468,211 @@ export class ChannelsStorage {
           virtual: row.virtual_origin_id !== null,
         }
       : null;
+  }
+
+  /**
+   * A connection's policy as stored (`connection_policies` and its entries;
+   * null when it was never set), with what reading it needs: its
+   * organization, source and account. Null when there is no such
+   * connection.
+   */
+  async connectionPolicy(connectionId: string): Promise<{
+    organizationId: string;
+    source: string;
+    externalId: string;
+    name: string | null;
+    virtual: boolean;
+    policy: ConnectionPolicyRecord | null;
+  } | null> {
+    const row = await this.db
+      .selectFrom("channels.connections as c")
+      .leftJoin("channels.connection_policies as p", "p.connection_id", "c.id")
+      .select([
+        "c.organization_id",
+        "c.source",
+        "c.external_id",
+        "c.name",
+        "c.virtual_origin_id",
+        "p.connection_id as policy_connection_id",
+        "p.allow_scope",
+        "p.addressed_only",
+        "p.welcome_message",
+      ])
+      .where("c.id", "=", connectionId)
+      .executeTakeFirst();
+    if (!row) return null;
+    let policy: ConnectionPolicyRecord | null = null;
+    if (row.policy_connection_id !== null) {
+      const entries = await this.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+      const values = (list: "allow" | "block", kind: PolicyEntryKind) => {
+        const found = entries
+          .filter((e) => e.list === list && e.kind === kind)
+          .map((e) => e.value);
+        return found.length > 0 ? found : undefined;
+      };
+      const allow = {
+        email_domains: values("allow", "email_domain"),
+        phones: values("allow", "phone"),
+        scope: row.allow_scope ?? undefined,
+      };
+      const block = {
+        emails: values("block", "email"),
+        email_domains: values("block", "email_domain"),
+        phones: values("block", "phone"),
+      };
+      policy = {
+        ...(allow.email_domains || allow.phones || allow.scope
+          ? { allow }
+          : {}),
+        ...(row.addressed_only ? { addressed_only: true } : {}),
+        ...(block.emails || block.email_domains || block.phones
+          ? { block }
+          : {}),
+        ...(row.welcome_message
+          ? { welcome_message: row.welcome_message }
+          : {}),
+      };
+    }
+    return {
+      organizationId: row.organization_id,
+      source: row.source,
+      externalId: row.external_id,
+      name: row.name,
+      virtual: row.virtual_origin_id !== null,
+      policy,
+    };
+  }
+
+  /**
+   * Replaces a connection's policy, its row and every entry, in one
+   * transaction; the values are stored as given (the caller normalizes
+   * them). False when the org has no such connection.
+   */
+  async setConnectionPolicy(
+    organizationId: string,
+    connectionId: string,
+    policy: ConnectionPolicyRecord,
+  ): Promise<boolean> {
+    const entries: {
+      list: "allow" | "block";
+      kind: PolicyEntryKind;
+      value: string;
+    }[] = [
+      ...(policy.allow?.email_domains ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.allow?.phones ?? []).map((value) => ({
+        list: "allow" as const,
+        kind: "phone" as const,
+        value,
+      })),
+      ...(policy.block?.emails ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email" as const,
+        value,
+      })),
+      ...(policy.block?.email_domains ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "email_domain" as const,
+        value,
+      })),
+      ...(policy.block?.phones ?? []).map((value) => ({
+        list: "block" as const,
+        kind: "phone" as const,
+        value,
+      })),
+    ];
+    return this.db.transaction().execute(async (trx) => {
+      const connection = await trx
+        .selectFrom("channels.connections")
+        .select("id")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", connectionId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!connection) return false;
+      const fields = {
+        allow_scope: policy.allow?.scope ?? null,
+        addressed_only: policy.addressed_only === true,
+        welcome_message: policy.welcome_message ?? null,
+      };
+      await trx
+        .insertInto("channels.connection_policies")
+        .values({ connection_id: connectionId, ...fields })
+        .onConflict((oc) =>
+          oc
+            .column("connection_id")
+            .doUpdateSet({ ...fields, updated_at: sql`now()` }),
+        )
+        .execute();
+      await trx
+        .deleteFrom("channels.connection_policy_entries")
+        .where("connection_id", "=", connectionId)
+        .execute();
+      if (entries.length > 0) {
+        await trx
+          .insertInto("channels.connection_policy_entries")
+          .values(entries.map((e) => ({ connection_id: connectionId, ...e })))
+          .onConflict((oc) => oc.doNothing())
+          .execute();
+      }
+      return true;
+    });
+  }
+
+  /** The kinds of these conversations of a connection, by their id. */
+  async conversationKinds(
+    organizationId: string,
+    connectionId: string,
+    conversationIds: string[],
+  ): Promise<Map<string, string>> {
+    if (conversationIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("channels.conversations")
+      .select(["external_id", "kind"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "in", [...new Set(conversationIds)])
+      .execute();
+    return new Map(
+      rows.flatMap((r) => (r.kind ? [[r.external_id, r.kind] as const] : [])),
+    );
+  }
+
+  /**
+   * Of these messages' conversations, the ones holding a message other than
+   * these: a conversation outside it is one the connection hears from for
+   * the first time.
+   */
+  async conversationsWithOtherMessages(
+    organizationId: string,
+    connectionId: string,
+    messages: { conversationId: string; externalId: string }[],
+  ): Promise<Set<string>> {
+    if (messages.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom("channels.messages")
+      .select("conversation_id")
+      .distinct()
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "in", [
+        ...new Set(messages.map((m) => m.conversationId)),
+      ])
+      .where(
+        "external_id",
+        "not in",
+        messages.map((m) => m.externalId),
+      )
+      .execute();
+    return new Set(rows.map((r) => r.conversation_id));
   }
 
   /**
@@ -2681,6 +2903,57 @@ export class ChannelsStorage {
       byConversation.set(key, list);
     }
     return byConversation;
+  }
+
+  /** What the source sent of one author, under the connection holding their
+   *  messages. */
+  async personRow(
+    organizationId: string,
+    connectionId: string,
+    id: string,
+  ): Promise<{ email: string | null; phone: string | null } | undefined> {
+    return this.db
+      .selectFrom("channels.people")
+      .select(["email", "phone"])
+      .where("organization_id", "=", organizationId)
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", id)
+      .executeTakeFirst();
+  }
+
+  /**
+   * The author ids a WhatsApp number's own messages carry. Its phone isn't
+   * stored, but only the number writes in the 1:1 conversations
+   * (`<phone>@s.whatsapp.net`) of two or more other people. Phones compare by
+   * their last 8 digits (a Brazilian ninth digit comes and goes). Among the
+   * newest 50 messages of its latest 100 such conversations.
+   */
+  async ownNumberAuthors(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<Set<string>> {
+    const { rows } = await sql<{ author_id: string }>`
+      SELECT m.author_id
+      FROM (
+        SELECT external_id FROM channels.conversations
+        WHERE organization_id = ${organizationId}
+          AND connection_id = ${connectionId}
+          AND external_id LIKE '%@s.whatsapp.net'
+        ORDER BY last_message_at DESC NULLS LAST LIMIT 100
+      ) c
+      CROSS JOIN LATERAL (
+        SELECT author_id FROM channels.messages
+        WHERE connection_id = ${connectionId} AND conversation_id = c.external_id
+        ORDER BY ts DESC, external_id DESC LIMIT 50
+      ) m
+      JOIN channels.people p
+        ON p.connection_id = ${connectionId} AND p.external_id = m.author_id
+      WHERE right(regexp_replace(p.phone, '[^0-9]', '', 'g'), 8)
+        <> right(split_part(c.external_id, '@', 1), 8)
+      GROUP BY m.author_id
+      HAVING count(DISTINCT c.external_id) > 1
+    `.execute(this.db);
+    return new Set(rows.map((r) => r.author_id));
   }
 
   /** The account each of these connections ingests as, by connection id. */

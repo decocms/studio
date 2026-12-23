@@ -19,6 +19,7 @@ import {
   NOT_ITS_MESSAGE,
 } from "@/tools/channels";
 import { actionOf } from "@/tools/channels/action-binding";
+import { whatsappPhone } from "@/tools/channels/whatsapp-phone";
 import {
   TASK_BOARD_COMMENT_CREATE,
   TASK_BOARD_COMMENT_LIST,
@@ -215,14 +216,6 @@ const ZWSP = "\u200b";
 const PING_TOKEN = /<([!@])([!&]?)([^>|]*)(?:\|([^>]*))?>/g;
 // What the WhatsApp worker turns into a mention (apps/whatsapp outbox.ts).
 const WHATSAPP_MENTION = /@(\d{8,15})(?!\d)/g;
-
-/** The phone in a WhatsApp user jid; a `@lid` jid has none. */
-function whatsappPhone(jid: string | null): string | null {
-  return (
-    jid?.match(/^(\d+)(?:[:_]\d+)?@(?:s\.whatsapp\.net|c\.us|hosted)$/)?.[1] ??
-    null
-  );
-}
 
 /** Pings as plain text that notifies no one, except a direct mention of the
  *  author the reply answers. */

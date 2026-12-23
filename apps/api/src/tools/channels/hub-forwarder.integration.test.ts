@@ -10,9 +10,16 @@ import {
 } from "@/database/test-db-pg";
 import { OrgFs } from "@/file-storage/org-fs";
 import { DevObjectStorage } from "@/object-storage/dev-object-storage";
+import {
+  type ChannelMessageDeps,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
+import { createAutomationsStorage } from "@/storage/automations";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { type ChannelSourceSync, ChannelsStorage } from "@/storage/channels";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { type ForwarderFiles, forwardConnection } from "./hub-forwarder";
+import { allowedMessages } from "./policy-gate";
 
 /**
  * The forwarder against a fake channels hub: a second database on the same
@@ -427,6 +434,47 @@ describe("hub forwarder", () => {
         .filter((m) => m.conversation_id === "shared-group")
         .map((m) => m.external_id),
     ).toEqual(["g1"]);
+  });
+
+  test("the hub's copies go through the connection's policy: a 1:1 message counts as addressed, a group's doesn't", async () => {
+    const { id, hubId } = await connect();
+    await channels.setConnectionPolicy(orgId, id, { addressed_only: true });
+    await conversation(hubId, "policy-chat", 10, { kind: "direct" });
+    await conversation(hubId, "policy-group", 10);
+    await message("policy-chat", "p-direct", 9, { connection: hubId });
+    await message("policy-group", "p-group", 9);
+
+    const allowed: string[] = [];
+    const deps: ChannelMessageDeps = {
+      automations: createAutomationsStorage(database.db),
+      segments: new ChannelSegmentsStorage(database.db),
+      debounceTurn: async () => {},
+      fire: async () => {},
+      // Left out: what is let through stays unmarked, what is refused is
+      // No `markOffered`: only the policy marks, what it refuses.
+      policy: async (messages) => {
+        const kept = await allowedMessages({ channels }, messages);
+        allowed.push(...kept.map((m) => m.externalId));
+        return kept;
+      },
+    };
+    setChannelMessageDispatcher(deps);
+    try {
+      expect(await forward(id)).toEqual({ forwarded: 4 });
+    } finally {
+      setChannelMessageDispatcher(null);
+    }
+    expect(allowed).toEqual(["p-direct"]);
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "offered_at"])
+      .where("connection_id", "=", id)
+      .orderBy("external_id")
+      .execute();
+    expect(rows.map((r) => [r.external_id, r.offered_at !== null])).toEqual([
+      ["p-direct", false],
+      ["p-group", true],
+    ]);
   });
 
   test("rows younger than the settle window wait for a later tick", async () => {

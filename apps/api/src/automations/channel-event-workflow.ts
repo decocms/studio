@@ -8,19 +8,26 @@
  *   0. `parse`, for a native source's delivery only (the native webhook
  *      route, `channels-native-webhook.ts`, which checked its signature):
  *      its provider maps the body to events (`handleWebhook`), which may
- *      ask the source (deco.chat's allowlist and room title, Jira's issue)
- *      and post there (its welcome and refusal notice, idempotent by
- *      `client_id`). Such a run's id is the delivery's
- *      (`startNativeChannelEvent`), so a redelivery finds it instead of
- *      starting another. Before it, a Jira delivery's status change starts
- *      its `issue_transitioned` settle wait (`jiraTransition`), which
- *      fires at most one trigger once the issue rests, on the issue, one
- *      run at a time per issue (`jira/trigger.ts`).
+ *      ask the source (deco.chat's room title, Jira's issue) and post there
+ *      (deco.chat's welcome on an install, idempotent by `client_id`). Such
+ *      a run's id is the delivery's (`startNativeChannelEvent`), so a
+ *      redelivery finds it instead of starting another. Before it, a Jira
+ *      delivery's status change starts its `issue_transitioned` settle wait
+ *      (`jiraTransition`), which fires at most one trigger once the issue
+ *      rests, on the issue, one run at a time per issue (`jira/trigger.ts`).
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
  *      Tried again while it fails in a way that passes (`store`). A native
  *      delivery's events keep `restore` (`NativeChannelEventsSchema`).
- *   2. `offer`: those to the org's message triggers, each claim and
+ *   2. `policy`: the connections' policies (`gateChannelMessages`) keep
+ *      the messages they refuse from the offer, and mark them offered; a
+ *      provider may post here too (deco.chat's welcome and notice,
+ *      idempotent by `client_id`). The step records the indexes it lets
+ *      through. A refused hand-over is answered so that the source's agent
+ *      stays silent too (`handOverAnswer`). Tried 3 times; a policy that
+ *      can't be read leaves the batch unoffered, for the sweep, and a
+ *      hand-over unsettled.
+ *   3. `offer`: those to the org's message triggers, each claim and
  *      placement in one transaction (`offerIngestedMessages`): a
  *      conversation trigger places each in its segment, any other enqueues
  *      one plain run per message; marked offered once every trigger
@@ -29,9 +36,9 @@
  *      in a workflow of its own (`debounceSegmentTurn`). Failures are
  *      offered again after a durable sleep; a claimed message isn't placed
  *      twice.
- *   3. `tidy`: people's pictures and the folders of deleted messages, also
+ *   4. `tidy`: people's pictures and the folders of deleted messages, also
  *      after an offer that never settles.
- *   4. `afterStore`, for a native delivery only: what its provider fetches
+ *   5. `afterStore`, for a native delivery only: what its provider fetches
  *      once the events are stored (`afterWebhookStored`: Jira's attachment
  *      files and people's pictures).
  *
@@ -55,7 +62,8 @@ import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
-import type { NativeWebhookScope } from "@/tools/channels/native/webhook";
+import { gateChannelMessages } from "@/tools/channels/policy-gate";
+import { webhookScope } from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
@@ -67,7 +75,10 @@ import {
 import type { InsertedMessage } from "@/storage/channels";
 import {
   channelMessageDispatch,
+  handOverAnswer,
+  type HandOverAnswer,
   offerIngestedMessages,
+  refusedHandOvers,
   type SegmentDebounce,
 } from "./channel-message";
 import { debounceSegmentTurn } from "./channel-segment-turn";
@@ -109,9 +120,7 @@ function queueOf(input: ChannelEventInput) {
 const HANDED_EVENT = "handed";
 
 export type HandedAnswer =
-  /** Taken by this many of Dex's DM automations; null when not settled
-   *  (the source sends it again). */
-  | { handed: number | null }
+  | HandOverAnswer
   | { refused: "blocked" | "gone" }
   | {
       refused: "invalid";
@@ -145,7 +154,7 @@ type Stored =
       files: BatchFiles;
       handsOver: boolean;
     }
-  | Exclude<HandedAnswer, { handed: number | null }>;
+  | Exclude<HandedAnswer, HandOverAnswer>;
 
 async function storeStep(
   connectionId: string,
@@ -228,7 +237,10 @@ export async function nativeDeliveryEvents(
   // Jira maps nothing once the site's integration is gone.
   if (!credential && !provider.webhookCredential) return null;
   const events = await provider.handleWebhook(JSON.parse(body), {
-    ctx: connectionScope(deps, target),
+    ctx: webhookScope(
+      { channels: new ChannelsStorage(deps.db), credentials: deps.credentials },
+      target,
+    ),
     target,
     credential,
   });
@@ -251,57 +263,6 @@ export async function nativeDeliveryEvents(
     return null;
   }
   return json;
-}
-
-/**
- * The storage `handleWebhook` gets, bound to the delivery's connection: a
- * call about any other org or connection throws.
- */
-function connectionScope(
-  deps: {
-    db: Kysely<Database>;
-    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
-  },
-  target: { organizationId: string; connectionId: string },
-): NativeWebhookScope {
-  const own = (organizationId: string, connectionId: string) => {
-    if (
-      organizationId !== target.organizationId ||
-      connectionId !== target.connectionId
-    ) {
-      throw new Error("Outside the delivery's connection");
-    }
-  };
-  const channels = new ChannelsStorage(deps.db);
-  const { credentials } = deps;
-  return {
-    storage: {
-      channels: {
-        holdsConversation: (organizationId, conversation, viewer) => {
-          own(organizationId, conversation.connectionId);
-          return channels.holdsConversation(
-            organizationId,
-            conversation,
-            viewer,
-          );
-        },
-      },
-      channelCredentials: {
-        get: (organizationId, connectionId) => {
-          own(organizationId, connectionId);
-          return credentials.get(organizationId, connectionId);
-        },
-        set: (organizationId, connectionId, credential) => {
-          own(organizationId, connectionId);
-          return credentials.set(organizationId, connectionId, credential);
-        },
-        delete: (organizationId, connectionId) => {
-          own(organizationId, connectionId);
-          return credentials.delete(organizationId, connectionId);
-        },
-      },
-    },
-  };
 }
 
 /**
@@ -365,6 +326,41 @@ async function offerStep(
     stored.messages,
     receivedAt,
   );
+}
+
+/**
+ * The indexes of the stored messages the connections' policies let through
+ * (`gateChannelMessages`); null when a policy couldn't be read in 3 tries
+ * (logged): the batch stays unoffered.
+ */
+async function policy(
+  connectionId: string,
+  stored: Extract<Stored, { ok: true }>,
+): Promise<number[] | null> {
+  try {
+    return await DBOS.runStep(
+      () => {
+        const { db, credentials } = requireRuntime();
+        return gateChannelMessages(
+          { channels: new ChannelsStorage(db), credentials },
+          stored.messages,
+        );
+      },
+      {
+        name: "policy",
+        retriesAllowed: true,
+        maxAttempts: 3,
+        intervalSeconds: 1,
+        backoffRate: 2,
+      },
+    );
+  } catch (err) {
+    console.error(
+      `[channels] connection ${connectionId}: the policy of ${stored.messages.length} stored messages was not applied; they stay unoffered (workflow ${DBOS.workflowID})`,
+      err,
+    );
+    return null;
+  }
 }
 
 async function tidyStep(connectionId: string, files: BatchFiles) {
@@ -442,10 +438,25 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     return;
   }
 
-  if (stored.messages.length > 0) await offer(stored, input.receivedAt);
-  // Nothing of it left to offer: none of it is taken now.
-  else if (stored.handsOver) {
-    await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: 0 });
+  const allowed =
+    stored.messages.length > 0 ? await policy(input.connectionId, stored) : [];
+  if (allowed === null) {
+    // Left unoffered for the sweep; the source sends a hand-over again.
+    if (stored.handsOver) {
+      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, { handed: null });
+    }
+  } else {
+    const messages = allowed.flatMap((i) => stored.messages[i] ?? []);
+    const refused = refusedHandOvers(stored.messages, messages);
+    if (messages.length > 0) {
+      await offer({ ...stored, messages }, input.receivedAt, refused);
+    } else if (stored.handsOver) {
+      // Nothing of it left to offer: none of it is taken now.
+      await DBOS.setEvent<HandedAnswer>(
+        HANDED_EVENT,
+        handOverAnswer(0, refused),
+      );
+    }
   }
   await tidy(input.connectionId, stored.files);
   if (input.native) {
@@ -618,6 +629,8 @@ const OFFER_ROUNDS = 3;
 async function offer(
   stored: Extract<Stored, { ok: true }>,
   receivedAt: number,
+  /** Hand-overs of the batch its policy refused, for the answer. */
+  refused: number,
 ): Promise<void> {
   for (let round = 1; ; round++) {
     let offered: Offered;
@@ -633,9 +646,10 @@ async function offer(
       turns = [];
     }
     if (stored.handsOver) {
-      await DBOS.setEvent<HandedAnswer>(HANDED_EVENT, {
-        handed: offered.handed,
-      });
+      await DBOS.setEvent<HandedAnswer>(
+        HANDED_EVENT,
+        handOverAnswer(offered.handed, refused),
+      );
     }
     for (const turn of turns) {
       try {

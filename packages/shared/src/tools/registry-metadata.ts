@@ -436,6 +436,8 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
   "CHANNELS_CONVERSATION_DISPATCHER_SET",
+  "CHANNELS_CONNECTION_POLICY_GET",
+  "CHANNELS_CONNECTION_POLICY_SET",
   "CHANNELS_SHARE_KEY_CREATE",
   "CHANNELS_SHARE_KEY_LIST",
   "CHANNELS_SHARE_KEY_REVOKE",
@@ -2026,6 +2028,19 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_CONNECTION_POLICY_GET",
+    description:
+      "Get whose messages a channel connection offers to automations",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_POLICY_SET",
+    description:
+      "Set whose messages a channel connection offers to automations",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "CHANNELS_SHARE_KEY_CREATE",
     description:
       "Create a key another organization uses to read, and optionally post to, labeled conversations",
@@ -2616,7 +2631,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:manage",
     label: "Manage channels",
     description:
-      "Connect and remove channel accounts, issue their tokens, change their setup, edit the label vocabulary, and turn a conversation's dispatcher on or off",
+      "Connect and remove channel accounts, issue their tokens, change their setup and policy, edit the label vocabulary, and turn a conversation's dispatcher on or off",
     section: "Connections & Agents",
     tools: [
       // A channel connection's token lets its worker write into the org.
@@ -2632,6 +2647,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_LABEL_DELETE",
       // Whether the bot answers in a conversation, as the organization.
       "CHANNELS_CONVERSATION_DISPATCHER_SET",
+      // Whose messages a connection answers; its lists name people.
+      "CHANNELS_CONNECTION_POLICY_GET",
+      "CHANNELS_CONNECTION_POLICY_SET",
     ],
     dangerous: true,
   },

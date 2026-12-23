@@ -2,8 +2,9 @@
  * The native webhook route on `channelEventWorkflow`, with deco.chat's
  * provider (`chat`), against real Postgres and a real DBOS executor: the
  * route checks a delivery and records it as a run named by the delivery;
- * the run's `parse` step maps it (allowlist, welcome, notice), then stores
- * and offers it. deco.chat is faked at the network edge and, as deco.chat
+ * the run's `parse` step maps it (the room's title, the welcome on an
+ * install), then it is stored, judged by the connection's policy (the
+ * allowlist, the welcome on a room's first line, the notice) and offered. deco.chat is faked at the network edge and, as deco.chat
  * does, keeps one line per `client_id`.
  */
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
@@ -407,7 +408,8 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       client_id: `welcome-${BOT_ID}-${room}`,
     });
 
-    // The room is held now: its first line gets no welcome of its own.
+    // The room's first line asks again under the same client_id: deco.chat
+    // keeps the one welcome.
     const body = line(room, 7);
     expect(await (await deliver(body)).json()).toEqual({ received: true });
     expect(await (await deliver(body)).json()).toEqual({
@@ -417,10 +419,19 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     await settle(connection.id);
     expect(await runsOf(connection.id)).toHaveLength(2);
     expect(await storedIds(connection.id)).toEqual(["7"]);
-    expect(sent).toHaveLength(1);
+    expect(new Set(sent.map((s) => s.body.client_id))).toEqual(
+      new Set([`welcome-${BOT_ID}-${room}`]),
+    );
+    expect(kept.size).toBe(1);
+
+    // A later line is not a first contact.
+    const before = sent.length;
+    await deliver(line(room, 8));
+    await settle(connection.id);
+    expect(sent).toHaveLength(before);
   }, 60_000);
 
-  it("a line the allowlist refuses is never stored nor offered; the notice is posted once", async () => {
+  it("a line the allowlist refuses is stored, marked offered and offered to no trigger; the notice is posted once", async () => {
     const { connection, deliver } = await setup({
       allowed_email_domains: "example.com",
     });
@@ -438,8 +449,15 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     });
     await settle(connection.id);
     expect(await runsOf(connection.id)).toHaveLength(2);
-    expect(await storedIds(connection.id)).toEqual([]);
+    expect(await storedIds(connection.id)).toEqual(["9"]);
     expect(await segmentsOf(connection.id)).toEqual([]);
+    // Decided: no sweep or later copy offers it.
+    const [stored] = await database.db
+      .selectFrom("channels.messages")
+      .select("offered_at")
+      .where("connection_id", "=", connection.id)
+      .execute();
+    expect(stored?.offered_at).not.toBeNull();
     // The notice isn't waited for: it lands after the step.
     await until(async () => sent.length > 0);
     await new Promise((r) => setTimeout(r, 500));

@@ -24,6 +24,7 @@ import type {
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
 import { MEDIA_VOLUME } from "./hub-media";
+import { whatsappPhone } from "./whatsapp-phone";
 
 /** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
 export const ChannelsScopeSchema = z.object({
@@ -369,15 +370,6 @@ export async function eventShares(
 
 const conversationKey = (c: { connectionId: string; conversationId: string }) =>
   `${c.connectionId}\u0000${c.conversationId}`;
-
-/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
- *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
-function whatsappPhone(id: string): string | null {
-  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
-    id.trim(),
-  );
-  return match?.[1] ?? null;
-}
 
 /**
  * Whether a message was written by the connection's own account: its id is

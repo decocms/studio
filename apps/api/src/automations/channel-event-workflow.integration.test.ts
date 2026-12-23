@@ -32,6 +32,7 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
+import { allowedMessages } from "@/tools/channels/policy-gate";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
@@ -165,6 +166,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       // No plain trigger here: nothing to enqueue.
       fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
+      policy: (messages) => allowedMessages({ channels }, messages),
       transaction: (fn) =>
         database.db.transaction().execute((trx) =>
           fn({
@@ -895,6 +897,152 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     expect(row.offered_at).not.toBeNull();
   }, 60_000);
 
+  // Author ids as the worker sends them; the phone is on the person row.
+  const ANA = "00000000-0000-4000-8000-000000000001";
+  const BIA = "00000000-0000-4000-8000-000000000002";
+  const person = (id: string, phone: string) => ({
+    type: "person.upsert" as const,
+    person: { id, phone },
+  });
+
+  /** Which of a connection's messages were decided, and which were placed
+   *  in a segment. */
+  const outcomeOf = async (connectionId: string) => {
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "offered_at"])
+      .where("connection_id", "=", connectionId)
+      .orderBy("external_id")
+      .execute();
+    const placed = await database.db
+      .selectFrom("channel_segment_messages as m")
+      .innerJoin("channel_segments as s", "s.id", "m.segment_id")
+      .select("m.message_id")
+      .where("s.connection_id", "=", connectionId)
+      .execute();
+    return {
+      offered: rows.filter((r) => r.offered_at).map((r) => r.external_id),
+      placed: placed.map((p) => p.message_id),
+    };
+  };
+
+  it("a worker's batch is stored whole, and only what the stored policy lets through is offered", async () => {
+    const { connection, post } = await setup();
+    await channels.setConnectionPolicy(ORG, connection.id, {
+      allow: { phones: ["15550000001"], scope: "author" },
+    });
+    await ingest(
+      connection.id,
+      post,
+      JSON.stringify({
+        events: [
+          person(ANA, "15550000001"),
+          person(BIA, "15550000002"),
+          ...JSON.parse(batch("m-1", { author_id: ANA })).events,
+          ...JSON.parse(batch("m-2", { author_id: BIA })).events,
+        ],
+      }),
+    );
+    expect((await storedIds(connection.id)).sort()).toEqual(["m-1", "m-2"]);
+    expect(await outcomeOf(connection.id)).toEqual({
+      offered: ["m-1", "m-2"],
+      placed: ["m-1"],
+    });
+  }, 30_000);
+
+  it("a hand-over the policy refuses is answered so the worker stays silent, a resend and one Studio took before included", async () => {
+    const { connection, post } = await setup();
+    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
+    try {
+      // Taken before the policy; the worker never heard so.
+      await placedOnly(connection.id, "m-0");
+      const segment = await segmentOf(connection.id);
+      await segments.markHandedOver(
+        channelMessageEventKey({
+          connectionId: connection.id,
+          conversationId: "group-1",
+          externalId: "m-0",
+        }),
+        {
+          triggerId: "trigger-x",
+          pump: {
+            organizationId: ORG,
+            segmentId: segment.id,
+            firstMessageId: "m-0",
+          },
+        },
+      );
+      await channels.setConnectionPolicy(ORG, connection.id, {
+        block: { phones: ["15550000002"] },
+      });
+      await channels.ingest(ORG, connection.id, [person(BIA, "15550000002")]);
+      for (const id of ["m-0", "m-1", "m-1"]) {
+        const res = await post(
+          batch(id, { handed_over: true, author_id: BIA }),
+        );
+        expect(res.status).toBe(200);
+        // The deployed worker answers it itself on 0, or with no count.
+        expect(await res.json()).toEqual({
+          accepted: 1,
+          handed: 1,
+          policy_refused: 1,
+        });
+      }
+      expect((await outcomeOf(connection.id)).placed).toEqual(["m-0"]);
+    } finally {
+      delete process.env[DM_SOURCE_CONNECTION_ENV];
+    }
+  }, 60_000);
+
+  it("a first direct message is judged by the conversation's phone, with no person stored", async () => {
+    const { connection, post } = await setup();
+    await channels.setConnectionPolicy(ORG, connection.id, {
+      allow: { phones: ["15550000001"] },
+    });
+    for (const [id, author_id, phone] of [
+      ["m-1", ANA, "15550000001"],
+      ["m-2", BIA, "15550000002"],
+    ] as const) {
+      const conversation_id = `${phone}@s.whatsapp.net`;
+      await ingest(
+        connection.id,
+        post,
+        batch(id, { author_id, conversation_id }),
+      );
+    }
+    expect(await outcomeOf(connection.id)).toEqual({
+      offered: ["m-1", "m-2"],
+      placed: ["m-1"],
+    });
+  }, 60_000);
+
+  it("the sweep offers only what the policy lets through, and decides the rest", async () => {
+    const { connection } = await setup();
+    await channels.setConnectionPolicy(ORG, connection.id, {
+      block: { phones: ["15550000002"] },
+    });
+    await channels.ingest(ORG, connection.id, [
+      person(ANA, "15550000001"),
+      person(BIA, "15550000002"),
+      JSON.parse(batch("m-1", { author_id: ANA })).events[0],
+      JSON.parse(batch("m-2", { author_id: BIA })).events[0],
+      JSON.parse(
+        batch("m-3", { author_id: "00000000-0000-4000-8000-000000000003" }),
+      ).events[0],
+    ]);
+    await sql`UPDATE channels.messages SET updated_at = now() - interval '10 minutes'
+      WHERE connection_id = ${connection.id}`.execute(database.db);
+    await sweepChannelSegments();
+    // The sweep runs on after it is started.
+    await until(
+      async () => (await outcomeOf(connection.id)).offered.length === 3,
+    );
+    expect(await outcomeOf(connection.id)).toEqual({
+      offered: ["m-1", "m-2", "m-3"],
+      placed: ["m-1"],
+    });
+  }, 60_000);
+
   it("a turn waits while the previous version's pump of its segment runs", async () => {
     const { connection } = await setup();
     await placedOnly(connection.id, "m-1");
@@ -960,11 +1108,16 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       turnId,
       turnMessageId(segment.segment_key, "m-2"),
     ]);
-    const after = await database.db
-      .selectFrom("channel_segments")
-      .select("taken_at")
-      .where("id", "=", segment.id)
-      .executeTakeFirstOrThrow();
-    expect(after.taken_at).toBeNull();
+    // The turn's last step, after the one that notes its id here.
+    await until(
+      async () =>
+        (
+          await database.db
+            .selectFrom("channel_segments")
+            .select("taken_at")
+            .where("id", "=", segment.id)
+            .executeTakeFirstOrThrow()
+        ).taken_at === null,
+    );
   }, 60_000);
 });

@@ -179,6 +179,13 @@ export interface ChannelMessageDeps {
   decideTaps?: (messages: InsertedMessage[]) => Promise<unknown>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
+  /**
+   * The messages the connections' policies let through, marking the rest
+   * offered (`allowedMessages`), for the offers that don't run the
+   * `channelEvent` workflow's own `policy` step: the in-place ingestion and
+   * the sweep. Unset, every message is offered.
+   */
+  policy?: (messages: InsertedMessage[]) => Promise<InsertedMessage[]>;
 }
 
 type Store = Pick<ChannelMessageDeps, "automations" | "segments">;
@@ -1148,21 +1155,61 @@ export async function offerIngestedMessages(
   };
 }
 
-/** `offerIngestedMessages` with the wired dispatch, now: the in-place
- *  ingestion (Jira, the hub forwarder, the native webhooks). */
+/** `offerIngestedMessages` with the wired dispatch, now, of what the
+ *  connections' policies let through (`policy`): the in-place ingestion
+ *  (the hub forwarder, the routes before DBOS is up). `refused`: how many
+ *  handed-over messages a policy refused (`handOverAnswer`). */
 export async function dispatchIngestedMessages(
   organizationId: string,
   source: string,
   result: IngestResult,
-): Promise<number | null> {
-  if (!wired) return 0;
-  return (
-    await offerIngestedMessages(
-      wired,
-      organizationId,
-      source,
-      result.inserted,
-      Date.now(),
-    )
-  ).handed;
+): Promise<{ handed: number | null; refused: number }> {
+  if (!wired) return { handed: 0, refused: 0 };
+  const messages = wired.policy
+    ? await wired.policy(result.inserted)
+    : result.inserted;
+  const { handed } = await offerIngestedMessages(
+    wired,
+    organizationId,
+    source,
+    messages,
+    Date.now(),
+  );
+  return { handed, refused: refusedHandOvers(result.inserted, messages) };
+}
+
+/** How many handed-over messages of a batch its policy refused: those not
+ *  among the ones it let through. */
+export function refusedHandOvers(
+  stored: InsertedMessage[],
+  allowed: InsertedMessage[],
+): number {
+  const kept = new Set(allowed);
+  return stored.filter((m) => m.handedOver && !kept.has(m)).length;
+}
+
+/** What the source hears of a hand-over. */
+export interface HandOverAnswer {
+  /** Messages it must not answer: the ones Dex's DM automation took and the
+   *  ones refused. Null when not settled (the source sends it again). */
+  handed: number | null;
+  /** The ones the connection's policy refused; nobody answers them. */
+  policyRefused?: number;
+}
+
+/**
+ * A hand-over's answer, from how many were taken and how many the policy
+ * refused. A refused one counts in `handed`: the source's agent answers what
+ * is `handed: 0` itself, and also an answer with no `handed`, or a 4xx, so
+ * only a positive count keeps it silent. This also holds for one Studio took
+ * before the policy refused it (its first answer lost, then sent again).
+ */
+export function handOverAnswer(
+  taken: number | null,
+  refused: number,
+): HandOverAnswer {
+  if (taken === null) return { handed: null };
+  return refused > 0
+    ? { handed: taken + refused, policyRefused: refused }
+    : { handed: taken };
 }

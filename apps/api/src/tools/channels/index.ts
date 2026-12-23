@@ -79,6 +79,8 @@ import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
+import { ChannelPolicySchema, tidyPolicy } from "./policy";
+import { effectivePolicy } from "./policy-gate";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
@@ -2693,6 +2695,77 @@ export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
     });
     if (!set) throw new Error("Conversation not found");
     return { dispatcher_enabled: input.enabled };
+  },
+});
+
+/** Why a virtual connection has no policy of its own. */
+const VIRTUAL_POLICY =
+  "A channel added with a key follows the policy of the connection it reads, which the organization that shared it sets.";
+
+export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
+  name: "CHANNELS_CONNECTION_POLICY_GET",
+  description:
+    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is answered by nobody. A deco.chat connection with no policy saved shows the reply settings it kept before.",
+  annotations: {
+    title: "Get Channel Connection Policy",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ id: z.string().min(1).max(100) }),
+  outputSchema: z.object({ policy: ChannelPolicySchema }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.id, VIRTUAL_POLICY);
+    const row = await ctx.storage.channels.connectionPolicy(input.id);
+    if (!row || row.organizationId !== org.id) throw new Error(NOT_FOUND);
+    const policy = await effectivePolicy(
+      {
+        channels: ctx.storage.channels,
+        credentials: ctx.storage.channelCredentials,
+      },
+      input.id,
+    );
+    return { policy: policy ?? {} };
+  },
+});
+
+export const CHANNELS_CONNECTION_POLICY_SET = defineTool({
+  name: "CHANNELS_CONNECTION_POLICY_SET",
+  description:
+    "Replace a channel connection's policy (null clears it: every message is offered). `allow`: only people matching one of `email_domains` (exact, no subdomains) or `phones` (with the country code, as +15550000000) are answered; `scope` `room` (the default) needs everyone in the conversation to match, `author` only each message's author. `addressed_only`: only messages addressed to the account (a 1:1 conversation, a mention, a reply to it); with `allow` in `author` scope, only mentions from those people. `block`: authors never answered, by email, email domain or phone; with it on, an author the channel can't identify isn't answered either, but one it knows only by phone isn't caught by a blocked email or domain, nor one it knows only by email by a blocked phone. A Brazilian mobile matches with or without its ninth digit. `welcome_message`: said on first contact where the channel can (deco.chat today). Who people are comes from the channel: deco.chat by email; WhatsApp by the phone and email Studio stored for them, or in a 1:1 conversation by its phone. In `room` scope a WhatsApp conversation's people are those who wrote among its newest messages, and the account's own number can count as one of them: add it to `phones` too, or use `author`. An allowlist fails closed: someone the channel can't name is not answered. Messages are checked as they arrive; one already offered is not checked again. The policy decides which messages start a run, not what an agent can read. It covers messages only: a Jira issue changing status still starts the automations on that event.",
+  annotations: {
+    title: "Set Channel Connection Policy",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    id: z.string().min(1).max(100),
+    policy: ChannelPolicySchema.nullable(),
+  }),
+  outputSchema: z.object({ policy: ChannelPolicySchema }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.id, VIRTUAL_POLICY);
+    const policy = tidyPolicy(input.policy ?? {});
+    const set = await ctx.storage.channels.setConnectionPolicy(
+      org.id,
+      input.id,
+      policy,
+    );
+    if (!set) throw new Error(NOT_FOUND);
+    const saved = await ctx.storage.channels.connectionPolicy(input.id);
+    if (saved) {
+      await nativeProviderOf(saved.source)?.policySaved?.(
+        ctx,
+        { organizationId: org.id, connectionId: input.id },
+        policy,
+      );
+    }
+    return { policy };
   },
 });
 

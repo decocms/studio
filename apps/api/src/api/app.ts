@@ -298,6 +298,7 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
+import { allowedMessages } from "@/tools/channels/policy-gate";
 import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
@@ -2343,14 +2344,15 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Message triggers: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
+  const channelCredentials = new ChannelCredentialStorage(
+    database.db,
+    new CredentialVault(getSettings().encryptionKey),
+  );
   setChannelEventRuntime({
     db: database.db,
     // A native webhook's `parse` step reads (and refreshes) the connection's
-    // credential.
-    credentials: new ChannelCredentialStorage(
-      database.db,
-      new CredentialVault(getSettings().encryptionKey),
-    ),
+    // credential, and the `policy` step a provider's own policy lookups.
+    credentials: channelCredentials,
   });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
@@ -2366,6 +2368,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     debounceTurn: debounceSegmentTurn,
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
+    policy: (messages) =>
+      allowedMessages(
+        { channels: channelsForShares, credentials: channelCredentials },
+        messages,
+      ),
     dexId: () => dexUserId(database.db),
     decideTaps: (messages) =>
       decideGrantTaps(database.db, messages, getSettings().baseUrl),
