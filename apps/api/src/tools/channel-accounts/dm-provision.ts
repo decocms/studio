@@ -80,14 +80,18 @@ export function dmFoundersOf(
   return [...founders.values()];
 }
 
-/** A failure no retry passes: no Dex here, or the account's address is a
- *  person's login (`provision.ts`). Told by name: a step's error is
- *  replayed as recorded. */
+/** A failure no retry passes: no Dex here, the account's address is a
+ *  person's login (`provision.ts`), or its org is archived and it may own no
+ *  other (a 403, `refuseSecondOrg`). Not a 400: the next try makes another
+ *  slug. */
 export function provisionNeverPasses(err: unknown): boolean {
   return (
     err instanceof Error &&
     (err.name === "DexUserMissingError" ||
-      err.name === "ChannelAccountEmailTakenError")
+      err.name === "ChannelAccountEmailTakenError" ||
+      (err.name === "APIError" &&
+        "statusCode" in err &&
+        err.statusCode === 403))
   );
 }
 

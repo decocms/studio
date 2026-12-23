@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { APIError } from "better-auth/api";
 import type { InsertedMessage } from "@/storage/channels";
 import { dmFoundersOf, provisionNeverPasses } from "./dm-provision";
 
@@ -88,13 +89,16 @@ describe("dmFoundersOf", () => {
 });
 
 describe("provisionNeverPasses", () => {
-  it("gives up on no Dex or a taken address, by name, and tries anything else again", () => {
+  it("gives up on no Dex, a taken address or a second org refused, and tries anything else again", () => {
     const named = (name: string) =>
       Object.assign(new Error(name), { name }) as Error;
     expect(provisionNeverPasses(named("DexUserMissingError"))).toBe(true);
     expect(provisionNeverPasses(named("ChannelAccountEmailTakenError"))).toBe(
       true,
     );
+    expect(provisionNeverPasses(new APIError("FORBIDDEN"))).toBe(true);
+    // A slug already taken: the next try makes another.
+    expect(provisionNeverPasses(new APIError("BAD_REQUEST"))).toBe(false);
     expect(provisionNeverPasses(new Error("connection reset"))).toBe(false);
     expect(provisionNeverPasses("DexUserMissingError")).toBe(false);
   });

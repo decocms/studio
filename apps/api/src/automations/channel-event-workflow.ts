@@ -31,8 +31,7 @@
  *      (`CHANNELS_PROVISION_DM_CONNECTION_ID`) with a recent DM from a
  *      phone the policy lets through: one with no account gets its user and
  *      org (`provisionDmFounders`), so the offer finds Dex's DM automation
- *      there. Tried again for a while; then the batch is offered all the
- *      same.
+ *      there. Tried 5 times; then the batch is offered all the same.
  *   4. `offer`: those to the org's message triggers, each claim and
  *      placement in one transaction (`offerIngestedMessages`): a
  *      conversation trigger places each in its segment, any other enqueues
@@ -635,18 +634,13 @@ export function neverStores(err: unknown): boolean {
   );
 }
 
-/** How long `provision` keeps trying: past it, the batch is offered
- *  without the org, and the founder's next DM tries again. */
-const PROVISION_RETRY_FOR_MS = 10 * 60_000;
-
 /**
  * `provision`: the founders whose DM to the number the policy let through
  * get an org before the offer. Runs only for a batch on the number's
  * connection with a recent DM from a phone (`dmFoundersOf`), which the input
  * and the recorded outputs of `store` and `policy` decide, so a replay runs
- * the same steps. Tried again while it fails, as `store` is, for up to
- * `PROVISION_RETRY_FOR_MS` of waits, or not at all on a failure no retry
- * passes; then logged, and the offer goes on without it.
+ * the same steps. Tried 5 times, or once on a failure no retry passes; then
+ * logged, and the offer goes on without it.
  */
 async function provision(
   input: ChannelEventInput,
@@ -662,31 +656,23 @@ async function provision(
     input.receivedAt,
   );
   if (founders.length === 0) return;
-  let waited = 0;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await DBOS.runStep(
-        () =>
-          provisionDmFounders({ db, provision: provisionAccount }, founders),
-        { name: "provision" },
-      );
-      return;
-    } catch (err) {
-      const wait = backoff(attempt - 1);
-      if (provisionNeverPasses(err) || waited + wait > PROVISION_RETRY_FOR_MS) {
-        console.error(
-          `[channels] connection ${input.connectionId}: a founder's DM was not provisioned (${provisionNeverPasses(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); it is offered without an org (workflow ${DBOS.workflowID})`,
-          err,
-        );
-        return;
-      }
-      console.warn(
-        `[channels] connection ${input.connectionId}: provisioning a founder failed (try ${attempt}); trying again`,
-        err,
-      );
-      await pause(wait);
-      waited += wait;
-    }
+  try {
+    await DBOS.runStep(
+      () => provisionDmFounders({ db, provision: provisionAccount }, founders),
+      {
+        name: "provision",
+        retriesAllowed: true,
+        maxAttempts: 5,
+        intervalSeconds: 1,
+        backoffRate: 2,
+        shouldRetry: (err) => !provisionNeverPasses(err),
+      },
+    );
+  } catch (err) {
+    console.error(
+      `[channels] connection ${input.connectionId}: a founder's DM was not provisioned; it is offered without an org (workflow ${DBOS.workflowID})`,
+      err,
+    );
   }
 }
 
