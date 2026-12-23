@@ -40,9 +40,12 @@ func TestCloneTracksBranchesPushedAfterIt(t *testing.T) {
 			if res.Code != 0 {
 				t.Fatalf("clone exit %d", res.Code)
 			}
-			runGit(t, repo, "checkout", "-q", "-B", "pushed-later")
+			// Not one branch for both runs: they share the origin, and their
+			// commits are the same only when made in the same second.
+			pushed := "pushed-later-" + branch
+			runGit(t, repo, "checkout", "-q", "-B", pushed)
 			runGit(t, repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "work")
-			runGit(t, repo, "push", "-q", "-u", "origin", "pushed-later")
+			runGit(t, repo, "push", "-q", "-u", "origin", pushed)
 
 			if got := runGit(t, repo, "log", "--branches", "--not", "--remotes", "--format=%H"); got != "" {
 				t.Fatalf("pushed work still looks unpushed: %s", got)
