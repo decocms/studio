@@ -171,7 +171,11 @@ export async function refreshGrant(
     if (!token || hashVersion(token) !== refresh.versionHash) return "changed";
 
     const { tokenEndpoint } = refresh;
-    const result = await refreshAccessToken({ ...token, tokenEndpoint });
+    const result = await refreshAccessToken(
+      { ...token, tokenEndpoint },
+      // A git account's endpoint is built from the deployment's settings.
+      tokenStorage.table === "git_provider_account_credentials",
+    );
     if (!result.success || !result.accessToken) {
       // Only delete the cached row when the OAuth server told us the
       // refresh_token is permanently invalid (RFC 6749: 400 invalid_grant).

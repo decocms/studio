@@ -8,6 +8,12 @@
  * `mock.module` cannot intercept.
  */
 
+import { getBaseUrl } from "../core/server-constants";
+import {
+  createGuardedRedirectFetch,
+  guardAgainstPrivateUrl,
+} from "../mcp-clients/url-security";
+import { getSettings } from "../settings";
 import type { DownstreamToken } from "../storage/types";
 
 /**
@@ -67,8 +73,22 @@ export interface TokenRefreshResult {
   expiresInMalformed?: boolean;
 }
 
+/**
+ * Why a token endpoint may not be called, or null. A member or the provider
+ * chooses it, as they do a connection's URL, so it gets the same check.
+ */
+async function blockedEndpoint(url: string): Promise<string | null> {
+  const { localMode, mcpAllowPrivateUrls } = getSettings();
+  if (localMode || mcpAllowPrivateUrls) return null;
+  // Studio's own OAuth proxy, stored when discovery failed.
+  if (new URL(url).origin === new URL(getBaseUrl()).origin) return null;
+  return guardAgainstPrivateUrl(url);
+}
+
 export async function refreshAccessToken(
   token: DownstreamToken,
+  /** The deployment sets the endpoint, so it can be on a private network. */
+  trustEndpoint = false,
 ): Promise<TokenRefreshResult> {
   if (!token.refreshToken) {
     return {
@@ -109,7 +129,11 @@ export async function refreshAccessToken(
       params.set("scope", token.scope);
     }
 
-    const response = await fetch(token.tokenEndpoint, {
+    const guard = trustEndpoint ? async () => null : blockedEndpoint;
+    const blocked = await guard(token.tokenEndpoint);
+    if (blocked) throw new Error(blocked);
+    const guardedFetch = createGuardedRedirectFetch(guard);
+    const response = await guardedFetch(token.tokenEndpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
