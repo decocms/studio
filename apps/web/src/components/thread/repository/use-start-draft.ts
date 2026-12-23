@@ -2,7 +2,6 @@ import {
   blogDraftBranchName,
   generateBranchName,
 } from "@decocms/shared/branch-name";
-import { RELEASES_MAX } from "@decocms/shared/sdk/types";
 import { defaultThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import { toast } from "sonner";
 import {
@@ -17,8 +16,7 @@ import { nextDraftName, nextReleaseColor, useReleases } from "./use-releases";
 /**
  * Starts a new draft the way the version switcher's "New draft" does: a fresh
  * branch, listed as the next "Draft N" (a Blog draft, as the next "Blog Draft
- * N"). Returns the branch for the caller to open, or `null` at the release cap
- * (after saying so).
+ * N"). Returns the branch for the caller to open.
  *
  * Stamped with the project's default runtime, which an unstamped draft would
  * read as anyway, so turning Fast Preview on or off later can't move it
@@ -30,16 +28,11 @@ export function useStartDraft(params: {
   userId: string;
   /** The view's kind of draft; the site's when not given. */
   kind?: DraftKind;
-}): () => string | null {
+}): () => string {
   const t = useT();
   const { releases, createRelease } = useReleases(params.virtualMcpId);
   const project = useVirtualMCP(params.virtualMcpId);
   return () => {
-    // At RELEASES_MAX the server rejects another create.
-    if (releases.length >= RELEASES_MAX) {
-      toast.error(t("thread.branchPicker.capReached", { max: RELEASES_MAX }));
-      return null;
-    }
     const branch =
       params.kind === "blog"
         ? blogDraftBranchName(params.userLabel)

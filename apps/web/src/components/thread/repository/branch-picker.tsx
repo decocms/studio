@@ -63,7 +63,7 @@ import {
   draftsForView,
   siblingDraft,
 } from "@/lib/draft-kind";
-import { RELEASES_MAX, type Release } from "@decocms/shared/sdk/types";
+import type { Release } from "@decocms/shared/sdk/types";
 import type { SandboxMap } from "@/sdk";
 import { useMembersQuery } from "@/hooks/use-members";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
@@ -250,16 +250,11 @@ export function BranchPicker({
         )?.user?.name ?? undefined)
       : undefined;
 
-  // At RELEASES_MAX the server rejects another create, so gate it in the UI.
-  const atReleaseCap = releases.length >= RELEASES_MAX;
   // The view's last draft stays: a draft goes only while another of the
   // view's kind remains to move to. Without one, the session would fall back
   // to production, where a Fast Preview save commits to the live site.
   const canDeleteRelease = (r: Release) =>
     !!siblingDraft(releases, r.branch, draftKind, projectDefault);
-  const capReachedMessage = t("thread.branchPicker.capReached", {
-    max: RELEASES_MAX,
-  });
 
   const { isBase, current, storeDraft, unlisted } = pickerCurrent({
     value,
@@ -268,9 +263,9 @@ export function BranchPicker({
     baseIsDraft,
     storeDrafts,
   });
-  /** The view's own drafts, plus the current one whatever its kind. The cap
-   *  and the current draft above read the whole list: the server counts it
-   *  all, and a draft hidden here is still named. */
+  /** The view's own drafts, plus the current one whatever its kind. The
+   *  current draft above reads the whole list: a draft hidden here is still
+   *  named. */
   const shownReleases = draftsForView(releases, draftKind, value);
   /** Likewise the CMS's own drafts, which are the site's. */
   const shownStoreDrafts = storeDrafts.filter(
@@ -351,10 +346,6 @@ export function BranchPicker({
       return;
     }
     if (!releases.some((r) => r.branch === branch)) {
-      if (atReleaseCap) {
-        toast.error(capReachedMessage);
-        return;
-      }
       createRelease({
         branch,
         name: name.trim() || branch,
@@ -392,10 +383,6 @@ export function BranchPicker({
       return;
     }
     clearLocal();
-    if (!releases.some((r) => r.branch === branch) && atReleaseCap) {
-      toast.error(capReachedMessage);
-      return;
-    }
     createPullRequestRelease({
       branch,
       name: name.trim() || branch,
@@ -410,7 +397,6 @@ export function BranchPicker({
 
   const create = () => {
     const branch = startDraft();
-    if (!branch) return;
     clearLocal();
     (onCreateBranch ?? onChange)(branch);
     setOpen(false);
@@ -445,12 +431,6 @@ export function BranchPicker({
   const saveUnlistedName = (branch: string | null | undefined = value) => {
     const next = editName.trim();
     if (next && branch) {
-      if (atReleaseCap) {
-        toast.error(capReachedMessage);
-        setEditing(null);
-        setEditName("");
-        return;
-      }
       createRelease({
         branch,
         name: next,
@@ -766,17 +746,11 @@ export function BranchPicker({
             <button
               type="button"
               onClick={() => void create()}
-              disabled={atReleaseCap}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Plus className="h-4 w-4 shrink-0" />
               {t("thread.branchPicker.newVersion")}
             </button>
-            {atReleaseCap && (
-              <p className="px-2 pb-1 pt-0.5 text-xs text-warning">
-                {capReachedMessage}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => openAdvanced("branches")}
