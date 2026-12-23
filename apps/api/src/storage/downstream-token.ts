@@ -7,7 +7,7 @@
 
 import type { Kysely } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
-import type { Database, DownstreamToken } from "./types";
+import type { Database, DownstreamToken, StoredDownstreamToken } from "./types";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 
 /**
@@ -29,12 +29,14 @@ export interface DownstreamTokenData {
  * Downstream Token Storage Implementation
  */
 export class DownstreamTokenStorage {
+  readonly table = "downstream_tokens";
+
   constructor(
     private db: Kysely<Database>,
     private vault: CredentialVault,
   ) {}
 
-  async get(connectionId: string): Promise<DownstreamToken | null> {
+  async get(connectionId: string): Promise<StoredDownstreamToken | null> {
     const row = await this.db
       .selectFrom("downstream_tokens")
       .selectAll()
@@ -48,16 +50,7 @@ export class DownstreamTokenStorage {
 
   async upsert(data: DownstreamTokenData): Promise<DownstreamToken> {
     const now = new Date().toISOString();
-
-    // Encrypt sensitive fields
-    const encryptedAccessToken = await this.vault.encrypt(data.accessToken);
-    const encryptedRefreshToken = data.refreshToken
-      ? await this.vault.encrypt(data.refreshToken)
-      : null;
-    const encryptedClientSecret = data.clientSecret
-      ? await this.vault.encrypt(data.clientSecret)
-      : null;
-    const expiresAt = data.expiresAt?.toISOString() ?? null;
+    const columns = await this.encryptColumns(data);
 
     // Atomic upsert on the connectionId unique index — race-free under concurrent calls.
     const row = await this.db
@@ -65,27 +58,12 @@ export class DownstreamTokenStorage {
       .values({
         id: generatePrefixedId("dtok"),
         connectionId: data.connectionId,
-        accessToken: encryptedAccessToken,
-        refreshToken: encryptedRefreshToken,
-        scope: data.scope,
-        expiresAt,
-        clientId: data.clientId,
-        clientSecret: encryptedClientSecret,
-        tokenEndpoint: data.tokenEndpoint,
+        ...columns,
         createdAt: now as unknown as string,
         updatedAt: now as unknown as string,
       })
       .onConflict((oc) =>
-        oc.column("connectionId").doUpdateSet({
-          accessToken: encryptedAccessToken,
-          refreshToken: encryptedRefreshToken,
-          scope: data.scope,
-          expiresAt,
-          clientId: data.clientId,
-          clientSecret: encryptedClientSecret,
-          tokenEndpoint: data.tokenEndpoint,
-          updatedAt: now,
-        }),
+        oc.column("connectionId").doUpdateSet({ ...columns, updatedAt: now }),
       )
       .returning(["id", "createdAt"])
       .executeTakeFirstOrThrow();
@@ -110,6 +88,49 @@ export class DownstreamTokenStorage {
       .deleteFrom("downstream_tokens")
       .where("connectionId", "=", connectionId)
       .execute();
+  }
+
+  /** Save `data` only if the row is still the one `read` came from. */
+  async replaceIfUnchanged(
+    read: StoredDownstreamToken,
+    data: DownstreamTokenData,
+  ): Promise<boolean> {
+    const result = await this.db
+      .updateTable("downstream_tokens")
+      .set({
+        ...(await this.encryptColumns(data)),
+        updatedAt: new Date().toISOString(),
+      })
+      .where("connectionId", "=", read.connectionId)
+      .where("accessToken", "=", read.version)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
+
+  /** Delete the row only if it is still the one `read` came from. */
+  async deleteIfUnchanged(read: StoredDownstreamToken): Promise<boolean> {
+    const result = await this.db
+      .deleteFrom("downstream_tokens")
+      .where("connectionId", "=", read.connectionId)
+      .where("accessToken", "=", read.version)
+      .executeTakeFirst();
+    return result.numDeletedRows > 0n;
+  }
+
+  private async encryptColumns(data: DownstreamTokenData) {
+    return {
+      accessToken: await this.vault.encrypt(data.accessToken),
+      refreshToken: data.refreshToken
+        ? await this.vault.encrypt(data.refreshToken)
+        : null,
+      scope: data.scope,
+      expiresAt: data.expiresAt?.toISOString() ?? null,
+      clientId: data.clientId,
+      clientSecret: data.clientSecret
+        ? await this.vault.encrypt(data.clientSecret)
+        : null,
+      tokenEndpoint: data.tokenEndpoint,
+    };
   }
 
   /**
@@ -167,7 +188,7 @@ export interface RawDownstreamTokenRow {
 export async function decryptDownstreamTokenRow(
   vault: CredentialVault,
   row: RawDownstreamTokenRow,
-): Promise<DownstreamToken | null> {
+): Promise<StoredDownstreamToken | null> {
   try {
     const accessToken = await vault.decrypt(row.accessToken);
     const refreshToken = row.refreshToken
@@ -189,6 +210,7 @@ export async function decryptDownstreamTokenRow(
       clientId: row.clientId,
       clientSecret,
       tokenEndpoint: row.tokenEndpoint,
+      version: row.accessToken,
     };
   } catch (error) {
     console.warn("[DownstreamToken] failed to decrypt token row", {
