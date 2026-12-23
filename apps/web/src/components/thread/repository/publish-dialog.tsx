@@ -771,6 +771,11 @@ function CmsPublishView({
 
   const note = resolveVersionNote(editedNote, buildAutoNote(summary));
   const changes = [...summary.pages, ...summary.blocks, ...summary.other];
+  const newPages = new Set(
+    summary.pages.flatMap((page) =>
+      page.status === "new" && page.blockKey ? [page.blockKey] : [],
+    ),
+  );
   /** Falls back to the first change, so a discard never leaves the pane blank. */
   const selected =
     changes.find((change) => changeId(change) === activeId) ??
@@ -1081,6 +1086,7 @@ function CmsPublishView({
               lastPage={lastPreviewPage}
               v8={source.v8}
               blocks={source.blocks}
+              newPages={newPages}
               mobileApp={mobileApp}
               onReady={
                 smoothPanes ? () => markReady(changeId(change)) : undefined

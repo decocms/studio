@@ -101,6 +101,9 @@ interface PublishCompareProps {
    * would render the same page.
    */
   blocks?: Record<string, unknown>;
+  /** Page keys this publish adds: a block compares on one only when no
+   *  published page shows it. */
+  newPages?: ReadonlySet<string>;
   /**
    * The project is a mobile app (Settings › Preview): the site only
    * approximates it, and with `__draft=off` it shows its own published
@@ -171,6 +174,7 @@ export function PublishCompare({
   lastPage,
   v8,
   blocks,
+  newPages,
   mobileApp = false,
   onReady,
 }: PublishCompareProps) {
@@ -183,7 +187,7 @@ export function PublishCompare({
   const v8Section = v8 ? savedSection : null;
   /** That page; null when no page shows the block, undefined until known. */
   const v8SectionPath = v8Section
-    ? blockComparePath(v8Section, v8?.blocks, lastPage)
+    ? blockComparePath(v8Section, v8?.blocks, lastPage, newPages)
     : undefined;
   /** v7: the page a changed non-section block shows on, or null. */
   const v7BlockPath =
@@ -193,7 +197,7 @@ export function PublishCompare({
     !change.isSiteApp &&
     change.blockKey &&
     blocks
-      ? (blockComparePath(change.blockKey, blocks, lastPage) ?? null)
+      ? (blockComparePath(change.blockKey, blocks, lastPage, newPages) ?? null)
       : null;
   /** A v8 saved section no page shows: nothing to preview, only the code. */
   const onNoPage = v8Section !== null && v8SectionPath === null;
