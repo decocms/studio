@@ -15,6 +15,7 @@ import {
   type ChannelThreadContext,
   type ChannelVirtualConnection,
   conversationCursorAfter,
+  isMessageCursor,
   isNativeSource,
   LabelKeySchema,
   LabelValueSchema,
@@ -956,8 +957,9 @@ export const CHANNELS_CONVERSATION_LIST = defineTool({
  * A conversation's messages read at its source, for a connection whose
  * provider keeps them there (`ChannelProvider.readMessages`), once the
  * conversation is checked as one `scope` reads. Null for every other
- * connection, or when the source can't be read now (a notice when it says
- * why): read what is stored.
+ * connection, for a page after one read from storage (`before` is a
+ * storage cursor), or when the source can't be read now (a notice when it
+ * says why): read what is stored.
  */
 async function liveMessages(
   ctx: StudioContext,
@@ -986,6 +988,8 @@ async function liveMessages(
   ) {
     return { messages: [], nextBefore: null };
   }
+  // The provider never wrote a storage cursor: that page continues in storage.
+  if (opts.before !== undefined && isMessageCursor(opts.before)) return null;
   return provider.readMessages({
     ctx,
     target: { organizationId, connectionId: opts.connectionId },
