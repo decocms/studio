@@ -2471,6 +2471,54 @@ export interface CmsDraftRow {
   createdAt: string;
 }
 
+/** A site's draft as the list answers it: with the name and dot color its
+ *  `project_drafts` row gives it, null without one. */
+export interface CmsDraftListRow extends CmsDraftRow {
+  label: string | null;
+  color: string | null;
+}
+
+// ============================================================================
+// A project's named drafts (migration 328)
+// ============================================================================
+
+export interface ProjectDraftTable {
+  /** The project, a VIRTUAL row in `connections`. */
+  project_id: string;
+  /** The branch the draft is on; for a hosted CMS draft, its name. */
+  branch: string;
+  name: string;
+  /** Dot color token in the version switcher, e.g. `orange`. */
+  color: string;
+  /** The runtime a session on it opens in; null: the project's default. */
+  runtime: "cms" | "sandbox" | null;
+  /** `pull-request`: a CMS session on it renders on the deploy preview of the
+   *  branch's open pull request, so its code changes show. */
+  preview: "pull-request" | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A project's named draft, as the version switcher lists it. */
+export interface ProjectDraft {
+  branch: string;
+  name: string;
+  color: string;
+  runtime: "cms" | "sandbox" | null;
+  preview: "pull-request" | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** A draft in the hosted CMS that no `project_drafts` row names. */
+export interface UnlistedCmsDraft {
+  name: string;
+  color: string;
+  via: CmsVia;
+  createdBy: string;
+  createdAt: string;
+}
+
 // ============================================================================
 // Fast Preview saves held in Studio (migration 264)
 // ============================================================================
@@ -3479,6 +3527,7 @@ export interface Database {
   // Asset tenancy: org ownership of globally-unique site slugs
   org_sites: OrgSiteTable;
   drafts: CmsDraftTable;
+  project_drafts: ProjectDraftTable;
   decofile_pending_blocks: DecofilePendingBlockTable;
   experiments: ExperimentTable;
 

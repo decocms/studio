@@ -4966,18 +4966,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -5566,18 +5554,6 @@ export interface StudioToolIO {
               vtexMediaUpload?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
-              releases?:
-                | {
-                    branch: string;
-                    name: string;
-                    color: string;
-                    createdBy?: string | undefined;
-                    createdAt?: string | undefined;
-                    runtime?: "cms" | "sandbox" | undefined;
-                    preview?: "pull-request" | undefined;
-                  }[]
-                | null
-                | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
             }
           | null
@@ -5794,18 +5770,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -6068,18 +6032,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -6333,18 +6285,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -6606,18 +6546,6 @@ export interface StudioToolIO {
               vtexMediaUpload?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
-              releases?:
-                | {
-                    branch: string;
-                    name: string;
-                    color: string;
-                    createdBy?: string | undefined;
-                    createdAt?: string | undefined;
-                    runtime?: "cms" | "sandbox" | undefined;
-                    preview?: "pull-request" | undefined;
-                  }[]
-                | null
-                | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
             }
           | null
@@ -6842,18 +6770,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -7105,18 +7021,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
@@ -7440,6 +7344,78 @@ export interface StudioToolIO {
           | undefined;
       };
     };
+  };
+  PROJECT_DRAFT_LIST: {
+    input: {
+      projectId: string;
+      kind?: "blog" | "site" | undefined;
+      branches?: string[] | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    };
+    output: {
+      drafts: {
+        branch: string;
+        name: string;
+        color: string;
+        runtime: "cms" | "sandbox" | null;
+        preview: "pull-request" | null;
+        createdBy: string | null;
+        createdAt: string;
+      }[];
+      cmsDrafts: {
+        name: string;
+        color: string;
+        via: "token" | "studio" | "cli" | "studio-agent" | "editor";
+        createdBy: string;
+        createdAt: string;
+      }[];
+      nextCursor: string | null;
+    };
+  };
+  PROJECT_DRAFT_ADD: {
+    input: {
+      projectId: string;
+      branch: string;
+      name?: string | undefined;
+      autoName?: string | undefined;
+      runtime?: "cms" | "sandbox" | undefined;
+      preview?: "pull-request" | undefined;
+    };
+    output: {
+      draft: {
+        branch: string;
+        name: string;
+        color: string;
+        runtime: "cms" | "sandbox" | null;
+        preview: "pull-request" | null;
+        createdBy: string | null;
+        createdAt: string;
+      } | null;
+    };
+  };
+  PROJECT_DRAFT_UPDATE: {
+    input: {
+      projectId: string;
+      branch: string;
+      name?: string | undefined;
+      runtime?: "sandbox" | undefined;
+    };
+    output: {
+      draft: {
+        branch: string;
+        name: string;
+        color: string;
+        runtime: "cms" | "sandbox" | null;
+        preview: "pull-request" | null;
+        createdBy: string | null;
+        createdAt: string;
+      };
+    };
+  };
+  PROJECT_DRAFT_REMOVE: {
+    input: { projectId: string; branch: string };
+    output: { removed: boolean };
   };
   SIDEBAR_GET: {
     input: { [x: string]: never };
@@ -8870,18 +8846,6 @@ export interface StudioToolIO {
           vtexMediaUpload?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
-          releases?:
-            | {
-                branch: string;
-                name: string;
-                color: string;
-                createdBy?: string | undefined;
-                createdAt?: string | undefined;
-                runtime?: "cms" | "sandbox" | undefined;
-                preview?: "pull-request" | undefined;
-              }[]
-            | null
-            | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
           sandboxMap?:
             | Record<
