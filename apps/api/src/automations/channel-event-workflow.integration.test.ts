@@ -184,9 +184,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     setChannelEventStarter(null);
     setChannelMessageDispatcher(null);
     delete process.env[DM_SOURCE_CONNECTION_ENV];
+    // It waits for the runs that the tests left, each inside a wait of its own.
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   /** A connection, a trigger on it alone, and its events route. */
   async function setup(trigger: Record<string, unknown> = {}) {
