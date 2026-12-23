@@ -761,9 +761,9 @@ import { DemoBoardStorage } from "@/storage/demo-board";
 import { NotificationStorage } from "@/storage/notifications";
 import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { OrganizationRoleStorage } from "@/storage/organization-roles";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
@@ -1834,7 +1834,7 @@ export async function createStudioContextFactory(
     alerts: new AlertStorage(config.db),
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
-    channelCredentials: new ChannelCredentialStorage(config.db, vault),
+    credentials: new CredentialStorage(config.db, vault),
     channelWebhooks: new ChannelWebhookStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
     organizationRoles: new OrganizationRoleStorage(config.db),

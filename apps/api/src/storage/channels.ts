@@ -1540,7 +1540,7 @@ export class ChannelsStorage {
         value,
       })),
     ];
-    return this.db.transaction().execute(async (trx) => {
+    return inTransaction(this.db, async (trx) => {
       const connection = await trx
         .selectFrom("channels.connections")
         .select("id")

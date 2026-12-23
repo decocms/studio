@@ -34,6 +34,7 @@ import { CredentialVault } from "../../../encryption/credential-vault";
 import type { JiraBackfillArgs } from "../../../jira/dbos-jira-channel-sync";
 import { ChannelWebhookStorage } from "../../../storage/channel-webhooks";
 import { ChannelsStorage } from "../../../storage/channels";
+import { CredentialStorage } from "../../../storage/credentials";
 import { JiraConnectionStorage } from "../../../storage/jira-connections";
 import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
@@ -346,9 +347,11 @@ describe("Jira as a channel connection (real Postgres)", () => {
           .signing_secret,
       ).toBe(owner.signing_secret);
       // What deliveries are checked against.
-      expect(await jiraConnections.getWebhookSecret(ORG, connectionId)).toBe(
-        String(owner.signing_secret),
-      );
+      const checked = await new CredentialStorage(
+        database.db,
+        new CredentialVault(KEY),
+      ).read({ organizationId: ORG, connectionId, purpose: "webhook" });
+      expect(checked?.secret).toBe(String(owner.signing_secret));
     });
 
     it("never gives the secret to anyone else", async () => {

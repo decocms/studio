@@ -12,8 +12,6 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
-import { CredentialVault } from "../../encryption/credential-vault";
-import { ChannelCredentialStorage } from "../../storage/channel-credentials";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
@@ -26,12 +24,10 @@ import type { ChannelPolicy } from "./policy";
 const ORG_ID = "org_123";
 const OTHER_ORG = "org_456";
 const USER_ID = "user_1";
-const BOT = { bot_id: "bot-example", bot_token: "bot-token-example" };
 
 describe("the connection policy tools", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let channelCredentials: ChannelCredentialStorage;
   let organizationSettings: OrganizationSettingsStorage;
   let mine: string;
   let theirs: string;
@@ -59,7 +55,7 @@ describe("the connection policy tools", () => {
         ORG_ID,
       ),
       boundAuth,
-      storage: { channels, channelCredentials, organizationSettings },
+      storage: { channels, organizationSettings },
     } as unknown as StudioContext;
   }
 
@@ -79,10 +75,6 @@ describe("the connection policy tools", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    channelCredentials = new ChannelCredentialStorage(
-      database.db,
-      new CredentialVault(Buffer.from("0".repeat(32)).toString("base64")),
-    );
     organizationSettings = new OrganizationSettingsStorage(database.db);
     const connect = async (org: string) => {
       await organizationSettings.upsert(org, {
@@ -104,15 +96,8 @@ describe("the connection policy tools", () => {
     await closeTestPgDatabase(database);
   });
 
-  it("on deco.chat, a set is kept in the credential too, for the previous release", async () => {
-    await channelCredentials.set(ORG_ID, mine, {
-      ...BOT,
-      allowed_email_domains: "example.org",
-    });
-    // None stored yet: the credential's settings from before.
-    expect(await get()).toEqual({
-      policy: { allow: { email_domains: ["example.org"] } },
-    });
+  it("reads back the policy that was set, and an empty one after null", async () => {
+    expect(await get()).toEqual({ policy: {} });
 
     const policy = {
       allow: { email_domains: ["example.com"], scope: "author" as const },
@@ -120,15 +105,9 @@ describe("the connection policy tools", () => {
     };
     expect(await set(policy)).toEqual({ policy });
     expect(await get()).toEqual({ policy });
-    expect(await channelCredentials.get(ORG_ID, mine)).toEqual({
-      ...BOT,
-      allowed_email_domains: "example.com",
-      allowlist_mode: "author",
-    });
 
     expect(await set(null)).toEqual({ policy: {} });
     expect(await get()).toEqual({ policy: {} });
-    expect(await channelCredentials.get(ORG_ID, mine)).toEqual(BOT);
   });
 
   it("refuses a member without channels:manage, and another organization's connection", async () => {

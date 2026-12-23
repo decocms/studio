@@ -56,18 +56,18 @@ import {
   type AutomationsStorage,
   createAutomationsStorage,
 } from "@/storage/automations";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { __setNativeProviderForTesting } from "@/tools/channels/native";
 import { chatProvider } from "@/tools/channels/native/chat";
 import { __setDecoChatForTesting } from "@/tools/channels/native/chat-client";
+import type { ChannelPolicy } from "@/tools/channels/policy";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
 
 const ORG = "org_1";
 const SECRET = "example-signing-secret-0123456789abcdefghijk";
-const BOT_ID = "0123456789abcdef";
 const QUIET_MS = 1_000;
 
 const sign = (body: string) => {
@@ -115,7 +115,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
-  let credentials: ChannelCredentialStorage;
+  let credentials: CredentialStorage;
   let webhooks: ChannelWebhookStorage;
   /** Every line the bot sent to fake deco.chat: the path and the body. */
   let sent: { path: string; body: Record<string, unknown> }[];
@@ -124,10 +124,10 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   /** deco.chat's answer to whether a room is all at the allowed domains. */
   let allMatch: boolean;
   /**
-   * How the run's credential reads fail, while set: `down` for a while (a
-   * database away, tried again), `bug` for good (no retry passes).
+   * How mapping a delivery fails, while set (`failingProvider`): `down` for a
+   * while (a database away, tried again), `bug` for good (no retry passes).
    */
-  let credentialsFail: { down: number } | "bug" | null;
+  let mappingFails: { down: number } | "bug" | null;
   /** What each run's connection held when the route started it. */
   let storedAtStart: string[][];
   const run = crypto.randomUUID().slice(0, 8);
@@ -145,7 +145,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     await seedCommonTestPgFixtures(database);
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
-    credentials = new ChannelCredentialStorage(
+    credentials = new CredentialStorage(
       database.db,
       new CredentialVault(getSettings().encryptionKey),
     );
@@ -171,20 +171,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
       concurrency: 4,
     });
 
-    setChannelEventRuntime({
-      db: database.db,
-      credentials: {
-        get: (org, connection) =>
-          credentialsFail === "bug"
-            ? Promise.reject(new TypeError("a bug"))
-            : credentialsFail && credentialsFail.down-- > 0
-              ? Promise.reject(new Error("credentials unreachable"))
-              : credentials.get(org, connection),
-        set: (org, connection, value) =>
-          credentials.set(org, connection, value),
-        delete: (org, connection) => credentials.delete(org, connection),
-      },
-    });
+    setChannelEventRuntime({ db: database.db, credentials });
     // A turn can't be built here (no model credentials): it drops what it
     // takes, which is all these tests need of it.
     setChannelSegmentTurnRuntime({
@@ -223,7 +210,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     sent = [];
     kept = new Set();
     allMatch = true;
-    credentialsFail = null;
+    mappingFails = null;
     storedAtStart = [];
     recording();
     __setDecoChatForTesting({
@@ -250,24 +237,46 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
 
   afterEach(() => __setNativeProviderForTesting(null));
 
+  /** deco.chat's provider under another source, failing as `mappingFails` says. */
+  const failingProvider = () => {
+    const source = "chat_failing_example";
+    __setNativeProviderForTesting({
+      ...chatProvider,
+      source,
+      handleWebhook: async (payload, webhook) => {
+        if (mappingFails === "bug") throw new TypeError("a bug");
+        if (mappingFails && mappingFails.down-- > 0) {
+          throw new Error("database unreachable");
+        }
+        return (await chatProvider.handleWebhook?.(payload, webhook)) ?? [];
+      },
+    });
+    return source;
+  };
+
   /**
-   * A connection of `source` with `settings`, a `channel_message` trigger
-   * on it alone, and its webhook route over a context like the request's.
+   * A connection of `source` with its bot and `policy`, a `channel_message`
+   * trigger on it alone, and its webhook route over a context like the
+   * request's.
    */
-  async function setup(settings: Record<string, string> = {}, source = "chat") {
+  async function setup(policy: ChannelPolicy | null = null, source = "chat") {
+    const botId = (++n).toString(16).padStart(16, "0");
     const created = await channels.createConnection({
       organizationId: ORG,
       source,
-      externalId: `bot-${run}-${++n}`,
+      externalId: `bot-${run}-${n}`,
     });
     if (!created) throw new Error("connection not created");
     const connection = created.connection;
-    await credentials.set(ORG, connection.id, {
-      bot_id: BOT_ID,
-      bot_token: "bot-token-example",
-      signing_secret: SECRET,
-      ...settings,
-    });
+    await credentials.saveAccount(
+      { organizationId: ORG, connectionId: connection.id },
+      botId,
+      {
+        api: { type: "token", secret: "bot-token-example", createdBy: null },
+        webhook: { type: "webhook", secret: SECRET, createdBy: null },
+      },
+    );
+    if (policy) await channels.setConnectionPolicy(ORG, connection.id, policy);
     const automation = await automations.create({
       organization_id: ORG,
       name: "On deco.chat lines",
@@ -292,7 +301,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
         db: database.db,
         storage: {
           channels,
-          channelCredentials: credentials,
+          credentials,
           channelWebhooks: webhooks,
         },
       } as unknown as StudioContext);
@@ -305,7 +314,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
         headers: { "content-type": "application/json", ...sign(body) },
         body,
       });
-    return { connection, deliver };
+    return { connection, botId, deliver };
   }
 
   /** The `channelEvent` runs of a connection, oldest first. */
@@ -384,7 +393,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   }, 60_000);
 
   it("a redelivery joins the delivery's run: one run, one welcome, the line stored once", async () => {
-    const { connection, deliver } = await setup({
+    const { connection, botId, deliver } = await setup({
       welcome_message: "Hi, room!",
     });
     const room = `room_${run}_b`;
@@ -405,7 +414,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     expect(sent[0]!.path).toContain(room);
     expect(sent[0]!.body).toMatchObject({
       text: "Hi, room!",
-      client_id: `welcome-${BOT_ID}-${room}`,
+      client_id: `welcome-${botId}-${room}`,
     });
 
     // The room's first line asks again under the same client_id: deco.chat
@@ -420,7 +429,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     expect(await runsOf(connection.id)).toHaveLength(2);
     expect(await storedIds(connection.id)).toEqual(["7"]);
     expect(new Set(sent.map((s) => s.body.client_id))).toEqual(
-      new Set([`welcome-${BOT_ID}-${room}`]),
+      new Set([`welcome-${botId}-${room}`]),
     );
     expect(kept.size).toBe(1);
 
@@ -433,7 +442,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
 
   it("a line the allowlist refuses is stored, marked offered and offered to no trigger; the notice is posted once", async () => {
     const { connection, deliver } = await setup({
-      allowed_email_domains: "example.com",
+      allow: { email_domains: ["example.com"] },
     });
     const room = `room_${run}_c`;
     await deliver(installed(room));
@@ -480,7 +489,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
         return events;
       },
     });
-    const { connection, deliver } = await setup(
+    const { connection, botId, deliver } = await setup(
       { welcome_message: "Hi, room!" },
       "chat_retry_example",
     );
@@ -494,15 +503,15 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     // Sent by each try of the step, kept once.
     expect(sent).toHaveLength(2);
     expect(new Set(sent.map((s) => s.body.client_id))).toEqual(
-      new Set([`welcome-${BOT_ID}-${room}`]),
+      new Set([`welcome-${botId}-${room}`]),
     );
     expect(kept.size).toBe(1);
   }, 60_000);
 
   it("a parse that fails for a while is tried again until it passes", async () => {
-    const { connection, deliver } = await setup();
+    const { connection, deliver } = await setup(null, failingProvider());
     const room = `room_${run}_e`;
-    credentialsFail = { down: 2 };
+    mappingFails = { down: 2 };
     expect((await deliver(line(room, 20))).status).toBe(200);
     await settle(connection.id);
     expect((await runsOf(connection.id)).map((r) => r.status)).toEqual([
@@ -512,10 +521,10 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   }, 60_000);
 
   it("a delivery whose run ended in an error is run again on its resend, once", async () => {
-    const { connection, deliver } = await setup();
+    const { connection, deliver } = await setup(null, failingProvider());
     const room = `room_${run}_e2`;
     const body = line(room, 21);
-    credentialsFail = "bug";
+    mappingFails = "bug";
     expect((await deliver(body)).status).toBe(200);
     await settle(connection.id);
     const base = nativeRunId(connection.id, `evt-${room}-21`);
@@ -524,7 +533,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     ]);
     expect(await storedIds(connection.id)).toEqual([]);
 
-    credentialsFail = null;
+    mappingFails = null;
     expect(await (await deliver(body)).json()).toEqual({ received: true });
     expect(await (await deliver(body)).json()).toEqual({
       received: true,

@@ -11,9 +11,9 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
-import { ChannelCredentialStorage } from "../../storage/channel-credentials";
 import { getSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
+import { CredentialStorage } from "../../storage/credentials";
 import { __setNativeProviderForTesting } from "../../tools/channels/native";
 import { hmacSha256Matches } from "../../tools/channels/native/webhook";
 import type { ChannelProvider } from "../../tools/channels/provider";
@@ -28,7 +28,7 @@ const sign = (body: string, secret = SECRET) =>
 
 /**
  * A native source as the route sees one: signs with the connection's
- * `webhook_secret` (`X-Example-Signature`), names each delivery
+ * `webhook` secret (`X-Example-Signature`), names each delivery
  * (`X-Example-Delivery`), and sends one message per delivery.
  */
 function exampleProvider(handled: unknown[], failNext: { on: boolean }) {
@@ -43,8 +43,7 @@ function exampleProvider(handled: unknown[], failNext: { on: boolean }) {
     callTool: async () => {
       throw new Error("no actions");
     },
-    verifyWebhook: async ({ rawBody, headers }, credential) => {
-      const secret = credential?.webhook_secret;
+    verifyWebhook: async ({ rawBody, headers }, secret) => {
       const signature = headers.get("x-example-signature") ?? "";
       return secret && hmacSha256Matches(secret, rawBody, signature)
         ? { ok: true, deliveryId: headers.get("x-example-delivery") }
@@ -77,7 +76,7 @@ describe("the native channel webhook route", () => {
   let database: StudioDatabase;
   let app: Awaited<ReturnType<typeof createApp>>;
   let channels: ChannelsStorage;
-  let credentials: ChannelCredentialStorage;
+  let credentials: CredentialStorage;
   let handled: unknown[];
   let failNext: { on: boolean };
 
@@ -110,10 +109,12 @@ describe("the native channel webhook route", () => {
       externalId: "bot-1",
     });
     if (!created) throw new Error("connection not created");
-    await credentials.set(org, created.connection.id, {
-      webhook_secret: SECRET,
-    });
-    return created.connection.id;
+    const { id } = created.connection;
+    await credentials.save(
+      { organizationId: org, connectionId: id, purpose: "webhook" },
+      { type: "webhook", secret: SECRET, createdBy: null },
+    );
+    return id;
   };
 
   const messages = (connectionId: string) =>
@@ -129,7 +130,7 @@ describe("the native channel webhook route", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    credentials = new ChannelCredentialStorage(
+    credentials = new CredentialStorage(
       database.db,
       new CredentialVault(getSettings().encryptionKey),
     );

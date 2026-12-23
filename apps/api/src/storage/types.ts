@@ -567,7 +567,7 @@ export interface ChannelsConversationLabelTable {
   created_at: ChannelsStamp;
 }
 
-/** Migration 312: a native connection's credential, vault-encrypted. */
+/** Migration 312: read only by `tools/channels/native/copy-chat-credentials.ts`. */
 export interface ChannelsConnectionCredentialTable {
   connection_id: string;
   organization_id: string;

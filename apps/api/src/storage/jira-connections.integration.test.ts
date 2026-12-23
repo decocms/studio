@@ -56,6 +56,15 @@ describe("JiraConnectionStorage", () => {
   const connections = () =>
     database.db.selectFrom("channels.connections").selectAll().execute();
 
+  const webhookSecret = async (connectionId: string) =>
+    (
+      await new CredentialStorage(database.db, vault).read({
+        organizationId: ORG,
+        connectionId,
+        purpose: "webhook",
+      })
+    )?.secret;
+
   it("connects a site, with its token and signing secret and no board", async () => {
     const connectionId = await connect();
     expect(await connections()).toMatchObject([
@@ -77,15 +86,13 @@ describe("JiraConnectionStorage", () => {
       apiToken: "token",
       webhookVerified: false,
     });
-    expect(await jira.getWebhookSecret(ORG, connectionId)).toMatch(
-      /^[0-9a-f]{64}$/,
-    );
+    expect(await webhookSecret(connectionId)).toMatch(/^[0-9a-f]{64}$/);
     expect(await jira.selectedBoardIds(ORG, connectionId)).toEqual([]);
   });
 
   it("updates the same site in place, keeping its boards and signing secret", async () => {
     const connectionId = await connect();
-    const secret = await jira.getWebhookSecret(ORG, connectionId);
+    const secret = await webhookSecret(connectionId);
     await pick(connectionId, "42");
 
     const again = await connect({
@@ -100,7 +107,7 @@ describe("JiraConnectionStorage", () => {
       apiToken: "token-2",
     });
     expect(await connections()).toMatchObject([{ external_id: "acc-new" }]);
-    expect(await jira.getWebhookSecret(ORG, connectionId)).toBe(secret);
+    expect(await webhookSecret(connectionId)).toBe(secret);
     expect(await jira.selectedBoardIds(ORG, connectionId)).toEqual(["42"]);
   });
 
@@ -134,12 +141,12 @@ describe("JiraConnectionStorage", () => {
       connectionId,
       purpose: "webhook",
     });
-    expect(await jira.getWebhookSecret(ORG, connectionId)).toBeNull();
+    expect(await webhookSecret(connectionId)).toBeUndefined();
 
     const make = () => jira.ensureWebhookSecret(ORG, connectionId);
     const [first, second] = await Promise.all([make(), make()]);
     expect(second).toBe(first);
-    expect(await jira.getWebhookSecret(ORG, connectionId)).toBe(first);
+    expect(await webhookSecret(connectionId)).toBe(first);
   });
 
   it("gives each org its own connection to the same site, which the other can't read", async () => {

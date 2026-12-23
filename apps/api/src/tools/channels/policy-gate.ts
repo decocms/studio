@@ -7,16 +7,12 @@
  * batch, copy or sweep offers it.
  */
 import type {
-  ChannelCredentialStorage,
-  NativeCredential,
-} from "@/storage/channel-credentials";
-import type {
   ChannelParticipant,
   ChannelsStorage,
   InsertedMessage,
 } from "@/storage/channels";
 import { isDirect, isOwnAccount } from "./conversation-display";
-import { webhookScope } from "./native/webhook";
+import { type NativeCredentials, webhookScope } from "./native/webhook";
 import {
   allowedBy,
   type ChannelPolicy,
@@ -46,9 +42,9 @@ export interface PolicyGateDeps {
     | "conversationsWithOtherMessages"
     | "markOffered"
   >;
-  /** Connections' credentials, for a native provider's own policy and
-   *  lookups (deco.chat); a worker's source never reads them. */
-  credentials?: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  /** Connections' credentials, for a native provider's own lookups
+   *  (deco.chat); a worker's source never reads them. */
+  credentials?: NativeCredentials;
 }
 
 /** The credentials a native provider needs; throws when they aren't wired. */
@@ -66,7 +62,6 @@ interface LoadedPolicy {
   name: string | null;
   policy: ChannelPolicy | null;
   provider: ChannelProvider | undefined;
-  credential: NativeCredential | null;
 }
 
 /** A native source's provider; imported here, as the workflow does: the
@@ -79,43 +74,24 @@ async function nativeProvider(
 }
 
 /**
- * A connection's policy: the one stored on it, else what its provider kept
- * before (`legacyPolicy`). Null when there is no such connection. Throws on
- * a stored policy that doesn't parse: its messages wait unoffered rather
- * than go out under no policy.
+ * A connection's policy, with what judging its messages needs. Null when
+ * there is no such connection. Throws on a stored policy that doesn't parse:
+ * its messages wait unoffered rather than go out under no policy.
  */
 async function loadPolicy(
-  deps: Pick<PolicyGateDeps, "channels" | "credentials">,
+  channels: PolicyGateDeps["channels"],
   connectionId: string,
 ): Promise<LoadedPolicy | null> {
-  const row = await deps.channels.connectionPolicy(connectionId);
+  const row = await channels.connectionPolicy(connectionId);
   if (!row) return null;
-  const provider = await nativeProvider(row.source);
-  const credential =
-    provider?.legacyPolicy || provider?.policyIdentity
-      ? await credentialsOf(deps).get(row.organizationId, connectionId)
-      : null;
   return {
     organizationId: row.organizationId,
     source: row.source,
     externalId: row.externalId,
     name: row.name,
-    policy:
-      storedPolicy(row.policy) ?? provider?.legacyPolicy?.(credential) ?? null,
-    provider,
-    credential,
+    policy: storedPolicy(row.policy),
+    provider: await nativeProvider(row.source),
   };
-}
-
-/**
- * A connection's policy as it applies now (`CHANNELS_CONNECTION_POLICY_GET`,
- * deco.chat's `save_settings`): null when none was ever set.
- */
-export async function effectivePolicy(
-  deps: Pick<PolicyGateDeps, "channels" | "credentials">,
-  connectionId: string,
-): Promise<ChannelPolicy | null> {
-  return (await loadPolicy(deps, connectionId))?.policy ?? null;
 }
 
 /**
@@ -127,11 +103,11 @@ export async function effectivePolicy(
  * connection with no policy, or none at all, allows everyone.
  */
 export async function personAllowedOn(
-  deps: Pick<PolicyGateDeps, "channels" | "credentials">,
+  deps: Pick<PolicyGateDeps, "channels">,
   connectionId: string,
   person: { phone?: string | null; email?: string | null },
 ): Promise<boolean> {
-  const loaded = await loadPolicy(deps, connectionId);
+  const loaded = await loadPolicy(deps.channels, connectionId);
   return personAllowed(loaded?.policy ?? null, {
     emails: person.email ? [person.email] : [],
     phones: person.phone ? [normalizePhone(person.phone)] : [],
@@ -269,7 +245,7 @@ export async function gateChannelMessages(
   });
   const allowed: number[] = [];
   for (const [connectionId, indexes] of byConnection) {
-    const loaded = await loadPolicy(deps, connectionId);
+    const loaded = await loadPolicy(deps.channels, connectionId);
     const policy = loaded?.policy;
     const welcomes = !!(
       policy?.welcome_message && loaded?.provider?.policyApplied
@@ -288,7 +264,6 @@ export async function gateChannelMessages(
               target,
             ),
             target,
-            credential: loaded.credential,
           }
         : null;
     const who =

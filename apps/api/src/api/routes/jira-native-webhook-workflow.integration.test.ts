@@ -62,10 +62,10 @@ import {
   type AutomationsStorage,
   createAutomationsStorage,
 } from "@/storage/automations";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import fixture from "../../jira/fixtures/channel-issue.json";
@@ -197,7 +197,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
     jira = new JiraConnectionStorage(database.db, vault);
-    const credentials = new ChannelCredentialStorage(database.db, vault);
+    const credentials = new CredentialStorage(database.db, vault);
     const webhooks = new ChannelWebhookStorage(database.db);
     const segments = new ChannelSegmentsStorage(database.db);
 
@@ -300,9 +300,8 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
         db: database.db,
         storage: {
           channels,
-          channelCredentials: credentials,
+          credentials,
           channelWebhooks: webhooks,
-          jiraConnections: jira,
         },
       } as unknown as StudioContext);
       await next();

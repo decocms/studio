@@ -14,6 +14,7 @@ import {
 } from "../src/database/test-db-pg";
 import { CredentialVault } from "../src/encryption/credential-vault";
 import { ChannelsStorage } from "../src/storage/channels";
+import { CredentialStorage } from "../src/storage/credentials";
 import { JiraConnectionStorage } from "../src/storage/jira-connections";
 import { up } from "./330-jira-connections";
 
@@ -64,6 +65,15 @@ describe("migration 330 — Jira connections", () => {
     return connectionId ?? "";
   };
 
+  const webhookSecret = async (organizationId: string, connectionId: string) =>
+    (
+      await new CredentialStorage(database.db, vault).read({
+        organizationId,
+        connectionId,
+        purpose: "webhook",
+      })
+    )?.secret;
+
   const copied = async () => ({
     sites: await database.db
       .selectFrom("channels.jira_connections")
@@ -99,9 +109,9 @@ describe("migration 330 — Jira connections", () => {
       apiToken: "t1",
       webhookVerified: false,
     });
-    expect(await jira.getWebhookSecret("org_1", signed)).toBe("s1");
+    expect(await webhookSecret("org_1", signed)).toBe("s1");
     expect((await jira.getByOrg("org_123"))?.apiToken).toBe("t2");
-    expect(await jira.getWebhookSecret("org_123", unsigned)).toBeNull();
+    expect(await webhookSecret("org_123", unsigned)).toBeUndefined();
 
     // Run again after a token was replaced: nothing changes.
     await jira.connectSite({

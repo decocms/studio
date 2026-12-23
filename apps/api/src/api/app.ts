@@ -295,8 +295,8 @@ import {
 } from "@/automations/channel-event-workflow";
 import { stopPausedRuns } from "@/dbos/pause";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { allowedMessages } from "@/tools/channels/policy-gate";
 import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
@@ -2340,7 +2340,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Message triggers: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
-  const channelCredentials = new ChannelCredentialStorage(
+  const channelCredentials = new CredentialStorage(
     database.db,
     new CredentialVault(getSettings().encryptionKey),
   );
