@@ -185,9 +185,10 @@
  * Version 26 removes Jira's three scheduled sweeps. `jiraSettleWorkflow` and
  * `jiraChannelBackfillWorkflow` take the organization and the connection
  * instead of the integration's id, and `jiraTransition` and `settleJiraMove`
- * are tried again as `parse` is. A v25 settle wait or backfill still running
- * strands: the move starts nothing, the backfill is asked for again. v25
- * `channelEventWorkflow` runs are started again under v26 by the segment
- * sweep, as for v22, v24 and v25.
+ * are tried again as `parse` is. After each failed try, a `nextTry` step
+ * records whether and when the next one comes. A v25 settle wait or backfill
+ * still running strands: the move starts nothing, the backfill is asked for
+ * again. v25 `channelEventWorkflow` runs are started again under v26 by the
+ * segment sweep, as for v22, v24 and v25.
  */
 export const DBOS_WORKFLOW_VERSION = "26";

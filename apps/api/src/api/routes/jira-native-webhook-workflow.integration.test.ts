@@ -247,6 +247,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       db: database.db,
       credentials,
       sourceRetryMs: 10,
+      maxWaitingRuns: 1,
     });
     setJiraChannelRuntime({ db: database.db, encryptionKey });
     // Where a settle wait enqueues the fire; nothing here runs it.
@@ -322,12 +323,12 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       fakeJira(input)) as unknown as typeof fetch;
   });
 
-  /** Rate-limits the first read of `path`, for longer than the client waits
+  /** Rate-limits the first reads of `path`, for longer than the client waits
    *  in place. Returns when each read came. */
-  const limitOnce = (path: string) => {
+  const limitFirst = (path: string, times = 1) => {
     const reads: number[] = [];
     globalThis.fetch = (async (input: unknown) => {
-      if (String(input).includes(path) && reads.push(Date.now()) === 1) {
+      if (String(input).includes(path) && reads.push(Date.now()) <= times) {
         return new Response("Rate limited", {
           status: 429,
           headers: { "Retry-After": "6" },
@@ -480,13 +481,40 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
 
   it("reads the issue again when Jira rate-limits it, no sooner than Jira asked, and stores it", async () => {
     await deleteComment();
-    const reads = limitOnce(`/rest/api/3/issue/${ISSUE}`);
+    const reads = limitFirst(`/rest/api/3/issue/${ISSUE}`);
     const body = commentUpdated(5);
     expect((await toNative(body, signed(body))).status).toBe(200);
     await finishAll(body);
     expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(6_000);
     expect((await comment())?.deleted_at).toBeNull();
     expect((await connection()).source_error).toBeNull();
+  }, 60_000);
+
+  it("lets only so many runs of the connection wait for Jira", async () => {
+    limitFirst("/rest/api/3/issue/", 2);
+    const statusOf = async (body: string) => (await runsFor(body))[0]?.status;
+    const first = commentUpdated(10);
+    await toNative(first, signed(first));
+    const { workflowID } = (await runsFor(first))[0]!;
+    const waits = async () =>
+      (await DBOS.listWorkflowSteps(workflowID))?.some(
+        (step) => step.name === "nextTry",
+      );
+    while (!(await waits())) await Bun.sleep(50);
+
+    // Another issue's, so it runs beside the first, which takes the one place.
+    const second = JSON.stringify({
+      timestamp: 1_765_400_000_000,
+      webhookEvent: "comment_updated",
+      issue: { id: "10002", key: "EX-2" },
+      comment: { id: "40009" },
+    });
+    await toNative(second, signed(second));
+    await finishAll(second);
+    expect(await statusOf(second)).toBe("ERROR");
+    expect(await statusOf(first)).toBe("PENDING");
+    await finishAll(first);
+    expect(await statusOf(first)).toBe("SUCCESS");
   }, 60_000);
 
   it("shows on the connection that Jira refused the read, until one goes well", async () => {
@@ -622,7 +650,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
         await DBOS.listWorkflows({ workflowName: "fireAutomationWorkflow" })
       ).filter((w) => w.workflowID.endsWith(`:${SETTLED_MOVE}`));
 
-    const reads = limitOnce("/rest/api/3/changelog/bulkfetch");
+    const reads = limitFirst("/rest/api/3/changelog/bulkfetch");
     const body = statusChanged(SETTLED_MOVE);
     expect((await toNative(body, signed(body))).status).toBe(200);
     await finishAll(body);

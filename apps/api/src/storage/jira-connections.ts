@@ -102,7 +102,11 @@ export class JiraConnectionStorage {
         ).id;
       await trx
         .updateTable("channels.connections")
-        .set({ external_id: params.externalId, updated_at: new Date() })
+        .set({
+          external_id: params.externalId,
+          source_error: null,
+          updated_at: new Date(),
+        })
         .where("organization_id", "=", params.organizationId)
         .where("id", "=", connectionId)
         .execute();
@@ -237,8 +241,8 @@ export class JiraConnectionStorage {
 
   /**
    * Claim one transition for dispatch. Exactly one caller gets `true` per
-   * (issue, changelog entry) — the webhook, its redelivery and the poll can all
-   * see the same entry, and only the winner may start the run.
+   * (issue, changelog entry) — the webhook and its redelivery can both see the
+   * same entry, and only the winner may start the run.
    */
   async claimTrigger(
     organizationId: string,

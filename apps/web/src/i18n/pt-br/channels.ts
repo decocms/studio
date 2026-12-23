@@ -190,6 +190,7 @@ export const channels = {
   "channels.noMessages": "Nenhuma mensagem ainda",
   "channels.status.receiving": "Recebendo · último evento {time}",
   "channels.status.waiting": "Esperando o primeiro evento",
+  "channels.status.noBoard": "Nenhum board escolhido ainda",
   "channels.status.failing": "A sincronização está falhando",
   "channels.count.conversations": "Conversas",
   "channels.count.messages": "Mensagens",

@@ -1552,13 +1552,15 @@ describe("JiraClient channel reads", () => {
   it("retries in place a 429 whose wait fits its own backoff", async () => {
     let requests = 0;
     await withFetch(
-      () =>
-        ++requests === 1
-          ? new Response("slow down", {
-              status: 429,
-              headers: { "Retry-After": "0" },
-            })
-          : new Response("Issue does not exist", { status: 404 }),
+      (url) =>
+        url.pathname.endsWith("/myself")
+          ? Response.json({ accountId: "acc-bot" })
+          : ++requests === 1
+            ? new Response("slow down", {
+                status: 429,
+                headers: { "Retry-After": "0" },
+              })
+            : new Response("Issue does not exist", { status: 404 }),
       async () => {
         expect(await client().getChannelIssue("10001")).toBeNull();
       },
@@ -1622,11 +1624,46 @@ describe("JiraClient channel reads", () => {
 
   it("reads a missing issue as null", async () => {
     await withFetch(
-      () => new Response("Issue does not exist", { status: 404 }),
+      (url) =>
+        url.pathname.endsWith("/myself")
+          ? Response.json({ accountId: "acc-bot" })
+          : new Response("Issue does not exist", { status: 404 }),
       async () => {
         expect(await client().getChannelIssue("10001")).toBeNull();
       },
     );
+  });
+
+  it("takes a 404 as a refusal when Jira no longer takes the token", async () => {
+    await withFetch(
+      (url) =>
+        new Response("no", {
+          status: url.pathname.endsWith("/myself") ? 401 : 404,
+        }),
+      async () => {
+        const err = await client()
+          .getChannelIssue("10001")
+          .catch((e: unknown) => e);
+        expect(jiraRefusalOf(err)).toContain("(401)");
+      },
+    );
+  });
+
+  it("matches a board's scope against the issue as it is, not as the index last saw it", async () => {
+    let query: URLSearchParams | undefined;
+    await withFetch(
+      (url) => {
+        query = url.searchParams;
+        return Response.json({ issues: [{ id: "10001" }] });
+      },
+      async () => {
+        expect(await client().matchesScope('project = "EX"', "10001")).toBe(
+          true,
+        );
+      },
+    );
+    expect(query?.get("jql")).toBe('(project = "EX") AND (id = 10001)');
+    expect(query?.get("reconcileIssues")).toBe("10001");
   });
 });
 

@@ -169,7 +169,7 @@ async function saveBoardSelection(
   const connection = await connectionOf(ctx, target);
   if (!connection.webhookVerified) {
     throw new Error(
-      "Jira hasn't called this connection's webhook yet: register it in Jira (webhook_setup), then comment on any issue.",
+      "Jira hasn't called this connection's webhook yet: register it in Jira with the URL and the secret on the connection's page in Studio, then comment on any issue.",
     );
   }
   const client = clientOf(connection);
@@ -219,10 +219,13 @@ async function saveBoardSelection(
 }
 
 /** Where Jira sends this connection's deliveries, and what it signs them
- *  with: the secret for an owner or admin only, since it lets its holder
- *  sign deliveries. */
+ *  with. The secret lets its holder sign deliveries: it is for an owner or
+ *  admin in their own session (the connection's page), not for an agent or a
+ *  key acting for them. */
 async function webhookSetup(ctx: StudioContext, target: ChannelTarget) {
-  const signingSecret = hasAdminRole(ctx.access.getRole())
+  const inPerson =
+    ctx.auth.method === "session" && hasAdminRole(ctx.access.getRole());
+  const signingSecret = inPerson
     ? await ctx.storage.jiraConnections.ensureWebhookSecret(
         target.organizationId,
         target.connectionId,
@@ -687,7 +690,7 @@ const SETUP_ACTIONS: Record<string, JiraAction<ChannelTarget>> = {
   ),
   webhook_setup: action(
     { scope: "channels:manage", args: [] },
-    "The webhook to register in Jira (Settings → System → WebHooks), the only way Studio hears of a change: its URL, and the secret to paste in its Secret field (null for anyone but an owner or admin). Jira's deliveries are taken only signed with that secret. Boards can be picked after the first one, which commenting on any issue sends.",
+    "The webhook to register in Jira (Settings → System → WebHooks), the only way Studio hears of a change: its URL, and the secret to paste in its Secret field, which an owner or admin sees on the connection's page in Studio (null to anyone else, to agents and to keys). Jira's deliveries are taken only signed with that secret. Boards can be picked after the first one, which commenting on any issue sends.",
     z.object({}).strict(),
     (ctx, target) => webhookSetup(ctx, target),
   ),

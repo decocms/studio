@@ -99,6 +99,7 @@ function fakeJira() {
   const state = {
     onBoards: new Set(["42", "43"]),
     deleted: false,
+    revoked: false,
     unreadableFilter: null as string | null,
     comments: structuredClone(fixture.comments) as unknown[],
   };
@@ -145,8 +146,13 @@ function fakeJira() {
         state.onBoards.has(boardId);
       return { issues: on ? [{ id: "10001" }] : [] };
     }
+    if (path === "/rest/api/3/myself") {
+      return state.revoked
+        ? new Response("no", { status: 401 })
+        : { accountId: "acc-bot" };
+    }
     if (path === "/rest/api/3/issue/10001") {
-      if (state.deleted) {
+      if (state.deleted || state.revoked) {
         return new Response("Issue does not exist", { status: 404 });
       }
       return {
@@ -411,6 +417,16 @@ describe("Jira issue → channel (real Postgres)", () => {
     expect(await threads()).toEqual({
       "board:42": deleted(ISSUE_MESSAGES),
       "board:43": deleted(ISSUE_MESSAGES),
+    });
+  });
+
+  it("deletes nothing when Jira no longer takes the token", async () => {
+    await run();
+    jira.state.revoked = true;
+    expect(await run()).toMatchObject({ status: "error" });
+    expect(await threads()).toEqual({
+      "board:42": ISSUE_MESSAGES,
+      "board:43": ISSUE_MESSAGES,
     });
   });
 

@@ -73,6 +73,7 @@ async function jiraSettleWorkflowFn(
   await DBOS.sleep(settleWindowMs() + CLOCK_SKEW_MS);
   await retryStep(
     "settleJiraMove",
+    target.connectionId,
     `[jira-trigger] settling ${transition.issueKey}`,
     () => settleReportedMove(target, transition),
   );
@@ -155,6 +156,7 @@ export async function settleDeliveredTransition(
 ): Promise<void> {
   const move = await retryStep(
     "jiraTransition",
+    connectionId,
     `[jira-trigger] connection ${connectionId}: reading a status change`,
     () => deliveredMove(connectionId, body),
   );

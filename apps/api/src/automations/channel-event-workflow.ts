@@ -134,6 +134,8 @@ export interface ChannelEventRuntime {
   credentials?: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
   /** The first wait for a source that can't be read: a minute but in tests. */
   sourceRetryMs?: number;
+  /** `MAX_WAITING_RUNS` but in tests. */
+  maxWaitingRuns?: number;
 }
 
 let runtime: ChannelEventRuntime | null = null;
@@ -279,6 +281,7 @@ async function parse(
   if (!credentials) throw new Error("The channelEvent workflow is not wired");
   return retryStep(
     "parse",
+    input.connectionId,
     `[channels] connection ${input.connectionId}: parsing a delivery`,
     () =>
       nativeDeliveryEvents(
@@ -401,6 +404,7 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   try {
     stored = await retryStep(
       "store",
+      input.connectionId,
       `[channels] connection ${input.connectionId}: storing a batch`,
       () => storeStep(input.connectionId, events, !!input.native),
     );
@@ -486,38 +490,77 @@ async function tidy(connectionId: string, files: BatchFiles) {
   }
 }
 
+/** How many runs of one connection may wait for their next try in this
+ *  process: each keeps its input in memory. */
+const MAX_WAITING_RUNS = 500;
+
+/** The runs being tried again now, by connection, the oldest first. */
+const retrying = new Map<string, Set<object>>();
+
 /**
  * Runs a step, again while it fails, for up to `RETRY_FOR_MS` of waits: the
  * source has its answer, so the run is the only retry. Throws, logged with
- * the run's id (whose input is the delivery), on a failure no retry passes
- * (`neverStores`) or once that time is spent. `what` starts the log lines.
+ * the run's id (whose input is the delivery), once it isn't tried again
+ * (`nextTry`). `what` starts the log lines.
  */
 export async function retryStep<T>(
   name: string,
+  connectionId: string,
   what: string,
   step: () => Promise<T>,
 ): Promise<T> {
+  const run = {};
+  const runs = retrying.get(connectionId) ?? new Set<object>();
+  retrying.set(connectionId, runs);
   let waited = 0;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await DBOS.runStep(step, { name });
-    } catch (err) {
-      const wait = waitAfter(err, attempt - 1);
-      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
-        console.error(
-          `${what} failed for good (${neverStores(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); what is dropped is the input of workflow ${DBOS.workflowID}`,
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await DBOS.runStep(step, { name });
+      } catch (err) {
+        const ahead = [...runs.add(run)].indexOf(run);
+        // A step, so that a replay does as the run did: the others are this
+        // process's own, and the wait partly random.
+        const next = await DBOS.runStep(
+          async () => nextTry(err, { attempt, waited, ahead }),
+          { name: "nextTry" },
+        );
+        if ("stop" in next) {
+          console.error(
+            `${what} failed for good (${next.stop}); what is dropped is the input of workflow ${DBOS.workflowID}`,
+            err,
+          );
+          throw err;
+        }
+        console.warn(
+          `${what} failed (try ${attempt}); trying again in ${next.wait / 1000}s`,
           err,
         );
-        throw err;
+        await pause(next.wait);
+        waited += next.wait;
       }
-      console.warn(
-        `${what} failed (try ${attempt}); trying again in ${wait / 1000}s`,
-        err,
-      );
-      await pause(wait);
-      waited += wait;
     }
+  } finally {
+    runs.delete(run);
   }
+}
+
+/** The wait before a failed step's next try, or why it has none. `waited`:
+ *  the run's waits so far; `ahead`: its connection's runs that wait since
+ *  before it. */
+export function nextTry(
+  err: unknown,
+  run: { attempt: number; waited: number; ahead: number },
+): { wait: number } | { stop: string } {
+  if (neverStores(err)) return { stop: "a failure no retry passes" };
+  const wait = waitAfter(err, run.attempt - 1);
+  if (run.waited + wait > RETRY_FOR_MS) {
+    return { stop: `still failing after ${run.attempt} tries` };
+  }
+  if (run.ahead >= (runtime?.maxWaitingRuns ?? MAX_WAITING_RUNS)) {
+    return { stop: `${run.ahead} runs of its connection wait already` };
+  }
+  return { wait };
 }
 
 /** The wait before a step's or an offer's next try: 1s, doubling, at most
@@ -526,17 +569,19 @@ const backoff = (attempt: number) =>
   exponentialBackoffWithJitter(10_000, 1_000, attempt, 2, 0);
 
 /** `backoff`, but minutes, up to 10, after a `SourceUnavailableError`, and at
- *  least what the source asked. Told by its property: DBOS replays a step's
- *  error as a plain `Error` with its own properties. */
+ *  least what the source asked; up to half more, so that runs that failed
+ *  together don't try again together. Told by its property: DBOS replays a
+ *  step's error as a plain `Error` with its own properties. */
 function waitAfter(err: unknown, attempt: number): number {
   if (!(err instanceof Object && "retryAfterMs" in err)) {
     return backoff(attempt);
   }
-  const first = requireRuntime().sourceRetryMs ?? 60_000;
-  return Math.max(
+  const first = runtime?.sourceRetryMs ?? 60_000;
+  const least = Math.max(
     Number(err.retryAfterMs),
     exponentialBackoffWithJitter(10 * 60_000, first, attempt, 2, 0),
   );
+  return Math.round(least * (1 + Math.random() / 2));
 }
 
 /**

@@ -420,6 +420,10 @@ function Overview({ connection }: { connection: Connection }) {
         : "—"
       : n.toLocaleString(language);
 
+  const noBoard =
+    connection.source === "jira" &&
+    !!data?.connection.webhook_verified_at &&
+    data.counts.conversations === 0;
   const status = error
     ? { tone: "bg-destructive", label: t("channels.status.failing") }
     : lastEvent
@@ -427,7 +431,12 @@ function Overview({ connection }: { connection: Connection }) {
           tone: "bg-success",
           label: t("channels.status.receiving", { time: ago(lastEvent) }),
         }
-      : { tone: "bg-muted-foreground/40", label: t("channels.status.waiting") };
+      : {
+          tone: "bg-muted-foreground/40",
+          label: t(
+            noBoard ? "channels.status.noBoard" : "channels.status.waiting",
+          ),
+        };
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 @2xl:overflow-y-auto @2xl:p-8">

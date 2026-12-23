@@ -71,7 +71,7 @@ import {
   type Verdict,
 } from "./order-rules";
 
-// Off the every-5-minutes sweeps (Jira trigger, board transitions). Listed,
+// Off the every-5-minutes sweeps (board transitions, channel turns). Listed,
 // not `3-59/5`: DBOS's parser keeps only the values divisible by the step.
 const ORDER_MONITOR_CRONTAB = "3,8,13,18,23,28,33,38,43,48,53,58 * * * *";
 

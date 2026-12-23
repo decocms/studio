@@ -154,9 +154,13 @@ describe("Jira as a channel connection (real Postgres)", () => {
   let backfills: JiraBackfillArgs[];
   const originalFetch = globalThis.fetch;
 
-  const ctx = (tool: string, role = "owner"): StudioContext =>
+  const ctx = (
+    tool: string,
+    role = "owner",
+    auth: Pick<StudioContext["auth"], "method"> = { method: "session" },
+  ): StudioContext =>
     ({
-      auth: { user: { id: USER, email: "member@example.com", role } },
+      auth: { ...auth, user: { id: USER, email: "member@example.com", role } },
       organization: { id: ORG, slug: ORG, name: ORG },
       baseUrl: "https://studio.example.com/",
       access: new AccessControl(
@@ -194,10 +198,11 @@ describe("Jira as a channel connection (real Postgres)", () => {
     tool: string,
     args: Record<string, unknown> = {},
     role = "owner",
+    auth?: Pick<StudioContext["auth"], "method">,
   ) =>
     CHANNELS_ACTION_CALL.handler(
       { connection_id: connectionId, tool, arguments: args },
-      ctx("CHANNELS_ACTION_CALL", role),
+      ctx("CHANNELS_ACTION_CALL", role, auth),
     ).then((out) => out.result as Record<string, unknown>);
 
   /** Connects the site, as Jira's first signed delivery leaves it. */
@@ -300,14 +305,14 @@ describe("Jira as a channel connection (real Postgres)", () => {
       // As an earlier release left it: named by the site.
       await database.db
         .updateTable("channels.connections")
-        .set({ external_id: HOST })
+        .set({ external_id: HOST, source_error: "Unauthorized (401)" })
         .where("id", "=", first.connection.id)
         .execute();
       jira.state.token = "rotated-token";
       const second = await connect("rotated-token", `https://${HOST}/`);
       expect(second.connection.id).toBe(first.connection.id);
-      expect((await connections()).map((c) => c.external_id)).toEqual([
-        "acc-bot",
+      expect(await connections()).toEqual([
+        expect.objectContaining({ external_id: "acc-bot", source_error: null }),
       ]);
       expect((await jiraConnections.getByOrg(ORG))?.apiToken).toBe(
         "rotated-token",
@@ -350,6 +355,19 @@ describe("Jira as a channel connection (real Postgres)", () => {
       const member = await action(connectionId, "webhook_setup", {}, "user");
       expect(member.webhook_url).toContain(connectionId);
       expect(member.signing_secret).toBeNull();
+    });
+
+    it("gives the secret in a person's own session: an agent's run and a key are told where it is", async () => {
+      for (const method of [undefined, "studioJwt", "apiKey"] as const) {
+        const setup = await action(connectionId, "webhook_setup", {}, "owner", {
+          method,
+        });
+        expect(setup.webhook_url).toContain(connectionId);
+        expect(setup.signing_secret).toBeNull();
+      }
+      await expect(
+        action(connectionId, "save_board_selection", { board_ids: ["42"] }),
+      ).rejects.toThrow("the connection's page in Studio");
     });
 
     it("must have been called before a board can be picked", async () => {
@@ -622,6 +640,13 @@ describe("Jira as a channel connection (real Postgres)", () => {
     });
 
     it("deleting the connection leaves no credential and lets another site connect", async () => {
+      // As before migration 330.
+      await sql`
+        INSERT INTO org_jira_integrations
+          (organization_id, site_url, email, api_token, created_by, connection_id)
+        VALUES (${ORG}, 'https://example.atlassian.net', 'bot@example.com',
+          'encrypted', ${USER}, ${connectionId})
+      `.execute(database.db);
       await CHANNELS_CONNECTION_DELETE.handler(
         { id: connectionId },
         ctx("CHANNELS_CONNECTION_DELETE"),
@@ -629,6 +654,8 @@ describe("Jira as a channel connection (real Postgres)", () => {
       expect(
         await database.db.selectFrom("credentials").select("id").execute(),
       ).toEqual([]);
+      const old = sql`SELECT 1 FROM org_jira_integrations`;
+      expect((await old.execute(database.db)).rows).toEqual([]);
       const { connection } = await connect("good-token", "other.atlassian.net");
       expect(connection.name).toBe("other.atlassian.net");
     });

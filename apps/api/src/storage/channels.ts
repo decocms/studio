@@ -2145,6 +2145,10 @@ export class ChannelsStorage {
   ): Promise<boolean> {
     return inTransaction(this.db, async (trx) => {
       await unlinkCredentials(trx, { organizationId, connectionId });
+      // A Jira site's row from before migration 330, while that table is there.
+      await sql`DELETE FROM org_jira_integrations
+        WHERE organization_id = ${organizationId}
+          AND connection_id = ${connectionId}`.execute(trx);
       const res = await trx
         .deleteFrom("channels.connections")
         .where("organization_id", "=", organizationId)

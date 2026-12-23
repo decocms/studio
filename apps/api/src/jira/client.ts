@@ -278,7 +278,7 @@ function statusChangeOf(history: {
 /** A request that failed, carrying the status so a caller can react to a
  *  specific one (a 400 means the request body was refused, not the request).
  *  0: no whole answer came (the network, a timeout). */
-class JiraRequestError extends Error {
+export class JiraRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
@@ -768,6 +768,8 @@ export class JiraClient {
       jql: narrowJql(scopeJql, `id = ${issueId}`),
       maxResults: "1",
       fields: "id",
+      // The search index runs behind: this has it read the issue as it is.
+      reconcileIssues: issueId,
     });
     const page = await this.request<{ issues?: unknown[] }>(
       `/rest/api/3/search/jql?${query}`,
@@ -779,7 +781,8 @@ export class JiraClient {
    * One issue as its channel thread mirrors it: every field, the schema of
    * each (to find the sprint field, whose id differs per site), its whole
    * changelog and its comments. Null when Jira says it doesn't exist, which
-   * is also what it says to a credential that may no longer see it.
+   * is also what it says to a credential that may no longer see it. Throws
+   * when Jira no longer takes the credential at all.
    */
   async getChannelIssue(issueId: string): Promise<JiraChannelIssueRead | null> {
     const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
@@ -790,8 +793,11 @@ export class JiraClient {
     try {
       issue = await this.request(`${path}?fields=*all&expand=changelog,schema`);
     } catch (err) {
-      if (err instanceof JiraRequestError && err.status === 404) return null;
-      throw err;
+      if (!(err instanceof JiraRequestError && err.status === 404)) throw err;
+      // A revoked or expired token may get a 404 too, as if signed out:
+      // `/myself` answers it with a 401.
+      await this.myself();
+      return null;
     }
     let changelog = issue.changelog?.histories ?? [];
     if ((issue.changelog?.total ?? 0) > changelog.length) {
