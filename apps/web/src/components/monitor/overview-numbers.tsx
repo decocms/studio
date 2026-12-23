@@ -1,6 +1,6 @@
 /** The Overview's four most important numbers: each its figure, how it moved, and its shape. */
 
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useId, useRef, useState } from "react";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import {
   Tooltip,
@@ -44,6 +44,31 @@ const WIDE = [
   "xl:grid-cols-4",
 ] as const;
 
+/**
+ * Grid order: cards take the even slots, the opened chart the odd one right
+ * after the last card of its row, so it opens under the card that was clicked.
+ * Whole class names, so Tailwind sees them.
+ */
+const CARD_ORDER = ["order-0", "order-2", "order-4", "order-6"] as const;
+const DETAIL_ORDER = ["order-1", "order-3", "order-5", "order-7"] as const;
+const DETAIL_ORDER_SM = [
+  "sm:order-1",
+  "sm:order-3",
+  "sm:order-5",
+  "sm:order-7",
+] as const;
+const DETAIL_ORDER_XL = [
+  "xl:order-1",
+  "xl:order-3",
+  "xl:order-5",
+  "xl:order-7",
+] as const;
+
+/** The last card on the opened card's row, for `columns` per row. */
+function rowEnd(at: number, columns: number, count: number): number {
+  return Math.min(count - 1, Math.floor(at / columns) * columns + columns - 1);
+}
+
 function Help({ text }: { text: string }) {
   return (
     <Tooltip>
@@ -66,54 +91,78 @@ export function NumberCards({
   numbers,
   expanded = null,
   onExpand,
+  detail,
 }: {
   numbers: OverviewNumber[];
   /** The key of the card opened up under the row. */
   expanded?: string | null;
   onExpand?: (key: string | null) => void;
+  /** The opened card's chart, drawn under that card's row. */
+  detail?: ReactNode;
 }) {
   const t = useT();
+  const detailId = useId();
   if (numbers.length === 0) return null;
+  const count = Math.min(numbers.length, CARDS);
+  const at = numbers.findIndex((n) => n.key === expanded);
   return (
     <div
       className={cn(
         "grid grid-cols-1 gap-4",
-        numbers.length > 1 && "sm:grid-cols-2",
-        WIDE[Math.min(numbers.length, CARDS) - 1],
+        count > 1 && "sm:grid-cols-2",
+        WIDE[count - 1],
       )}
     >
-      {numbers.map((n) => (
-        <MetricCard
-          key={n.key}
-          title={n.label}
-          value={n.value ?? undefined}
-          caption={
-            n.value === null ? (
-              <Skeleton className="h-9 w-3/5 rounded-lg" />
-            ) : (
-              n.change
-            )
-          }
-          aside={<Help text={n.help} />}
-          className={cn(
-            n.kpi?.points && onExpand && "relative surface-interactive",
-            expanded === n.key && "bg-accent",
+      {numbers.map((n, i) => (
+        // The chart follows its card in the DOM, so Tab and screen readers reach
+        // it next; `order-*` only moves it under the card's row.
+        <Fragment key={n.key}>
+          <MetricCard
+            title={n.label}
+            value={n.value ?? undefined}
+            caption={
+              n.value === null ? (
+                <Skeleton className="h-9 w-3/5 rounded-lg" />
+              ) : (
+                n.change
+              )
+            }
+            aside={<Help text={n.help} />}
+            className={cn(
+              CARD_ORDER[i],
+              n.kpi?.points && onExpand && "relative surface-interactive",
+              expanded === n.key && "bg-accent",
+            )}
+          >
+            <div className="mt-auto h-16">
+              {n.value === null ? <Skeleton className="h-full" /> : n.chart}
+            </div>
+            {n.kpi?.points && onExpand && (
+              // Over the whole card, under the "?" so its tooltip still opens.
+              <button
+                type="button"
+                aria-expanded={expanded === n.key}
+                aria-controls={expanded === n.key ? detailId : undefined}
+                aria-label={t("monitor.chart.expand", { metric: n.label })}
+                onClick={() => onExpand(expanded === n.key ? null : n.key)}
+                className="focus-ring absolute inset-0 cursor-pointer rounded-[inherit]"
+              />
+            )}
+          </MetricCard>
+          {detail && i === at && (
+            <div
+              id={detailId}
+              className={cn(
+                "col-span-full",
+                DETAIL_ORDER[rowEnd(at, 1, count)],
+                DETAIL_ORDER_SM[rowEnd(at, count > 1 ? 2 : 1, count)],
+                DETAIL_ORDER_XL[rowEnd(at, count, count)],
+              )}
+            >
+              {detail}
+            </div>
           )}
-        >
-          <div className="mt-auto h-16">
-            {n.value === null ? <Skeleton className="h-full" /> : n.chart}
-          </div>
-          {n.kpi?.points && onExpand && (
-            // Over the whole card, under the "?" so its tooltip still opens.
-            <button
-              type="button"
-              aria-expanded={expanded === n.key}
-              aria-label={t("monitor.chart.expand", { metric: n.label })}
-              onClick={() => onExpand(expanded === n.key ? null : n.key)}
-              className="focus-ring absolute inset-0 cursor-pointer rounded-[inherit]"
-            />
-          )}
-        </MetricCard>
+        </Fragment>
       ))}
     </div>
   );
@@ -228,6 +277,22 @@ export function OverviewNumbers({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState<string | null>(null);
+  // A tall chart can still end below the fold: bring it into view once per
+  // opening, not on every refresh of the live numbers.
+  const shown = useRef<string | null>(null);
+  const expand = (key: string | null) => {
+    shown.current = null;
+    setExpanded(key);
+  };
+  const reveal = (node: HTMLDivElement | null) => {
+    if (!node || !expanded || shown.current === expanded) return;
+    shown.current = expanded;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollIntoView({
+      block: "nearest",
+      behavior: still ? "auto" : "smooth",
+    });
+  };
   const { org } = useProjectContext();
   const deco = useDecoOverview(project, today);
   const site = project ?? { site: "", analyticsSite: "" };
@@ -431,23 +496,25 @@ export function OverviewNumbers({
     .slice(0, CARDS);
   const open = numbers.find((n) => n.key === expanded);
   return (
-    <div className="flex flex-col gap-4">
-      <NumberCards
-        numbers={numbers}
-        expanded={open ? expanded : null}
-        onExpand={setExpanded}
-      />
-      {open?.kpi && (
-        <ExpandedMetric
-          // A new metric starts from its own reference days.
-          key={open.key}
-          kpi={open.kpi}
-          title={open.label}
-          changes={deploys ?? []}
-          dayStart={dayStart}
-          onClose={() => setExpanded(null)}
-        />
-      )}
-    </div>
+    <NumberCards
+      numbers={numbers}
+      expanded={open ? expanded : null}
+      onExpand={expand}
+      detail={
+        open?.kpi && (
+          <div ref={reveal} className="scroll-mt-4">
+            <ExpandedMetric
+              // A new metric starts from its own reference days.
+              key={open.key}
+              kpi={open.kpi}
+              title={open.label}
+              changes={deploys ?? []}
+              dayStart={dayStart}
+              onClose={() => expand(null)}
+            />
+          </div>
+        )
+      }
+    />
   );
 }

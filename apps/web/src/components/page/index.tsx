@@ -122,6 +122,12 @@ function PageActions({
   );
 }
 
+/** Marks a page whose header actions matter more than its title on a phone,
+ *  where they share one row with the sidebar toggle: the title gives way. */
+function PageActionsFirst() {
+  return <span hidden data-slot="page-actions-first" />;
+}
+
 /** Routes supply identity; feature pages contribute controls through the panel's slots. */
 function PageHeader({
   breadcrumbs,
@@ -146,15 +152,27 @@ function PageHeader({
   return (
     <>
       <Panel.Topbar
-        className="gap-3 border-b border-border/60 px-3"
+        className="gap-1.5 border-b border-border/60 px-2 sm:gap-3 sm:px-3"
         data-testid="page-header"
       >
-        <Panel.Topbar.Left className="flex-1 gap-2">
-          {leading}
+        {/* Outside the shrinking region: on a phone, actions that don't fit
+            scroll on the right instead of covering the sidebar toggle. */}
+        {leading && <div className="contents [&>*]:shrink-0">{leading}</div>}
+        <Panel.Topbar.Left
+          className={cn(
+            "flex-1 gap-2",
+            // The toggle still leads the row, so the title keeps its place.
+            leading && "[&>nav:first-child]:pl-0",
+            // On a page that asks for it, a phone gives the row to the actions:
+            // a title cut to one letter reads as a glitch.
+            "max-sm:[[data-slot=panel]:has([data-slot=page-actions-first])_&]:hidden",
+          )}
+        >
           <PageHeaderBreadcrumbs items={breadcrumbs} scope={scope} />
           <Panel.Topbar.Left.Target />
         </Panel.Topbar.Left>
-        <Panel.Topbar.Right className="shrink-0 gap-2">
+        {/* Scrolls only on a phone; the padding keeps the focus outline inside the scroll box. */}
+        <Panel.Topbar.Right className="min-w-0 justify-end-safe gap-2 max-sm:-m-1 max-sm:overflow-x-auto max-sm:p-1 max-sm:[scrollbar-width:none] max-sm:[&::-webkit-scrollbar]:hidden">
           <div className="peer flex min-w-0 items-center gap-2 empty:hidden">
             {actions}
           </div>
@@ -229,6 +247,7 @@ export const Page = Object.assign(PageRoot, {
   Tabs: PageTabs,
   Tab: PageTab,
   Actions: PageActions,
+  ActionsFirst: PageActionsFirst,
   Content: PageContent,
   Container: Object.assign(PageContainer, { Inset: ContainerInset }),
   Title: PageTitle,
