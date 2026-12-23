@@ -751,7 +751,7 @@ import { GitProviderAccountCredentialStorage } from "@/storage/git-provider-acco
 import { RepositoryStorage } from "@/storage/repositories";
 import { GithubConnectFlowStorage } from "@/storage/github-connect-flows";
 import { GitProviderOAuthStateStorage } from "@/storage/git-provider-oauth-states";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { TaskBoardPromptStorage } from "@/storage/task-board-prompts";
 import { TaskBoardAnalyticsStorage } from "@/storage/task-board-analytics";
 import { ThreadAnalyticsStorage } from "@/storage/thread-analytics";
@@ -1822,7 +1822,7 @@ export async function createStudioContextFactory(
     gitProviderOAuthStates: new GitProviderOAuthStateStorage(config.db),
     githubConnectFlows: new GithubConnectFlowStorage(config.db),
     repositories: new RepositoryStorage(config.db),
-    jiraIntegrations: new JiraIntegrationStorage(config.db, vault),
+    jiraConnections: new JiraConnectionStorage(config.db, vault),
     taskBoard: new TaskBoardStorage(config.db),
     demoBoard: new DemoBoardStorage(config.db),
     taskBoardPrompts: new TaskBoardPromptStorage(config.db),

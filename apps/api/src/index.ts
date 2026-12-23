@@ -373,7 +373,7 @@ if (settings.localMode) {
 let shuttingDown = false;
 
 /** The queues whose in-flight runs are handed off: thread gates, channel
- *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), channel
+ *  events a shutdown stopped mid-retry (`stopPausedRuns`), channel
  *  segment turns, and sandbox runs that left after `handOffSandboxRuns` had
  *  looked. */
 const HANDED_OFF_QUEUES = [

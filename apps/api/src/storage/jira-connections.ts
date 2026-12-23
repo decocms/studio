@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
-import type { Database, OrgJiraIntegration } from "./types";
+import type { Database, JiraConnection } from "./types";
 
 /** The issue a run's anchor item stands for. */
 export interface JiraIssueLink {
@@ -40,13 +40,13 @@ type Row = {
   connection_id: string | null;
 };
 
-export class JiraIntegrationStorage {
+export class JiraConnectionStorage {
   constructor(
     private readonly db: Kysely<Database>,
     private readonly vault: CredentialVault,
   ) {}
 
-  private async toEntity(row: Row): Promise<OrgJiraIntegration> {
+  private async toEntity(row: Row): Promise<JiraConnection> {
     return {
       id: row.id,
       organizationId: row.organization_id,
@@ -60,7 +60,7 @@ export class JiraIntegrationStorage {
     };
   }
 
-  async getByOrg(organizationId: string): Promise<OrgJiraIntegration | null> {
+  async getByOrg(organizationId: string): Promise<JiraConnection | null> {
     const row = await this.db
       .selectFrom("org_jira_integrations")
       .selectAll()
@@ -85,7 +85,7 @@ export class JiraIntegrationStorage {
     apiToken: string;
     externalId: string;
     createdBy: string;
-  }): Promise<OrgJiraIntegration> {
+  }): Promise<JiraConnection> {
     const encryptedToken = await this.vault.encrypt(params.apiToken);
     const host = siteHost(params.siteUrl);
     return this.db.transaction().execute(async (trx) => {
@@ -153,7 +153,7 @@ export class JiraIntegrationStorage {
   async getByConnection(
     organizationId: string,
     connectionId: string,
-  ): Promise<OrgJiraIntegration | null> {
+  ): Promise<JiraConnection | null> {
     const row = await this.db
       .selectFrom("org_jira_integrations")
       .selectAll()
@@ -208,7 +208,7 @@ export class JiraIntegrationStorage {
    * The secret Jira signs this integration's webhook deliveries with, made
    * the first time it is asked for and the same from then on.
    */
-  async ensureWebhookSigningSecret(organizationId: string): Promise<string> {
+  async ensureWebhookSecret(organizationId: string): Promise<string> {
     const fresh = await this.vault.encrypt(randomBytes(32).toString("hex"));
     const row = await this.db
       .updateTable("org_jira_integrations")
@@ -225,7 +225,7 @@ export class JiraIntegrationStorage {
   }
 
   /** The secret a delivery's signature is checked against; null until made. */
-  async getWebhookSigningSecret(id: string): Promise<string | null> {
+  async getWebhookSecret(id: string): Promise<string | null> {
     const row = await this.db
       .selectFrom("org_jira_integrations")
       .select("webhook_signing_secret")
@@ -236,7 +236,7 @@ export class JiraIntegrationStorage {
       : null;
   }
 
-  async getById(id: string): Promise<OrgJiraIntegration | null> {
+  async getById(id: string): Promise<JiraConnection | null> {
     const row = await this.db
       .selectFrom("org_jira_integrations")
       .selectAll()

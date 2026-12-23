@@ -237,12 +237,12 @@ async function checkChannelTrigger(
       );
     }
     if (event.type === ISSUE_TRANSITIONED_EVENT) {
-      // The transition path reads the integration's connection only.
-      const integration = await ctx.storage.jiraIntegrations.getByConnection(
+      // The transition path reads the org's Jira connection only.
+      const site = await ctx.storage.jiraConnections.getByConnection(
         organizationId,
         input.connection_id,
       );
-      if (!integration) {
+      if (!site) {
         throw new Error(
           `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
         );

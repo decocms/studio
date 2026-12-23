@@ -3110,7 +3110,7 @@ export interface OrgJiraIntegrationTable {
   >;
 }
 
-export interface OrgJiraIntegration {
+export interface JiraConnection {
   id: string;
   organizationId: string;
   siteUrl: string;

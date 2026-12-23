@@ -8,21 +8,21 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
-import { JiraIntegrationStorage } from "./jira-integrations";
+import { JiraConnectionStorage } from "./jira-connections";
 
 const ORG = "org_1";
 const OTHER_ORG = "org_123";
 const SITE = "https://example.atlassian.net";
 
-describe("JiraIntegrationStorage and its channel connection", () => {
+describe("JiraConnectionStorage and its channel connection", () => {
   let database: StudioDatabase;
-  let jira: JiraIntegrationStorage;
+  let jira: JiraConnectionStorage;
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    jira = new JiraIntegrationStorage(
+    jira = new JiraConnectionStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );
@@ -33,7 +33,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
   });
 
   const save = (
-    over: Partial<Parameters<JiraIntegrationStorage["connectSite"]>[0]> = {},
+    over: Partial<Parameters<JiraConnectionStorage["connectSite"]>[0]> = {},
   ) =>
     jira.connectSite({
       organizationId: ORG,
@@ -154,11 +154,11 @@ describe("JiraIntegrationStorage and its channel connection", () => {
 
   it("makes the webhook's signing secret once, and reads it back", async () => {
     const saved = await save();
-    expect(await jira.getWebhookSigningSecret(saved.id)).toBeNull();
-    const secret = await jira.ensureWebhookSigningSecret(ORG);
+    expect(await jira.getWebhookSecret(saved.id)).toBeNull();
+    const secret = await jira.ensureWebhookSecret(ORG);
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
-    expect(await jira.ensureWebhookSigningSecret(ORG)).toBe(secret);
-    expect(await jira.getWebhookSigningSecret(saved.id)).toBe(secret);
+    expect(await jira.ensureWebhookSecret(ORG)).toBe(secret);
+    expect(await jira.getWebhookSecret(saved.id)).toBe(secret);
   });
 
   it("gives each org its own connection to the same site", async () => {

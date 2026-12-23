@@ -32,7 +32,7 @@ import {
 } from "../../../database/test-db-pg";
 import { CredentialVault } from "../../../encryption/credential-vault";
 import { ChannelsStorage } from "../../../storage/channels";
-import { JiraIntegrationStorage } from "../../../storage/jira-integrations";
+import { JiraConnectionStorage } from "../../../storage/jira-connections";
 import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { UserStorage } from "../../../storage/user";
@@ -146,7 +146,7 @@ function boundAuth(): BoundAuthClient {
 describe("Jira as a channel connection (real Postgres)", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let jiraIntegrations: JiraIntegrationStorage;
+  let jiraConnections: JiraConnectionStorage;
   let jira: ReturnType<typeof fakeJira>;
   let backfills: Array<Record<string, unknown>>;
   const originalFetch = globalThis.fetch;
@@ -167,7 +167,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       ),
       storage: {
         channels,
-        jiraIntegrations,
+        jiraConnections,
         users: new UserStorage(database.db),
         organizationSettings: new OrganizationSettingsStorage(database.db),
       },
@@ -197,7 +197,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       ctx("CHANNELS_ACTION_CALL", role),
     ).then((out) => out.result as Record<string, unknown>);
 
-  const jiraConnections = () =>
+  const connections = () =>
     database.db
       .selectFrom("channels.connections")
       .selectAll()
@@ -222,7 +222,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       VALUES ('mem-jira', ${USER}, ${ORG}, 'owner', ${new Date().toISOString()})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    jiraIntegrations = new JiraIntegrationStorage(
+    jiraConnections = new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     );
@@ -257,7 +257,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
         name: HOST,
         virtual: false,
       });
-      const [connection] = await jiraConnections();
+      const [connection] = await connections();
       expect(connection?.source_linked_at).not.toBeNull();
       const row = await database.db
         .selectFrom("org_jira_integrations")
@@ -272,7 +272,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       // Stored encrypted, and the webhook's signing secret made.
       expect(row.api_token).not.toContain("good-token");
       expect(row.webhook_signing_secret).not.toBeNull();
-      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
+      expect((await jiraConnections.getByOrg(ORG))?.apiToken).toBe(
         "good-token",
       );
     });
@@ -281,8 +281,8 @@ describe("Jira as a channel connection (real Postgres)", () => {
       await expect(connect("wrong-token")).rejects.toThrow(
         "Could not authenticate with Jira",
       );
-      expect(await jiraConnections()).toEqual([]);
-      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
+      expect(await connections()).toEqual([]);
+      expect(await jiraConnections.getByOrg(ORG)).toBeNull();
     });
 
     it("connecting the same site again updates its credential and its account", async () => {
@@ -296,10 +296,10 @@ describe("Jira as a channel connection (real Postgres)", () => {
       jira.state.token = "rotated-token";
       const second = await connect("rotated-token", `https://${HOST}/`);
       expect(second.connection.id).toBe(first.connection.id);
-      expect((await jiraConnections()).map((c) => c.external_id)).toEqual([
+      expect((await connections()).map((c) => c.external_id)).toEqual([
         "acc-bot",
       ]);
-      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
+      expect((await jiraConnections.getByOrg(ORG))?.apiToken).toBe(
         "rotated-token",
       );
     });
@@ -309,7 +309,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       await expect(
         connect("good-token", "other.atlassian.net"),
       ).rejects.toThrow("disconnect it before connecting another site");
-      expect(await jiraConnections()).toHaveLength(1);
+      expect(await connections()).toHaveLength(1);
     });
   });
 
@@ -331,9 +331,9 @@ describe("Jira as a channel connection (real Postgres)", () => {
           .signing_secret,
       ).toBe(owner.signing_secret);
       // What deliveries are checked against.
-      const integration = await jiraIntegrations.getByOrg(ORG);
+      const integration = await jiraConnections.getByOrg(ORG);
       expect(
-        await jiraIntegrations.getWebhookSigningSecret(integration?.id ?? ""),
+        await jiraConnections.getWebhookSecret(integration?.id ?? ""),
       ).toBe(String(owner.signing_secret));
     });
 
@@ -428,7 +428,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
           },
         ],
       });
-      const integration = await jiraIntegrations.getByOrg(ORG);
+      const integration = await jiraConnections.getByOrg(ORG);
       expect(backfills).toEqual([
         {
           integrationId: integration?.id,
@@ -597,8 +597,8 @@ describe("Jira as a channel connection (real Postgres)", () => {
       const out = await action(connectionId, "disconnect", { confirm: true });
       expect(out.disconnected).toBe(true);
       expect(String(out.note)).toContain("webhook");
-      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
-      expect(await jiraConnections()).toEqual([]);
+      expect(await jiraConnections.getByOrg(ORG)).toBeNull();
+      expect(await connections()).toEqual([]);
       expect(await conversations()).toEqual([]);
     });
   });

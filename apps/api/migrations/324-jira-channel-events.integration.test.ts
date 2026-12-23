@@ -21,7 +21,7 @@ import {
   createAutomationsStorage,
 } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { JiraIntegrationStorage } from "../src/storage/jira-integrations";
+import { JiraConnectionStorage } from "../src/storage/jira-connections";
 import { up as up323 } from "./323-channel-trigger";
 import { transitionParamsOf, up as up324 } from "./324-jira-channel-events";
 
@@ -39,7 +39,7 @@ describe("migration 324 — Jira's channel events", () => {
     channels = new ChannelsStorage(database.db);
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    const integration = await new JiraIntegrationStorage(
+    const integration = await new JiraConnectionStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     ).connectSite({

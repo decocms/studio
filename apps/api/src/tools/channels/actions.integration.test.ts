@@ -30,7 +30,7 @@ import fixture from "../../jira/fixtures/channel-issue.json";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
-import { JiraIntegrationStorage } from "../../storage/jira-integrations";
+import { JiraConnectionStorage } from "../../storage/jira-connections";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
@@ -238,7 +238,7 @@ describe("CHANNELS_ACTION tools", () => {
   let channels: ChannelsStorage;
   let users: UserStorage;
   let organizationSettings: OrganizationSettingsStorage;
-  let jiraIntegrations: JiraIntegrationStorage;
+  let jiraConnections: JiraConnectionStorage;
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
   let foreignConnectionId: string;
@@ -305,7 +305,7 @@ describe("CHANNELS_ACTION tools", () => {
         undefined,
         ORG_ID,
       ),
-      storage: { channels, users, organizationSettings, jiraIntegrations },
+      storage: { channels, users, organizationSettings, jiraConnections },
       db: database.db,
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
@@ -467,7 +467,7 @@ describe("CHANNELS_ACTION tools", () => {
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
     organizationSettings = new OrganizationSettingsStorage(database.db);
-    jiraIntegrations = new JiraIntegrationStorage(
+    jiraConnections = new JiraConnectionStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );
@@ -1293,7 +1293,7 @@ describe("CHANNELS_ACTION tools", () => {
 
     beforeAll(async () => {
       // Connecting the site creates its connection; the boards come below.
-      const integration = await jiraIntegrations.connectSite({
+      const integration = await jiraConnections.connectSite({
         organizationId: ORG_ID,
         siteUrl: "https://example.atlassian.net",
         email: "bot@example.com",
@@ -1492,7 +1492,7 @@ describe("CHANNELS_ACTION tools", () => {
       const asker = {
         auth: { user: { id: "user_123" } },
         organization: { id: OTHER_ORG_ID, slug: OTHER_ORG_ID },
-        storage: { channels, users, organizationSettings, jiraIntegrations },
+        storage: { channels, users, organizationSettings, jiraConnections },
         db: database.db,
         orgFs: null,
       } as unknown as StudioContext;

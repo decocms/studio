@@ -7,7 +7,7 @@
  *   at a time (a queue partitioned by integration).
  * - the reconciliation sweep, every five minutes: each board's issues
  *   updated since its cursor. It covers webhooks Jira dropped or nobody
- *   configured. Same shape as `dbos-jira-trigger-sweep.ts`, which stays a
+ *   configured. Same shape as `dbos-jira-settle.ts`, which stays a
  *   separate concern: one step per connection that never throws.
  * - the delete sweep, weekly: threads of issues gone from their board.
  *
@@ -16,8 +16,9 @@
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
 import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
+import { JIRA_BACKFILL_QUEUE } from "@/dispatch-queue/queue-names";
 import { CredentialVault } from "@/encryption/credential-vault";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import type { Board } from "./channel-ingest";
 import {
   backfillJql,
@@ -33,8 +34,6 @@ import {
   jiraChannelJob,
   requireJiraChannelRuntime,
 } from "./dbos-jira-channel";
-
-export const JIRA_BACKFILL_QUEUE = "jira-channel-backfill";
 
 const SWEEP_CRONTAB = "*/5 * * * *";
 /** Sundays, 03:17 UTC: off the hour, away from the other weekly jobs. */
@@ -342,8 +341,8 @@ async function sweepJiraChannelDeletes(
   }
 }
 
-function storage(rt: JiraChannelRuntime): JiraIntegrationStorage {
-  return new JiraIntegrationStorage(
+function storage(rt: JiraChannelRuntime): JiraConnectionStorage {
+  return new JiraConnectionStorage(
     rt.db,
     new CredentialVault(rt.encryptionKey),
   );

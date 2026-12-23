@@ -57,7 +57,7 @@ import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
 import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-trigger-sweep";
+} from "@/jira/dbos-jira-settle";
 import { getSettings } from "@/settings";
 import {
   type AutomationsStorage,
@@ -67,9 +67,9 @@ import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { OrgJiraIntegration } from "@/storage/types";
+import type { JiraConnection } from "@/storage/types";
 import fixture from "../../jira/fixtures/channel-issue.json";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
 
@@ -185,8 +185,8 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
-  let jira: JiraIntegrationStorage;
-  let integration: OrgJiraIntegration;
+  let jira: JiraConnectionStorage;
+  let integration: JiraConnection;
   let connectionId: string;
   let signingSecret: string;
   let app: Hono<{ Variables: { studioContext: StudioContext } }>;
@@ -199,7 +199,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     const vault = new CredentialVault(encryptionKey);
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
-    jira = new JiraIntegrationStorage(database.db, vault);
+    jira = new JiraConnectionStorage(database.db, vault);
     const credentials = new ChannelCredentialStorage(database.db, vault);
     const webhooks = new ChannelWebhookStorage(database.db);
     const segments = new ChannelSegmentsStorage(database.db);
@@ -218,7 +218,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       kind: "unknown",
       title: "Board 42",
     });
-    signingSecret = await jira.ensureWebhookSigningSecret(ORG);
+    signingSecret = await jira.ensureWebhookSecret(ORG);
     await new OrganizationSettingsStorage(database.db).upsert(ORG, {
       flags: { channels_enabled: true },
     });
@@ -283,7 +283,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
             threads: { setOrganizationId: () => {} },
             asyncResearchJobs: { setOrganizationId: () => {} },
             automations,
-            jiraIntegrations: jira,
+            jiraConnections: jira,
           },
         }) as unknown as StudioContext,
     );
@@ -296,7 +296,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
           channels,
           channelCredentials: credentials,
           channelWebhooks: webhooks,
-          jiraIntegrations: jira,
+          jiraConnections: jira,
         },
       } as unknown as StudioContext);
       await next();

@@ -20,7 +20,7 @@ import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import type { Database } from "@/storage/types";
 import { buildOrgContext } from "@/tools/task-board/org-context";
 import { JiraClient } from "./client";
@@ -68,9 +68,9 @@ function requireRuntime(): JiraTriggerSweepRuntime {
   return runtime;
 }
 
-function storage(): JiraIntegrationStorage {
+function storage(): JiraConnectionStorage {
   const rt = requireRuntime();
-  return new JiraIntegrationStorage(
+  return new JiraConnectionStorage(
     rt.db,
     new CredentialVault(rt.encryptionKey),
   );
@@ -172,14 +172,14 @@ async function settleReportedMove(
   transition: IssueTransition,
 ): Promise<TriggerOutcome | "error"> {
   try {
-    const integration = await storage().getById(integrationId);
-    if (!integration) return "disabled";
+    const connection = await storage().getById(integrationId);
+    if (!connection) return "disabled";
     const ctx = await buildOrgContext(
       requireRuntime().db,
-      integration.organizationId,
+      connection.organizationId,
     );
     if (!ctx) return "disabled";
-    const outcome = await triggerRunForSettledMove(ctx, integration, {
+    const outcome = await triggerRunForSettledMove(ctx, connection, {
       issueId: transition.issueId,
       changelogId: transition.changelogId,
     });

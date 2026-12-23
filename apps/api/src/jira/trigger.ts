@@ -1,7 +1,7 @@
 /**
  * "An issue entered a Jira status that an `issue_transitioned` trigger
  * watches — fire its automation on the issue." The triggers are
- * `channel_trigger`s on the integration's channel connection
+ * `channel_trigger`s on the org's Jira connection
  * (`transition-trigger.ts`); a connection with no board selected fires
  * none, and "earlier" and "later" are read off its boards' column order.
  *
@@ -21,7 +21,7 @@
 
 import { enqueueAutomationFire } from "@/automations/dbos-sync";
 import type { StudioContext } from "@/core/studio-context";
-import type { OrgJiraIntegration } from "@/storage/types";
+import type { JiraConnection } from "@/storage/types";
 import { JiraClient } from "./client";
 import { type Direction, directionAcross, needsDirection } from "./rule-from";
 import { type Settled, settle, settleWindowMs } from "./settle";
@@ -47,20 +47,20 @@ export type TriggerOutcome =
  */
 export async function triggerRunForSettledMove(
   ctx: StudioContext,
-  integration: OrgJiraIntegration,
+  connection: JiraConnection,
   target: { issueId: string; changelogId?: string; now?: number },
 ): Promise<TriggerOutcome> {
-  if (!integration.connectionId) return "disabled";
-  const orgId = integration.organizationId;
-  const boardIds = await ctx.storage.jiraIntegrations.selectedBoardIds(
+  if (!connection.connectionId) return "disabled";
+  const orgId = connection.organizationId;
+  const boardIds = await ctx.storage.jiraConnections.selectedBoardIds(
     orgId,
-    integration.connectionId,
+    connection.connectionId,
   );
   if (boardIds.length === 0) return "disabled";
   const client = new JiraClient(
-    integration.siteUrl,
-    integration.email,
-    integration.apiToken,
+    connection.siteUrl,
+    connection.email,
+    connection.apiToken,
   );
   const settled = settle(await client.listStatusChanges(target.issueId), {
     changeId: target.changelogId,
@@ -72,7 +72,7 @@ export async function triggerRunForSettledMove(
   const { change, from } = settled;
   const triggers = (
     await ctx.storage.automations.listIssueTransitionTriggers(orgId, {
-      connectionId: integration.connectionId,
+      connectionId: connection.connectionId,
       activeOnly: true,
     })
   ).flatMap((trigger) => {
@@ -99,7 +99,7 @@ export async function triggerRunForSettledMove(
   if (!trigger) return "no_rule";
 
   // Shared with the release before triggers, which claimed here too.
-  const claimed = await ctx.storage.jiraIntegrations.claimTrigger(
+  const claimed = await ctx.storage.jiraConnections.claimTrigger(
     orgId,
     target.issueId,
     change.id,

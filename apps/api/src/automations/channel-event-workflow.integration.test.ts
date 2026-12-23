@@ -21,6 +21,7 @@ import {
   seedCommonTestPgFixtures,
 } from "@/database/test-db-pg";
 import { buildDbosConfig } from "@/dbos/config";
+import { stopPausedRuns } from "@/dbos/pause";
 import {
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
@@ -36,7 +37,6 @@ import { allowedMessages } from "@/tools/channels/policy-gate";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
-  stopChannelEventRetries,
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
@@ -659,7 +659,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     try {
       expect((await post(batch("m-1"))).status).toBe(200);
       await until(async () => tries > 0);
-      stopChannelEventRetries();
+      stopPausedRuns();
       const left = tries;
       // Still trying, it would have tried again by now (1s, then 2s).
       await new Promise((r) => setTimeout(r, 5_000));
@@ -670,7 +670,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     } finally {
       setChannelEventRuntime({ db: database.db });
       // This process is the live pod now.
-      stopChannelEventRetries(false);
+      stopPausedRuns(false);
     }
     // What the hand-off does (`resumeWorkflows`), for a live executor.
     await (await DBOS.resumeWorkflow(id)).getResult();

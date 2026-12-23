@@ -47,7 +47,7 @@ const createMockContext = (
     cmsDrafts: null as never,
     decofilePendingBlocks: null as never,
     orgRepoSyncs: null as never,
-    jiraIntegrations: null as never,
+    jiraConnections: null as never,
     taskBoard: null as never,
     demoBoard: null as never,
     taskBoardPrompts: null as never,

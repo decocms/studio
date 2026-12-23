@@ -195,7 +195,7 @@ function channelContext(
             params: JSON.stringify(params),
           })),
       },
-      jiraIntegrations: {
+      jiraConnections: {
         getByConnection: async (_org: string, connectionId: string) =>
           opts.jiraConnection && opts.jiraConnection === connectionId
             ? { connectionId }

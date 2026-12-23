@@ -19,7 +19,7 @@ import {
   createAutomationsStorage,
 } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { JiraIntegrationStorage } from "../src/storage/jira-integrations";
+import { JiraConnectionStorage } from "../src/storage/jira-connections";
 import { copiedTriggerId, up as up323 } from "./323-channel-trigger";
 import { up as up325 } from "./325-retire-legacy-triggers";
 
@@ -29,13 +29,13 @@ describe("migration 325 — retire the legacy triggers", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
-  let jira: JiraIntegrationStorage;
+  let jira: JiraConnectionStorage;
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
-    jira = new JiraIntegrationStorage(
+    jira = new JiraConnectionStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );

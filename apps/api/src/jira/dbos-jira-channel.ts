@@ -16,9 +16,9 @@ import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { type ChannelEvent, ChannelsStorage } from "@/storage/channels";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { Database, OrgJiraIntegration } from "@/storage/types";
+import type { Database, JiraConnection } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { MEDIA_ACTOR, MEDIA_VOLUME } from "@/tools/channels/hub-media";
@@ -132,7 +132,7 @@ export async function jiraChannelJob(
   integration: string | { organizationId: string; connectionId: string },
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelJob | { skipped: string }> {
-  const store = new JiraIntegrationStorage(
+  const store = new JiraConnectionStorage(
     rt.db,
     new CredentialVault(rt.encryptionKey),
   );
@@ -148,28 +148,24 @@ export async function jiraChannelJob(
 
 async function jobOf(
   rt: JiraChannelRuntime,
-  integration: OrgJiraIntegration,
+  site: JiraConnection,
   opts: { avatars?: boolean; media?: boolean },
 ): Promise<JiraChannelJob | { skipped: string }> {
-  if (!integration.connectionId) return { skipped: "no channel connection" };
+  if (!site.connectionId) return { skipped: "no channel connection" };
   const settings = await new OrganizationSettingsStorage(rt.db).get(
-    integration.organizationId,
+    site.organizationId,
   );
   if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
     return { skipped: "channels not enabled" };
   }
   const target = {
-    organizationId: integration.organizationId,
-    connectionId: integration.connectionId,
-    siteUrl: normalizeSiteUrl(integration.siteUrl),
+    organizationId: site.organizationId,
+    connectionId: site.connectionId,
+    siteUrl: normalizeSiteUrl(site.siteUrl),
   };
-  const connection = { id: integration.connectionId, source: "jira" };
+  const connection = { id: site.connectionId, source: "jira" };
   const channels = new ChannelsStorage(rt.db);
-  const client = new JiraClient(
-    integration.siteUrl,
-    integration.email,
-    integration.apiToken,
-  );
+  const client = new JiraClient(site.siteUrl, site.email, site.apiToken);
   const fs =
     opts.media === false ? null : channelOrgFs(rt.db, target.organizationId);
   const media: JiraMediaDeps | null = fs && {

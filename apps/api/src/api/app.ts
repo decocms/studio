@@ -192,12 +192,9 @@ import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
 import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-trigger-sweep";
+} from "@/jira/dbos-jira-settle";
 import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
-import {
-  JIRA_BACKFILL_QUEUE,
-  registerJiraChannelSyncWorkflows,
-} from "@/jira/dbos-jira-channel-sync";
+import { registerJiraChannelSyncWorkflows } from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -298,8 +295,8 @@ import {
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
-  stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
+import { stopPausedRuns } from "@/dbos/pause";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
@@ -341,6 +338,7 @@ import {
   CHANNEL_SEGMENTS_QUEUE,
   DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -2845,7 +2843,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
-    stopChannelEventRetries();
+    stopPausedRuns();
   };
 
   const shutdown = async () => {

@@ -46,9 +46,10 @@
  * right after each offer, for the route to answer the worker with.
  */
 
-import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
+import { pause } from "@/dbos/pause";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import {
   CHANNEL_EVENTS_QUEUE,
@@ -473,7 +474,7 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
 async function jiraTransition(input: ChannelEventInput): Promise<void> {
   try {
     const { settleDeliveredTransition } = await import(
-      "@/jira/dbos-jira-trigger-sweep"
+      "@/jira/dbos-jira-settle"
     );
     await settleDeliveredTransition(input.connectionId, input.body);
   } catch (err) {
@@ -552,36 +553,6 @@ const backoff = (attempt: number) =>
  * where it would have been.
  */
 const RETRY_FOR_MS = 135 * 60_000;
-
-let stopping = false;
-
-/**
- * The process is shutting down (`markShuttingDown`). `DBOS.shutdown()` waits
- * for every running workflow (dbos-sdk 4.21.6: `DBOSExecutor.destroy` →
- * `awaitRunningWorkflows`) and a `DBOS.sleep` doesn't wake for it, so a run
- * retrying would hold shutdown for up to an hour. Instead, at its next wait,
- * it leaves (`leaveIfStopping`).
- */
-export function stopChannelEventRetries(stop = true): void {
-  stopping = stop;
-}
-
-/**
- * Leave the run as it is, PENDING on this executor: DBOS records nothing
- * for a run that throws its own `DBOSWorkflowCancelledError`. The shutdown's
- * hand-off re-enqueues it for a live pod, which replays it from its last
- * step (`handOffInFlightWorkflows`, index.ts).
- */
-function leaveIfStopping(): void {
-  if (stopping)
-    throw new DBOSError.DBOSWorkflowCancelledError(DBOS.workflowID ?? "");
-}
-
-async function pause(ms: number): Promise<void> {
-  leaveIfStopping();
-  await DBOS.sleep(ms);
-  leaveIfStopping();
-}
 
 /**
  * A failure no retry of the same batch passes: a bug (`TypeError`,

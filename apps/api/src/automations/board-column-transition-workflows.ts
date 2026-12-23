@@ -1,6 +1,6 @@
 /**
  * The two durable halves of the `board_column_transition` trigger, in the
- * shape of the Jira trigger's (`jira/dbos-jira-trigger-sweep.ts`).
+ * shape of the Jira trigger's (`jira/dbos-jira-settle.ts`).
  *
  * The settle wait: a lane move into a column some active trigger watches
  * starts a workflow that sleeps through the settle window, then fires on the

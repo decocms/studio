@@ -26,7 +26,7 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
-import { JiraIntegrationStorage } from "../storage/jira-integrations";
+import { JiraConnectionStorage } from "../storage/jira-connections";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { channelOrgFs } from "../tools/channels/channel-org-fs";
 import { MEDIA_MAX_BYTES, MEDIA_VOLUME } from "../tools/channels/hub-media";
@@ -332,7 +332,7 @@ describe("Jira channel bulk reads (real Postgres)", () => {
     database ??= await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
-    const integration = await new JiraIntegrationStorage(
+    const integration = await new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     ).connectSite({

@@ -22,7 +22,7 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
-import { JiraIntegrationStorage } from "../storage/jira-integrations";
+import { JiraConnectionStorage } from "../storage/jira-connections";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
@@ -184,7 +184,7 @@ describe("Jira issue → channel (real Postgres)", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    const integration = await new JiraIntegrationStorage(
+    const integration = await new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     ).connectSite({
