@@ -66,7 +66,13 @@ async function rotateConnectionHeaders(json: string): Promise<string | null> {
   return changed ? JSON.stringify({ ...parsed, envVars }) : null;
 }
 
+/** Rows written before `oauth_config` was encrypted hold plain JSON, which
+ *  the app still reads. */
+const rotateOAuthConfig = async (value: string) =>
+  value.startsWith("{") ? null : rotateCell(value);
+
 type Target = {
+  /** In `public`, or with its schema (`channels.connections`). */
   table: string;
   pk: string;
   columns: string[];
@@ -74,15 +80,61 @@ type Target = {
   transform?: (col: string, value: string) => Promise<string | null>;
 };
 
-const TARGETS: Target[] = [
+export const TARGETS: Target[] = [
   {
     table: "connections",
     pk: "id",
-    columns: ["connection_token", "configuration_state", "connection_headers"],
+    columns: [
+      "connection_token",
+      "configuration_state",
+      "connection_headers",
+      "oauth_config",
+    ],
     transform: (col, value) =>
       col === "connection_headers"
         ? rotateConnectionHeaders(value)
-        : rotateCell(value),
+        : col === "oauth_config"
+          ? rotateOAuthConfig(value)
+          : rotateCell(value),
+  },
+  { table: "channels.connections", pk: "id", columns: ["virtual_key"] },
+  {
+    table: "channels.connection_credentials",
+    pk: "connection_id",
+    columns: ["encrypted_value"],
+  },
+  {
+    table: "org_jira_integrations",
+    pk: "id",
+    columns: ["api_token", "webhook_signing_secret"],
+  },
+  {
+    table: "git_provider_account_credentials",
+    pk: "account_id",
+    columns: ["access_token", "refresh_token", "client_secret"],
+  },
+  {
+    table: "github_connect_flows",
+    pk: "id",
+    columns: ["encrypted_access_token"],
+  },
+  {
+    table: "claude_subscriptions",
+    pk: "user_id",
+    columns: ["encrypted_access_token"],
+  },
+  { table: "codex_subscriptions", pk: "user_id", columns: ["encrypted_auth"] },
+  {
+    table: "github_copilot_subscriptions",
+    pk: "user_id",
+    columns: ["encrypted_access_token"],
+  },
+  { table: "permission_requests", pk: "id", columns: ["granted_key_enc"] },
+  // Keyed by thread and fence: the UPDATE also matches the old value.
+  {
+    table: "thread_run_notify",
+    pk: "thread_id",
+    columns: ["encrypted_secret"],
   },
   { table: "ai_provider_keys", pk: "id", columns: ["encrypted_api_key"] },
   { table: "secrets", pk: "id", columns: ["encrypted_value"] },
@@ -110,9 +162,13 @@ async function main() {
   await client.connect();
   try {
     for (const t of TARGETS) {
+      const table = t.table
+        .split(".")
+        .map((name) => `"${name}"`)
+        .join(".");
       const quotedCols = t.columns.map((c) => `"${c}"`).join(", ");
       const { rows } = await client.query(
-        `SELECT "${t.pk}", ${quotedCols} FROM "${t.table}"`,
+        `SELECT "${t.pk}", ${quotedCols} FROM ${table}`,
       );
       let rotated = 0;
       let skipped = 0;
@@ -130,8 +186,8 @@ async function main() {
           rotated++;
           if (apply) {
             await client.query(
-              `UPDATE "${t.table}" SET "${col}" = $1 WHERE "${t.pk}" = $2`,
-              [next, row[t.pk]],
+              `UPDATE ${table} SET "${col}" = $1 WHERE "${t.pk}" = $2 AND "${col}" = $3`,
+              [next, row[t.pk], value],
             );
           }
         }
@@ -174,4 +230,4 @@ async function selfCheck() {
   console.log("self-check OK");
 }
 
-await main();
+if (import.meta.main) await main();
