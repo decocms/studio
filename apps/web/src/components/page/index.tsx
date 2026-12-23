@@ -122,6 +122,12 @@ function PageActions({
   );
 }
 
+/** Marks a page whose header actions matter more than its title on a phone,
+ *  where they share one row with the sidebar toggle: the title gives way. */
+function PageActionsFirst() {
+  return <span hidden data-slot="page-actions-first" />;
+}
+
 /** Routes supply identity; feature pages contribute controls through the panel's slots. */
 function PageHeader({
   breadcrumbs,
@@ -157,8 +163,9 @@ function PageHeader({
             "flex-1 gap-2",
             // The toggle still leads the row, so the title keeps its place.
             leading && "[&>nav:first-child]:pl-0",
-            // A phone gives the row to the actions; a title cut to one letter reads as a glitch.
-            "max-sm:[&:has(~[data-slot=panel-topbar-right]_button)]:hidden",
+            // On a page that asks for it, a phone gives the row to the actions:
+            // a title cut to one letter reads as a glitch.
+            "max-sm:[[data-slot=panel]:has([data-slot=page-actions-first])_&]:hidden",
           )}
         >
           <PageHeaderBreadcrumbs items={breadcrumbs} scope={scope} />
@@ -240,6 +247,7 @@ export const Page = Object.assign(PageRoot, {
   Tabs: PageTabs,
   Tab: PageTab,
   Actions: PageActions,
+  ActionsFirst: PageActionsFirst,
   Content: PageContent,
   Container: Object.assign(PageContainer, { Inset: ContainerInset }),
   Title: PageTitle,

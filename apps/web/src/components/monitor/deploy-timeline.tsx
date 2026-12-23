@@ -20,6 +20,7 @@ import {
 } from "@decocms/ui/components/tooltip.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { usePreferences } from "@/hooks/use-preferences.ts";
 import { MetricCard } from "@/layouts/task-board/analytics-sections";
 import type { Deploy } from "./board";
 
@@ -68,15 +69,15 @@ function groupDeploys(deploys: readonly Deploy[], start: number) {
   return [...groups.values()];
 }
 
-const dayOf = (group: Group, weekday: "short" | "long") =>
-  new Date(group.at).toLocaleDateString(undefined, {
+const dayOf = (group: Group, weekday: "short" | "long", language: string) =>
+  new Date(group.at).toLocaleDateString(language, {
     weekday,
     day: "numeric",
     month: "short",
   });
 
-const timeOf = (deploy: Deploy) =>
-  new Date(deploy.at).toLocaleTimeString(undefined, {
+const timeOf = (deploy: Deploy, language: string) =>
+  new Date(deploy.at).toLocaleTimeString(language, {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -98,13 +99,14 @@ function useGroupName() {
 
 function Tip({ group, showProject }: { group: Group; showProject: boolean }) {
   const t = useT();
+  const [{ language }] = usePreferences();
   const name = useGroupName();
   const shown = group.deploys.slice(0, TIP_ROWS);
   const rest = group.deploys.length - shown.length;
   return (
     <div className="flex max-w-72 flex-col gap-2">
       <span className="text-xs text-muted-foreground">
-        {name(group)} · {dayOf(group, "short")}
+        {name(group)} · {dayOf(group, "short", language)}
       </span>
       {shown.map((deploy) => (
         <div key={deploy.id} className="flex flex-col gap-0.5">
@@ -112,7 +114,7 @@ function Tip({ group, showProject }: { group: Group; showProject: boolean }) {
             {deploy.message}
           </span>
           <span className="text-xs text-muted-foreground">
-            {timeOf(deploy)} · {deploy.author}
+            {timeOf(deploy, language)} · {deploy.author}
             {showProject && ` · ${deploy.projectTitle}`}
           </span>
         </div>
@@ -142,13 +144,14 @@ function DayDialog({
   onClose: () => void;
 }) {
   const t = useT();
+  const [{ language }] = usePreferences();
   const name = useGroupName();
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {name(group)} · {dayOf(group, "long")}
+            {name(group)} · {dayOf(group, "long", language)}
           </DialogTitle>
           <DialogDescription>
             {showProject ? lane : t("monitor.deploys.caption")}
@@ -158,7 +161,7 @@ function DayDialog({
           {group.deploys.map((deploy) => (
             <li key={deploy.id} className="flex gap-4 px-6 py-3">
               <span className="w-12 shrink-0 pt-px text-sm text-muted-foreground tabular-nums">
-                {timeOf(deploy)}
+                {timeOf(deploy, language)}
               </span>
               <div className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-sm font-medium break-words text-foreground">
@@ -183,6 +186,7 @@ export function DeployTimeline({
   showProject: boolean;
 }) {
   const t = useT();
+  const [{ language }] = usePreferences();
   const [open, setOpen] = useState<{ group: Group; lane: string } | null>(null);
   // The window ends at first render; a re-render must not slide it.
   const [end] = useState(() => Date.now());
@@ -230,11 +234,11 @@ export function DeployTimeline({
         </ul>
       }
     >
-      {/* On a phone two weeks don't fit the card: the days scroll, the project
-          stays. Each day keeps room for a two-digit count, and the project's
+      {/* Two weeks don't fit a narrow card: the days scroll, the project stays.
+          On a phone each day keeps room for a two-digit count, and the project's
           box reaches the card's edge so no mark shows beside it. */}
       <div className="-mx-4 overflow-x-auto">
-        <div className="flex min-w-[760px] flex-col pr-4">
+        <div className="flex min-w-[520px] flex-col pr-4 max-sm:min-w-[760px]">
           {lanes.map((lane) => (
             <div
               key={lane}
@@ -299,7 +303,7 @@ export function DeployTimeline({
                     className="text-meta absolute bottom-0 -translate-x-1/2 whitespace-nowrap"
                     style={{ left: x(day + DAY_MS / 2) }}
                   >
-                    {new Date(day).toLocaleDateString(undefined, {
+                    {new Date(day).toLocaleDateString(language, {
                       day: "numeric",
                       month: "numeric",
                     })}

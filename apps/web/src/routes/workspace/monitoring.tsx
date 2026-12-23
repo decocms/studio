@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { ChatLayout } from "@/components/chat-layout";
+import { Page } from "@/components/page";
 import {
   MonitorPage,
   type MonitorSelection,
@@ -120,16 +121,19 @@ function LiveMonitoring({
     selection.date,
   );
   return (
-    <MonitorPage
-      board={board}
-      loading={loading}
-      error={error}
-      orgSlug={orgSlug}
-      scopeId={scopeId}
-      orgWide={orgWide}
-      selection={selection}
-      onSelect={onSelect}
-    />
+    <>
+      <Page.ActionsFirst />
+      <MonitorPage
+        board={board}
+        loading={loading}
+        error={error}
+        orgSlug={orgSlug}
+        scopeId={scopeId}
+        orgWide={orgWide}
+        selection={selection}
+        onSelect={onSelect}
+      />
+    </>
   );
 }
 
