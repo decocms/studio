@@ -26,7 +26,6 @@ import {
   type PolicyIdentity,
   type PolicyIdentitySource,
   type PolicyVerdict,
-  personAllowed,
   restricts,
   storedPolicy,
 } from "./policy";
@@ -116,26 +115,6 @@ export async function effectivePolicy(
   connectionId: string,
 ): Promise<ChannelPolicy | null> {
   return (await loadPolicy(deps, connectionId))?.policy ?? null;
-}
-
-/**
- * Whether one person may be answered on a connection: not blocked, and on
- * its allowlist when it has one, whatever the allowlist's scope (a DM's room
- * is that person). With a block list, someone with no usable phone or email
- * may not. For a step that acts on one author before any offer,
- * such as provisioning a founder's organization on a first DM. A
- * connection with no policy, or none at all, allows everyone.
- */
-export async function personAllowedOn(
-  deps: Pick<PolicyGateDeps, "channels" | "credentials">,
-  connectionId: string,
-  person: { phone?: string | null; email?: string | null },
-): Promise<boolean> {
-  const loaded = await loadPolicy(deps, connectionId);
-  return personAllowed(loaded?.policy ?? null, {
-    emails: person.email ? [person.email] : [],
-    phones: person.phone ? [normalizePhone(person.phone)] : [],
-  });
 }
 
 /** Sources whose ids can carry a phone: an author's, or a 1:1 conversation's. */

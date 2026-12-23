@@ -12,6 +12,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
 import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
+import { authOrganizationApi } from "@/auth";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
@@ -32,7 +33,12 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
+import {
+  type ProvisionChannelAccountInput,
+  provisionChannelAccount,
+} from "@/tools/channel-accounts/provision";
 import { allowedMessages } from "@/tools/channels/policy-gate";
+import { STUDIO_PACK_AGENTS } from "@/tools/virtual/studio-pack";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
@@ -1119,5 +1125,131 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
             .executeTakeFirstOrThrow()
         ).taken_at === null,
     );
+  }, 60_000);
+
+  it("a recent DM from a phone with no account provisions it before the offer, once, if the policy lets it through; a provision that fails is tried again, or given up, and the batch is offered", async () => {
+    const { connection, post } = await setup();
+    const other = await setup();
+    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
+    const phone = "15550000001";
+    const provisioned: ProvisionChannelAccountInput[] = [];
+    /** What each next call throws, in order; past it, it provisions. */
+    const failures: Error[] = [];
+    setChannelEventRuntime({
+      db: database.db,
+      provisionAccount: async (input) => {
+        provisioned.push(input);
+        const failure = failures.shift();
+        if (failure) throw failure;
+        return provisionChannelAccount(
+          { db: database.db, authApi: authOrganizationApi },
+          input,
+        );
+      },
+    });
+    const body = (...events: unknown[]) => JSON.stringify({ events });
+    const ana = {
+      type: "person.upsert",
+      person: { id: "person-ana", name: "Ana Souza" },
+    };
+    const message = (id: string, extra: Record<string, unknown> = {}) => ({
+      type: "message.upsert",
+      message: {
+        id,
+        conversation_id: `${phone}@s.whatsapp.net`,
+        ts: new Date().toISOString(),
+        text: `message ${id}`,
+        author_id: "person-ana",
+        addressed: true,
+        ...extra,
+      },
+    });
+    try {
+      // No Dex here: given up at once, and the batch is offered all the same.
+      await ingest(
+        connection.id,
+        post,
+        body(
+          ana,
+          message("m-1"),
+          message("g-1", { conversation_id: "group-1", author_id: "u-1" }),
+        ),
+      );
+      expect(provisioned).toHaveLength(1);
+      expect((await outcomeOf(connection.id)).placed).toContain("g-1");
+
+      // A failure that passes is tried again, before the offer.
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+      `.execute(database.db);
+      failures.push(new Error("connection reset"));
+      await ingest(connection.id, post, body(ana, message("m-2")));
+      expect(provisioned.slice(1)).toEqual([
+        { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
+        { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
+      ]);
+      // The org made in the step has its built-in agents.
+      const { organization_id: org } = await database.db
+        .selectFrom("channel_accounts")
+        .select("organization_id")
+        .where("account_id", "=", phone)
+        .executeTakeFirstOrThrow();
+      const agents = await database.db
+        .selectFrom("connections")
+        .select("id")
+        .where("organization_id", "=", org)
+        .execute();
+      expect(agents.map((a) => a.id)).toEqual(
+        expect.arrayContaining(STUDIO_PACK_AGENTS.map((a) => a.getId(org))),
+      );
+
+      // Mapped now: its next message provisions nothing, and neither does
+      // the number's own message, a group's, a chat with no phone, an old
+      // DM (a backfill's), or a DM on another connection.
+      await ingest(connection.id, post, body(message("m-3")));
+      await ingest(
+        connection.id,
+        post,
+        body(
+          message("m-4", {
+            conversation_id: "15550000002@s.whatsapp.net",
+            addressed: false,
+          }),
+          message("m-5", { conversation_id: "group-1" }),
+          message("m-6", { conversation_id: "123456789012345@lid" }),
+          message("m-7", {
+            conversation_id: "15550000003@s.whatsapp.net",
+            ts: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
+          }),
+        ),
+      );
+      await ingest(
+        other.connection.id,
+        other.post,
+        body(message("m-8", { conversation_id: "15550000004@s.whatsapp.net" })),
+      );
+      expect(provisioned).toHaveLength(3);
+
+      // Under a policy, only the phone it lets through is provisioned.
+      await channels.setConnectionPolicy(ORG, connection.id, {
+        allow: { phones: ["15550000006"] },
+      });
+      await ingest(
+        connection.id,
+        post,
+        body(
+          message("m-9", { conversation_id: "15550000005@s.whatsapp.net" }),
+          message("m-10", { conversation_id: "15550000006@s.whatsapp.net" }),
+        ),
+      );
+      expect(provisioned.slice(3).map((p) => p.accountId)).toEqual([
+        "15550000006",
+      ]);
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+      delete process.env[DM_SOURCE_CONNECTION_ENV];
+    }
   }, 60_000);
 });

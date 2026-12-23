@@ -308,6 +308,7 @@ import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
+import { provisionChannelAccount } from "@/tools/channel-accounts/provision";
 import {
   registerDmTurnRetryWorkflow,
   retryDmTurn,
@@ -2360,6 +2361,19 @@ export async function createApp(options: CreateAppOptions = {}) {
     // A native webhook's `parse` step reads (and refreshes) the connection's
     // credential, and the `policy` step a provider's own policy lookups.
     credentials: channelCredentials,
+    // A founder's first DM to the number gets them an org (`provision`).
+    provisionAccount: (account) =>
+      provisionChannelAccount(
+        {
+          db: database.db,
+          authApi: authOrganizationApi,
+          dm: {
+            vault: new CredentialVault(getSettings().encryptionKey),
+            issuer: { createApiKey: (input) => auth.api.createApiKey(input) },
+          },
+        },
+        account,
+      ),
   });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
@@ -2770,7 +2784,8 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
-  // so it wins over an org whose slug is `internal`.
+  // so it wins over an org whose slug is `internal`. `channelEvent` also
+  // provisions, on a founder's first DM.
   app.route(
     "/api/internal/channel-accounts",
     createChannelAccountProvisionRoutes(authOrganizationApi, {
