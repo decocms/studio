@@ -19,7 +19,7 @@ import {
 import { OWN_ORG } from "@/components/monitor/monitor-org";
 import { MonitorOrgContext } from "@/components/monitor/monitor-org-context";
 import { useLiveBoard } from "@/components/monitor/use-live-board";
-import { beginMonitorVisit } from "@/components/monitor/ask-data";
+import { beginMonitorVisit } from "@/components/monitor/dex-card";
 import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
@@ -68,7 +68,8 @@ function useMonitorSearch(): MonitorSelection {
 }
 
 /** Tabs that were folded into others; ones that left the Monitor open the Overview. */
-function movedView(view: string): MonitorView | undefined {
+function movedView(view: string): MonitorSelection["view"] {
+  if (view === "full-analysis") return view;
   // `analytics` was the CDN tab's name before it became Performance.
   if (view === "analytics") return "performance";
   if (view === "errors") return "logs";

@@ -7,6 +7,12 @@ for (const width of [1280, 390]) {
   }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
     await page.goto(`/${orgSlug}/home`);
+    // On a phone the sidebar, and its New project button, is a sheet.
+    if (width === 390) {
+      await page
+        .getByRole("button", { name: "Expand sidebar", exact: true })
+        .click();
+    }
     await page
       .getByRole("button", { name: "New project", exact: true })
       .first()

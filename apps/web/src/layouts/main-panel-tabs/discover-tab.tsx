@@ -29,8 +29,9 @@ import {
 } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
+import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import { GitHubIcon } from "@/components/icons/github-icon";
-import { DESTINATION_ROUTE } from "@/hooks/use-destination-route";
+import { useCapability } from "@/hooks/use-capability";
 import { useT } from "@/i18n/use-t.ts";
 import { track } from "@/lib/posthog-client";
 import { useProjectContext, useConnections } from "@/sdk";
@@ -66,6 +67,7 @@ function useSetupSteps(): SetupStep[] {
   const { projects } = useProjectScope();
   /** Non-suspense: this list sits inside the setup band, which must paint. */
   const members = useMembersQuery();
+  const { granted: canManageProjects } = useCapability("agents:manage");
 
   const orgParams = { org: org.slug };
 
@@ -112,11 +114,13 @@ function useSetupSteps(): SetupStep[] {
       body: t("discover.setup.projectBody"),
       done: projects.length > 0,
       icon: <Plus size={18} />,
-      action: (
-        <Button asChild variant="outline" size="sm">
-          <Link to={DESTINATION_ROUTE.home} params={{ org: org.slug }}>
-            {t("discover.setup.projectAction")}
-          </Link>
+      action: canManageProjects && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => openNewProjectDialog("discover")}
+        >
+          {t("discover.setup.projectAction")}
         </Button>
       ),
     },

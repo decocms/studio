@@ -13,8 +13,8 @@ type ProjectParams = { org?: string; agentId?: string };
 
 /**
  * Blog's routes are the org's Blog view (`blog_view_enabled`). Without it the
- * blog lives in the Site Editor's Content tab, so a Blog link (a shared URL, a
- * recent app) opens there instead. Waits while the flag loads.
+ * blog lives in the Site Editor's Content tab, so a Blog link (a shared URL)
+ * opens there instead. Waits while the flag loads.
  */
 export function BlogViewGate({ children }: { children: ReactNode }) {
   const blogView = useBlogViewState();

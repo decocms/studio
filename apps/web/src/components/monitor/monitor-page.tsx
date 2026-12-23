@@ -15,6 +15,8 @@ import {
   localInstant,
 } from "@/components/order-monitor/order-monitor-day";
 import { Page } from "@/components/page";
+import { NewProjectButton } from "@/components/projects/new-project-dialog";
+import { useCapability } from "@/hooks/use-capability";
 import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
@@ -37,6 +39,7 @@ const CONNECT_SOURCES: readonly SourceId[] = [
 ];
 import { AlertsView } from "./alerts-view";
 import { AskData } from "./ask-data";
+import { AnalysisLink } from "./dex-card";
 import {
   AudienceView,
   MonitorHeatmap,
@@ -46,10 +49,11 @@ import {
   useSiteProjects,
 } from "./monitor-views";
 import { DeploysView } from "./deploys-view";
+import { FullAnalysis } from "./full-analysis";
 import { ExperimentsView } from "./experiments-view";
 import { LogsView } from "./logs-view";
 import { MonitoredRepos } from "./monitored-repos";
-import { MonitorFrame } from "./monitor-frame";
+import { MONITOR_FRAME, MonitorFrame } from "./monitor-frame";
 import { monitorScope, ProjectFilter } from "./project-filter";
 import { connectLink, localDay } from "./parts";
 import { ConnectMore, Locked } from "./locked";
@@ -62,7 +66,8 @@ import { Sparkline } from "./sparkline";
 import { ReadProblemState } from "./read-problem";
 
 export interface MonitorSelection {
-  view?: MonitorView;
+  /** A tab, or the org's full analysis, opened from the Overview. */
+  view?: MonitorView | "full-analysis";
   /** Across the org, the one project every tab shows (the filter's pick). */
   project?: string;
   /** A past local day, `YYYY-MM-DD`; today when absent. */
@@ -81,15 +86,20 @@ interface BoardControls {
 
 /** The day picker, in the panel's top bar where the board analytics keep theirs; an admin org's customer picker beside it. */
 function Actions({
+  filter,
   controls,
   customer,
+  newProject,
 }: {
+  filter: ReactNode;
   controls: BoardControls | null;
   customer: ReactNode;
+  newProject: boolean;
 }) {
-  if (!controls && !customer) return null;
+  if (!filter && !controls && !customer && !newProject) return null;
   return (
     <Page.Actions>
+      {filter}
       {customer}
       {controls && (
         <DayInput
@@ -98,6 +108,7 @@ function Actions({
           onChange={controls.onDate}
         />
       )}
+      {newProject && <NewProjectButton source="monitor_header" compact />}
     </Page.Actions>
   );
 }
@@ -234,6 +245,7 @@ export function MonitorPage({
 }) {
   const t = useT();
   const projects = useSiteProjects();
+  const { granted: canManageProjects } = useCapability("agents:manage");
   const scopeId = monitorScope(
     routeScope,
     projects,
@@ -259,10 +271,17 @@ export function MonitorPage({
   const day = selection.date ?? localDay(new Date());
   const today = day === localDay(new Date());
   const scopeProject = projects.find((p) => p.id === scopeId);
+  // A customer's view isn't this org's projects; its stores filter the sales. The full analysis is the whole org's.
+  const projectFilter = !routeScope &&
+    !selection.customer &&
+    view !== "full-analysis" &&
+    projects.length > 1 && (
+      <ProjectFilter projects={projects} value={scopeId} onChange={onProject} />
+    );
   const tabs = (
     <>
       <MonitorTabs
-        view={view}
+        view={view === "full-analysis" ? "metrics" : view}
         onView={(next) =>
           onSelect({
             view: next === "metrics" ? undefined : next,
@@ -270,13 +289,9 @@ export function MonitorPage({
           })
         }
       />
-      {/* A customer's view isn't this org's projects; its stores filter the sales. */}
-      {!routeScope && !selection.customer && projects.length > 1 && (
-        <ProjectFilter
-          projects={projects}
-          value={scopeId}
-          onChange={onProject}
-        />
+      {/* The Overview orders the filter with its own controls, in one group. */}
+      {view !== "metrics" && projectFilter && (
+        <Page.Actions>{projectFilter}</Page.Actions>
       )}
     </>
   );
@@ -349,6 +364,27 @@ export function MonitorPage({
       </MonitorFrame>
     );
   }
+  // Dex's sentence: the day's sales once every store answered.
+  const line =
+    board.stores.length === 0
+      ? null
+      : board.stores.every((s) => s.day)
+        ? salesHeadline(
+            board.stores.map((s) => s.day!),
+            board.unreadStores.length,
+            t,
+          )
+        : "loading";
+  if (view === "full-analysis" && !routeScope) {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <FullAnalysis
+          line={loading ? "loading" : line}
+          onBack={() => onSelect({})}
+        />
+      </MonitorFrame>
+    );
+  }
   if (view === "experiments") {
     return (
       <MonitorFrame tabs={tabs}>
@@ -401,6 +437,16 @@ export function MonitorPage({
   // source carries its own button.
   const unconnected = board.sources.every((s) => s.state === "off");
 
+  // Your org's own day, so not on one project's or one customer's numbers. The
+  // route's scope, not `scopeId`: an org with a single project picks it on its
+  // own, and that is still the org's Monitor.
+  const onAnalysis =
+    routeScope ||
+    selection.project ||
+    (selection.customer && selection.customer !== "all")
+      ? undefined
+      : () => onSelect({ view: "full-analysis" });
+
   let body: ReactNode;
   if (selection.store) {
     body = (
@@ -444,22 +490,27 @@ export function MonitorPage({
     );
   } else if (unconnected) {
     body = (
-      <Locked
-        illustration="connectSources"
-        title={t("monitor.locked.metrics.title")}
-        steps={steps}
-        link={connectLink(orgSlug, scopeId)}
-      >
-        <NumberCards
-          numbers={PREVIEW_NUMBERS.map((n) => ({
-            key: n.key,
-            label: t(n.label),
-            help: t(n.label),
-            value: n.value,
-            chart: <Sparkline values={PREVIEW_SHAPE} className="h-14" />,
-          }))}
-        />
-      </Locked>
+      <div className="flex flex-col gap-8">
+        <Locked
+          illustration="connectSources"
+          title={t("monitor.locked.metrics.title")}
+          steps={steps}
+          link={connectLink(orgSlug, scopeId)}
+        >
+          <NumberCards
+            numbers={PREVIEW_NUMBERS.map((n) => ({
+              key: n.key,
+              label: t(n.label),
+              help: t(n.label),
+              value: n.value,
+              chart: <Sparkline values={PREVIEW_SHAPE} className="h-14" />,
+            }))}
+          />
+        </Locked>
+        {onAnalysis && (
+          <AnalysisLink onClick={onAnalysis} className="self-center text-sm" />
+        )}
+      </div>
     );
   } else {
     body = (
@@ -472,19 +523,10 @@ export function MonitorPage({
         ask={
           <AskData
             project={scopeProject?.title ?? null}
-            line={
-              board.stores.length === 0
-                ? null
-                : board.stores.every((s) => s.day)
-                  ? salesHeadline(
-                      board.stores.map((s) => s.day!),
-                      board.unreadStores.length,
-                      t,
-                    )
-                  : "loading"
-            }
+            line={line}
             // Asking reads your own org's data, not the customer's.
             canAsk={!selection.customer}
+            onAnalysis={onAnalysis}
           />
         }
         numbers={
@@ -532,9 +574,10 @@ export function MonitorPage({
 
   // The board analytics' frame: same width, gutters and rhythm.
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-auto">
+    <div className={MONITOR_FRAME}>
       {tabs}
       <Actions
+        filter={projectFilter}
         controls={controls}
         customer={
           view === "metrics" && (
@@ -544,6 +587,13 @@ export function MonitorPage({
               onChange={(customer) => onSelect({ view: "metrics", customer })}
             />
           )
+        }
+        // The org's first screen keeps the old Overview's way to start a project.
+        newProject={
+          !routeScope &&
+          view === "metrics" &&
+          !selection.customer &&
+          canManageProjects
         }
       />
       <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">

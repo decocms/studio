@@ -32,9 +32,6 @@ export const LOCALSTORAGE_KEYS = {
   /** Whether a site's pages refused to load in the heatmap's frame last time. */
   heatmapFrameRefused: (origin: string) =>
     `studio:heatmap:frame-refused:${origin}`,
-  /** One entry per org holding the apps last opened in it — see
-   *  `lib/recent-apps.ts`. */
-  recentApps: (orgSlug: string) => `studio:recent-apps:${orgSlug}`,
   /** The projects last opened in the org, newest first — the rail's recents. */
   recentProjects: (orgSlug: string) => `studio:recent-projects:${orgSlug}`,
   /** Not scoped to an org — this is the list of orgs themselves. */
