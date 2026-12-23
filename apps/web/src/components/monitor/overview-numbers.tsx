@@ -1,6 +1,6 @@
 /** The Overview's four most important numbers: each its figure, how it moved, and its shape. */
 
-import { type ReactNode, useRef, useState } from "react";
+import { Fragment, type ReactNode, useId, useRef, useState } from "react";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import {
   Tooltip,
@@ -101,6 +101,7 @@ export function NumberCards({
   detail?: ReactNode;
 }) {
   const t = useT();
+  const detailId = useId();
   if (numbers.length === 0) return null;
   const count = Math.min(numbers.length, CARDS);
   const at = numbers.findIndex((n) => n.key === expanded);
@@ -112,51 +113,56 @@ export function NumberCards({
         WIDE[count - 1],
       )}
     >
-      {detail && at >= 0 && at < CARDS && (
-        <div
-          className={cn(
-            "col-span-full",
-            DETAIL_ORDER[rowEnd(at, 1, count)],
-            DETAIL_ORDER_SM[rowEnd(at, count > 1 ? 2 : 1, count)],
-            DETAIL_ORDER_XL[rowEnd(at, count, count)],
-          )}
-        >
-          {detail}
-        </div>
-      )}
       {numbers.map((n, i) => (
-        <MetricCard
-          key={n.key}
-          title={n.label}
-          value={n.value ?? undefined}
-          caption={
-            n.value === null ? (
-              <Skeleton className="h-9 w-3/5 rounded-lg" />
-            ) : (
-              n.change
-            )
-          }
-          aside={<Help text={n.help} />}
-          className={cn(
-            CARD_ORDER[i],
-            n.kpi?.points && onExpand && "relative surface-interactive",
-            expanded === n.key && "bg-accent",
+        // The chart follows its card in the DOM, so Tab and screen readers reach
+        // it next; `order-*` only moves it under the card's row.
+        <Fragment key={n.key}>
+          <MetricCard
+            title={n.label}
+            value={n.value ?? undefined}
+            caption={
+              n.value === null ? (
+                <Skeleton className="h-9 w-3/5 rounded-lg" />
+              ) : (
+                n.change
+              )
+            }
+            aside={<Help text={n.help} />}
+            className={cn(
+              CARD_ORDER[i],
+              n.kpi?.points && onExpand && "relative surface-interactive",
+              expanded === n.key && "bg-accent",
+            )}
+          >
+            <div className="mt-auto h-16">
+              {n.value === null ? <Skeleton className="h-full" /> : n.chart}
+            </div>
+            {n.kpi?.points && onExpand && (
+              // Over the whole card, under the "?" so its tooltip still opens.
+              <button
+                type="button"
+                aria-expanded={expanded === n.key}
+                aria-controls={expanded === n.key ? detailId : undefined}
+                aria-label={t("monitor.chart.expand", { metric: n.label })}
+                onClick={() => onExpand(expanded === n.key ? null : n.key)}
+                className="focus-ring absolute inset-0 cursor-pointer rounded-[inherit]"
+              />
+            )}
+          </MetricCard>
+          {detail && i === at && (
+            <div
+              id={detailId}
+              className={cn(
+                "col-span-full",
+                DETAIL_ORDER[rowEnd(at, 1, count)],
+                DETAIL_ORDER_SM[rowEnd(at, count > 1 ? 2 : 1, count)],
+                DETAIL_ORDER_XL[rowEnd(at, count, count)],
+              )}
+            >
+              {detail}
+            </div>
           )}
-        >
-          <div className="mt-auto h-16">
-            {n.value === null ? <Skeleton className="h-full" /> : n.chart}
-          </div>
-          {n.kpi?.points && onExpand && (
-            // Over the whole card, under the "?" so its tooltip still opens.
-            <button
-              type="button"
-              aria-expanded={expanded === n.key}
-              aria-label={t("monitor.chart.expand", { metric: n.label })}
-              onClick={() => onExpand(expanded === n.key ? null : n.key)}
-              className="focus-ring absolute inset-0 cursor-pointer rounded-[inherit]"
-            />
-          )}
-        </MetricCard>
+        </Fragment>
       ))}
     </div>
   );

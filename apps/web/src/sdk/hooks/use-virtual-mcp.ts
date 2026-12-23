@@ -23,11 +23,7 @@ import {
   type CollectionFilter,
   type UseCollectionListOptions,
 } from "./use-collections";
-import {
-  mcpClientQueryOptions,
-  useMCPClient,
-  useMCPClientNonBlocking,
-} from "./use-mcp-client";
+import { mcpClientQueryOptions, useMCPClient } from "./use-mcp-client";
 import { SELF_MCP_ALIAS_ID } from "@decocms/shared/sdk/lib/constants";
 import { KEYS } from "@/lib/query-keys";
 
@@ -94,11 +90,15 @@ export function useVirtualMCPsNonBlockingRead(
   /** Non-blocking all the way down. `useMCPClient` here SUSPENDED, which made
    *  this hook's whole contract depend on a parent having warmed the client
    *  first — true only by luck, and false in the sidebar. */
-  const client = useMCPClientNonBlocking({
-    connectionId: SELF_MCP_ALIAS_ID,
-    orgId: org.id,
-    orgSlug: org.slug,
-  });
+  // A client that fails to connect settles the read too, or callers that wait
+  // for `settled` would show placeholders forever.
+  const { data: client = null, isError: clientFailed } = useQuery(
+    mcpClientQueryOptions({
+      connectionId: SELF_MCP_ALIAS_ID,
+      orgId: org.id,
+      orgSlug: org.slug,
+    }),
+  );
 
   const { data, isError } = useQuery({
     ...collectionListQueryOptions<VirtualMCPEntity>(
@@ -110,7 +110,10 @@ export function useVirtualMCPsNonBlockingRead(
     enabled: !!client,
   });
 
-  return { items: data ?? [], settled: data !== undefined || isError };
+  return {
+    items: data ?? [],
+    settled: data !== undefined || isError || clientFailed,
+  };
 }
 
 /** One virtual MCP, read WITHOUT suspending — `null` until it resolves.

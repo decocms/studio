@@ -164,7 +164,8 @@ function PageHeader({
           <PageHeaderBreadcrumbs items={breadcrumbs} scope={scope} />
           <Panel.Topbar.Left.Target />
         </Panel.Topbar.Left>
-        <Panel.Topbar.Right className="min-w-0 justify-end-safe gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* Scrolls only on a phone; the padding keeps the focus outline inside the scroll box. */}
+        <Panel.Topbar.Right className="min-w-0 justify-end-safe gap-2 max-sm:-m-1 max-sm:overflow-x-auto max-sm:p-1 max-sm:[scrollbar-width:none] max-sm:[&::-webkit-scrollbar]:hidden">
           <div className="peer flex min-w-0 items-center gap-2 empty:hidden">
             {actions}
           </div>
