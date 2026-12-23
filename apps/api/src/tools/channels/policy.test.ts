@@ -5,9 +5,9 @@ import type {
   InsertedMessage,
 } from "@/storage/channels";
 import {
+  type ChannelPolicy,
   ChannelPolicySchema,
   judgeMessage,
-  personAllowed,
   type PolicyIdentity,
   type PolicyIdentitySource,
   storedPolicy,
@@ -16,7 +16,6 @@ import {
 import {
   gateChannelMessages,
   type PolicyGateDeps,
-  personAllowedOn,
   storedIdentity,
 } from "./policy-gate";
 
@@ -110,39 +109,30 @@ describe("a policy", () => {
     expect(() => storedPolicy({ allow: "everyone" })).toThrow("malformed");
   });
 
-  test("allows one person when not blocked and on the allowlist, whatever its scope", () => {
-    const policy = tidyPolicy({
-      allow: { phones: ["+15550000001"], email_domains: ["example.com"] },
-      block: { phones: ["15550000002"] },
-    });
-    const phone = (p: string) => ({ emails: [], phones: [p] });
-    expect(personAllowed(policy, phone("15550000001"))).toBe(true);
-    expect(personAllowed(policy, phone("15550000003"))).toBe(false);
-    expect(
-      personAllowed(policy, { emails: ["ana@example.com"], phones: [] }),
-    ).toBe(true);
-    expect(personAllowed({ block: policy.block }, phone("15550000002"))).toBe(
-      false,
+  /** The verdict on a message `who` wrote. */
+  const verdictOn = (policy: ChannelPolicy, who: PolicyIdentity) =>
+    judgeMessage(
+      policy,
+      message({ externalId: "1", authorId: "someone" }),
+      source({ someone: who }),
     );
-    expect(personAllowed(null, phone("15550000003"))).toBe(true);
-    expect(personAllowed({}, { emails: [], phones: [] })).toBe(true);
-  });
 
-  test("with a block list, allows nobody it can't identify", () => {
+  test("with a block list, allows nobody it can't identify", async () => {
     const policy = { block: { phones: ["15550000002"] } };
     for (const phones of [[], [""], ["123"]]) {
-      expect(personAllowed(policy, { emails: [], phones })).toBe(false);
+      expect(await verdictOn(policy, { emails: [], phones })).toBe(
+        "unknown_author",
+      );
     }
-    expect(personAllowed(policy, { emails: [], phones: ["15550000003"] })).toBe(
-      true,
-    );
     // Known in part: checked on that part.
-    expect(
-      personAllowed(policy, { emails: ["ana@example.com"], phones: [] }),
-    ).toBe(true);
+    const ana = { emails: ["ana@example.com"], phones: [] };
+    expect(await verdictOn(policy, ana)).toBe("allowed");
+    expect(await verdictOn({ block: { emails: ana.emails } }, ana)).toBe(
+      "blocked",
+    );
   });
 
-  test("a Brazilian mobile is the same with and without its ninth digit, on both lists", () => {
+  test("a Brazilian mobile is the same with and without its ninth digit, on both lists", async () => {
     const who = (phone: string) => ({ emails: [], phones: [phone] });
     const with9 = "5511980000000";
     const without9 = "551180000000";
@@ -152,16 +142,19 @@ describe("a policy", () => {
       [with9, with9],
       [without9, without9],
     ] as const) {
-      expect(personAllowed({ allow: { phones: [listed] } }, who(author))).toBe(
-        true,
-      );
-      expect(personAllowed({ block: { phones: [listed] } }, who(author))).toBe(
-        false,
-      );
+      expect(
+        await verdictOn(
+          { allow: { phones: [listed], scope: "author" } },
+          who(author),
+        ),
+      ).toBe("allowed");
+      expect(
+        await verdictOn({ block: { phones: [listed] } }, who(author)),
+      ).toBe("blocked");
     }
   });
 
-  test("a landline, and another country's number, match only as they are", () => {
+  test("a landline, and another country's number, match only as they are", async () => {
     for (const [listed, author] of [
       // A landline (it starts with 2 to 5) is not that mobile.
       ["551130000000", "5511930000000"],
@@ -170,12 +163,12 @@ describe("a policy", () => {
       ["351180000000", "3511980000000"],
     ] as const) {
       expect(
-        personAllowed(
-          { allow: { phones: [listed] } },
+        await verdictOn(
+          { allow: { phones: [listed], scope: "author" } },
           { emails: [], phones: [author] },
         ),
         `${listed} ${author}`,
-      ).toBe(false);
+      ).toBe("not_allowed");
     }
   });
 });
@@ -604,27 +597,5 @@ describe("the gate", () => {
       gateChannelMessages(gate, [dm("1", "15550000001")]),
     ).rejects.toThrow("malformed");
     expect(offered).toEqual([]);
-  });
-
-  test("says whether one person may be answered, for a step before any offer", async () => {
-    const { gate } = deps({
-      allow: { phones: ["15550000001"] },
-      block: { emails: ["someone@example.org"] },
-    });
-    expect(
-      await personAllowedOn(gate, CONNECTION, { phone: "+1 555 000 0001" }),
-    ).toBe(true);
-    expect(
-      await personAllowedOn(gate, CONNECTION, { phone: "15550000003" }),
-    ).toBe(false);
-    expect(
-      await personAllowedOn(gate, CONNECTION, {
-        phone: "15550000001",
-        email: "someone@example.org",
-      }),
-    ).toBe(false);
-    expect(await personAllowedOn(deps(null).gate, CONNECTION, {})).toBe(true);
-    const blocking = deps({ block: { phones: ["15550000002"] } }).gate;
-    expect(await personAllowedOn(blocking, CONNECTION, {})).toBe(false);
   });
 });
