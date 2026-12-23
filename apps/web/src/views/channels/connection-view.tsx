@@ -503,7 +503,7 @@ function Overview({ connection }: { connection: Connection }) {
             t("channels.neverEvent")
           )}
         </Fact>
-        {!connection.virtual && (
+        {!connection.virtual && connection.source !== "jira" && (
           <Fact label={t("channels.fact.sync")}>
             {data?.sync.source_cursor_at
               ? t("channels.sync.upTo", {
@@ -526,6 +526,9 @@ function Overview({ connection }: { connection: Connection }) {
       {!connection.virtual &&
         canManage &&
         !!data?.sync.linked_at &&
+        // Jira's boards come after its webhook (`JiraPanel`).
+        (connection.source !== "jira" ||
+          !!data.connection.webhook_verified_at) &&
         PICKER_SOURCES.has(connection.source) && (
           <IngestPanel connection={connection} />
         )}

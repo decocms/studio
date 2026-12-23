@@ -44,7 +44,7 @@ export const channels = {
   "channels.form.submit": "Connect",
   "channels.form.submitting": "Connecting…",
   "channels.jira.formDescription":
-    "Studio reads the Jira site itself, with an Atlassian account's API token. No worker or token to set up.",
+    "Studio reads the Jira site with an Atlassian account's API token. Next you get the webhook that a Jira admin registers there.",
   "channels.jira.siteUrl": "Jira site",
   "channels.jira.email": "Atlassian account email",
   "channels.jira.apiToken": "API token",
@@ -63,15 +63,22 @@ export const channels = {
   "channels.jira.backfill": "Backfill",
   "channels.jira.backfillStarted":
     "Backfill of {name} started: the last {days} days",
-  "channels.jira.webhook.title": "Instant updates (webhook)",
+  "channels.jira.webhook.registerTitle": "Register the webhook of {name}",
+  "channels.jira.webhook.registerDescription":
+    "Once Jira calls it, you pick the boards to bring in.",
+  "channels.jira.webhook.later": "Finish later",
+  "channels.jira.webhook.title": "Webhook",
   "channels.jira.webhook.description":
-    "Optional. Without it, Studio picks up changes on its next sweep; with it, they arrive in seconds.",
+    "Jira calls it when an issue changes. Without it, this channel isn't updated.",
+  "channels.jira.webhook.waiting":
+    "Waiting for Jira's first event. Commenting on any issue sends one.",
+  "channels.jira.webhook.check": "Check again",
   "channels.jira.webhook.url": "Webhook URL",
   "channels.jira.webhook.secret": "Secret",
   "channels.jira.webhook.secretAdmins":
     "Only an owner or admin of this organization sees the secret.",
   "channels.jira.webhook.step1":
-    "In Jira, open Settings (gear icon) → System → WebHooks. This needs a Jira admin.",
+    "In Jira, open Settings (gear icon) → System → WebHooks. If you aren't a Jira admin, send the URL and the secret to one and come back later: this stays on the connection's page.",
   "channels.jira.webhook.step2":
     "Click “Create a WebHook” and paste the URL above.",
   "channels.jira.webhook.step3":

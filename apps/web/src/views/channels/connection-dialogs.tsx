@@ -38,6 +38,7 @@ import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
 import { IngestPanel } from "./ingest-panel.tsx";
+import { JiraWebhook, useWebhookVerified } from "./jira-panel.tsx";
 
 export type Connection =
   StudioToolIO["CHANNELS_CONNECTION_LIST"]["output"]["connections"][number];
@@ -158,8 +159,10 @@ export function ConnectDialog({
   const queryClient = useQueryClient();
   const [source, setSource] = useState<Source>("whatsapp");
   const [fields, setFields] = useState<ConnectFields>(EMPTY_FIELDS);
-  // A Jira site, once connected: the dialog goes on to its boards.
+  // A Jira site, once connected: the dialog goes on to its webhook and, when
+  // Jira has called it, to its boards.
   const [connected, setConnected] = useState<Connection | null>(null);
+  const { verified } = useWebhookVerified(connected);
   const input = connectInput(source, fields);
   const set =
     (key: keyof ConnectFields) => (e: { target: { value: string } }) => {
@@ -209,23 +212,39 @@ export function ConnectDialog({
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
-              {t("channels.jira.boardsTitle", {
-                name: channelConnectionLabel(connected),
-              })}
+              {t(
+                verified
+                  ? "channels.jira.boardsTitle"
+                  : "channels.jira.webhook.registerTitle",
+                { name: channelConnectionLabel(connected) },
+              )}
             </DialogTitle>
             <DialogDescription>
-              {t("channels.jira.boardsDescription")}
+              {t(
+                verified
+                  ? "channels.jira.boardsDescription"
+                  : "channels.jira.webhook.registerDescription",
+              )}
             </DialogDescription>
           </DialogHeader>
-          <IngestPanel connection={connected} />
+          {verified ? (
+            <IngestPanel connection={connected} />
+          ) : (
+            <JiraWebhook connection={connected} />
+          )}
           <DialogFooter>
             <Button
+              variant={verified ? "default" : "outline"}
               onClick={() => {
                 close(false);
                 onDone?.(connected);
               }}
             >
-              {t("channels.token.done")}
+              {t(
+                verified
+                  ? "channels.token.done"
+                  : "channels.jira.webhook.later",
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

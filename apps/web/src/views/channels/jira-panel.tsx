@@ -36,8 +36,8 @@ const DAYS = ["7", "30", "90", "365"] as const;
 export function JiraPanel({ connection }: { connection: Connection }) {
   return (
     <>
+      <JiraWebhook connection={connection} />
       <Backfill connection={connection} />
-      <Webhook connectionId={connection.id} />
     </>
   );
 }
@@ -161,16 +161,38 @@ interface WebhookSetup {
   signing_secret: string | null;
 }
 
-function Webhook({ connectionId }: { connectionId: string }) {
+/**
+ * Whether Jira has called the connection's webhook. Read again when the
+ * window gets focus back: the webhook is registered in another tab.
+ */
+export function useWebhookVerified(connection: Connection | null) {
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  const id = connection?.id ?? "";
+  const known = !!connection?.webhook_verified_at;
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: KEYS.channelsConnection(org.id, id),
+    queryFn: () => studio.call("CHANNELS_CONNECTION_GET", { id }),
+    enabled: !!connection && !known,
+    refetchOnWindowFocus: "always",
+  });
+  const verified = known || !!data?.connection.webhook_verified_at;
+  return { verified, error, isFetching, refetch };
+}
+
+/** The webhook to register in Jira: open until Jira has called it. */
+export function JiraWebhook({ connection }: { connection: Connection }) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
-  const [open, setOpen] = useState(false);
+  const { verified, ...check } = useWebhookVerified(connection);
+  const [toggled, setOpen] = useState<boolean | null>(null);
+  const open = toggled ?? !verified;
   const webhook = useQuery({
-    queryKey: KEYS.channelsJiraWebhook(org.id, connectionId),
+    queryKey: KEYS.channelsJiraWebhook(org.id, connection.id),
     queryFn: async () => {
       const { result } = await studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connectionId,
+        connection_id: connection.id,
         tool: "webhook_setup",
         arguments: {},
       });
@@ -239,6 +261,21 @@ function Webhook({ connectionId }: { connectionId: string }) {
             </li>
             <li>{t("channels.jira.webhook.step5")}</li>
           </ol>
+          {!verified && (
+            <div className="flex items-center gap-3 border-t pt-3">
+              <p className="min-w-0 flex-1 text-foreground">
+                {check.error?.message ?? t("channels.jira.webhook.waiting")}
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={check.isFetching}
+                onClick={() => void check.refetch()}
+              >
+                {t("channels.jira.webhook.check")}
+              </Button>
+            </div>
+          )}
         </div>
       </CollapsibleContent>
     </Collapsible>
