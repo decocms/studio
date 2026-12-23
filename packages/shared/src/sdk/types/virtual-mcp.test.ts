@@ -1,7 +1,6 @@
 import { describe, expect, it, test } from "bun:test";
 import {
   AgentKickstartPromptSchema,
-  RELEASES_MAX,
   SandboxMapSchema,
   VirtualMCPEntitySchema,
   VirtualMCPCreateDataSchema,
@@ -477,8 +476,17 @@ test("VirtualMCPEntitySchema rejects more than 200 subAgents", () => {
   expect(result.success).toBe(false);
 });
 
-test("VirtualMCPEntitySchema rejects more than RELEASES_MAX releases", () => {
-  const result = VirtualMCPEntitySchema.safeParse({
+test("VirtualMCPUpdateDataSchema and VirtualMCPEntitySchema accept 1000 releases", () => {
+  const releases = Array.from({ length: 1000 }, (_, i) => ({
+    branch: `release-${i}`,
+    name: `Release ${i}`,
+    color: "#000000",
+  }));
+  const update = VirtualMCPUpdateDataSchema.safeParse({
+    metadata: { releases },
+  });
+  expect(update.success).toBe(true);
+  const entity = VirtualMCPEntitySchema.safeParse({
     id: "x",
     title: "x",
     description: null,
@@ -489,17 +497,10 @@ test("VirtualMCPEntitySchema rejects more than RELEASES_MAX releases", () => {
     organization_id: "o",
     status: "active",
     pinned: false,
-    metadata: {
-      instructions: null,
-      releases: Array.from({ length: RELEASES_MAX + 1 }, (_, i) => ({
-        branch: `release-${i}`,
-        name: `Release ${i}`,
-        color: "#000000",
-      })),
-    },
+    metadata: { instructions: null, releases },
     connections: [],
   });
-  expect(result.success).toBe(false);
+  expect(entity.success).toBe(true);
 });
 
 test("VirtualMCPCreateDataSchema rejects more than 100 knowledge files", () => {

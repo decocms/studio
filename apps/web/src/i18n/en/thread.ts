@@ -38,8 +38,6 @@ export const thread = {
   "thread.branchPicker.localTurnOff": "Turn off",
   "thread.branchPicker.moreActions": "More actions",
   "thread.branchPicker.newVersion": "New draft",
-  "thread.branchPicker.capReached":
-    "Version limit reached ({max}). Delete a version to create a new one.",
   "thread.branchPicker.rename": "Rename",
   "thread.branchPicker.save": "Save",
   "thread.branchPicker.saveError": "Couldn't update your draft. Try again.",

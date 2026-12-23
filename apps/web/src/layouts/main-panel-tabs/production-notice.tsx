@@ -33,7 +33,6 @@ export function ProductionNotice({ virtualMcpId }: { virtualMcpId: string }) {
   const openDraft = () => {
     if (!task || opening) return;
     const branch = startDraft();
-    if (!branch) return;
     setOpening(true);
     if (locked) task.createTask({ branch });
     else task.setCurrentTaskBranch(branch);
