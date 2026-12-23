@@ -2,7 +2,7 @@
  * One Jira issue into its site's channel connection. A webhook delivery's
  * run only plans it (`planJiraIssue` and the deletes, in the `channelEvent`
  * run's `parse`), and the run stores what the plan holds; a write's
- * read-back, the backfill and the reconciliation sweep write in place.
+ * read-back and the backfill write in place.
  *
  * The issue is always read back from Jira with the connection's credential;
  * a webhook only says which issue to read. Each of the connection's board
@@ -49,7 +49,11 @@ const BoardRawSchema = z.object({
 export interface JiraChannelDeps {
   channels: Pick<
     ChannelsStorage,
-    "ingest" | "recordAvatarPaths" | "listConversationRaws" | "findMessages"
+    | "ingest"
+    | "recordAvatarPaths"
+    | "listConversationRaws"
+    | "findMessages"
+    | "connectionAccounts"
   >;
   /** What every source's events go through (`ingestChannelEvents`). */
   db: Kysely<Database>;
@@ -88,8 +92,6 @@ export interface Board {
   projectKeys: string[];
   /** The conversation as just read from Jira, when its cache was stale. */
   refreshed: ChannelEvent | null;
-  /** How far the backfill and the sweep read (`raw.cursor`), as stored. */
-  cursor: unknown;
 }
 
 /** A board conversation's cached scope while fresh; null when it must be read again. */
@@ -113,8 +115,19 @@ export function cachedBoardScope(
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
-/** A 429 or a 5xx: the whole run is retried, not one board skipped. */
-export function rethrowTransient(err: unknown): void {
+/** The connection's own Jira account; null when the connection is gone. */
+export async function ownAccountId(
+  deps: Pick<JiraChannelDeps, "channels">,
+  { organizationId, connectionId }: JiraChannelTarget,
+): Promise<string | null> {
+  const accounts = await deps.channels.connectionAccounts(organizationId, [
+    connectionId,
+  ]);
+  return accounts.get(connectionId)?.externalId ?? null;
+}
+
+/** A failure that passes: the whole read is tried again, not one board skipped. */
+function rethrowTransient(err: unknown): void {
   if (jiraRetryDelayMs(err) !== null) throw err;
 }
 
@@ -153,7 +166,6 @@ export async function loadBoards(
         conversationId: row.id,
         ...cached,
         refreshed: null,
-        cursor: row.raw?.cursor,
       });
       continue;
     }
@@ -169,7 +181,6 @@ export async function loadBoards(
           now,
           row.raw?.cursor,
         ),
-        cursor: row.raw?.cursor,
       });
     } catch (err) {
       rethrowTransient(err);
@@ -233,10 +244,7 @@ export async function copyAttachedMedia(
   }
 }
 
-export const deleteEvent = (
-  conversationId: string,
-  id: string,
-): ChannelEvent => ({
+const deleteEvent = (conversationId: string, id: string): ChannelEvent => ({
   type: "message.delete",
   message: { id, conversation_id: conversationId },
 });
@@ -269,6 +277,7 @@ export function boardIssueEvents(
   opts: {
     siteUrl: string;
     conversationId: string;
+    ownAccountId: string | null;
     names: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -305,8 +314,8 @@ type PlanDeps = Pick<JiraChannelDeps, "channels" | "client" | "now">;
 /**
  * Read the issue from Jira and work out what brings every board
  * conversation of the connection in line with it, without writing. A board
- * whose scope can't be read is left as it is and named in `errors`; a 429
- * or 5xx from Jira throws, to retry.
+ * whose scope can't be read is left as it is and named in `errors`; a
+ * failure that passes throws, to retry.
  */
 export async function planJiraIssue(
   deps: PlanDeps,
@@ -335,6 +344,8 @@ export async function planJiraIssue(
     people: false,
   };
   const parsed = parseJiraIssue(read);
+  // Read only for a board that shows the issue.
+  let own: string | null | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );
@@ -358,11 +369,13 @@ export async function planJiraIssue(
       parsed.issue.id,
     );
     if (on) {
+      own ??= await ownAccountId(deps, target);
       plan.events.push(
         ...people,
         ...boardIssueEvents(parsed, stored, {
           siteUrl: target.siteUrl,
           conversationId: board.conversationId,
+          ownAccountId: own,
           names,
         }),
       );

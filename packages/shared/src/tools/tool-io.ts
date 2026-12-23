@@ -806,6 +806,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        webhook_verified_at: string | null;
         virtual: boolean;
         credential: "connection-token" | "org-integration";
       };
@@ -825,6 +826,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        webhook_verified_at: string | null;
         virtual: boolean;
         credential: "connection-token" | "org-integration";
       }[];
@@ -847,6 +849,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        webhook_verified_at: string | null;
         virtual: boolean;
         credential: "connection-token" | "org-integration";
       }[];
@@ -865,6 +868,7 @@ export interface StudioToolIO {
         created_at: string;
         updated_at: string;
         last_event_at: string | null;
+        webhook_verified_at: string | null;
         virtual: boolean;
         credential: "connection-token" | "org-integration";
       };
@@ -1103,6 +1107,7 @@ export interface StudioToolIO {
         description: string;
         conversational: boolean;
         conversation_optional: boolean;
+        addressed_any: boolean;
         params_schema: unknown;
       }[];
     };

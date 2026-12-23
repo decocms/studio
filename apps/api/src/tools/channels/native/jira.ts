@@ -1,6 +1,6 @@
 /**
- * Jira as a native channel: one connection per Jira site, whose credential
- * is the org's Jira integration (`org_jira_integrations.connection_id`).
+ * Jira as a native channel: one connection per Jira site, and one site per
+ * org (`storage/jira-connections.ts`).
  * Connecting a site is `CHANNELS_CONNECTION_CREATE` (`connectJiraChannel`);
  * the setup actions pick the boards that become its conversations, run a
  * board's backfill again, and disconnect the site.
@@ -47,7 +47,7 @@ import { enqueueJiraBackfill } from "@/jira/dbos-jira-channel-sync";
 import { issueUrl } from "@/jira/issue-prompt";
 import { parseWebhookTransition } from "@/jira/webhook-transition";
 import type { ChannelsStorage } from "@/storage/channels";
-import type { Database, OrgJiraIntegration } from "@/storage/types";
+import type { Database, JiraConnection } from "@/storage/types";
 import { taskRunContextStore } from "@/tools/task-board/task-run-context";
 import type {
   ActionInventory,
@@ -81,24 +81,24 @@ const parse = <T>(schema: z.ZodType<T>, tool: string, args: unknown): T => {
   return parsed.data;
 };
 
-async function integrationOf(
+async function connectionOf(
   ctx: StudioContext,
   target: ChannelTarget,
-): Promise<OrgJiraIntegration> {
-  const integration = await ctx.storage.jiraIntegrations.getByConnection(
+): Promise<JiraConnection> {
+  const connection = await ctx.storage.jiraConnections.getByConnection(
     target.organizationId,
     target.connectionId,
   );
-  if (!integration) {
+  if (!connection) {
     throw new Error(
       "This Jira channel has no credential any more: connect the site again.",
     );
   }
-  return integration;
+  return connection;
 }
 
-const clientOf = (integration: OrgJiraIntegration) =>
-  new JiraClient(integration.siteUrl, integration.email, integration.apiToken);
+const clientOf = (connection: JiraConnection) =>
+  new JiraClient(connection.siteUrl, connection.email, connection.apiToken);
 
 /** The connection's board conversations: the ones selected, and the rest. */
 async function boardConversations(ctx: StudioContext, target: ChannelTarget) {
@@ -115,7 +115,7 @@ async function listBoards(
   target: ChannelTarget,
   refresh: boolean,
 ) {
-  const client = clientOf(await integrationOf(ctx, target));
+  const client = clientOf(await connectionOf(ctx, target));
   const { boards, truncated } = await listAllBoardsCached(
     target.connectionId,
     client,
@@ -141,12 +141,11 @@ async function listBoards(
 
 async function startBackfill(
   target: ChannelTarget,
-  integrationId: string,
   conversationId: string,
   days: number,
 ) {
   const workflowId = await backfillStarter({
-    integrationId,
+    organizationId: target.organizationId,
     connectionId: target.connectionId,
     conversationId,
     days,
@@ -159,14 +158,21 @@ async function startBackfill(
  * Jira (a board the credential can't read fails the whole save, before
  * anything changes), created or restored and refreshed; the ones left out
  * soft-deleted. A board that wasn't selected before gets its backfill.
+ * Refused until Jira has called the webhook, which is all that keeps a board
+ * up to date.
  */
 async function saveBoardSelection(
   ctx: StudioContext,
   target: ChannelTarget,
   boardIds: readonly (string | number)[],
 ) {
-  const integration = await integrationOf(ctx, target);
-  const client = clientOf(integration);
+  const connection = await connectionOf(ctx, target);
+  if (!connection.webhookVerified) {
+    throw new Error(
+      "Jira hasn't called this connection's webhook yet: register it in Jira with the URL and the secret on the connection's page in Studio, then comment on any issue.",
+    );
+  }
+  const client = clientOf(connection);
   const picked = [...new Set(boardIds.map(String))];
   const now = new Date();
   const boards = [];
@@ -186,7 +192,7 @@ async function saveBoardSelection(
     fresh,
     false,
   );
-  const host = new URL(normalizeSiteUrl(integration.siteUrl)).host;
+  const host = new URL(normalizeSiteUrl(connection.siteUrl)).host;
   await channels.ingest(
     target.organizationId,
     target.connectionId,
@@ -207,31 +213,22 @@ async function saveBoardSelection(
   );
   const backfills = [];
   for (const id of fresh) {
-    backfills.push(
-      await startBackfill(target, integration.id, id, BACKFILL_DEFAULT_DAYS),
-    );
+    backfills.push(await startBackfill(target, id, BACKFILL_DEFAULT_DAYS));
   }
   return { selected: ids, removed, backfills };
 }
 
-async function backfillBoard(
-  ctx: StudioContext,
-  target: ChannelTarget,
-  conversationId: string,
-  days: number,
-) {
-  const integration = await integrationOf(ctx, target);
-  return startBackfill(target, integration.id, conversationId, days);
-}
-
 /** Where Jira sends this connection's deliveries, and what it signs them
- *  with: the secret for an owner or admin only, since it lets its holder
- *  sign deliveries. */
+ *  with. The secret lets its holder sign deliveries: it is for an owner or
+ *  admin in their own session (the connection's page), not for an agent or a
+ *  key acting for them. */
 async function webhookSetup(ctx: StudioContext, target: ChannelTarget) {
-  await integrationOf(ctx, target);
-  const signingSecret = hasAdminRole(ctx.access.getRole())
-    ? await ctx.storage.jiraIntegrations.ensureWebhookSigningSecret(
+  const inPerson =
+    ctx.auth.method === "session" && hasAdminRole(ctx.access.getRole());
+  const signingSecret = inPerson
+    ? await ctx.storage.jiraConnections.ensureWebhookSecret(
         target.organizationId,
+        target.connectionId,
       )
     : null;
   return {
@@ -246,7 +243,7 @@ const STATUS_READS = 4;
 /** The selected boards' columns with the status names each groups, left
  *  to right: what an `issue_transitioned` trigger names. */
 async function listStatuses(ctx: StudioContext, site: JiraSite) {
-  const boardIds = await ctx.storage.jiraIntegrations.selectedBoardIds(
+  const boardIds = await ctx.storage.jiraConnections.selectedBoardIds(
     site.channel.organizationId,
     site.channel.connectionId,
   );
@@ -259,19 +256,10 @@ async function listStatuses(ctx: StudioContext, site: JiraSite) {
 }
 
 async function disconnect(ctx: StudioContext, target: ChannelTarget) {
-  const integration = await ctx.storage.jiraIntegrations.getByConnection(
+  await ctx.storage.channels.deleteConnection(
     target.organizationId,
     target.connectionId,
   );
-  // Deleting the integration deletes its connection too.
-  if (integration) {
-    await ctx.storage.jiraIntegrations.delete(target.organizationId);
-  } else {
-    await ctx.storage.channels.deleteConnection(
-      target.organizationId,
-      target.connectionId,
-    );
-  }
   dropCachedBoards(target.connectionId);
   return {
     disconnected: true,
@@ -279,12 +267,7 @@ async function disconnect(ctx: StudioContext, target: ChannelTarget) {
   };
 }
 
-type BackfillStarter = (args: {
-  integrationId: string;
-  connectionId: string;
-  conversationId: string;
-  days: number;
-}) => Promise<string>;
+type BackfillStarter = typeof enqueueJiraBackfill;
 
 let backfillStarter: BackfillStarter = enqueueJiraBackfill;
 
@@ -674,7 +657,7 @@ const SETUP_ACTIONS: Record<string, JiraAction<ChannelTarget>> = {
   ),
   save_board_selection: action(
     { scope: "channels:manage", args: ["board_ids"] },
-    "Pick the boards this channel holds, by id (list_boards): each becomes a conversation `board:<id>`, and a newly picked one gets its last 90 days of issues. A board left out stops being read; its messages are kept and come back if it is picked again.",
+    "Pick the boards this channel holds, by id (list_boards), once Jira has called the webhook (webhook_setup): each becomes a conversation `board:<id>`, and a newly picked one gets its last 90 days of issues. A board left out stops being read; its messages are kept and come back if it is picked again.",
     z
       .object({
         board_ids: z
@@ -702,12 +685,12 @@ const SETUP_ACTIONS: Record<string, JiraAction<ChannelTarget>> = {
         days: z.number().int().min(1).max(3650),
       })
       .strict(),
-    (ctx, target, args) =>
-      backfillBoard(ctx, target, args.conversation_id, args.days),
+    (_ctx, target, args) =>
+      startBackfill(target, args.conversation_id, args.days),
   ),
   webhook_setup: action(
     { scope: "channels:manage", args: [] },
-    "The webhook to register in Jira (Settings → System → WebHooks) so Studio hears of a change at once: its URL, and the secret to paste in its Secret field (null for anyone but an owner or admin). Jira's deliveries are taken only signed with that secret.",
+    "The webhook to register in Jira (Settings → System → WebHooks), the only way Studio hears of a change: its URL, and the secret to paste in its Secret field, which an owner or admin sees on the connection's page in Studio (null to anyone else, to agents and to keys). Jira's deliveries are taken only signed with that secret. Boards can be picked after the first one, which commenting on any issue sends.",
     z.object({}).strict(),
     (ctx, target) => webhookSetup(ctx, target),
   ),
@@ -976,15 +959,15 @@ async function runAction(
     ? ISSUE_ACTIONS[tool]
     : undefined;
   if (!run) throw new Error(`'${tool}' is an unknown action on jira.`);
-  const integration = await integrationOf(ctx, target);
+  const connection = await connectionOf(ctx, target);
   const site: JiraSite = {
-    client: clientOf(integration),
+    client: clientOf(connection),
     channel: {
       channels: ctx.storage.channels,
       db: ctx.db,
       organizationId: target.organizationId,
       connectionId: target.connectionId,
-      siteUrl: normalizeSiteUrl(integration.siteUrl),
+      siteUrl: normalizeSiteUrl(connection.siteUrl),
     },
   };
   return run.run(ctx, site, parse(run.input, tool, args), actor);
@@ -1003,7 +986,7 @@ function jiraDeliveryId(rawBody: string): string {
 /**
  * Whether `header` is Jira's `X-Hub-Signature` of the exact bytes under
  * `secret`: `sha256=<hex HMAC-SHA256>`, compared in constant time. Jira
- * sends it when the webhook was given the integration's signing secret.
+ * sends it when the webhook was given the connection's signing secret.
  */
 function verifyJiraSignature(
   rawBody: string,
@@ -1023,7 +1006,7 @@ export const jiraProvider: ChannelProvider = {
   actions: specsOf(SETUP_ACTIONS, ISSUE_ACTIONS),
   events: JIRA_EVENTS,
   ready: async (ctx, target) => {
-    await integrationOf(ctx, target);
+    await connectionOf(ctx, target);
   },
   listTools: async () => TOOLS,
   callTool: ({ ctx, target, tool, args, actor }) =>
@@ -1032,13 +1015,9 @@ export const jiraProvider: ChannelProvider = {
   // (`webhook_setup`). Jira signs no send time: a delivery is named by its
   // signed body (`jiraDeliveryId`).
   webhookCredential: async (ctx, target) => {
-    const integration = await ctx.storage.jiraIntegrations.getByConnection(
+    const secret = await ctx.storage.jiraConnections.getWebhookSecret(
       target.organizationId,
       target.connectionId,
-    );
-    if (!integration) return null;
-    const secret = await ctx.storage.jiraIntegrations.getWebhookSigningSecret(
-      integration.id,
     );
     return secret ? { webhook_secret: secret } : null;
   },
@@ -1073,9 +1052,9 @@ export const jiraProvider: ChannelProvider = {
 
 /**
  * Connects a Jira site as the org's channel connection, from a credential
- * `/myself` accepts. The connection is named by the site's cloud id (its
- * host when that can't be read); connecting the same site again updates
- * the credential. The webhook signing secret is made here.
+ * `/myself` accepts. The connection's `external_id` is that credential's
+ * account; connecting the same site again updates both. The webhook signing
+ * secret is made here.
  */
 export async function connectJiraChannel(
   ctx: StudioContext,
@@ -1089,16 +1068,15 @@ export async function connectJiraChannel(
     credentials.email,
     credentials.api_token,
   );
+  let externalId: string;
   try {
-    await client.myself();
+    externalId = (await client.myself()).accountId;
   } catch (err) {
     throw new Error(
       `Could not authenticate with Jira: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const externalId =
-    (await client.tenantCloudId()) ?? new URL(siteUrl).host.toLowerCase();
-  const integration = await ctx.storage.jiraIntegrations.connectSite({
+  return ctx.storage.jiraConnections.connectSite({
     organizationId,
     siteUrl,
     email: credentials.email,
@@ -1106,9 +1084,4 @@ export async function connectJiraChannel(
     externalId,
     createdBy: userId,
   });
-  await ctx.storage.jiraIntegrations.ensureWebhookSigningSecret(organizationId);
-  if (!integration.connectionId) {
-    throw new Error("The Jira site was saved without its channel connection");
-  }
-  return integration.connectionId;
 }

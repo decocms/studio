@@ -47,6 +47,11 @@ interface ConversationalEvent extends EventSpec {
   /** Whether a trigger may turn the conversation off: one plain run per
    *  event. When not, `conversation` is always on. */
   conversationOptional: boolean;
+  /** Whether a trigger may take every event but the connection's own
+   *  account's (`addressed: "any"`): only where each author is named by the
+   *  id the connection knows its own account by (a Jira comment). In a chat
+   *  group the bot is told apart by its id or name, which isn't reliable. */
+  addressedAny: boolean;
   paramsSchema: typeof ChannelMessageEventParamsSchema;
   messageKinds: readonly string[] | "any";
 }
@@ -72,6 +77,7 @@ export const MESSAGE_EVENT: ConversationalEvent = {
     "A message in one of the connection's conversations. With conversation on (the default), burst messages become one turn, and each segment of a conversation gets its own chat. With it off, each message starts a run of its own.",
   conversational: true,
   conversationOptional: true,
+  addressedAny: false,
   paramsSchema: ChannelMessageEventParamsSchema,
   messageKinds: "any",
 };
@@ -84,9 +90,10 @@ export const JIRA_COMMENT_EVENT: ConversationalEvent = {
   type: "comment_created",
   label: "New comment",
   description:
-    "A comment on an issue of one of the connection's boards. With conversation on (the default), each issue's comments run in its own chat. With it off, each comment starts a run of its own.",
+    "A comment on an issue of one of the connection's boards. By default only a comment that mentions the connection's account; `addressed: \"any\"` takes every comment but the account's own. With conversation on (the default), each issue's comments run in its own chat. With it off, each comment starts a run of its own.",
   conversational: true,
   conversationOptional: true,
+  addressedAny: true,
   paramsSchema: ChannelMessageEventParamsSchema,
   messageKinds: ["comment"],
 };

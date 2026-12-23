@@ -13,13 +13,11 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../src/database/test-db-pg";
-import { CredentialVault } from "../src/encryption/credential-vault";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
 } from "../src/storage/automations";
 import { ChannelsStorage } from "../src/storage/channels";
-import { JiraIntegrationStorage } from "../src/storage/jira-integrations";
 import { copiedTriggerId, up as up323 } from "./323-channel-trigger";
 import { up as up325 } from "./325-retire-legacy-triggers";
 
@@ -29,16 +27,11 @@ describe("migration 325 — retire the legacy triggers", () => {
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
-  let jira: JiraIntegrationStorage;
 
   beforeEach(async () => {
     database ??= await connectTestPgDatabase();
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
-    jira = new JiraIntegrationStorage(
-      database.db,
-      new CredentialVault("0".repeat(64)),
-    );
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
   });
@@ -102,29 +95,26 @@ describe("migration 325 — retire the legacy triggers", () => {
       enabled: boolean;
       boardId: string | null;
     }) => {
-      const saved = await jira.connectSite({
-        organizationId: ORG,
-        siteUrl: "https://example.atlassian.net",
-        email: "bot@example.com",
-        apiToken: "token",
-        externalId: "example.atlassian.net",
-        createdBy: "user_1",
-      });
+      const connectionId = await connection("jira", "example.atlassian.net");
       await sql`
-        UPDATE org_jira_integrations
-           SET enabled = ${values.enabled}, board_id = ${values.boardId},
-               board_name = 'Board'
-         WHERE id = ${saved.id}
+        INSERT INTO org_jira_integrations
+          (organization_id, site_url, email, api_token, created_by,
+           connection_id, enabled, board_id, board_name)
+        VALUES (${ORG}, 'https://example.atlassian.net', 'bot@example.com',
+          'token', 'user_1', ${connectionId}, ${values.enabled},
+          ${values.boardId}, 'Board')
       `.execute(database.db);
-      return saved.connectionId ?? "";
+      return connectionId;
     };
+
+    const selected = async (connectionId: string) =>
+      (await channels.listConversationRaws(ORG, connectionId)).map((c) => c.id);
 
     it("becomes the enabled integration's selection, once", async () => {
       const connectionId = await integration({ enabled: true, boardId: "42" });
       await migrate();
       await migrate();
-      expect(await jira.selectedBoardIds(ORG, connectionId)).toEqual(["42"]);
-      expect(await jira.listWithBoardsIds()).toHaveLength(1);
+      expect(await selected(connectionId)).toEqual(["board:42"]);
     });
 
     it("is picked again when it was deleted", async () => {
@@ -141,15 +131,13 @@ describe("migration 325 — retire the legacy triggers", () => {
         true,
       );
       await migrate();
-      expect(await jira.selectedBoardIds(ORG, connectionId)).toEqual(["42"]);
-      const [row] = await channels.listConversationRaws(ORG, connectionId);
-      expect(row?.id).toBe("board:42");
+      expect(await selected(connectionId)).toEqual(["board:42"]);
     });
 
     it("is left alone on a disabled integration", async () => {
       const connectionId = await integration({ enabled: false, boardId: "42" });
       await migrate();
-      expect(await jira.selectedBoardIds(ORG, connectionId)).toEqual([]);
+      expect(await selected(connectionId)).toEqual([]);
     });
   });
 

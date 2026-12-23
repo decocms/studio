@@ -27,7 +27,7 @@ import { openPrForIssue } from "@/jira/open-pr";
 import { getSettings } from "@/settings";
 import type {
   Automation,
-  OrgJiraIntegration,
+  JiraConnection,
   TaskBoardItem,
 } from "@/storage/types";
 import {
@@ -75,8 +75,8 @@ export async function runAutomationOnJira(
   target: JiraTarget,
 ): Promise<JiraRunOutcome> {
   const orgId = automation.organization_id;
-  const integration = await ctx.storage.jiraIntegrations.getByOrg(orgId);
-  if (!integration) return { skipped: "jira_disconnected" };
+  const connection = await ctx.storage.jiraConnections.getByOrg(orgId);
+  if (!connection) return { skipped: "jira_disconnected" };
   const fence = cardFireFence(triggerId ?? automation.id, target.eventKey);
   // A replayed step must not supersede the run it already started.
   if (await ctx.storage.threads.get(fence.threadId)) {
@@ -84,15 +84,15 @@ export async function runAutomationOnJira(
   }
 
   const client = new JiraClient(
-    integration.siteUrl,
-    integration.email,
-    integration.apiToken,
+    connection.siteUrl,
+    connection.email,
+    connection.apiToken,
   );
   const actorId = target.manual?.requestedBy ?? automation.created_by;
   const issues: IssueForPrompt[] = [];
   for (const key of target.issues) {
     try {
-      issues.push(await loadIssueForPrompt(client, integration.siteUrl, key));
+      issues.push(await loadIssueForPrompt(client, connection.siteUrl, key));
     } catch (err) {
       console.warn(
         `[automations] "${automation.name}" could not read Jira issue ${key}:`,
@@ -106,7 +106,7 @@ export async function runAutomationOnJira(
   let item: TaskBoardItem;
   let run: Pick<JiraDispatch, "issueKeys" | "title" | "body" | "pr">;
   if (issues.length === 1) {
-    item = await ensureAnchorItem(ctx, integration, first, actorId);
+    item = await ensureAnchorItem(ctx, connection, first, actorId);
     const pr = getSettings().taskBoardRerunReusesPrBranch
       ? await openPrForIssue(ctx, orgId, client, first.key)
       : null;
@@ -224,13 +224,13 @@ async function dispatchJiraRun(
  */
 async function ensureAnchorItem(
   ctx: StudioContext,
-  integration: OrgJiraIntegration,
+  connection: JiraConnection,
   issue: IssueForPrompt,
   actorId: string,
 ): Promise<TaskBoardItem> {
-  const orgId = integration.organizationId;
+  const orgId = connection.organizationId;
   const title = `${issue.key}: ${issue.summary}`;
-  const linked = await ctx.storage.jiraIntegrations.getLinkByIssueId(
+  const linked = await ctx.storage.jiraConnections.getLinkByIssueId(
     orgId,
     issue.id,
   );
@@ -248,10 +248,10 @@ async function ensureAnchorItem(
     status: LANES.progress,
     source: "jira",
     externalKey: issue.key,
-    externalUrl: issueUrl(integration.siteUrl, issue.key),
+    externalUrl: issueUrl(connection.siteUrl, issue.key),
     by: actorId,
   });
-  await ctx.storage.jiraIntegrations.createLink({
+  await ctx.storage.jiraConnections.createLink({
     itemId: created.id,
     organizationId: orgId,
     jiraIssueId: issue.id,

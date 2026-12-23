@@ -9,8 +9,7 @@
  * for the settle window (`JIRA_SETTLE_SECONDS`), reached from the last status
  * it had also stayed in.
  *
- * Derived from Jira's own history, not from anything Studio recorded, so the
- * webhook and the poll reach the same answer about the same change, and a
+ * Derived from Jira's own history, not from anything Studio recorded, so a
  * transition Studio never heard of still counts.
  */
 
@@ -31,8 +30,6 @@ export function settleWindowMs(): number {
 export type Settled =
   /** A newer move than the one asked about exists; that one decides. */
   | { kind: "superseded" }
-  /** The latest move is younger than the window: the card may still move. */
-  | { kind: "moving" }
   /** It moved away and back without resting anywhere else. Nothing happened. */
   | { kind: "returned"; change: JiraStatusChange }
   | {
@@ -44,24 +41,18 @@ export type Settled =
     };
 
 /**
- * `changes` oldest first. `changeId` names the move a caller is asking about
- * (the webhook's); without it, the latest move is the question (the poll's).
- * `now` is omitted by a caller that already waited the window itself, which
- * trusts that wait over a clock compared with Jira's.
+ * `changes` oldest first. `changeId` names the move the webhook reported; the
+ * caller has waited the window since, which is trusted over a clock compared
+ * with Jira's.
  */
 export function settle(
   changes: readonly JiraStatusChange[],
-  opts: { changeId?: string; now?: number; windowMs?: number },
+  opts: { changeId: string; windowMs?: number },
 ): Settled | null {
   const windowMs = opts.windowMs ?? SETTLE_MS;
   const latest = changes.at(-1);
   if (!latest) return null;
-  if (opts.changeId !== undefined && latest.id !== opts.changeId) {
-    return { kind: "superseded" };
-  }
-  if (opts.now !== undefined && opts.now - latest.at < windowMs) {
-    return { kind: "moving" };
-  }
+  if (latest.id !== opts.changeId) return { kind: "superseded" };
   const from = restedBefore(changes, windowMs);
   const back = from.id && latest.toId ? from.id === latest.toId : false;
   if (back || (!from.id && from.name === latest.to)) {

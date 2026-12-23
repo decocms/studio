@@ -189,15 +189,9 @@ import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential
 import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
 import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
-import {
-  registerJiraTriggerSweepWorkflow,
-  setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-trigger-sweep";
+import { registerJiraSettleWorkflow } from "@/jira/dbos-jira-settle";
 import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
-import {
-  JIRA_BACKFILL_QUEUE,
-  registerJiraChannelSyncWorkflows,
-} from "@/jira/dbos-jira-channel-sync";
+import { registerJiraBackfillWorkflow } from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -298,8 +292,8 @@ import {
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
-  stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
+import { stopPausedRuns } from "@/dbos/pause";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
@@ -341,6 +335,7 @@ import {
   CHANNEL_SEGMENTS_QUEUE,
   DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -1915,14 +1910,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
-  // Every 5 minutes: the Jira transitions the webhook may have missed.
-  setJiraTriggerSweepRuntime({
-    db: database.db,
-    encryptionKey: getSettings().encryptionKey,
-  });
-
   // Per Jira webhook delivery: the issue into its site's channel. The
-  // backfill and the channel sweeps run on the same runtime.
+  // settle waits and the backfill run on the same runtime.
   setJiraChannelRuntime({
     db: database.db,
     encryptionKey: getSettings().encryptionKey,
@@ -2300,8 +2289,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerTrafficMonitorWorkflow();
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
-  registerJiraTriggerSweepWorkflow();
-  registerJiraChannelSyncWorkflows();
+  registerJiraSettleWorkflow();
+  registerJiraBackfillWorkflow();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();
@@ -2845,7 +2834,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
-    stopChannelEventRetries();
+    stopPausedRuns();
   };
 
   const shutdown = async () => {

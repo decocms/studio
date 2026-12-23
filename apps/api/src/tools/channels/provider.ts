@@ -62,9 +62,8 @@ export interface ChannelProvider {
    * How the connection authenticates: a worker posts events with the
    * connection's own token (`connection-token`, which can be rotated); a
    * native source is read with a credential the org saved
-   * (`org-integration`), and has no token: in its own table (Jira's
-   * integration) or as the connection's credential
-   * (`ctx.storage.channelCredentials`).
+   * (`org-integration`), and has no token: in `credentials` (Jira) or as
+   * the connection's credential (`ctx.storage.channelCredentials`).
    */
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
@@ -107,6 +106,7 @@ export interface ChannelProvider {
    * or a crash before the step's output is recorded runs it again for the
    * same delivery, so anything it posts to the source must be idempotent
    * there under an id derived from the delivery (deco.chat's `client_id`).
+   * Throws `SourceUnavailableError` when the source can't be read now.
    */
   verifyWebhook?(
     delivery: WebhookDelivery,
@@ -132,8 +132,8 @@ export interface ChannelProvider {
   /**
    * The credential `verifyWebhook` checks a delivery against, for a source
    * that doesn't keep it as the connection's own
-   * (`channels.connection_credentials`): Jira's signing secret is its
-   * integration's. Null when there is none, and the delivery is refused.
+   * (`channels.connection_credentials`): Jira's signing secret is in
+   * `credentials`. Null when there is none, and the delivery is refused.
    */
   webhookCredential?(
     ctx: StudioContext,

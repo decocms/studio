@@ -31,14 +31,17 @@ import {
   seedCommonTestPgFixtures,
 } from "../../../database/test-db-pg";
 import { CredentialVault } from "../../../encryption/credential-vault";
+import type { JiraBackfillArgs } from "../../../jira/dbos-jira-channel-sync";
+import { ChannelWebhookStorage } from "../../../storage/channel-webhooks";
 import { ChannelsStorage } from "../../../storage/channels";
-import { JiraIntegrationStorage } from "../../../storage/jira-integrations";
+import { JiraConnectionStorage } from "../../../storage/jira-connections";
 import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { UserStorage } from "../../../storage/user";
 import {
   CHANNELS_ACTION_CALL,
   CHANNELS_CONNECTION_CREATE,
+  CHANNELS_CONNECTION_DELETE,
   NOT_ITS_CONVERSATION,
 } from "../index";
 import { ChannelRefusal } from "../refusal";
@@ -48,7 +51,6 @@ const ORG = "org_1";
 const USER = "user_1";
 const KEY = "0".repeat(64);
 const HOST = "example.atlassian.net";
-const CLOUD_ID = "0b1c2d3e-0000-4000-8000-000000000042";
 
 const BOARDS: Record<
   string,
@@ -71,18 +73,12 @@ const BOARDS: Record<
 function fakeJira() {
   const state = {
     token: "good-token",
-    cloudId: CLOUD_ID as string | null,
     unreadableBoard: null as string | null,
   };
   const calls: string[] = [];
   const handle = (url: URL, auth: string | null): unknown => {
     const path = url.pathname;
     const expected = `Basic ${Buffer.from(`bot@example.com:${state.token}`).toString("base64")}`;
-    if (path === "/_edge/tenant_info") {
-      return state.cloudId
-        ? { cloudId: state.cloudId }
-        : new Response("no", { status: 404 });
-    }
     if (auth !== expected) return new Response("Unauthorized", { status: 401 });
     if (path === "/rest/api/3/myself") {
       return { accountId: "acc-bot", displayName: "Bot" };
@@ -153,14 +149,18 @@ function boundAuth(): BoundAuthClient {
 describe("Jira as a channel connection (real Postgres)", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let jiraIntegrations: JiraIntegrationStorage;
+  let jiraConnections: JiraConnectionStorage;
   let jira: ReturnType<typeof fakeJira>;
-  let backfills: Array<Record<string, unknown>>;
+  let backfills: JiraBackfillArgs[];
   const originalFetch = globalThis.fetch;
 
-  const ctx = (tool: string, role = "owner"): StudioContext =>
+  const ctx = (
+    tool: string,
+    role = "owner",
+    auth: Pick<StudioContext["auth"], "method"> = { method: "session" },
+  ): StudioContext =>
     ({
-      auth: { user: { id: USER, email: "member@example.com", role } },
+      auth: { ...auth, user: { id: USER, email: "member@example.com", role } },
       organization: { id: ORG, slug: ORG, name: ORG },
       baseUrl: "https://studio.example.com/",
       access: new AccessControl(
@@ -174,7 +174,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       ),
       storage: {
         channels,
-        jiraIntegrations,
+        jiraConnections,
         users: new UserStorage(database.db),
         organizationSettings: new OrganizationSettingsStorage(database.db),
       },
@@ -198,13 +198,21 @@ describe("Jira as a channel connection (real Postgres)", () => {
     tool: string,
     args: Record<string, unknown> = {},
     role = "owner",
+    auth?: Pick<StudioContext["auth"], "method">,
   ) =>
     CHANNELS_ACTION_CALL.handler(
       { connection_id: connectionId, tool, arguments: args },
-      ctx("CHANNELS_ACTION_CALL", role),
+      ctx("CHANNELS_ACTION_CALL", role, auth),
     ).then((out) => out.result as Record<string, unknown>);
 
-  const jiraConnections = () =>
+  /** Connects the site, as Jira's first signed delivery leaves it. */
+  const connectVerified = async () => {
+    const { id } = (await connect()).connection;
+    await new ChannelWebhookStorage(database.db).markVerified(id);
+    return id;
+  };
+
+  const connections = () =>
     database.db
       .selectFrom("channels.connections")
       .selectAll()
@@ -229,7 +237,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       VALUES ('mem-jira', ${USER}, ${ORG}, 'owner', ${new Date().toISOString()})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    jiraIntegrations = new JiraIntegrationStorage(
+    jiraConnections = new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     );
@@ -255,56 +263,58 @@ describe("Jira as a channel connection (real Postgres)", () => {
   });
 
   describe("connecting a site", () => {
-    it("creates the connection, named by the site's cloud id, and its credential, with no token", async () => {
+    it("creates the connection, named by the credential's account, and its credential, with no token", async () => {
       const out = await connect();
       expect(out.token).toBeUndefined();
       expect(out.connection).toMatchObject({
         source: "jira",
-        external_id: CLOUD_ID,
+        external_id: "acc-bot",
         name: HOST,
+        webhook_verified_at: null,
         virtual: false,
       });
-      const [connection] = await jiraConnections();
+      const [connection] = await connections();
       expect(connection?.source_linked_at).not.toBeNull();
-      const row = await database.db
-        .selectFrom("org_jira_integrations")
-        .selectAll()
-        .where("organization_id", "=", ORG)
-        .executeTakeFirstOrThrow();
-      expect(row).toMatchObject({
-        connection_id: out.connection.id,
-        site_url: `https://${HOST}`,
+      expect(await jiraConnections.getByOrg(ORG)).toMatchObject({
+        connectionId: out.connection.id,
+        siteUrl: `https://${HOST}`,
         email: "bot@example.com",
+        apiToken: "good-token",
       });
       // Stored encrypted, and the webhook's signing secret made.
-      expect(row.api_token).not.toContain("good-token");
-      expect(row.webhook_signing_secret).not.toBeNull();
-      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
-        "good-token",
-      );
+      const [token, webhook] = await database.db
+        .selectFrom("credentials")
+        .select(["type", "secret"])
+        .orderBy("type")
+        .execute();
+      expect(token?.type).toBe("token");
+      expect(token?.secret).not.toContain("good-token");
+      expect(webhook?.type).toBe("webhook");
     });
 
     it("refuses a credential Jira doesn't accept, keeping nothing", async () => {
       await expect(connect("wrong-token")).rejects.toThrow(
         "Could not authenticate with Jira",
       );
-      expect(await jiraConnections()).toEqual([]);
-      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
+      expect(await connections()).toEqual([]);
+      expect(await jiraConnections.getByOrg(ORG)).toBeNull();
     });
 
-    it("names the connection by the site's host when the cloud id can't be read", async () => {
-      jira.state.cloudId = null;
-      const out = await connect();
-      expect(out.connection.external_id).toBe(HOST);
-    });
-
-    it("connecting the same site again updates its credential", async () => {
+    it("connecting the same site again updates its credential and its account", async () => {
       const first = await connect();
+      // As an earlier release left it: named by the site.
+      await database.db
+        .updateTable("channels.connections")
+        .set({ external_id: HOST, source_error: "Unauthorized (401)" })
+        .where("id", "=", first.connection.id)
+        .execute();
       jira.state.token = "rotated-token";
       const second = await connect("rotated-token", `https://${HOST}/`);
       expect(second.connection.id).toBe(first.connection.id);
-      expect(await jiraConnections()).toHaveLength(1);
-      expect((await jiraIntegrations.getByOrg(ORG))?.apiToken).toBe(
+      expect(await connections()).toEqual([
+        expect.objectContaining({ external_id: "acc-bot", source_error: null }),
+      ]);
+      expect((await jiraConnections.getByOrg(ORG))?.apiToken).toBe(
         "rotated-token",
       );
     });
@@ -314,7 +324,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
       await expect(
         connect("good-token", "other.atlassian.net"),
       ).rejects.toThrow("disconnect it before connecting another site");
-      expect(await jiraConnections()).toHaveLength(1);
+      expect(await connections()).toHaveLength(1);
     });
   });
 
@@ -336,16 +346,39 @@ describe("Jira as a channel connection (real Postgres)", () => {
           .signing_secret,
       ).toBe(owner.signing_secret);
       // What deliveries are checked against.
-      const integration = await jiraIntegrations.getByOrg(ORG);
-      expect(
-        await jiraIntegrations.getWebhookSigningSecret(integration?.id ?? ""),
-      ).toBe(String(owner.signing_secret));
+      expect(await jiraConnections.getWebhookSecret(ORG, connectionId)).toBe(
+        String(owner.signing_secret),
+      );
     });
 
     it("never gives the secret to anyone else", async () => {
       const member = await action(connectionId, "webhook_setup", {}, "user");
       expect(member.webhook_url).toContain(connectionId);
       expect(member.signing_secret).toBeNull();
+    });
+
+    it("gives the secret in a person's own session: an agent's run and a key are told where it is", async () => {
+      for (const method of [undefined, "studioJwt", "apiKey"] as const) {
+        const setup = await action(connectionId, "webhook_setup", {}, "owner", {
+          method,
+        });
+        expect(setup.webhook_url).toContain(connectionId);
+        expect(setup.signing_secret).toBeNull();
+      }
+      await expect(
+        action(connectionId, "save_board_selection", { board_ids: ["42"] }),
+      ).rejects.toThrow("the connection's page in Studio");
+    });
+
+    it("must have been called before a board can be picked", async () => {
+      const pick = () =>
+        action(connectionId, "save_board_selection", { board_ids: ["42"] });
+      await expect(pick()).rejects.toThrow(
+        "Jira hasn't called this connection's webhook yet",
+      );
+      expect(await conversations()).toEqual([]);
+      await new ChannelWebhookStorage(database.db).markVerified(connectionId);
+      expect(await pick()).toMatchObject({ selected: ["board:42"] });
     });
   });
 
@@ -361,16 +394,16 @@ describe("Jira as a channel connection (real Postgres)", () => {
       });
 
     it("are each selected board's columns, left to right; none with no board", async () => {
-      const { connection } = await connect();
-      expect(await statuses(connection.id)).toEqual({ boards: [] });
-      await action(connection.id, "save_board_selection", {
+      const connectionId = await connectVerified();
+      expect(await statuses(connectionId)).toEqual({ boards: [] });
+      await action(connectionId, "save_board_selection", {
         board_ids: ["43", "42"],
       });
       const columns = [
         { name: "To Do", statuses: ["Status 10000"] },
         { name: "Done", statuses: ["Status 10001", "Status 10002"] },
       ];
-      expect(await statuses(connection.id)).toEqual({
+      expect(await statuses(connectionId)).toEqual({
         boards: [
           { conversation_id: "board:42", columns },
           { conversation_id: "board:43", columns },
@@ -383,7 +416,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
     let connectionId: string;
 
     beforeEach(async () => {
-      connectionId = (await connect()).connection.id;
+      connectionId = await connectVerified();
     });
 
     it("lists the site's boards and which are selected", async () => {
@@ -433,16 +466,15 @@ describe("Jira as a channel connection (real Postgres)", () => {
           },
         ],
       });
-      const integration = await jiraIntegrations.getByOrg(ORG);
       expect(backfills).toEqual([
         {
-          integrationId: integration?.id,
+          organizationId: ORG,
           connectionId,
           conversationId: "board:42",
           days: 90,
         },
         {
-          integrationId: integration?.id,
+          organizationId: ORG,
           connectionId,
           conversationId: "board:43",
           days: 90,
@@ -500,9 +532,13 @@ describe("Jira as a channel connection (real Postgres)", () => {
           },
         },
       ]);
-      await channels.mergeConversationCursor(ORG, connectionId, "board:43", {
-        at: "2026-11-02T12:00:00.000Z",
-      });
+      const cursor = { backfill: { days: 90, issues: 1 } };
+      await channels.mergeConversationCursor(
+        ORG,
+        connectionId,
+        "board:43",
+        cursor,
+      );
       backfills = [];
 
       const unpicked = await action(connectionId, "save_board_selection", {
@@ -533,12 +569,8 @@ describe("Jira as a channel connection (real Postgres)", () => {
       });
       [, board43] = await conversations();
       expect(board43?.deleted_at).toBeNull();
-      // Where the sweep had got to survives the refresh of its raw.
-      expect(
-        (board43?.raw as { cursor?: unknown } | undefined)?.cursor,
-      ).toEqual({
-        at: "2026-11-02T12:00:00.000Z",
-      });
+      // How far its backfill got survives the refresh of its raw.
+      expect(board43?.raw).toMatchObject({ cursor });
       expect(backfills.map((b) => b.conversationId)).toEqual(["board:43"]);
     });
 
@@ -602,9 +634,30 @@ describe("Jira as a channel connection (real Postgres)", () => {
       const out = await action(connectionId, "disconnect", { confirm: true });
       expect(out.disconnected).toBe(true);
       expect(String(out.note)).toContain("webhook");
-      expect(await jiraIntegrations.getByOrg(ORG)).toBeNull();
-      expect(await jiraConnections()).toEqual([]);
+      expect(await jiraConnections.getByOrg(ORG)).toBeNull();
+      expect(await connections()).toEqual([]);
       expect(await conversations()).toEqual([]);
+    });
+
+    it("deleting the connection leaves no credential and lets another site connect", async () => {
+      // As before migration 330.
+      await sql`
+        INSERT INTO org_jira_integrations
+          (organization_id, site_url, email, api_token, created_by, connection_id)
+        VALUES (${ORG}, 'https://example.atlassian.net', 'bot@example.com',
+          'encrypted', ${USER}, ${connectionId})
+      `.execute(database.db);
+      await CHANNELS_CONNECTION_DELETE.handler(
+        { id: connectionId },
+        ctx("CHANNELS_CONNECTION_DELETE"),
+      );
+      expect(
+        await database.db.selectFrom("credentials").select("id").execute(),
+      ).toEqual([]);
+      const old = sql`SELECT 1 FROM org_jira_integrations`;
+      expect((await old.execute(database.db)).rows).toEqual([]);
+      const { connection } = await connect("good-token", "other.atlassian.net");
+      expect(connection.name).toBe("other.atlassian.net");
     });
   });
 });

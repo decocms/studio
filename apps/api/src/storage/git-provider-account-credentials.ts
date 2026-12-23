@@ -1,9 +1,9 @@
 import type { Kysely } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
+import { decryptGrant, encryptGrant, isGrantExpired } from "./credentials";
 import type { DownstreamTokenData } from "./downstream-token";
 import type {
   Database,
-  DownstreamToken,
   GitProviderAccountCredentialTable,
   StoredDownstreamToken,
 } from "./types";
@@ -18,6 +18,7 @@ import type {
  */
 export class GitProviderAccountCredentialStorage {
   readonly table = "git_provider_account_credentials";
+  readonly isExpired = isGrantExpired;
 
   constructor(
     private readonly db: Kysely<Database>,
@@ -80,31 +81,8 @@ export class GitProviderAccountCredentialStorage {
   }
 
   private async encryptColumns(data: DownstreamTokenData) {
-    return {
-      access_token: await this.vault.encrypt(data.accessToken),
-      refresh_token: data.refreshToken
-        ? await this.vault.encrypt(data.refreshToken)
-        : null,
-      scope: data.scope,
-      expires_at: data.expiresAt,
-      client_id: data.clientId,
-      client_secret: data.clientSecret
-        ? await this.vault.encrypt(data.clientSecret)
-        : null,
-      token_endpoint: data.tokenEndpoint,
-    };
-  }
-
-  /** Mirrors `DownstreamTokenStorage.isExpired`: null expiry never expires. */
-  isExpired(token: DownstreamToken, bufferMs: number = 0): boolean {
-    if (!token.expiresAt) return false;
-    const expiresAt =
-      token.expiresAt instanceof Date
-        ? token.expiresAt
-        : new Date(token.expiresAt);
-    const expiryTime = expiresAt.getTime();
-    if (Number.isNaN(expiryTime)) return true;
-    return expiryTime - bufferMs < Date.now();
+    const { secret, ...columns } = await encryptGrant(this.vault, data);
+    return { access_token: secret, ...columns };
   }
 }
 
@@ -127,48 +105,25 @@ export type RawGitProviderAccountCredentialRow = Pick<
   updated_at: Date | string;
 };
 
-/**
- * Decrypt sensitive fields from a `git_provider_account_credentials` row.
- * Mirrors `decryptDownstreamTokenRow`: corrupted ciphertext (a tampered
- * value, or a row encrypted under a vault key that has since been rotated)
- * makes AES-GCM's tag check throw — that must not crash the caller. Callers
- * already treat a missing row as "no cached credential, go re-authorize"; an
- * undecryptable row degrades to the same outcome instead of a 500.
- */
-export async function decryptGitProviderAccountCredentialRow(
+/** Exported standalone (no `this.db`) so it's unit-testable without Postgres. */
+export function decryptGitProviderAccountCredentialRow(
   vault: CredentialVault,
   row: RawGitProviderAccountCredentialRow,
 ): Promise<StoredDownstreamToken | null> {
-  try {
-    const accessToken = await vault.decrypt(row.access_token);
-    const refreshToken = row.refresh_token
-      ? await vault.decrypt(row.refresh_token)
-      : null;
-    const clientSecret = row.client_secret
-      ? await vault.decrypt(row.client_secret)
-      : null;
-    return {
-      id: row.account_id,
-      connectionId: row.account_id,
-      accessToken,
-      refreshToken,
-      scope: row.scope,
-      expiresAt: row.expires_at,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      clientId: row.client_id,
-      clientSecret,
-      tokenEndpoint: row.token_endpoint,
-      version: row.access_token,
-    };
-  } catch (error) {
-    console.warn(
-      "[GitProviderAccountCredential] failed to decrypt credential row",
-      {
-        accountId: row.account_id,
-        message: error instanceof Error ? error.message : String(error),
-      },
-    );
-    return null;
-  }
+  const grant = {
+    id: row.account_id,
+    connectionId: row.account_id,
+    accessToken: row.access_token,
+    refreshToken: row.refresh_token,
+    scope: row.scope,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    clientId: row.client_id,
+    clientSecret: row.client_secret,
+    tokenEndpoint: row.token_endpoint,
+  };
+  const warning =
+    "[GitProviderAccountCredential] failed to decrypt credential row";
+  return decryptGrant(vault, grant, warning, { accountId: row.account_id });
 }

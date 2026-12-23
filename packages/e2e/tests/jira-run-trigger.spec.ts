@@ -9,8 +9,8 @@
  *
  * The tenant's Jira is a local stub (`fixtures/jira-stub.ts`), pointed at by
  * the connection's site URL; every other part of the path is the real one:
- * the credential check, the board selection, the signed native webhook
- * route, the settle wait and the dispatch fence.
+ * the credential check, the signed native webhook route, the board selection
+ * it unlocks, the settle wait and the dispatch fence.
  *
  * What this cannot cover here: the agent run itself needs a model provider, so
  * the dispatch is asserted by its OUTCOME on the anchor (see the un-delegate
@@ -75,7 +75,8 @@ interface JiraChannel {
   hook: (payload: unknown) => ReturnType<APIRequestContext["post"]>;
 }
 
-/** Channels on, the stub site connected as a channel, its board picked. */
+/** Channels on, the stub site connected as a channel, its webhook called once
+ *  and then its board picked. */
 async function connectJira(
   api: APIRequestContext,
   orgSlug: string,
@@ -100,30 +101,37 @@ async function connectJira(
       api_token: "stub-token",
     },
   });
-  await setup(api, orgSlug, connection.id, "save_board_selection", {
-    board_ids: [BOARD_ID],
-  });
   const webhook = await setup<{
     webhook_url: string;
     signing_secret: string | null;
   }>(api, orgSlug, connection.id, "webhook_setup");
   const secret = webhook.signing_secret ?? "";
   const path = new URL(webhook.webhook_url).pathname;
-  return {
-    orgId,
-    connectionId: connection.id,
-    hook: (payload) => {
-      const body = JSON.stringify(payload);
-      const signature = createHmac("sha256", secret).update(body).digest("hex");
-      return api.post(path, {
-        data: body,
-        headers: {
-          "content-type": "application/json",
-          "x-hub-signature": `sha256=${signature}`,
-        },
-      });
-    },
+  const hook: JiraChannel["hook"] = (payload) => {
+    const body = JSON.stringify(payload);
+    const signature = createHmac("sha256", secret).update(body).digest("hex");
+    return api.post(path, {
+      data: body,
+      headers: {
+        "content-type": "application/json",
+        "x-hub-signature": `sha256=${signature}`,
+      },
+    });
   };
+
+  const pickBoard = () =>
+    setup(api, orgSlug, connection.id, "save_board_selection", {
+      board_ids: [BOARD_ID],
+    });
+  await expect(pickBoard()).rejects.toThrow(/hasn't called/);
+  const comment = {
+    webhookEvent: "comment_created",
+    issue: { id: ISSUE_ID, key: ISSUE_KEY },
+    comment: { id: "1" },
+  };
+  expect((await hook(comment)).ok()).toBe(true);
+  await pickBoard();
+  return { orgId, connectionId: connection.id, hook };
 }
 
 /** A setup action of the connection (CHANNELS_ACTION_CALL). */

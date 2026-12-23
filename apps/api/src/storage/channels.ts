@@ -20,6 +20,7 @@ import {
   lockConversations,
   settleConversations,
 } from "./channels-moves";
+import { inTransaction, unlinkCredentials } from "./credentials";
 import type { ChannelVisibility, Database } from "./types";
 
 /**
@@ -228,6 +229,8 @@ export interface ChannelConnection {
   created_at: string;
   updated_at: string;
   last_event_at: string | null;
+  /** When the source first proved it calls Studio's webhook; null: never. */
+  webhook_verified_at: string | null;
   /**
    * Added with a key instead of a worker: it has no ingestion token, no hub
    * link and no setup actions, and its conversations can't be labeled.
@@ -971,23 +974,18 @@ export class ChannelsStorage {
 
   /**
    * Merges `patch` into a conversation's `raw.cursor`, where a native source
-   * keeps how far it has read. `at` only moves forward.
+   * keeps how far it has read.
    */
   async mergeConversationCursor(
     organizationId: string,
     connectionId: string,
     conversationId: string,
-    patch: Record<string, unknown> & { at?: string },
+    patch: Record<string, unknown>,
   ): Promise<void> {
-    const cursor = sql`coalesce(conversations.raw -> 'cursor', '{}'::jsonb)`;
-    const at =
-      patch.at === undefined
-        ? sql`'{}'::jsonb`
-        : sql`jsonb_build_object('at', greatest(${cursor} ->> 'at', ${patch.at}::text))`;
     await this.db
       .updateTable("channels.conversations")
       .set({
-        raw: sql`coalesce(conversations.raw, '{}'::jsonb) || jsonb_build_object('cursor', ${cursor} || ${JSON.stringify(patch)}::jsonb || ${at})`,
+        raw: sql`coalesce(conversations.raw, '{}'::jsonb) || jsonb_build_object('cursor', coalesce(conversations.raw -> 'cursor', '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb)`,
       })
       .where("organization_id", "=", organizationId)
       .where("connection_id", "=", connectionId)
@@ -1056,59 +1054,6 @@ export class ChannelsStorage {
     return new Map(
       rows.map((r) => [r.external_id, new Date(r.updated_at as Date | string)]),
     );
-  }
-
-  /**
-   * A conversation's thread roots not deleted (a message whose id is its
-   * thread's) with an id starting with `prefix`, last written before
-   * `writtenBefore`.
-   */
-  async listThreadRoots(
-    organizationId: string,
-    connectionId: string,
-    conversationId: string,
-    prefix: string,
-    writtenBefore: Date,
-  ): Promise<string[]> {
-    const rows = await this.db
-      .selectFrom("channels.messages")
-      .select("external_id")
-      .where("organization_id", "=", organizationId)
-      .where("connection_id", "=", connectionId)
-      .where("conversation_id", "=", conversationId)
-      .where("deleted_at", "is", null)
-      .whereRef("thread_id", "=", "external_id")
-      .where(sql<boolean>`starts_with(external_id, ${prefix})`)
-      .where("updated_at", "<", writtenBefore)
-      .orderBy("external_id")
-      .execute();
-    return rows.map((r) => r.external_id);
-  }
-
-  /**
-   * Messages of a conversation, not deleted, with an attachment whose file
-   * is still `pending`: what Studio copies for a native source.
-   */
-  async listPendingMediaMessages(
-    organizationId: string,
-    connectionId: string,
-    conversationId: string,
-    limit: number,
-  ): Promise<string[]> {
-    const rows = await this.db
-      .selectFrom("channels.messages")
-      .select("external_id")
-      .where("organization_id", "=", organizationId)
-      .where("connection_id", "=", connectionId)
-      .where("conversation_id", "=", conversationId)
-      .where("deleted_at", "is", null)
-      .where(
-        sql<boolean>`jsonb_typeof(attachments) = 'array' and attachments @> '[{"media": {"status": "pending"}}]'::jsonb`,
-      )
-      .orderBy("external_id")
-      .limit(limit)
-      .execute();
-    return rows.map((r) => r.external_id);
   }
 
   /** The stored attachments of messages of one conversation, not deleted. */
@@ -2011,11 +1956,17 @@ export class ChannelsStorage {
       .execute();
   }
 
-  async recordSourceError(connectionId: string, error: string): Promise<void> {
+  /** What the connection's page says is wrong; null clears it. */
+  async recordSourceError(
+    connectionId: string,
+    error: string | null,
+  ): Promise<void> {
+    const text = error?.slice(0, 1000) ?? null;
     await this.db
       .updateTable("channels.connections")
-      .set({ source_error: error.slice(0, 1000) })
+      .set({ source_error: text })
       .where("id", "=", connectionId)
+      .where("source_error", "is distinct from", text)
       .execute();
   }
 
@@ -2187,17 +2138,24 @@ export class ChannelsStorage {
     return isNativeSource(exists.source) ? "native" : "taken";
   }
 
-  /** Deletes the connection and, by cascade, everything it brought in. */
+  /** Deletes the connection, its own credentials and, by cascade, the rest. */
   async deleteConnection(
     organizationId: string,
     connectionId: string,
   ): Promise<boolean> {
-    const res = await this.db
-      .deleteFrom("channels.connections")
-      .where("organization_id", "=", organizationId)
-      .where("id", "=", connectionId)
-      .executeTakeFirst();
-    return Number(res.numDeletedRows) > 0;
+    return inTransaction(this.db, async (trx) => {
+      await unlinkCredentials(trx, { organizationId, connectionId });
+      // A Jira site's row from before migration 330, while that table is there.
+      await sql`DELETE FROM org_jira_integrations
+        WHERE organization_id = ${organizationId}
+          AND connection_id = ${connectionId}`.execute(trx);
+      const res = await trx
+        .deleteFrom("channels.connections")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", connectionId)
+        .executeTakeFirst();
+      return Number(res.numDeletedRows) > 0;
+    });
   }
 
   /** The connection a token was issued for, with its organization, or null. */
@@ -3966,6 +3924,7 @@ function connectionOf(row: {
   created_at: Date;
   updated_at: Date;
   last_event_at: Date | null;
+  webhook_verified_at: Date | null;
   virtual_origin_id: string | null;
 }): ChannelConnection {
   return {
@@ -3978,6 +3937,7 @@ function connectionOf(row: {
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
     last_event_at: isoOrNull(row.last_event_at),
+    webhook_verified_at: isoOrNull(row.webhook_verified_at),
     virtual: row.virtual_origin_id !== null,
   };
 }

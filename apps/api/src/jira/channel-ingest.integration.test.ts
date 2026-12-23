@@ -22,7 +22,7 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
-import { JiraIntegrationStorage } from "../storage/jira-integrations";
+import { JiraConnectionStorage } from "../storage/jira-connections";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
@@ -48,12 +48,13 @@ type JiraChannelOutcome =
 /** A delivery's channel work in one call: its plan, stored in place. */
 async function runJiraChannelEvent(
   rt: Parameters<typeof jiraChannelJob>[0],
-  integrationId: string,
+  connectionId: string,
   event: JiraChannelEvent,
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraChannelOutcome> {
   try {
-    const job = await jiraChannelJob(rt, integrationId, opts);
+    const site = { organizationId: ORG, connectionId };
+    const job = await jiraChannelJob(rt, site, opts);
     if ("skipped" in job) return { status: "skipped", reason: job.skipped };
     const { deps, target } = job;
     const plan =
@@ -98,6 +99,7 @@ function fakeJira() {
   const state = {
     onBoards: new Set(["42", "43"]),
     deleted: false,
+    revoked: false,
     unreadableFilter: null as string | null,
     comments: structuredClone(fixture.comments) as unknown[],
   };
@@ -144,8 +146,13 @@ function fakeJira() {
         state.onBoards.has(boardId);
       return { issues: on ? [{ id: "10001" }] : [] };
     }
+    if (path === "/rest/api/3/myself") {
+      return state.revoked
+        ? new Response("no", { status: 401 })
+        : { accountId: "acc-bot" };
+    }
     if (path === "/rest/api/3/issue/10001") {
-      if (state.deleted) {
+      if (state.deleted || state.revoked) {
         return new Response("Issue does not exist", { status: 404 });
       }
       return {
@@ -175,7 +182,6 @@ describe("Jira issue → channel (real Postgres)", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let jira: ReturnType<typeof fakeJira>;
-  let integrationId: string;
   let connectionId: string;
   const originalFetch = globalThis.fetch;
 
@@ -184,7 +190,7 @@ describe("Jira issue → channel (real Postgres)", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    const integration = await new JiraIntegrationStorage(
+    connectionId = await new JiraConnectionStorage(
       database.db,
       new CredentialVault(KEY),
     ).connectSite({
@@ -192,11 +198,9 @@ describe("Jira issue → channel (real Postgres)", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
-    integrationId = integration.id;
-    connectionId = integration.connectionId ?? "";
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:42",
       kind: "unknown",
@@ -229,7 +233,7 @@ describe("Jira issue → channel (real Postgres)", () => {
   ) =>
     runJiraChannelEvent(
       { db: database.db, encryptionKey: KEY },
-      integrationId,
+      connectionId,
       event,
     );
 
@@ -317,6 +321,45 @@ describe("Jira issue → channel (real Postgres)", () => {
     ]);
   });
 
+  it("addresses a comment that mentions the connection's account", async () => {
+    await database.db
+      .updateTable("channels.connections")
+      .set({ external_id: "acc-ana" })
+      .where("id", "=", connectionId)
+      .execute();
+    expect((await run()).status).toBe("done");
+    const addressed = await database.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id", "addressed_connection_id"])
+      .where("connection_id", "=", connectionId)
+      .where("addressed", "=", true)
+      .orderBy("conversation_id")
+      .execute();
+    expect(addressed).toEqual(
+      ["board:42", "board:43"].map((conversation_id) => ({
+        conversation_id,
+        external_id: "comment:40001",
+        addressed_connection_id: connectionId,
+      })),
+    );
+  });
+
+  it("addresses no comment that doesn't mention the connection's account", async () => {
+    expect((await run()).status).toBe("done");
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "addressed"])
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", "board:42")
+      .where("kind", "=", "comment")
+      .orderBy("external_id")
+      .execute();
+    expect(rows).toEqual([
+      { external_id: "comment:40001", addressed: false },
+      { external_id: "comment:40002", addressed: false },
+    ]);
+  });
+
   it("reads a board's scope again only once its cache is an hour old", async () => {
     const configReads = () =>
       jira.calls.filter((c) => c.endsWith("/configuration")).length;
@@ -374,6 +417,16 @@ describe("Jira issue → channel (real Postgres)", () => {
     expect(await threads()).toEqual({
       "board:42": deleted(ISSUE_MESSAGES),
       "board:43": deleted(ISSUE_MESSAGES),
+    });
+  });
+
+  it("deletes nothing when Jira no longer takes the token", async () => {
+    await run();
+    jira.state.revoked = true;
+    expect(await run()).toMatchObject({ status: "error" });
+    expect(await threads()).toEqual({
+      "board:42": ISSUE_MESSAGES,
+      "board:43": ISSUE_MESSAGES,
     });
   });
 

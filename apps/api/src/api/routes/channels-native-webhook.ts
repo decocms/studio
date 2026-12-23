@@ -25,6 +25,7 @@
  * The request only checks the delivery: its signature and age, that it is
  * JSON, and the org's block. It then records it, as it came, as a durable
  * `channelEvent` run (`automations/channel-event-workflow.ts`) and answers.
+ * The first signed delivery also marks the connection's webhook verified.
  * The run's `parse` step maps it to events (`handleWebhook`, which may ask
  * the source and post there), then stores, offers and tidies them, as a
  * worker's batch. The run's id is the delivery's (its signed id, else a hash
@@ -236,6 +237,9 @@ export function createNativeChannelWebhookRoutes() {
         credential,
       );
       if (!verdict.ok) return c.json({ error: "Invalid signature" }, 401);
+      if (!connection.webhookVerified) {
+        await ctx.storage.channelWebhooks.markVerified(connection.id);
+      }
       return receiveNativeDelivery(
         c,
         {

@@ -115,6 +115,8 @@ const ConnectionSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   last_event_at: z.string().nullable(),
+  /** When the source first called the connection's webhook; null: never. */
+  webhook_verified_at: z.string().nullable(),
   /**
    * Added with a key (CHANNELS_CONNECTION_ADD) instead of a worker: no
    * ingestion token and no setup actions, and its conversations take no
@@ -2282,7 +2284,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_EVENT_LIST = defineTool({
   name: "CHANNELS_EVENT_LIST",
   description:
-    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation; `conversation_optional`: it may be turned off, one run per event), and the JSON schema of the `params` that narrow it. An event that isn't conversational starts one run per event.",
+    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation; `conversation_optional`: it may be turned off, one run per event; `addressed_any`: its `params.addressed` may be \"any\", every event but the connection's own account's), and the JSON schema of the `params` that narrow it. An event that isn't conversational starts one run per event.",
   annotations: {
     title: "List Channel Events",
     readOnlyHint: true,
@@ -2299,6 +2301,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         description: z.string(),
         conversational: z.boolean(),
         conversation_optional: z.boolean(),
+        addressed_any: z.boolean(),
         params_schema: z.unknown(),
       }),
     ),
@@ -2316,6 +2319,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         description: e.description,
         conversational: e.conversational,
         conversation_optional: e.conversational && e.conversationOptional,
+        addressed_any: e.conversational && e.addressedAny,
         params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
       })),
     };

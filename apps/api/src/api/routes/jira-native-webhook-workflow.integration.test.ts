@@ -5,7 +5,8 @@
  * whose steps start a status change's settle wait, re-read the issue into
  * the board's conversation (keeping `restore`) and offer what is new. A
  * status change an `issue_transitioned` trigger answers is claimed once the
- * issue settles, on a connection with a board selected.
+ * issue settles, on a connection with a board selected. Both wait out a Jira
+ * that can't be read.
  */
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 // The settle wait sleeps this and 5s; read when settings first load.
@@ -32,6 +33,7 @@ import {
   type ChannelMessageDeps,
   setChannelMessageDispatcher,
 } from "@/automations/channel-message";
+import { setAutomationRuntime } from "@/automations/dbos-workflow";
 import {
   debounceSegmentTurn,
   registerChannelSegmentTurnWorkflow,
@@ -54,10 +56,7 @@ import {
 } from "@/dispatch-queue/queue-names";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
-import {
-  registerJiraTriggerSweepWorkflow,
-  setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-trigger-sweep";
+import { registerJiraSettleWorkflow } from "@/jira/dbos-jira-settle";
 import { getSettings } from "@/settings";
 import {
   type AutomationsStorage,
@@ -67,9 +66,8 @@ import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
-import type { OrgJiraIntegration } from "@/storage/types";
 import fixture from "../../jira/fixtures/channel-issue.json";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
 
@@ -185,8 +183,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
   let database: StudioDatabase;
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
-  let jira: JiraIntegrationStorage;
-  let integration: OrgJiraIntegration;
+  let jira: JiraConnectionStorage;
   let connectionId: string;
   let signingSecret: string;
   let app: Hono<{ Variables: { studioContext: StudioContext } }>;
@@ -199,33 +196,32 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     const vault = new CredentialVault(encryptionKey);
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
-    jira = new JiraIntegrationStorage(database.db, vault);
+    jira = new JiraConnectionStorage(database.db, vault);
     const credentials = new ChannelCredentialStorage(database.db, vault);
     const webhooks = new ChannelWebhookStorage(database.db);
     const segments = new ChannelSegmentsStorage(database.db);
 
-    integration = await jira.connectSite({
+    connectionId = await jira.connectSite({
       organizationId: ORG,
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token-example",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
-    connectionId = integration.connectionId ?? "";
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:42",
       kind: "unknown",
       title: "Board 42",
     });
-    signingSecret = await jira.ensureWebhookSigningSecret(ORG);
+    signingSecret = await jira.ensureWebhookSecret(ORG, connectionId);
     await new OrganizationSettingsStorage(database.db).upsert(ORG, {
       flags: { channels_enabled: true },
     });
 
     registerChannelEventWorkflow();
     registerChannelSegmentTurnWorkflow();
-    registerJiraTriggerSweepWorkflow();
+    registerJiraSettleWorkflow();
     DBOS.setConfig(
       buildDbosConfig({
         systemDatabaseUrl: databaseUrl,
@@ -247,9 +243,19 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       concurrency: 1,
     });
     setChannelEventStarter(startChannelEvent);
-    setChannelEventRuntime({ db: database.db, credentials });
+    setChannelEventRuntime({
+      db: database.db,
+      credentials,
+      sourceRetryMs: 10,
+      maxWaitingRuns: 1,
+    });
     setJiraChannelRuntime({ db: database.db, encryptionKey });
-    setJiraTriggerSweepRuntime({ db: database.db, encryptionKey });
+    // Where a settle wait enqueues the fire; nothing here runs it.
+    setAutomationRuntime({
+      storage: automations,
+      studioContextFactory: async () => null,
+      systemDatabaseUrl: databaseUrl,
+    });
     setChannelSegmentTurnRuntime({
       segments,
       channels,
@@ -283,7 +289,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
             threads: { setOrganizationId: () => {} },
             asyncResearchJobs: { setOrganizationId: () => {} },
             automations,
-            jiraIntegrations: jira,
+            jiraConnections: jira,
           },
         }) as unknown as StudioContext,
     );
@@ -296,7 +302,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
           channels,
           channelCredentials: credentials,
           channelWebhooks: webhooks,
-          jiraIntegrations: jira,
+          jiraConnections: jira,
         },
       } as unknown as StudioContext);
       await next();
@@ -316,6 +322,29 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     globalThis.fetch = (async (input: unknown) =>
       fakeJira(input)) as unknown as typeof fetch;
   });
+
+  /** Rate-limits the first reads of `path`, for longer than the client waits
+   *  in place. Returns when each read came. */
+  const limitFirst = (path: string, times = 1) => {
+    const reads: number[] = [];
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input).includes(path) && reads.push(Date.now()) <= times) {
+        return new Response("Rate limited", {
+          status: 429,
+          headers: { "Retry-After": "6" },
+        });
+      }
+      return fakeJira(input);
+    }) as unknown as typeof fetch;
+    return reads;
+  };
+
+  const connection = () =>
+    database.db
+      .selectFrom("channels.connections")
+      .select(["webhook_verified_at", "source_error"])
+      .where("id", "=", connectionId)
+      .executeTakeFirstOrThrow();
 
   const toNative = (body: string, headers: Record<string, string> = {}) =>
     app.request(`/api/_channels/native/jira/${connectionId}/webhook`, {
@@ -360,10 +389,41 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       .orderBy("external_id")
       .execute();
 
+  const comment = async () =>
+    (await thread()).find((m) => m.external_id === "comment:40001");
+
+  /** Marks the comment deleted: only a delivery stored after shows it. */
+  const deleteComment = () =>
+    database.db
+      .updateTable("channels.messages")
+      .set({ deleted_at: new Date() })
+      .where("connection_id", "=", connectionId)
+      .where("external_id", "=", "comment:40001")
+      .execute();
+
   const settleWaits = async () =>
     (await DBOS.listWorkflows({ workflowName: "jiraSettleWorkflow" })).map(
       (w) => w.workflowID,
     );
+
+  it("verifies the connection on its first signed delivery, even one it ignores, never on an unsigned one", async () => {
+    const body = JSON.stringify({
+      timestamp: 1_765_300_000_000,
+      webhookEvent: "sprint_started",
+      sprint: { id: 6 },
+    });
+    expect((await toNative(body)).status).toBe(401);
+    expect((await connection()).webhook_verified_at).toBeNull();
+
+    expect(await (await toNative(body, signed(body))).json()).toEqual({
+      received: true,
+      ignored: true,
+    });
+    const first = (await connection()).webhook_verified_at;
+    expect(first).not.toBeNull();
+    await toNative(body, signed(body));
+    expect((await connection()).webhook_verified_at).toEqual(first);
+  }, 60_000);
 
   it("records a signed delivery as a run, one per issue at a time; the run re-reads the issue, stores and offers its thread", async () => {
     const body = commentUpdated(1);
@@ -411,20 +471,68 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     const first = commentUpdated(2);
     await toNative(first, signed(first));
     await finishAll(first);
-    await database.db
-      .updateTable("channels.messages")
-      .set({ deleted_at: new Date() })
-      .where("connection_id", "=", connectionId)
-      .where("external_id", "=", "comment:40001")
-      .execute();
+    await deleteComment();
 
     const again = commentUpdated(3);
     expect((await toNative(again, signed(again))).status).toBe(200);
     await finishAll(again);
-    const comment = (await thread()).find(
-      (m) => m.external_id === "comment:40001",
-    );
-    expect(comment?.deleted_at).toBeNull();
+    expect((await comment())?.deleted_at).toBeNull();
+  }, 60_000);
+
+  it("reads the issue again when Jira rate-limits it, no sooner than Jira asked, and stores it", async () => {
+    await deleteComment();
+    const reads = limitFirst(`/rest/api/3/issue/${ISSUE}`);
+    const body = commentUpdated(5);
+    expect((await toNative(body, signed(body))).status).toBe(200);
+    await finishAll(body);
+    expect(reads[1]! - reads[0]!).toBeGreaterThanOrEqual(6_000);
+    expect((await comment())?.deleted_at).toBeNull();
+    expect((await connection()).source_error).toBeNull();
+  }, 60_000);
+
+  it("lets only so many runs of the connection wait for Jira", async () => {
+    limitFirst("/rest/api/3/issue/", 2);
+    const statusOf = async (body: string) => (await runsFor(body))[0]?.status;
+    const first = commentUpdated(10);
+    await toNative(first, signed(first));
+    const { workflowID } = (await runsFor(first))[0]!;
+    const waits = async () =>
+      (await DBOS.listWorkflowSteps(workflowID))?.some(
+        (step) => step.name === "nextTry",
+      );
+    while (!(await waits())) await Bun.sleep(50);
+
+    // Another issue's, so it runs beside the first, which takes the one place.
+    const second = JSON.stringify({
+      timestamp: 1_765_400_000_000,
+      webhookEvent: "comment_updated",
+      issue: { id: "10002", key: "EX-2" },
+      comment: { id: "40009" },
+    });
+    await toNative(second, signed(second));
+    await finishAll(second);
+    expect(await statusOf(second)).toBe("ERROR");
+    expect(await statusOf(first)).toBe("PENDING");
+    await finishAll(first);
+    expect(await statusOf(first)).toBe("SUCCESS");
+  }, 60_000);
+
+  it("shows on the connection that Jira refused the read, until one goes well", async () => {
+    globalThis.fetch = (async () =>
+      new Response("Unauthorized", {
+        status: 401,
+      })) as unknown as typeof fetch;
+    const refused = commentUpdated(6);
+    await toNative(refused, signed(refused));
+    await finishAll(refused);
+    expect((await connection()).source_error).toContain("(401)");
+
+    globalThis.fetch = (async (input: unknown) =>
+      fakeJira(input)) as unknown as typeof fetch;
+    const read = commentUpdated(9);
+    await toNative(read, signed(read));
+    await finishAll(read);
+    expect((await connection()).source_error).toBeNull();
   }, 60_000);
 
   it("a redelivery joins the delivery's run", async () => {
@@ -482,7 +590,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       event_type: "issue_transitioned",
       params: JSON.stringify({ to_status: "Doing" }),
     });
-    const wait = `jira-settle:${integration.id}:30009`;
+    const wait = `jira-settle:${connectionId}:30009`;
 
     const body = statusChanged("30009");
     expect((await toNative(body, signed(body))).status).toBe(200);
@@ -503,9 +611,9 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     expect(await settleWaits()).toEqual([wait]);
 
     // A comment on the same issue settles nothing.
-    const comment = commentUpdated(8);
-    await toNative(comment, signed(comment));
-    await finishAll(comment);
+    const commented = commentUpdated(8);
+    await toNative(commented, signed(commented));
+    await finishAll(commented);
     expect(await settleWaits()).toEqual([wait]);
 
     // The wait ends on its own: Jira's history has a later move, which
@@ -513,7 +621,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     await finish(wait);
   }, 60_000);
 
-  it("fires the trigger the settled move answers, once", async () => {
+  it("fires the trigger the settled move answers, once, reading the move again when Jira rate-limits it", async () => {
     const automation = await automations.create({
       organization_id: ORG,
       name: "Into Doing",
@@ -537,19 +645,27 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
         .where("organization_id", "=", ORG)
         .where("jira_issue_id", "=", ISSUE)
         .execute();
+    const fires = async () =>
+      (
+        await DBOS.listWorkflows({ workflowName: "fireAutomationWorkflow" })
+      ).filter((w) => w.workflowID.endsWith(`:${SETTLED_MOVE}`));
 
+    const reads = limitFirst("/rest/api/3/changelog/bulkfetch");
     const body = statusChanged(SETTLED_MOVE);
     expect((await toNative(body, signed(body))).status).toBe(200);
     await finishAll(body);
-    const wait = `jira-settle:${integration.id}:${SETTLED_MOVE}`;
+    const wait = `jira-settle:${connectionId}:${SETTLED_MOVE}`;
     expect(await settleWaits()).toContain(wait);
     await finish(wait);
+    expect(reads).toHaveLength(2);
     expect(await claims()).toEqual([{ changelog_id: SETTLED_MOVE }]);
+    expect(await fires()).toHaveLength(1);
 
     // Redelivered: the move was claimed, nothing fires again.
     const again = await toNative(body, signed(body));
     expect(await again.json()).toMatchObject({ duplicate: true });
     expect(await claims()).toEqual([{ changelog_id: SETTLED_MOVE }]);
+    expect(await fires()).toHaveLength(1);
   }, 60_000);
 
   it("a connection with no board selected starts no settle wait", async () => {
@@ -564,7 +680,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       expect((await toNative(body, signed(body))).status).toBe(200);
       await finishAll(body);
       expect(await settleWaits()).not.toContain(
-        `jira-settle:${integration.id}:30012`,
+        `jira-settle:${connectionId}:30012`,
       );
     } finally {
       await channels.setConversationsDeleted(

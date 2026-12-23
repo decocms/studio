@@ -46,7 +46,7 @@ export const channels = {
   "channels.form.submit": "Conectar",
   "channels.form.submitting": "Conectando…",
   "channels.jira.formDescription":
-    "O Studio lê o site do Jira por conta própria, com o API token de uma conta Atlassian. Nenhum worker ou token para configurar.",
+    "O Studio lê o site do Jira com o API token de uma conta Atlassian. Em seguida você recebe o webhook que um admin do Jira registra lá.",
   "channels.jira.siteUrl": "Site do Jira",
   "channels.jira.email": "E-mail da conta Atlassian",
   "channels.jira.apiToken": "API token",
@@ -65,15 +65,22 @@ export const channels = {
   "channels.jira.backfill": "Backfill",
   "channels.jira.backfillStarted":
     "Backfill de {name} iniciado: os últimos {days} dias",
-  "channels.jira.webhook.title": "Atualizações instantâneas (webhook)",
+  "channels.jira.webhook.registerTitle": "Registre o webhook de {name}",
+  "channels.jira.webhook.registerDescription":
+    "Depois que o Jira o chamar, você escolhe os boards a trazer.",
+  "channels.jira.webhook.later": "Terminar depois",
+  "channels.jira.webhook.title": "Webhook",
   "channels.jira.webhook.description":
-    "Opcional. Sem ele, o Studio pega as mudanças na próxima varredura; com ele, elas chegam em segundos.",
+    "É por ele que o Jira avisa quando uma issue muda. Sem ele, este canal não é atualizado.",
+  "channels.jira.webhook.waiting":
+    "Esperando o primeiro evento do Jira. Comentar em qualquer issue envia um.",
+  "channels.jira.webhook.check": "Verificar de novo",
   "channels.jira.webhook.url": "URL do webhook",
   "channels.jira.webhook.secret": "Secret",
   "channels.jira.webhook.secretAdmins":
     "Só um owner ou admin desta organização vê o secret.",
   "channels.jira.webhook.step1":
-    "No Jira, abra Settings (ícone de engrenagem) → System → WebHooks. Requer um admin do Jira.",
+    "No Jira, abra Settings (ícone de engrenagem) → System → WebHooks. Se você não é admin do Jira, envie a URL e o secret a um e volte depois: este passo fica na página da conexão.",
   "channels.jira.webhook.step2":
     "Clique em “Create a WebHook” e cole a URL acima.",
   "channels.jira.webhook.step3": "Cole o secret acima no campo “Secret”.",
@@ -183,6 +190,7 @@ export const channels = {
   "channels.noMessages": "Nenhuma mensagem ainda",
   "channels.status.receiving": "Recebendo · último evento {time}",
   "channels.status.waiting": "Esperando o primeiro evento",
+  "channels.status.noBoard": "Nenhum board escolhido ainda",
   "channels.status.failing": "A sincronização está falhando",
   "channels.count.conversations": "Conversas",
   "channels.count.messages": "Mensagens",

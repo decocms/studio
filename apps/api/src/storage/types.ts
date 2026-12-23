@@ -510,6 +510,8 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
+  /** Migration 330: when the source first proved it calls Studio's webhook. */
+  webhook_verified_at: ChannelsOptionalStamp;
 }
 
 export interface ChannelsConversationTable {
@@ -572,6 +574,20 @@ export interface ChannelsConnectionCredentialTable {
   encrypted_value: string;
   created_at: ChannelsStamp;
   updated_at: ChannelsStamp;
+}
+
+/** Which credential a connection uses for what (`api`, `webhook`, `reader`). */
+export interface ChannelsCredentialLinkTable {
+  connection_id: string;
+  purpose: string;
+  credential_id: string;
+}
+
+/** Migration 330: what a Jira connection reads, and as whom. */
+export interface ChannelsJiraConnectionTable {
+  connection_id: string;
+  site_url: string;
+  email: string;
 }
 
 /** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
@@ -1215,6 +1231,27 @@ export interface ConnectionCredentialGrantTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+export type CredentialType = "token" | "oauth" | "webhook";
+
+/** The shared table for credentials (`storage/credentials.ts`). */
+export interface CredentialTable {
+  id: string;
+  organization_id: string;
+  type: CredentialType;
+  /** Encrypted: an API token, an OAuth access token or a webhook signing secret. */
+  secret: string;
+  refresh_token: string | null; // Encrypted
+  client_id: string | null;
+  client_secret: string | null; // Encrypted
+  token_endpoint: string | null;
+  scope: string | null;
+  expires_at: Date | null;
+  /** Who saved the secret the row has now, and when. A refresh changes neither. */
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
 }
 
 // ============================================================================
@@ -3105,43 +3142,14 @@ export interface TaskBoardActivity {
   occurredAt: string;
 }
 
-/** Per-org Jira Cloud integration config. */
-export interface OrgJiraIntegrationTable {
-  id: ColumnType<string, string | undefined, never>;
-  organization_id: string;
-  site_url: string;
-  email: string;
-  /** Vault-encrypted Jira API token (Basic auth pairs it with `email`). */
-  api_token: string;
-  created_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, never>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  /** Migration 301: the site's native channel connection. */
-  connection_id: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
-  /** Migration 302: vault-encrypted secret Jira signs deliveries with. */
-  webhook_signing_secret: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
-}
-
-export interface OrgJiraIntegration {
-  id: string;
+export interface JiraConnection {
   organizationId: string;
   siteUrl: string;
   email: string;
   /** Decrypted — never include in tool outputs. */
   apiToken: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-  /** The site's channel connection; null until the next save recreates it. */
-  connectionId: string | null;
+  connectionId: string;
+  webhookVerified: boolean;
 }
 
 /** Board card ↔ Jira issue link: the issue a card stands for. */
@@ -3154,7 +3162,7 @@ export interface TaskBoardItemJiraLinkTable {
 }
 
 /** One row per Jira transition a run was dispatched for — the fence between
- *  a redelivered webhook, the safety-net poll, and a second paid run. */
+ *  a redelivered webhook and a second paid run. */
 export interface JiraTriggerClaimTable {
   organization_id: string;
   jira_issue_id: string;
@@ -3375,6 +3383,7 @@ export interface Database {
   oauth_authorization_codes: OAuthAuthorizationCodeTable;
   oauth_refresh_tokens: OAuthRefreshTokenTable;
   downstream_tokens: DownstreamTokenTable;
+  credentials: CredentialTable;
   connection_workload_tokens: ConnectionWorkloadTokenTable;
   connection_credential_grants: ConnectionCredentialGrantTable;
 
@@ -3449,6 +3458,8 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.credential_links": ChannelsCredentialLinkTable;
+  "channels.jira_connections": ChannelsJiraConnectionTable;
   "channels.connection_policies": ChannelsConnectionPolicyTable;
   "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
@@ -3537,7 +3548,6 @@ export interface Database {
   demo_board_snapshots: DemoBoardSnapshotTable;
 
   // Jira integration
-  org_jira_integrations: OrgJiraIntegrationTable;
   task_board_item_jira_links: TaskBoardItemJiraLinkTable;
   jira_trigger_claims: JiraTriggerClaimTable;
 
