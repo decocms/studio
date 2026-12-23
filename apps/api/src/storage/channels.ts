@@ -20,6 +20,7 @@ import {
   lockConversations,
   settleConversations,
 } from "./channels-moves";
+import { inTransaction, unlinkCredentials } from "./credentials";
 import type { ChannelVisibility, Database } from "./types";
 
 /**
@@ -2187,17 +2188,20 @@ export class ChannelsStorage {
     return isNativeSource(exists.source) ? "native" : "taken";
   }
 
-  /** Deletes the connection and, by cascade, everything it brought in. */
+  /** Deletes the connection, its own credentials and, by cascade, the rest. */
   async deleteConnection(
     organizationId: string,
     connectionId: string,
   ): Promise<boolean> {
-    const res = await this.db
-      .deleteFrom("channels.connections")
-      .where("organization_id", "=", organizationId)
-      .where("id", "=", connectionId)
-      .executeTakeFirst();
-    return Number(res.numDeletedRows) > 0;
+    return inTransaction(this.db, async (trx) => {
+      await unlinkCredentials(trx, { organizationId, connectionId });
+      const res = await trx
+        .deleteFrom("channels.connections")
+        .where("organization_id", "=", organizationId)
+        .where("id", "=", connectionId)
+        .executeTakeFirst();
+      return Number(res.numDeletedRows) > 0;
+    });
   }
 
   /** The connection a token was issued for, with its organization, or null. */
