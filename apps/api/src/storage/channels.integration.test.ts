@@ -656,6 +656,42 @@ describe("ChannelsStorage", () => {
     ]);
   });
 
+  test("a copy read before the stored one changes nothing; a later one applies, and so does one that doesn't say when", async () => {
+    const { connection } = await connect();
+    const read = (minute: string) => ({
+      observed_at: new Date(`2026-01-01T10:${minute}:00.000Z`),
+    });
+    const send = (extra: Record<string, unknown>) =>
+      channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", "2026-01-01T10:00:00.000Z", extra),
+      ]);
+    const stored = async () => {
+      const { messages } = await channels.listMessages(orgId, {
+        connectionId: connection.id,
+        conversationId: "chat-1",
+        limit: 10,
+      });
+      return messages.map((m) => [m.text, m.withheld]);
+    };
+
+    await send({ text: "first", ...read("01") });
+    await send({ raw: { withheld: true }, ...read("05") });
+    // Stored late: the content doesn't come back, and nothing is offered.
+    expect(
+      await send({ text: "first", raw: { withheld: false }, ...read("03") }),
+    ).toEqual({ addressed: [], inserted: [] });
+    expect(await stored()).toEqual([[null, true]]);
+
+    await send({ text: "newer", raw: { withheld: false }, ...read("06") });
+    expect(await stored()).toEqual([["newer", false]]);
+
+    await send({ text: "no time" });
+    expect(await stored()).toEqual([["no time", false]]);
+    // The stored time stays after a copy that doesn't say.
+    await send({ text: "first", ...read("03") });
+    expect(await stored()).toEqual([["no time", false]]);
+  });
+
   test("an issue's root lists its card from what the source kept; other messages none", async () => {
     const { connection } = await connect();
     const issueRaw = {

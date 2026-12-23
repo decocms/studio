@@ -194,6 +194,12 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        * without it, the hub's, starts nothing there).
        */
       handed_over: z.literal(true).optional(),
+      /**
+       * When the source read the message in this state, for a copy that
+       * carries all of it. A copy read before the stored one changes nothing,
+       * so a source's connections share one clock. Without it, a copy applies.
+       */
+      observed_at: stamp.optional(),
     }),
   }),
   z.object({
@@ -2547,6 +2553,7 @@ export class ChannelsStorage {
               addressed: m.addressed ?? null,
               addressed_connection_id: m.addressed ? connectionId : null,
               mentions: m.raw?.withheld === true ? null : json(m.mentions),
+              observed_at: m.observed_at ?? null,
             })),
           )
           .onConflict((oc) =>
@@ -2566,6 +2573,7 @@ export class ChannelsStorage {
                 duration_ms: keep("messages", "duration_ms"),
                 edited_at: keep("messages", "edited_at"),
                 raw: keep("messages", "raw"),
+                observed_at: keep("messages", "observed_at"),
                 updated_at: now,
                 ...addressedBy(connectionId),
                 ...(restored.length
@@ -2577,7 +2585,11 @@ export class ChannelsStorage {
                       )}) then null else messages.deleted_at end`,
                     }
                   : {}),
-              }),
+              })
+              // Read before the stored copy and stored late: changes nothing.
+              .where(
+                sql<boolean>`(excluded.observed_at < messages.observed_at) is not true`,
+              ),
           )
           .returning([
             "connection_id",

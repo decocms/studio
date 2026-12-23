@@ -641,6 +641,8 @@ export interface ChannelsMessageTable {
   /** Migration 315: when it was offered to the message triggers;
    *  null while it never was. */
   offered_at: ChannelsOptionalStamp;
+  /** Migration 327: when its source last read it; null if it didn't say. */
+  observed_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */
