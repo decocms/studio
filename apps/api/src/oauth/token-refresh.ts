@@ -36,14 +36,18 @@ export type { TokenRefreshResult } from "./refresh-access-token";
  * The storage surface the refresh helpers need. `DownstreamTokenStorage`
  * (grants keyed by connection id) is the original implementation; the git
  * provider account credential store implements the same shape keyed by
- * account id, so one refresh path serves both. `DownstreamToken.connectionId`
- * is therefore "the grant's owner key", whatever table it lives in.
+ * account id, and the shared store (`CredentialStorage`) keyed by credential
+ * id, so one refresh path serves all. `DownstreamToken.connectionId` is
+ * therefore "the grant's owner key", whatever table it lives in.
  */
 export type OAuthGrantStore = Pick<
   DownstreamTokenStorage,
   "get" | "isExpired" | "replaceIfUnchanged" | "deleteIfUnchanged"
 > & {
-  readonly table: "downstream_tokens" | "git_provider_account_credentials";
+  readonly table:
+    | "downstream_tokens"
+    | "git_provider_account_credentials"
+    | "credentials";
 };
 
 export const PROACTIVE_REFRESH_BUFFER_MS = 5 * 60 * 1000;

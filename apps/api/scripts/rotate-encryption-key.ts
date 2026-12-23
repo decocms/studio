@@ -93,6 +93,11 @@ const TARGETS: Target[] = [
   },
   { table: "org_sso_config", pk: "id", columns: ["client_secret"] },
   { table: "org_file_configs", pk: "id", columns: ["encrypted_credentials"] },
+  {
+    table: "credentials",
+    pk: "id",
+    columns: ["secret", "refresh_token", "client_secret"],
+  },
 ];
 
 async function main() {

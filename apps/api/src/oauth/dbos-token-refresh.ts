@@ -18,6 +18,7 @@ import { getDb } from "@/database";
 import { OAUTH_REFRESH_QUEUE } from "@/dispatch-queue/queue-names";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { getSettings } from "@/settings";
+import { CredentialStorage } from "@/storage/credentials";
 import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import { GitProviderAccountCredentialStorage } from "@/storage/git-provider-account-credentials";
 import {
@@ -29,6 +30,7 @@ import {
 const STORES = {
   downstream_tokens: DownstreamTokenStorage,
   git_provider_account_credentials: GitProviderAccountCredentialStorage,
+  credentials: CredentialStorage,
 };
 
 /** Longer than a refresh takes: 10 s for the token request, then the write. */
