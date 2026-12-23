@@ -1013,17 +1013,9 @@ export const jiraProvider: ChannelProvider = {
     refusing(() => runAction(ctx, target, tool, args, actor)),
   // The webhook at `/api/_channels/native/jira/<connection>/webhook`
   // (`webhook_setup`). Jira signs no send time: a delivery is named by its
-  // signed body (`jiraDeliveryId`).
-  webhookCredential: async (ctx, target) => {
-    const secret = await ctx.storage.jiraConnections.getWebhookSecret(
-      target.organizationId,
-      target.connectionId,
-    );
-    return secret ? { webhook_secret: secret } : null;
-  },
-  // The path names no secret, so only a signed delivery is taken in.
-  verifyWebhook: async ({ rawBody, headers }, credential) => {
-    const secret = credential?.webhook_secret;
+  // signed body (`jiraDeliveryId`). The path names no secret, so only a signed
+  // delivery is taken in.
+  verifyWebhook: async ({ rawBody, headers }, secret) => {
     const signature = headers.get("x-hub-signature");
     return secret &&
       signature &&

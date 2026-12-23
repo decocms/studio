@@ -4,11 +4,9 @@
  * given. The route is `api/routes/channels-native-webhook.ts`.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type {
-  ChannelCredentialStorage,
-  NativeCredential,
-} from "@/storage/channel-credentials";
+import type { OAuthGrantStore } from "@/oauth/token-refresh";
 import type { ChannelsStorage } from "@/storage/channels";
+import type { CredentialStorage } from "@/storage/credentials";
 import type { ChannelTarget } from "../provider";
 
 /** One delivery as it arrived: the exact bytes, before anything is parsed. */
@@ -54,19 +52,25 @@ export function isFreshDelivery(
 }
 
 /**
+ * What a provider does with its connection's credentials: read the one for a
+ * purpose, and get a valid token of an OAuth one (`oauth/token-refresh.ts`).
+ */
+export type NativeCredentials = Pick<
+  CredentialStorage,
+  "read" | keyof OAuthGrantStore
+>;
+
+/**
  * All `handleWebhook` (and a provider's policy hooks) may reach: whether
- * Studio holds a conversation, the connection's policy as stored, and its
- * credential (read, and rewritten when a token is refreshed). No caller, no
- * access control, no tools: it runs in the `channelEvent` workflow, on a
- * worker, for a delivery nobody signed in for.
+ * Studio holds a conversation, the connection's account and policy as
+ * stored, and its credentials. No caller, no access control, no tools: it
+ * runs in the `channelEvent` workflow, on a worker, for a delivery nobody
+ * signed in for.
  */
 export interface NativeWebhookScope {
   storage: {
     channels: Pick<ChannelsStorage, "holdsConversation" | "connectionPolicy">;
-    channelCredentials: Pick<
-      ChannelCredentialStorage,
-      "get" | "set" | "delete"
-    >;
+    credentials: NativeCredentials;
   };
 }
 
@@ -75,10 +79,7 @@ export interface NativeWebhookScope {
  * call about any other org or connection throws.
  */
 export function webhookScope(
-  deps: {
-    channels: Pick<ChannelsStorage, "holdsConversation" | "connectionPolicy">;
-    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
-  },
+  { channels, credentials }: NativeWebhookScope["storage"],
   target: ChannelTarget,
 ): NativeWebhookScope {
   const own = (organizationId: string, connectionId: string) => {
@@ -89,7 +90,11 @@ export function webhookScope(
       throw new Error("Outside the delivery's connection");
     }
   };
-  const { channels, credentials } = deps;
+  // The grant functions take a credential's id alone: only one `read` gave.
+  const ids = new Set<string>();
+  const ownCredential = (id: string) => {
+    if (!ids.has(id)) throw new Error("Outside the delivery's connection");
+  };
   return {
     storage: {
       channels: {
@@ -106,18 +111,26 @@ export function webhookScope(
           return channels.connectionPolicy(connectionId);
         },
       },
-      channelCredentials: {
-        get: (organizationId, connectionId) => {
-          own(organizationId, connectionId);
-          return credentials.get(organizationId, connectionId);
+      credentials: {
+        table: credentials.table,
+        isExpired: credentials.isExpired,
+        read: async (use) => {
+          own(use.organizationId, use.connectionId);
+          const credential = await credentials.read(use);
+          if (credential) ids.add(credential.id);
+          return credential;
         },
-        set: (organizationId, connectionId, credential) => {
-          own(organizationId, connectionId);
-          return credentials.set(organizationId, connectionId, credential);
+        get: async (id) => {
+          ownCredential(id);
+          return credentials.get(id);
         },
-        delete: (organizationId, connectionId) => {
-          own(organizationId, connectionId);
-          return credentials.delete(organizationId, connectionId);
+        replaceIfUnchanged: async (grant, data) => {
+          ownCredential(grant.connectionId);
+          return credentials.replaceIfUnchanged(grant, data);
+        },
+        deleteIfUnchanged: async (grant) => {
+          ownCredential(grant.connectionId);
+          return credentials.deleteIfUnchanged(grant);
         },
       },
     },
@@ -139,7 +152,6 @@ export class SourceUnavailableError extends Error {
 export interface NativeWebhookContext {
   ctx: NativeWebhookScope;
   target: ChannelTarget;
-  credential: NativeCredential | null;
 }
 
 /**

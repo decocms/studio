@@ -57,14 +57,16 @@ import {
 } from "@/dispatch-queue/queue-names";
 import { createHash } from "node:crypto";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { gateChannelMessages } from "@/tools/channels/policy-gate";
-import { webhookScope } from "@/tools/channels/native/webhook";
+import {
+  type NativeCredentials,
+  webhookScope,
+} from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
@@ -131,7 +133,7 @@ export type HandedAnswer =
 export interface ChannelEventRuntime {
   db: Kysely<Database>;
   /** The connections' credentials, for a native delivery's `parse`. */
-  credentials?: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  credentials?: NativeCredentials;
   /** The first wait for a source that can't be read: a minute but in tests. */
   sourceRetryMs?: number;
   /** `MAX_WAITING_RUNS` but in tests. */
@@ -203,10 +205,7 @@ async function storeStep(
  * ports, never a request context: no caller, no access control, no tools.
  */
 export async function nativeDeliveryEvents(
-  deps: {
-    db: Kysely<Database>;
-    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
-  },
+  deps: { db: Kysely<Database>; credentials: NativeCredentials },
   connectionId: string,
   source: string,
   body: string,
@@ -232,22 +231,12 @@ export async function nativeDeliveryEvents(
   };
   // Blocked since the request: nothing is posted nor read at the source.
   if (await isOrgBlocked(deps.db, target.organizationId)) return null;
-  const credential = await deps.credentials.get(
-    target.organizationId,
-    target.connectionId,
-  );
-  // The request verified the delivery against one: without it now, the
-  // allowlist it holds can't be applied. A provider whose webhook
-  // credential is kept elsewhere (`webhookCredential`) checks its own:
-  // Jira maps nothing once the site's integration is gone.
-  if (!credential && !provider.webhookCredential) return null;
   const events = await provider.handleWebhook(JSON.parse(body), {
     ctx: webhookScope(
       { channels: new ChannelsStorage(deps.db), credentials: deps.credentials },
       target,
     ),
     target,
-    credential,
   });
   if (events.length === 0) return null;
   const json = (JSON.parse(JSON.stringify({ events })) as { events: unknown[] })

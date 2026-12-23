@@ -79,8 +79,7 @@ import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
-import { ChannelPolicySchema, tidyPolicy } from "./policy";
-import { effectivePolicy } from "./policy-gate";
+import { ChannelPolicySchema, storedPolicy, tidyPolicy } from "./policy";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
 import {
   type ChannelProvider,
@@ -2709,7 +2708,7 @@ const VIRTUAL_POLICY =
 export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
   name: "CHANNELS_CONNECTION_POLICY_GET",
   description:
-    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is answered by nobody. A deco.chat connection with no policy saved shows the reply settings it kept before.",
+    "Get a channel connection's policy: whose messages are offered to the organization's automations (`allow`, `addressed_only`, `block`) and what the account says on first contact (`welcome_message`). An empty policy offers every message. A message the policy refuses is still stored, and offered to no automation; a founder's DM it refuses is answered by nobody.",
   annotations: {
     title: "Get Channel Connection Policy",
     readOnlyHint: true,
@@ -2724,14 +2723,7 @@ export const CHANNELS_CONNECTION_POLICY_GET = defineTool({
     await refuseVirtual(ctx, org.id, input.id, VIRTUAL_POLICY);
     const row = await ctx.storage.channels.connectionPolicy(input.id);
     if (!row || row.organizationId !== org.id) throw new Error(NOT_FOUND);
-    const policy = await effectivePolicy(
-      {
-        channels: ctx.storage.channels,
-        credentials: ctx.storage.channelCredentials,
-      },
-      input.id,
-    );
-    return { policy: policy ?? {} };
+    return { policy: storedPolicy(row.policy) ?? {} };
   },
 });
 
@@ -2761,14 +2753,6 @@ export const CHANNELS_CONNECTION_POLICY_SET = defineTool({
       policy,
     );
     if (!set) throw new Error(NOT_FOUND);
-    const saved = await ctx.storage.channels.connectionPolicy(input.id);
-    if (saved) {
-      await nativeProviderOf(saved.source)?.policySaved?.(
-        ctx,
-        { organizationId: org.id, connectionId: input.id },
-        policy,
-      );
-    }
     return { policy };
   },
 });

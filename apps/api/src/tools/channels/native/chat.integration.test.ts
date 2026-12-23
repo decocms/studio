@@ -1,7 +1,7 @@
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { sql } from "kysely";
 import { auth } from "../../../auth";
 import {
@@ -22,20 +22,29 @@ import {
 } from "../../../database/test-db-pg";
 import { CredentialVault } from "../../../encryption/credential-vault";
 import { createApp } from "../../../api/app";
+import { clearRefreshBackoff } from "../../../oauth/token-refresh";
 import { getSettings } from "../../../settings";
-import { ChannelCredentialStorage } from "../../../storage/channel-credentials";
 import { ChannelsStorage } from "../../../storage/channels";
+import { CredentialStorage } from "../../../storage/credentials";
+import { OAuthPkceStateStorage } from "../../../storage/oauth-pkce-states";
 import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
-import { CHANNELS_CONNECTION_CREATE, CHANNELS_MESSAGE_LIST } from "../index";
+import {
+  CHANNELS_ACTION_CALL,
+  CHANNELS_CONNECTION_CREATE,
+  CHANNELS_MESSAGE_LIST,
+} from "../index";
 import { READER_NOT_IN_ROOM } from "./chat";
 import { __setDecoChatForTesting } from "./chat-client";
+import { webhookScope } from "./webhook";
 
 const ORG_ID = "org_123";
 const USER_ID = "user_1";
 const SECRET = "example-signing-secret-0123456789abcdefghijk";
 const BOT_ID = "0123456789abcdef";
 const ROOM = "room_example";
+const DECO_CHAT = "https://chat.example.com";
+const TOKEN_ENDPOINT = `${DECO_CHAT}/oauth/token`;
 
 const sign = (body: string, delivery: string, secret = SECRET, skewS = 0) => {
   const timestamp = String(Math.floor(Date.now() / 1000) + skewS);
@@ -63,7 +72,7 @@ describe("the deco.chat channel", () => {
   let database: StudioDatabase;
   let app: Awaited<ReturnType<typeof createApp>>;
   let channels: ChannelsStorage;
-  let credentials: ChannelCredentialStorage;
+  let credentials: CredentialStorage;
   let organizationSettings: OrganizationSettingsStorage;
   let connectionId: string;
 
@@ -95,12 +104,41 @@ describe("the deco.chat channel", () => {
       storage: {
         channels,
         organizationSettings,
-        channelCredentials: credentials,
+        credentials,
+        oauthPkceStates: new OAuthPkceStateStorage(database.db),
       },
       db: database.db,
       orgFs: null,
       baseUrl: "https://studio.example.com",
     }) as unknown as StudioContext;
+
+  const action = (
+    tool: string,
+    args: Record<string, unknown> = {},
+    id = connectionId,
+  ) =>
+    CHANNELS_ACTION_CALL.handler(
+      { connection_id: id, tool, arguments: args },
+      makeCtx("CHANNELS_ACTION_CALL"),
+    ).then((out) => out.result as Record<string, unknown>);
+
+  const saveBot = (id: string, token = "bot-token-example") =>
+    action("save_bot", { bot_id: BOT_ID, token, signing_secret: SECRET }, id);
+
+  const connect = async () =>
+    (
+      await CHANNELS_CONNECTION_CREATE.handler(
+        { source: "chat", name: "Example bot" },
+        makeCtx("CHANNELS_CONNECTION_CREATE"),
+      )
+    ).connection.id;
+
+  /** Where a connection's credential for `name` is. */
+  const purpose = (name: string, id = connectionId) => ({
+    organizationId: ORG_ID,
+    connectionId: id,
+    purpose: name,
+  });
 
   const deliver = (body: string, headers: Record<string, string>) =>
     app.fetch(
@@ -141,7 +179,7 @@ describe("the deco.chat channel", () => {
       VALUES ('mem-chat', ${USER_ID}, ${ORG_ID}, 'owner', ${new Date().toISOString()})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    credentials = new ChannelCredentialStorage(
+    credentials = new CredentialStorage(
       database.db,
       new CredentialVault(getSettings().encryptionKey),
     );
@@ -156,17 +194,10 @@ describe("the deco.chat channel", () => {
       key: null,
     } as never);
     app = await createApp({ database, disableNats: true });
+    clearRefreshBackoff();
 
-    const created = await CHANNELS_CONNECTION_CREATE.handler(
-      { source: "chat", name: "Example bot" },
-      makeCtx("CHANNELS_CONNECTION_CREATE"),
-    );
-    connectionId = created.connection.id;
-    await credentials.set(ORG_ID, connectionId, {
-      bot_id: BOT_ID,
-      bot_token: "bot-token-example",
-      signing_secret: SECRET,
-    });
+    connectionId = await connect();
+    await saveBot(connectionId);
   });
 
   afterEach(async () => {
@@ -189,6 +220,62 @@ describe("the deco.chat channel", () => {
         makeCtx("CHANNELS_CONNECTION_CREATE"),
       ),
     ).rejects.toThrow("takes no `credentials` nor `external_id`");
+  });
+
+  it("save_bot makes the bot the connection's account, and rotates its token", async () => {
+    await saveBot(connectionId, "new-token");
+    expect(await action("setup_status")).toMatchObject({
+      bot_saved: true,
+      bot_id: BOT_ID,
+    });
+    expect((await channels.connectionPolicy(connectionId))?.externalId).toBe(
+      BOT_ID,
+    );
+    expect((await credentials.read(purpose("api")))?.secret).toBe("new-token");
+    expect((await credentials.read(purpose("webhook")))?.secret).toBe(SECRET);
+  });
+
+  it("save_bot refuses a bot that another connection of the organization has", async () => {
+    const other = await connect();
+    await expect(saveBot(other)).rejects.toThrow(
+      `Another channel of this organization is already connected to ${BOT_ID}`,
+    );
+    expect(await action("setup_status", {}, other)).toMatchObject({
+      bot_saved: false,
+      bot_id: null,
+    });
+  });
+
+  it("a delivery's scope reaches only the credentials of its connection", async () => {
+    const other = await connect();
+    const theirs = await credentials.save(purpose("reader", other), {
+      type: "token",
+      secret: "theirs",
+      createdBy: null,
+    });
+    const grant = await credentials.get(theirs ?? "");
+    if (!grant) throw new Error("credential not saved");
+    const scoped = webhookScope(
+      { channels, credentials },
+      { organizationId: ORG_ID, connectionId },
+    ).storage.credentials;
+
+    for (const reach of [
+      () => scoped.read(purpose("reader", other)),
+      () => scoped.get(grant.connectionId),
+      () => scoped.replaceIfUnchanged(grant, { ...grant, expiresAt: null }),
+      () => scoped.deleteIfUnchanged(grant),
+    ]) {
+      await expect(reach()).rejects.toThrow("Outside the delivery's");
+    }
+    expect((await credentials.read(purpose("reader", other)))?.secret).toBe(
+      "theirs",
+    );
+
+    const own = await scoped.read(purpose("api"));
+    expect((await scoped.get(own?.id ?? ""))?.accessToken).toBe(
+      "bot-token-example",
+    );
   });
 
   it("stores a line sent to the bot once, in the room's row, and nothing for a bot's line", async () => {
@@ -237,13 +324,38 @@ describe("the deco.chat channel", () => {
     expect(await stored()).toEqual([]);
   });
 
-  const withReader = () =>
-    credentials.set(ORG_ID, connectionId, {
-      bot_id: BOT_ID,
-      bot_token: "bot-token-example",
-      signing_secret: SECRET,
-      reader_access_token: "access-example",
-      reader_expires_at: String(Date.now() + 3_600_000),
+  const withReader = (expiresAt = new Date(Date.now() + 3_600_000)) =>
+    credentials.save(purpose("reader"), {
+      type: "oauth",
+      secret: "access-1",
+      refreshToken: "refresh-1",
+      scope: null,
+      expiresAt,
+      clientId: "client-example",
+      clientSecret: null,
+      tokenEndpoint: TOKEN_ENDPOINT,
+      createdBy: USER_ID,
+    });
+
+  /** deco.chat's answers to the shared refresh; gives the tokens it was sent. */
+  const onRefresh = (answer: () => Response) => {
+    const sent: (string | null)[] = [];
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (String(input) !== TOKEN_ENDPOINT) return real(input, init);
+      sent.push(new URLSearchParams(String(init?.body)).get("refresh_token"));
+      return answer();
+    }) as typeof fetch);
+    return sent;
+  };
+  const renewed = () =>
+    Response.json({
+      access_token: "access-2",
+      refresh_token: "refresh-2",
+      expires_in: 3600,
     });
 
   const roomTitle = async () =>
@@ -276,15 +388,20 @@ describe("the deco.chat channel", () => {
     expect(await roomTitle()).toBeNull();
   });
 
-  it("an install with a reader stores the room's title", async () => {
+  it("an install with a reader stores the room's title, renewing an expired login", async () => {
     __setDecoChatForTesting({
-      origin: "https://chat.example.com",
-      fetch: async (input) =>
-        new URL(input).pathname.endsWith("/bots")
+      origin: DECO_CHAT,
+      fetch: async (input, init) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        if (auth !== "Bearer access-2")
+          return new Response("", { status: 401 });
+        return new URL(input).pathname.endsWith("/bots")
           ? Response.json({ bots: [{ id: BOT_ID }] })
-          : Response.json({ kind: "room", room: ROOM, title: "Launch room" }),
+          : Response.json({ kind: "room", room: ROOM, title: "Launch room" });
+      },
     });
-    await withReader();
+    await withReader(new Date(0));
+    const refreshes = onRefresh(renewed);
     const body = JSON.stringify({
       event_id: "evt-t",
       type: "installed",
@@ -294,6 +411,7 @@ describe("the deco.chat channel", () => {
     const res = await deliver(body, sign(body, "evt-t"));
     expect(await res.json()).toEqual({ accepted: 1 });
     expect(await roomTitle()).toBe("Launch room");
+    expect(refreshes).toEqual(["refresh-1"]);
   });
 
   it("lists what it stored without a reader, and reads deco.chat live with one", async () => {
@@ -303,7 +421,7 @@ describe("the deco.chat channel", () => {
 
     const seen: string[] = [];
     __setDecoChatForTesting({
-      origin: "https://chat.example.com",
+      origin: DECO_CHAT,
       fetch: async (input) => {
         const path = new URL(input).pathname;
         seen.push(path);
@@ -364,7 +482,7 @@ describe("the deco.chat channel", () => {
     const body = line(42);
     await deliver(body, sign(body, "evt-42"));
     __setDecoChatForTesting({
-      origin: "https://chat.example.com",
+      origin: DECO_CHAT,
       fetch: async () => Response.json({ error: "forbidden" }, { status: 403 }),
     });
     await withReader();
@@ -373,51 +491,126 @@ describe("the deco.chat channel", () => {
       ["42", "Ana"],
     ]);
     expect(listed.notice).toBe(READER_NOT_IN_ROOM);
-    expect(await credentials.get(ORG_ID, connectionId)).toMatchObject({
-      reader_access_token: "access-example",
+    expect((await credentials.read(purpose("reader")))?.secret).toBe(
+      "access-1",
+    );
+  });
+
+  describe("a reader whose token deco.chat refuses", () => {
+    /** The room as deco.chat shows it to `access`; 401 to any other token. */
+    const roomFor = (access: string | null) =>
+      __setDecoChatForTesting({
+        origin: DECO_CHAT,
+        fetch: async (input, init) => {
+          const auth = new Headers(init?.headers).get("authorization");
+          if (auth !== `Bearer ${access}`) {
+            return Response.json({ error: "unauthorized" }, { status: 401 });
+          }
+          const path = new URL(input).pathname;
+          if (path.endsWith("/bots")) {
+            return Response.json({ bots: [{ id: BOT_ID }] });
+          }
+          return Response.json({ messages: [], more: false });
+        },
+      });
+
+    beforeEach(async () => {
+      const body = line(42);
+      await deliver(body, sign(body, "evt-42"));
+      await withReader();
+    });
+
+    it("gets a new one, and stays the reader someone connected", async () => {
+      const before = await action("setup_status");
+      const refreshes = onRefresh(renewed);
+      roomFor("access-2");
+      // The live room, which has no line.
+      expect((await listMessages()).messages).toEqual([]);
+      expect(refreshes).toEqual(["refresh-1"]);
+      expect((await credentials.read(purpose("reader")))?.secret).toBe(
+        "access-2",
+      );
+      expect(before.reader_connected_by).toBe(USER_ID);
+      expect(await action("setup_status")).toEqual(before);
+    });
+
+    it("is forgotten when deco.chat no longer takes the login: Studio lists what it stored", async () => {
+      const refreshes = onRefresh(() =>
+        Response.json({ error: "invalid_grant" }, { status: 400 }),
+      );
+      roomFor(null);
+      expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
+      expect(refreshes).toEqual(["refresh-1"]);
+      expect(await action("setup_status")).toMatchObject({
+        bot_saved: true,
+        reader_connected: false,
+      });
+    });
+
+    it("is forgotten when the new token is refused too", async () => {
+      onRefresh(renewed);
+      roomFor(null);
+      expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
+      expect(await credentials.read(purpose("reader"))).toBeNull();
+    });
+
+    it("stays when deco.chat can't answer now, and the list says so", async () => {
+      onRefresh(() => new Response("down", { status: 503 }));
+      roomFor(null);
+      await expect(listMessages()).rejects.toThrow("didn't renew the login");
+      expect((await credentials.read(purpose("reader")))?.secret).toBe(
+        "access-1",
+      );
     });
   });
 
-  it("the reader's callback takes only the state its link kept, from the Studio user who asked for it", async () => {
-    __setDecoChatForTesting({
-      origin: "https://chat.example.com",
-      fetch: async () =>
-        Response.json({
-          access_token: "access-example",
-          refresh_token: "refresh-example",
-          expires_in: 3600,
-        }),
-    });
-    // A cookie names a Studio session: `session=<user id>`.
-    vi.spyOn(auth.api, "getSession").mockImplementation((async ({
-      headers,
-    }: {
-      headers: Headers;
-    }) => {
-      const id = /^session=(\S+)$/.exec(headers.get("cookie") ?? "")?.[1];
-      return id
-        ? {
-            user: {
-              id,
-              email: `${id}@example.com`,
-              name: id,
-              emailVerified: true,
-            },
-            session: { activeOrganizationId: null, impersonatedBy: null },
+  describe("connecting the reader", () => {
+    /** What deco.chat got at its token endpoint. */
+    let exchanged: URLSearchParams[];
+
+    beforeEach(() => {
+      exchanged = [];
+      __setDecoChatForTesting({
+        origin: DECO_CHAT,
+        fetch: async (input, init) => {
+          if (input !== TOKEN_ENDPOINT) {
+            return Response.json({ client_id: "client-example" });
           }
-        : null;
-    }) as never);
-    const link = (nonce: string) =>
-      credentials.set(ORG_ID, connectionId, {
-        bot_id: BOT_ID,
-        reader_client_id: "client-example",
-        reader_redirect_uri:
-          "https://studio.example.com/api/_channels/native/chat/oauth/callback",
-        reader_state: nonce,
-        reader_state_user: USER_ID,
-        reader_verifier: "verifier-example",
-        reader_state_expires_at: String(Date.now() + 60_000),
+          exchanged.push(new URLSearchParams(String(init?.body)));
+          return Response.json({
+            access_token: "access-1",
+            refresh_token: "refresh-1",
+            expires_in: 3600,
+          });
+        },
       });
+      // A cookie names a Studio session: `session=<user id>`.
+      vi.spyOn(auth.api, "getSession").mockImplementation((async ({
+        headers,
+      }: {
+        headers: Headers;
+      }) => {
+        const id = /^session=(\S+)$/.exec(headers.get("cookie") ?? "")?.[1];
+        return id
+          ? {
+              user: {
+                id,
+                email: `${id}@example.com`,
+                name: id,
+                emailVerified: true,
+              },
+              session: { activeOrganizationId: null, impersonatedBy: null },
+            }
+          : null;
+      }) as never);
+    });
+
+    /** The link of `connect_reader`: where it goes and the state it carries. */
+    const link = async () => {
+      const { authorize_url } = await action("connect_reader");
+      const url = new URL(String(authorize_url));
+      return { url, state: url.searchParams.get("state") ?? "" };
+    };
     const callback = (state: string, user?: string) =>
       app.fetch(
         new Request(
@@ -425,36 +618,83 @@ describe("the deco.chat channel", () => {
           user ? { headers: { cookie: `session=${user}` } } : undefined,
         ),
       );
-    const connected = async () =>
-      (await credentials.get(ORG_ID, connectionId))?.reader_access_token;
+    const refused = async (state: string, user?: string) => {
+      const res = await callback(state, user);
+      expect(res.status).toBe(400);
+      expect(await res.text()).not.toContain(connectionId);
+    };
 
-    // No session, or another user's: refused, and the link is used up.
-    for (const user of [undefined, "user_other"]) {
-      await link("nonce-example");
-      const refused = await callback(`${connectionId}.nonce-example`, user);
-      expect(refused.status).toBe(400);
-      expect(await refused.text()).not.toContain(connectionId);
+    it("takes the code of the user who asked, with the link's PKCE verifier, once", async () => {
+      const { url, state } = await link();
+      expect(url.origin + url.pathname).toBe(`${DECO_CHAT}/authorize`);
+      expect(url.searchParams.get("scope")).toBe("person offline_access");
+      expect(url.searchParams.get("redirect_uri")).toBe(
+        "https://studio.example.com/api/_channels/native/chat/oauth/callback",
+      );
+
+      expect((await callback(state, USER_ID)).status).toBe(200);
+      const [sent] = exchanged;
+      expect(sent?.get("grant_type")).toBe("authorization_code");
+      expect(sent?.get("client_id")).toBe("client-example");
       expect(
-        (await callback(`${connectionId}.nonce-example`, USER_ID)).status,
-      ).toBe(400);
-      expect(await connected()).toBeUndefined();
-    }
+        createHash("sha256")
+          .update(sent?.get("code_verifier") ?? "")
+          .digest("base64url"),
+      ).toBe(url.searchParams.get("code_challenge") ?? "");
+      const reader = await credentials.read(purpose("reader"));
+      expect(await credentials.get(reader?.id ?? "")).toMatchObject({
+        accessToken: "access-1",
+        refreshToken: "refresh-1",
+        clientId: "client-example",
+        tokenEndpoint: TOKEN_ENDPOINT,
+      });
+      expect(await action("setup_status")).toMatchObject({
+        reader_connected: true,
+        reader_connected_by: USER_ID,
+        reader_connected_at: reader?.createdAt.toISOString(),
+      });
 
-    await link("nonce-example");
-    expect((await callback(`${connectionId}.forged`, USER_ID)).status).toBe(
-      400,
-    );
-    expect((await callback("chan_missing.nonce-example", USER_ID)).status).toBe(
-      400,
-    );
-    const ok = await callback(`${connectionId}.nonce-example`, USER_ID);
-    expect(ok.status).toBe(200);
-    expect(await credentials.get(ORG_ID, connectionId)).toMatchObject({
-      reader_access_token: "access-example",
-      reader_refresh_token: "refresh-example",
+      await refused(state, USER_ID);
+      expect(exchanged).toHaveLength(1);
+
+      await action("disconnect_reader", { confirm: true });
+      expect(await action("setup_status")).toMatchObject({
+        reader_connected: false,
+        reader_connected_by: null,
+        reader_connected_at: null,
+      });
     });
-    expect(
-      (await callback(`${connectionId}.nonce-example`, USER_ID)).status,
-    ).toBe(400);
+
+    it("refuses anyone else, and leaves the link to the user who asked", async () => {
+      const { state } = await link();
+      await refused(state);
+      await refused(state, "user_other");
+      expect(exchanged).toEqual([]);
+      expect((await callback(state, USER_ID)).status).toBe(200);
+    });
+
+    it("refuses an expired link", async () => {
+      const { state } = await link();
+      await sql`
+        UPDATE oauth_pkce_states SET expires_at = now() - interval '1 second'
+      `.execute(database.db);
+      await refused(state, USER_ID);
+      expect(exchanged).toEqual([]);
+    });
+
+    it("refuses a state made for another connection, or by another sign-in", async () => {
+      const other = await connect();
+      const { state } = await link();
+      await refused(state.replace(connectionId, other), USER_ID);
+      const elsewhere = await new OAuthPkceStateStorage(database.db).create(
+        "verifier-example",
+        ORG_ID,
+        USER_ID,
+      );
+      await refused(`${connectionId}.${elsewhere}.client-example`, USER_ID);
+      await refused(`${connectionId}.forged.client-example`, USER_ID);
+      await refused("not a state", USER_ID);
+      expect(exchanged).toEqual([]);
+    });
   });
 });

@@ -58,7 +58,7 @@ const createMockContext = (
     alerts: null as never,
     channelAccounts: null as never,
     channels: null as never,
-    channelCredentials: null as never,
+    credentials: null as never,
     channelWebhooks: null as never,
     permissionRequests: null as never,
     organizationRoles: null as never,

@@ -506,52 +506,48 @@ export function authorizeUrl(params: {
   return url.toString();
 }
 
-export interface ReaderTokens {
-  access: string;
-  refresh: string | null;
-  /** ms epoch, a minute early. */
-  expiresAt: number;
-}
+/** Where the reader's token is refreshed (`oauth/token-refresh.ts`). */
+export const tokenEndpoint = () => `${origin}/oauth/token`;
 
-/** A code or a refresh token for tokens; throws `ReaderRefused` when refused. */
-export async function tokenCall(
-  clientId: string,
-  grant:
-    | {
-        grant_type: "authorization_code";
-        code: string;
-        redirect_uri: string;
-        code_verifier: string;
-      }
-    | { grant_type: "refresh_token"; refresh_token: string },
-  now = Date.now(),
-): Promise<ReaderTokens> {
+/** A sign-in's code for the reader's grant, as `ctx.storage.credentials` saves it. */
+export async function exchangeCode(params: {
+  clientId: string;
+  code: string;
+  redirectUri: string;
+  verifier: string;
+}) {
   const r = await call("/oauth/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ ...grant, client_id: clientId }).toString(),
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: params.clientId,
+      code: params.code,
+      redirect_uri: params.redirectUri,
+      code_verifier: params.verifier,
+    }).toString(),
   });
   const body = (await r.json().catch(() => null)) as {
     access_token?: unknown;
     refresh_token?: unknown;
     expires_in?: unknown;
   } | null;
-  if (r.status === 400 || r.status === 401) throw new ReaderRefused();
   if (!r.ok || typeof body?.access_token !== "string") {
-    throw new Error(`deco.chat's token endpoint failed (HTTP ${r.status}).`);
+    throw new Error(`deco.chat refused the sign-in (HTTP ${r.status}).`);
   }
   const expiresIn =
     typeof body.expires_in === "number" && body.expires_in > 0
       ? body.expires_in
       : 3600;
   return {
-    access: body.access_token,
-    refresh:
-      typeof body.refresh_token === "string"
-        ? body.refresh_token
-        : grant.grant_type === "refresh_token"
-          ? grant.refresh_token
-          : null,
-    expiresAt: now + Math.max(60, expiresIn - 60) * 1000,
+    type: "oauth" as const,
+    secret: body.access_token,
+    refreshToken:
+      typeof body.refresh_token === "string" ? body.refresh_token : null,
+    scope: READER_SCOPE,
+    expiresAt: new Date(Date.now() + expiresIn * 1000),
+    clientId: params.clientId,
+    clientSecret: null,
+    tokenEndpoint: tokenEndpoint(),
   };
 }

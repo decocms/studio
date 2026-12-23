@@ -11,7 +11,6 @@
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
-import type { NativeCredential } from "@/storage/channel-credentials";
 import {
   type ChannelEvent,
   type ChannelMessage,
@@ -61,9 +60,8 @@ export interface ChannelProvider {
   /**
    * How the connection authenticates: a worker posts events with the
    * connection's own token (`connection-token`, which can be rotated); a
-   * native source is read with a credential the org saved
-   * (`org-integration`), and has no token: in `credentials` (Jira) or as
-   * the connection's credential (`ctx.storage.channelCredentials`).
+   * native source is read with a credential the org saved in `credentials`
+   * (`org-integration`), and has no token.
    */
   credential: "connection-token" | "org-integration";
   /** Every tool the source has, with what Studio does with it. */
@@ -94,7 +92,7 @@ export interface ChannelProvider {
    * A native source that receives webhooks
    * (`POST /api/_channels/native/:source/:connectionId/webhook`) has both
    * hooks; with only one it receives none. `verifyWebhook` checks the
-   * delivery against the connection's credential (null when it has none),
+   * delivery against the connection's `webhook` secret (null without one),
    * over the exact bytes, before anything is parsed, and names the
    * delivery's id, which names its run. The id must come from signed
    * content, never from an unsigned header; a source that signs a send time
@@ -110,7 +108,7 @@ export interface ChannelProvider {
    */
   verifyWebhook?(
     delivery: WebhookDelivery,
-    credential: NativeCredential | null,
+    secret: string | null,
   ): Promise<WebhookVerdict>;
   handleWebhook?(
     payload: unknown,
@@ -129,16 +127,6 @@ export interface ChannelProvider {
    * a read never stores over a later one. Null for a delivery about none.
    */
   webhookSerial?(payload: unknown): string | null;
-  /**
-   * The credential `verifyWebhook` checks a delivery against, for a source
-   * that doesn't keep it as the connection's own
-   * (`channels.connection_credentials`): Jira's signing secret is in
-   * `credentials`. Null when there is none, and the delivery is refused.
-   */
-  webhookCredential?(
-    ctx: StudioContext,
-    target: ChannelTarget,
-  ): Promise<NativeCredential | null>;
   /**
    * What a webhook's `channelEvent` run does once the events
    * `handleWebhook` mapped are stored, in its own `afterStore` step after
@@ -166,21 +154,6 @@ export interface ChannelProvider {
    */
   policyIdentity?(policy: PolicyContext): PolicyIdentitySource;
   /**
-   * The policy a connection kept before policies were the connection's
-   * (`channels.connection_policies`), read while none is stored: deco.chat's
-   * reply settings in its credential. Null when it kept none.
-   */
-  legacyPolicy?(credential: NativeCredential | null): ChannelPolicy | null;
-  /**
-   * After a policy is stored on the connection: deco.chat keeps what its
-   * credential's old settings can say of it, for the previous release.
-   */
-  policySaved?(
-    ctx: NativeWebhookScope,
-    target: ChannelTarget,
-    policy: ChannelPolicy,
-  ): Promise<void>;
-  /**
    * What the provider does with a batch's verdicts, in the same step,
    * after they are recorded: deco.chat says its welcome on a room's first
    * answered line and, in `room` scope, why it doesn't answer. A retry of
@@ -197,7 +170,6 @@ export interface ChannelProvider {
 export interface PolicyContext {
   ctx: NativeWebhookScope;
   target: ChannelTarget;
-  credential: NativeCredential | null;
 }
 
 /** One message's verdict, as `policyApplied` gets it. */
