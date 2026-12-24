@@ -41,6 +41,7 @@ import { Slider } from "@decocms/ui/components/slider.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
 import { Toggle } from "@decocms/ui/components/toggle.tsx";
+import { toast } from "sonner";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { TopbarSelect } from "@/components/monitor/topbar-select";
 import { ViewSwitch } from "@/components/monitor/view-switch";
@@ -724,11 +725,12 @@ function Viewer({
       post({ t: "interact", on: interact });
   }, [status, canInteract, interact, post]);
   const switchLabel = t(k("interact"));
+  const switchHint = t(k("interactOn"));
   // oxlint-disable-next-line ban-use-effect/ban-use-effect -- syncs the cross-origin page (an external system): a window shows the switch itself, labelled in the reader's language
   useEffect(() => {
     if (status === "ready" && ownSwitch)
-      post({ t: "controls", interact: switchLabel });
-  }, [status, ownSwitch, switchLabel, post]);
+      post({ t: "controls", interact: switchLabel, hint: switchHint });
+  }, [status, ownSwitch, switchLabel, switchHint, post]);
 
   const highlight = (key: string | null, scroll: boolean) =>
     post({ t: "highlight", key, scroll });
@@ -1121,6 +1123,7 @@ function Viewer({
                   if (on) {
                     setPinned(null);
                     highlight(null, false);
+                    toast(t(k("interactOn")));
                   }
                 }}
                 title={t(k("interactHint"))}

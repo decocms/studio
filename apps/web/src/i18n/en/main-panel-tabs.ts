@@ -497,6 +497,7 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.allClicks": "All clicks",
   "mainPanelTabs.analyticsTab.heatmap.display": "Display",
   "mainPanelTabs.analyticsTab.heatmap.interact": "Interact",
+  "mainPanelTabs.analyticsTab.heatmap.interactOn": "Clicks act on the page",
   "mainPanelTabs.analyticsTab.heatmap.interactHint":
     "Clicks act on the real store, so “load more” works, and “add to cart” changes your cart. Links to other pages stay blocked.",
   "mainPanelTabs.analyticsTab.heatmap.zoom": "Zoom",
