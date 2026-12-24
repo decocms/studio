@@ -1834,7 +1834,8 @@ export class TaskBoardStorage {
   /**
    * Super Agent cards whose run finished and left the board nothing: still In
    * Progress, no review cycle, no linked PR, nothing still running, and the
-   * newest linked run `completed`. `finishedAt` is when that run ended.
+   * newest linked run `completed`. `threadId` is that run's, `finishedAt` when
+   * it ended.
    *
    * Nothing else looks at this shape. The thread-finish backstop and stall
    * recovery both hold a repo-backed card In Progress until a PR is linked, and
@@ -1847,9 +1848,16 @@ export class TaskBoardStorage {
   async listItemsFinishedWithoutPr(
     limit: number,
     dueBefore: Date,
-  ): Promise<{ id: string; organizationId: string; finishedAt: Date }[]> {
-    // `t.id desc` breaks a tied `updated_at` deterministically across both calls.
-    const newestLinked = (column: "status" | "updated_at") =>
+  ): Promise<
+    {
+      id: string;
+      organizationId: string;
+      threadId: string;
+      finishedAt: Date;
+    }[]
+  > {
+    // `t.id desc` breaks a tied `updated_at` deterministically across the calls.
+    const newestLinked = (column: "id" | "status" | "updated_at") =>
       sql<string>`(select t.${sql.ref(column)} from task_board_item_threads l
             join threads t on t.id = l.thread_id
            where l.task_board_item_id = i.id
@@ -1859,6 +1867,7 @@ export class TaskBoardStorage {
       .select([
         "i.id as id",
         "i.organization_id as organizationId",
+        newestLinked("id").as("threadId"),
         newestLinked("updated_at").as("finishedAt"),
       ])
       .where("i.status", "=", LANES.progress)
@@ -1903,6 +1912,7 @@ export class TaskBoardStorage {
     return rows.map((r) => ({
       id: r.id,
       organizationId: r.organizationId,
+      threadId: r.threadId,
       finishedAt: new Date(r.finishedAt),
     }));
   }
