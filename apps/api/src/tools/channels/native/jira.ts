@@ -1073,9 +1073,9 @@ export const jiraProvider: ChannelProvider = {
 
 /**
  * Connects a Jira site as the org's channel connection, from a credential
- * `/myself` accepts. The connection is named by the site's cloud id (its
- * host when that can't be read); connecting the same site again updates
- * the credential. The webhook signing secret is made here.
+ * `/myself` accepts. The connection's `external_id` is that credential's
+ * account; connecting the same site again updates both. The webhook signing
+ * secret is made here.
  */
 export async function connectJiraChannel(
   ctx: StudioContext,
@@ -1089,15 +1089,14 @@ export async function connectJiraChannel(
     credentials.email,
     credentials.api_token,
   );
+  let externalId: string;
   try {
-    await client.myself();
+    externalId = (await client.myself()).accountId;
   } catch (err) {
     throw new Error(
       `Could not authenticate with Jira: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  const externalId =
-    (await client.tenantCloudId()) ?? new URL(siteUrl).host.toLowerCase();
   const integration = await ctx.storage.jiraIntegrations.connectSite({
     organizationId,
     siteUrl,

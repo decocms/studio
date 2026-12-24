@@ -524,9 +524,12 @@ export class JiraClient {
     });
   }
 
-  /** Cheapest authenticated call — used to validate credentials on save. */
-  async myself(): Promise<{ accountId: string; displayName: string }> {
-    return this.request("/rest/api/3/myself");
+  /** The credential's own account: the cheapest authenticated call, which
+   *  validates credentials on save. */
+  async myself(): Promise<JiraUser> {
+    const me = asJiraUser(await this.request("/rest/api/3/myself"));
+    if (!me) throw new Error("Jira /myself answered without an accountId");
+    return me;
   }
 
   /**
@@ -842,22 +845,6 @@ export class JiraClient {
       if (comments.length >= MAX_CHANNEL_COMMENTS) {
         return { comments, complete: false };
       }
-    }
-  }
-
-  /**
-   * The site's cloud id, from its public `/_edge/tenant_info`: what names
-   * the site for good (its host can be renamed). Null when it can't be read.
-   */
-  async tenantCloudId(): Promise<string | null> {
-    try {
-      const info = await this.request<{ cloudId?: unknown }>(
-        "/_edge/tenant_info",
-      );
-      const id = asString(info?.cloudId);
-      return id && /^[0-9a-f-]{8,64}$/i.test(id) ? id.toLowerCase() : null;
-    } catch {
-      return null;
     }
   }
 

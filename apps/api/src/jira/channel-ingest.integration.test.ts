@@ -192,7 +192,7 @@ describe("Jira issue → channel (real Postgres)", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
     integrationId = integration.id;
@@ -314,6 +314,45 @@ describe("Jira issue → channel (real Postgres)", () => {
       "acc-bea",
       "acc-bot",
       "acc-cid",
+    ]);
+  });
+
+  it("addresses a comment that mentions the connection's account", async () => {
+    await database.db
+      .updateTable("channels.connections")
+      .set({ external_id: "acc-ana" })
+      .where("id", "=", connectionId)
+      .execute();
+    expect((await run()).status).toBe("done");
+    const addressed = await database.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id", "addressed_connection_id"])
+      .where("connection_id", "=", connectionId)
+      .where("addressed", "=", true)
+      .orderBy("conversation_id")
+      .execute();
+    expect(addressed).toEqual(
+      ["board:42", "board:43"].map((conversation_id) => ({
+        conversation_id,
+        external_id: "comment:40001",
+        addressed_connection_id: connectionId,
+      })),
+    );
+  });
+
+  it("addresses no comment that doesn't mention the connection's account", async () => {
+    expect((await run()).status).toBe("done");
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "addressed"])
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", "board:42")
+      .where("kind", "=", "comment")
+      .orderBy("external_id")
+      .execute();
+    expect(rows).toEqual([
+      { external_id: "comment:40001", addressed: false },
+      { external_id: "comment:40002", addressed: false },
     ]);
   });
 

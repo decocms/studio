@@ -40,7 +40,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
       ...over,
     });
@@ -76,7 +76,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(connection).toMatchObject({
       organization_id: ORG,
       source: "jira",
-      external_id: "example.atlassian.net",
+      external_id: "acc-bot",
       name: "example.atlassian.net",
       kind: "api_token",
       created_by: "user_1",
@@ -167,8 +167,8 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(
       (await connections()).map((c) => [c.organization_id, c.external_id]),
     ).toEqual([
-      [ORG, "example.atlassian.net"],
-      [OTHER_ORG, "example.atlassian.net"],
+      [ORG, "acc-bot"],
+      [OTHER_ORG, "acc-bot"],
     ]);
   });
 

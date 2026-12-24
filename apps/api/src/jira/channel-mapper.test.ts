@@ -11,6 +11,8 @@ import fixture from "./fixtures/channel-issue.json";
 
 const read = () => structuredClone(fixture) as JiraChannelIssueRead;
 const SITE = "https://example.atlassian.net";
+/** The connection's own account. */
+const OWN = "acc-bot";
 const at = (iso: string) => new Date(iso);
 
 describe("jiraIssueEvents", () => {
@@ -18,6 +20,7 @@ describe("jiraIssueEvents", () => {
     const events = jiraIssueEvents(parseJiraIssue(read()), {
       siteUrl: SITE,
       conversationId: "board:42",
+      ownAccountId: OWN,
     });
     const thread = { conversation_id: "board:42", thread_id: "issue:10001" };
     expect(events).toEqual([
@@ -61,6 +64,7 @@ describe("jiraIssueEvents", () => {
           edited_at: at("2026-11-02T13:30:00.000Z"),
           text: "@Ana Souza fixed in `retry.ts`",
           mentions: ["acc-ana"],
+          addressed: false,
           restore: true,
         },
       },
@@ -73,6 +77,7 @@ describe("jiraIssueEvents", () => {
           kind: "comment",
           author_id: "acc-cid",
           author_name: "Cid Rocha",
+          addressed: false,
           raw: { withheld: true },
           restore: true,
         },
@@ -135,12 +140,60 @@ describe("jiraIssueEvents", () => {
     const comment = jiraIssueEvents(parsed, {
       siteUrl: SITE,
       conversationId: "board:42",
+      ownAccountId: OWN,
     }).find(
       (e) => e.type === "message.upsert" && e.message.id === "comment:40002",
     );
     expect(JSON.stringify(comment)).not.toContain("acc-secret");
     // Nor asks Jira for the name of someone only it mentions.
     expect(unnamedMentionIds(parsed)).toEqual([]);
+  });
+
+  it("addresses a comment to the connection when someone else mentions its account", () => {
+    const mention = (id: string) => ({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "mention", attrs: { id, text: "@Bot" } },
+            { type: "text", text: " please look" },
+          ],
+        },
+      ],
+    });
+    const input = read();
+    (input.issue as { fields: { description: unknown } }).fields.description =
+      mention(OWN);
+    const [byBea, restricted] = input.comments as Record<string, unknown>[];
+    byBea!.body = mention(OWN);
+    restricted!.body = mention(OWN);
+    input.comments.push({
+      id: "40003",
+      author: { accountId: OWN, displayName: "Bot" },
+      body: mention(OWN),
+      created: "2026-11-02T12:00:00.000-0300",
+    });
+    const addressed = jiraIssueEvents(parseJiraIssue(input), {
+      siteUrl: SITE,
+      conversationId: "board:42",
+      ownAccountId: OWN,
+    }).flatMap((e) =>
+      e.type === "message.upsert"
+        ? [[e.message.id, e.message.addressed ?? null]]
+        : [],
+    );
+    expect(addressed).toEqual([
+      // The issue is addressed to nobody, even when it mentions the account.
+      ["issue:10001", null],
+      ["comment:40001", true],
+      // Restricted: its words, and who it mentions, aren't kept.
+      ["comment:40002", false],
+      // The account's own.
+      ["comment:40003", false],
+      ["attachment:20001", null],
+      ["change:30001", null],
+    ]);
   });
 
   it("names a mention the body doesn't, from the directory", () => {
@@ -159,6 +212,7 @@ describe("jiraIssueEvents", () => {
     const comment = jiraIssueEvents(parsed, {
       siteUrl: SITE,
       conversationId: "board:42",
+      ownAccountId: OWN,
       names: new Map([["acc-dan", "Dan"]]),
     }).find(
       (e) => e.type === "message.upsert" && e.message.id === "comment:40001",
@@ -191,6 +245,7 @@ describe("jiraIssueEvents", () => {
     const [root] = jiraIssueEvents(parseJiraIssue(input), {
       siteUrl: SITE,
       conversationId: "board:42",
+      ownAccountId: OWN,
     });
     expect(root?.type === "message.upsert" && root.message.text?.length).toBe(
       100_000,

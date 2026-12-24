@@ -49,7 +49,11 @@ const BoardRawSchema = z.object({
 export interface JiraChannelDeps {
   channels: Pick<
     ChannelsStorage,
-    "ingest" | "recordAvatarPaths" | "listConversationRaws" | "findMessages"
+    | "ingest"
+    | "recordAvatarPaths"
+    | "listConversationRaws"
+    | "findMessages"
+    | "connectionAccounts"
   >;
   /** What every source's events go through (`ingestChannelEvents`). */
   db: Kysely<Database>;
@@ -112,6 +116,17 @@ export function cachedBoardScope(
 
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
+
+/** The connection's own Jira account; null when the connection is gone. */
+export async function ownAccountId(
+  deps: Pick<JiraChannelDeps, "channels">,
+  { organizationId, connectionId }: JiraChannelTarget,
+): Promise<string | null> {
+  const accounts = await deps.channels.connectionAccounts(organizationId, [
+    connectionId,
+  ]);
+  return accounts.get(connectionId)?.externalId ?? null;
+}
 
 /** A 429 or a 5xx: the whole run is retried, not one board skipped. */
 export function rethrowTransient(err: unknown): void {
@@ -269,6 +284,7 @@ export function boardIssueEvents(
   opts: {
     siteUrl: string;
     conversationId: string;
+    ownAccountId: string | null;
     names: ReadonlyMap<string, string>;
   },
 ): ChannelEvent[] {
@@ -335,6 +351,8 @@ export async function planJiraIssue(
     people: false,
   };
   const parsed = parseJiraIssue(read);
+  // Read only for a board that shows the issue.
+  let own: string | null | undefined;
   const names = await new JiraUserDirectory(deps.client).resolve(
     unnamedMentionIds(parsed),
   );
@@ -358,11 +376,13 @@ export async function planJiraIssue(
       parsed.issue.id,
     );
     if (on) {
+      own ??= await ownAccountId(deps, target);
       plan.events.push(
         ...people,
         ...boardIssueEvents(parsed, stored, {
           siteUrl: target.siteUrl,
           conversationId: board.conversationId,
+          ownAccountId: own,
           names,
         }),
       );

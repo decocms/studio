@@ -23,8 +23,10 @@
  *   `params.conversation` is stored on when left out: the automation runs
  *   one thread per segment of a conversation
  *   (`automations/channel-message.ts`). Off, where the event allows it,
- *   each event starts one plain run. `addressed: "any"` is refused until
- *   the dispatcher can tell the bot's own messages by author kind. Jira's
+ *   each event starts one plain run. `addressed: "any"` is taken only on
+ *   an event that declares it (`addressedAny`, a Jira comment), where the
+ *   connection's own account is told apart by its id; on a chat message
+ *   it is refused. Jira's
  *   `issue_transitioned` runs on the issue once it settles in a status
  *   (`jira/trigger.ts`); a move answers one trigger, so two on a status
  *   (or two on any status) may not claim the same origin.
@@ -285,7 +287,11 @@ async function checkChannelTrigger(
       `${input.event_type} always runs as a conversation: leave conversation on`,
     );
   }
-  assertAddressed(parsed.data.addressed);
+  if (parsed.data.addressed === "any" && !event.addressedAny) {
+    throw new Error(
+      `${input.event_type} can't take every message (addressed any): use addressed or mention_or_reply`,
+    );
+  }
   return {
     connection_id: input.connection_id,
     event_type: input.event_type,
@@ -294,15 +300,6 @@ async function checkChannelTrigger(
       conversation: parsed.data.conversation ?? true,
     }),
   };
-}
-
-/** Refused until the dispatcher can tell the bot's own messages apart. */
-function assertAddressed(addressed: string): void {
-  if (addressed === "any") {
-    throw new Error(
-      "A channel trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
-    );
-  }
 }
 
 export const AUTOMATION_TRIGGER_ADD = defineTool({
@@ -338,7 +335,9 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "event's other " +
     "params (all optional): conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
-    '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
+    '"mention_or_reply"; "any", every event but the account\'s own, only ' +
+    "where CHANNELS_EVENT_LIST marks the event addressed_any: a Jira " +
+    "comment), author {ids}, text {contains}, " +
     "message_kinds, max_age_s (300), segmentation {native_threads, " +
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
