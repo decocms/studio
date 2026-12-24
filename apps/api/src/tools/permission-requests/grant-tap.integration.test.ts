@@ -390,6 +390,19 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
       // The right link beside a foreign one, or another request's.
       `${good}\nhttps://example.net${path}`,
       `${good}\n${BASE_URL}/permission-request/${slug}/prq_other`,
+      // A claim excuses nothing else about the link, nor any other parameter.
+      `https://example.net${path}?claim=chc_example`,
+      `${BASE_URL}/permission-request/${OTHER_ORG}/${id}?claim=chc_example`,
+      `${good}/more?claim=chc_example`,
+      `${good}?claim=chc_example&next=x`,
+      `${good}?next=x&claim=chc_example`,
+      `${good}?claim=chc_example&claim=chc_other`,
+      `${good}?claim=`,
+      `${good}?Claim=chc_example`,
+      `${good}?next=x`,
+      `${good}?claim=chc_example#x`,
+      `${good}#claim=chc_example`,
+      `${good}?claim=chc_example\n${BASE_URL}/permission-request/${slug}/prq_other?claim=chc_example`,
       "sem link",
     ]) {
       const quoted = await offer(chat(PHONES.owner), id, link);
@@ -417,6 +430,20 @@ describe("deciding Dex's permission request from a tap in WhatsApp", () => {
     expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
       { decided: "approve", requestId: id },
     ]);
+  });
+
+  it("takes the request's link with the claim the worker may add to it", async () => {
+    for (const around of ["", "*"]) {
+      const id = await request();
+      const quoted = await offer(
+        chat(PHONES.owner),
+        id,
+        `${around}${BASE_URL}/permission-request/${ORG}/${id}?claim=chc_ex-am_ple${around}`,
+      );
+      expect(await tap(chat(PHONES.owner), GRANT_APPROVE, quoted)).toEqual([
+        { decided: "approve", requestId: id },
+      ]);
+    }
   });
 
   it("decides a tap whichever of the worker's two copies is stored first", async () => {

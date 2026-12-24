@@ -1,7 +1,8 @@
 /**
- * What both connect links share: the org the link names (the visitor must be
- * a member), and an optional channel claim (`?claim=`) that links the bot's
- * account (a WhatsApp number) to the person. A claim for an org Studio made
+ * What the connect links and a permission request's link share: the org the
+ * link names (the visitor must be a member), and an optional channel claim
+ * (`?claim=`) that links the bot's account (a WhatsApp number) to the
+ * person. A claim for an org Studio made
  * for that account signs the browser in as the account's own user, with one
  * tap (`ClaimSignInScreen`), or, for a person signed in, hands them that org
  * once they confirm with a code sent to the account
