@@ -636,7 +636,8 @@ function Viewer({
     // the page navigated, which interact cannot block. Ask again, so a page
     // without the runtime ends in "timeout" instead of passing for the old one.
     const frameLoaded = () => {
-      if (loads++ === 0) {
+      loads += 1;
+      if (loads === 1) {
         loadedAt = Date.now();
         return;
       }
