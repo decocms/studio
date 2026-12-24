@@ -17,6 +17,7 @@ import { useChatTask, useOptionalChatStream } from "@/components/chat/context";
 import { useProjectContext } from "@/sdk";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
 import { useVirtualMCPNonBlocking } from "@/sdk";
+import { isRepositoryUnreadable } from "@/layouts/main-panel-tabs/blocks-tab-state";
 import { resolvePreviewDisplay } from "./preview-display";
 import { PullRequestPreviewPill } from "./pull-request-preview-pill";
 import { useIframeLoadRecovery } from "./preview-iframe-recovery";
@@ -783,6 +784,10 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       : null,
   );
   const hostedPointer = hostedDraft ? hostedPointerRead.pointer : null;
+  const draftUnreadable =
+    fastPreviewEnabled &&
+    !decofileQuery.data &&
+    isRepositoryUnreadable(decofileQuery.error);
   const display = resolvePreviewDisplay({
     previewState,
     progressStatus: progress.status,
@@ -795,6 +800,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     hostedPointerPending:
       hostedDraft &&
       (contentBackend.kind === "pending" || hostedPointerRead.pending),
+    draftUnreadable,
   });
   /**
    * The frame shows the published site: nothing to draft-render yet. A
@@ -803,7 +809,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
    */
   const showsPublished =
     display.showWakingPill ||
-    (hostedDraft && display.mode === "production" && !hostedPointer);
+    (display.mode === "production" &&
+      (draftUnreadable || (hostedDraft && !hostedPointer)));
   const previewSurfaceActive = display.mode !== "none";
 
   // Origin of the "production" mode's base — an external, org-owned domain

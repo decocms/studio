@@ -33,10 +33,11 @@ export function BlocksErrorState({
   source,
   onRetry,
 }: {
-  source: "sandbox" | "data";
+  source: "sandbox" | "data" | "repository";
   onRetry: () => void;
 }) {
   const t = useT();
+  if (source === "repository") return <RepositoryUnreadableState />;
   const description =
     source === "sandbox"
       ? t("mainPanelTabs.blocksTabStates.errorStateSandbox")
@@ -49,6 +50,26 @@ export function BlocksErrorState({
       actions={
         <Button variant="outline" size="sm" onClick={onRetry}>
           {t("mainPanelTabs.blocksTabStates.retry")}
+        </Button>
+      }
+    />
+  );
+}
+
+/** No Retry: the read fails until someone connects an account. */
+function RepositoryUnreadableState() {
+  const t = useT();
+  const { org } = useProjectContext();
+  return (
+    <EmptyState
+      image={<AlertCircle size={48} className="text-muted-foreground" />}
+      title={t("mainPanelTabs.blocksTabStates.repositoryTitle")}
+      description={t("mainPanelTabs.blocksTabStates.repositoryDescription")}
+      actions={
+        <Button variant="outline" size="sm" asChild>
+          <Link to="/$org/settings/repositories" params={{ org: org.slug }}>
+            {t("mainPanelTabs.blocksTabStates.repositoryAction")}
+          </Link>
         </Button>
       }
     />

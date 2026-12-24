@@ -96,6 +96,11 @@ export interface PreviewDisplayInput {
    * the published site first (it would show content the draft has changed).
    */
   hostedPointerPending?: boolean;
+  /**
+   * The draft can't be read until someone connects the repository, so nothing
+   * is starting: the published site, with no "waking" pill.
+   */
+  draftUnreadable?: boolean;
 }
 
 const NONE: PreviewDisplay = {
@@ -158,9 +163,13 @@ export function resolvePreviewDisplay(
     };
   }
 
-  // A hosted v8 session whose draft has no pointer (no draft store): the
-  // published site, and nothing is starting — no pill.
-  if (fastPreviewActive && hostedDraft && previewServerUrl) {
+  // A hosted v8 session whose draft has no pointer (no draft store), or a draft
+  // Studio can't read: the published site, and nothing is starting — no pill.
+  if (
+    fastPreviewActive &&
+    (hostedDraft || input.draftUnreadable) &&
+    previewServerUrl
+  ) {
     return {
       mode: "production",
       iframeBase: previewServerUrl,
