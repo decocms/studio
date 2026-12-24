@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   buildPublicUrl,
   buildS3Client,
+  guardS3Endpoint,
   byLastModifiedDesc,
   isImageKey,
   type ListedObject,
@@ -410,5 +412,48 @@ describe("buildS3Client", () => {
       expect(build("fcfg_hot")).toBe(hot);
     }
     expect(build("fcfg_hot")).toBe(hot);
+  });
+});
+
+describe("guardS3Endpoint", () => {
+  test("a private custom endpoint is refused before any connection", async () => {
+    const client = buildS3Client({
+      info: info({
+        id: "fcfg_private_endpoint",
+        endpoint: "http://169.254.169.254",
+        forcePathStyle: true,
+      }),
+      credentials: {
+        type: "static",
+        accessKeyId: "AKIA_TEST",
+        secretAccessKey: "secret",
+      },
+    });
+    await expect(
+      client.send(new HeadObjectCommand({ Bucket: "my-bucket", Key: "k" })),
+    ).rejects.toThrow(/S3 endpoint refused/);
+  });
+
+  test("a public endpoint passes the guard", async () => {
+    const client = new S3Client({
+      region: "us-east-1",
+      endpoint: "https://s3.example.com",
+      credentials: { accessKeyId: "a", secretAccessKey: "b" },
+      requestHandler: {
+        handle: async () => {
+          throw new Error("reached transport");
+        },
+        destroy: () => {},
+      } as never,
+    });
+    const seen: string[] = [];
+    guardS3Endpoint(client, async (url) => {
+      seen.push(url);
+      return null;
+    });
+    await expect(
+      client.send(new HeadObjectCommand({ Bucket: "b", Key: "k" })),
+    ).rejects.toThrow(/reached transport/);
+    expect(seen[0]).toMatch(/^https:\/\/(b\.)?s3\.example\.com$/);
   });
 });
