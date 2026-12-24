@@ -15,6 +15,10 @@ export const mainPanelTabs = {
   "mainPanelTabs.blocksTabStates.errorStateSandbox":
     "The project preview could not start. Retry to make Blocks available.",
   "mainPanelTabs.blocksTabStates.errorStateTitle": "Blocks unavailable",
+  "mainPanelTabs.blocksTabStates.repositoryAction": "Open repositories",
+  "mainPanelTabs.blocksTabStates.repositoryDescription":
+    "No connected account can read this project's repository.",
+  "mainPanelTabs.blocksTabStates.repositoryTitle": "Repository not connected",
   "mainPanelTabs.blocksTabStates.retry": "Retry",
   "mainPanelTabs.blocksTabStates.setupContentEditing": "Set up content editing",
   "mainPanelTabs.codeTab.noSandboxToBrowse": "No sandbox to browse",

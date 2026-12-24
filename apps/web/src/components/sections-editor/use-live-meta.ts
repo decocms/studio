@@ -1,3 +1,4 @@
+import { isRepositoryUnreadable } from "@/layouts/main-panel-tabs/blocks-tab-state";
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
 import { KEYS } from "@/lib/query-keys";
@@ -274,10 +275,12 @@ export function useLiveMeta(
               fastPreviewActive,
               pullRequestPreviewReady: pullRequestDraft?.state === "ready",
             });
+      let committedAbsent = false;
       for (const source of sources) {
         if (source.kind === "committed") {
           const committed = await readCommitted();
           if (committed.kind === "data") return committed.data;
+          committedAbsent = committed.kind === "absent";
           continue;
         }
         // Revalidate what we hold whenever the runtime gave us an etag to
@@ -299,7 +302,10 @@ export function useLiveMeta(
       const err = new Error(
         "live meta unavailable (dev server down, no committed snapshot, no production fallback)",
       );
-      (err as { status?: number }).status = 502;
+      // Fast Preview's 404: the branch commits no schema (see
+      // `contentReadFailure`). A sandbox read stays 502, for its lifecycle.
+      (err as { status?: number }).status =
+        fastPreviewActive && committedAbsent ? 404 : 502;
       throw err;
     },
     enabled: !!params && backend.kind !== "pending",
@@ -322,7 +328,7 @@ export function useLiveMeta(
     // Local mode, like sandbox-less Fast Preview, has no lifecycle event to re-invalidate a 502, so bounded retries are its recovery.
     retry: (failureCount, error) =>
       protocol || fastPreviewActive || localOverride
-        ? failureCount < 3
+        ? !isRepositoryUnreadable(error) && failureCount < 3
         : (error as { status?: number }).status !== 502 && failureCount < 3,
     retryDelay: contentReadRetryDelay,
   });

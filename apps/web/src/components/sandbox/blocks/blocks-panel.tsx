@@ -19,6 +19,7 @@ import {
 import { useBlocksPreviewWorkspace } from "@/components/sandbox/blocks/blocks-preview-workspace-context";
 import { GlobalLoaderEditor } from "@/components/sandbox/blocks/global-loader-editor";
 import {
+  isDecofileEmpty,
   resolveBlocksTabState,
   toBlocksQueryState,
 } from "@/layouts/main-panel-tabs/blocks-tab-state";
@@ -96,6 +97,7 @@ export function BlocksPanel({
     decofile: toBlocksQueryState(decofile),
     meta: toBlocksQueryState(meta),
     hasEditableContent: hasEditableDecoContent(decofile.data, meta.data),
+    decofileEmpty: isDecofileEmpty(decofile.data),
     fastPreviewActive:
       useSessionRuntime(virtualMcpId).runtime === "cms" ||
       isProtocolProject(contentBackend),
