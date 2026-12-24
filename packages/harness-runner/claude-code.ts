@@ -1688,7 +1688,8 @@ async function runTurn(
         console.error(
           `[claude-code] no turn followed in ${waitMs}ms (own message: ` +
             `${awaitingOwnTurn}, live message: ` +
-            `${awaitingQueuedTurn}, background tasks: ${background.size})`,
+            `${awaitingQueuedTurn}, idle: ${awaitingIdle}, ` +
+            `background tasks: ${background.size})`,
         );
         sessionHasQueuedWork = true;
         await endSession(stream);
