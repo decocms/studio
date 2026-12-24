@@ -25,6 +25,7 @@ import {
 } from "./credential-grants";
 import { fetchToolsFromMCP } from "./fetch-tools";
 import { toPublicConnection } from "./public-connection";
+import { stripServerManagedMetadata } from "../strip-server-managed-metadata";
 import { connectionSecretFields } from "./secret-fields";
 import {
   buildVirtualUrl,
@@ -78,6 +79,9 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
     // Build connection data
     const connectionData = {
       ...input.data,
+      ...(input.data.metadata
+        ? { metadata: stripServerManagedMetadata(input.data.metadata) }
+        : {}),
       organization_id: organization.id,
       created_by: userId,
     };
