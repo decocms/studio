@@ -14,6 +14,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 // eslint-disable-next-line ban-use-effect/ban-use-effect
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { downloadFiles, isHttpUrl } from "./app-links";
 import { readHostStyles } from "./host-styles";
 import { frameUrlOrigin, OriginPinnedTransport } from "./origin-transport";
 
@@ -400,13 +401,7 @@ class BridgeStore {
 
   private registerHandlers(bridge: AppBridge) {
     bridge.onopenlink = async ({ url }) => {
-      let parsed: URL | null = null;
-      try {
-        parsed = new URL(url);
-      } catch {
-        // invalid URL
-      }
-      if (!parsed || !["http:", "https:"].includes(parsed.protocol)) {
+      if (!isHttpUrl(url)) {
         throw new Error("Only http and https URLs are allowed");
       }
       window.open(url, "_blank", "noopener,noreferrer");
@@ -447,26 +442,7 @@ class BridgeStore {
     };
 
     bridge.ondownloadfile = async ({ contents }) => {
-      for (const item of contents) {
-        if (item.type === "resource") {
-          const res = item.resource;
-          const blob =
-            "blob" in res
-              ? new Blob(
-                  [Uint8Array.from(atob(res.blob), (c) => c.charCodeAt(0))],
-                  { type: res.mimeType },
-                )
-              : new Blob([res.text ?? ""], { type: res.mimeType });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = res.uri.split("/").pop() ?? "download";
-          link.click();
-          URL.revokeObjectURL(url);
-        } else if (item.type === "resource_link") {
-          window.open(item.uri, "_blank");
-        }
-      }
+      downloadFiles(contents);
       return {};
     };
   }
