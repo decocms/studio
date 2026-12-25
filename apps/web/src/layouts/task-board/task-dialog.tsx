@@ -2013,6 +2013,7 @@ function checkRunStyle(check: TaskBoardItemPr["checks"][number]): {
 function PrCard({
   pr,
   routes,
+  fallbackPreviewUrl,
   revalidating,
   previewThread,
   readyToShip,
@@ -2025,6 +2026,8 @@ function PrCard({
   pr: TaskBoardItemPr;
   /** The task's reported preview routes, offered under this PR's preview. */
   routes: string[];
+  /** The preview URL the run recorded on the card, for a PR whose CI names none. */
+  fallbackPreviewUrl: string | null;
   /** A live GitHub read is in flight behind the values shown. */
   revalidating: boolean;
   previewThread?: TaskBoardItemThread;
@@ -2046,8 +2049,13 @@ function PrCard({
     pr,
     readyToShip,
   );
+  // Not once the PR is known closed or merged. An unread state (a host Studio
+  // can't read live) still shows it: the run recorded it for this change.
+  const previewUrl =
+    pr.previewUrl ??
+    (pr.state === "closed" || pr.merged ? null : fallbackPreviewUrl);
   const hasActions =
-    !!previewThread || !!pr.previewUrl || showShip || showResolveConflict;
+    !!previewThread || !!previewUrl || showShip || showResolveConflict;
   // Null-safe: react-query cache from before `checks` shipped can lack it.
   const checks = pr.checks ?? [];
   const hasChecksFooter = checks.length > 0 || checksState != null;
@@ -2123,9 +2131,7 @@ function PrCard({
               {t("taskBoard.taskDialog.openPreviewButton")}
             </Button>
           )}
-          {pr.previewUrl && (
-            <PreviewButton url={pr.previewUrl} routes={routes} />
-          )}
+          {previewUrl && <PreviewButton url={previewUrl} routes={routes} />}
           {showShip && (
             <Button
               type="button"
@@ -2332,6 +2338,7 @@ function LinksSection({
               key={pr.url}
               pr={pr}
               routes={item.previewRoutes ?? []}
+              fallbackPreviewUrl={item.previewUrl ?? null}
               revalidating={prsFetching}
               previewThread={previewThread}
               readyToShip={readyToShip}

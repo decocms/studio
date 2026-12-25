@@ -140,3 +140,46 @@ export function changeRequestPreview(detail: {
   );
   return { state: failed ? "failed" : "none", url: null };
 }
+
+/** Hostnames no repository may name as its preview host: Studio fetches the
+ *  card's URL server-side, so these would aim that fetch inside the network. */
+const INTERNAL_SUFFIXES = [".internal", ".local", ".localhost", ".svc"];
+
+/**
+ * A repository's preview host as an org may set it: a bare public hostname
+ * (`www.example.com`) — no scheme, port, path or IP literal, and not an
+ * internal name. Null when the value is not one.
+ */
+export function parsePreviewHost(value: string): string | null {
+  const host = value.trim().toLowerCase();
+  const label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+  if (host.length > 253) return null;
+  if (!new RegExp(`^(?:${label}\\.)+[a-z]{2,63}$`).test(host)) return null;
+  if (INTERNAL_SUFFIXES.some((s) => host.endsWith(s))) return null;
+  return host;
+}
+
+/**
+ * Whether `url` is an https URL on exactly `previewHost` (no subdomain, no
+ * port, no credentials) — the only preview a card may record for a change
+ * request whose CI names none.
+ */
+export function isOnPreviewHost(
+  url: string,
+  previewHost: string | null | undefined,
+): boolean {
+  if (!previewHost) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === "https:" &&
+    parsed.hostname.toLowerCase() === previewHost &&
+    parsed.port === "" &&
+    parsed.username === "" &&
+    parsed.password === ""
+  );
+}

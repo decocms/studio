@@ -1,3 +1,7 @@
+import type { StudioContext } from "@/core/studio-context";
+import { isOnPreviewHost } from "@/git-providers/preview-url";
+import type { RepositoryRecord } from "@/storage/repositories";
+
 /** No real preview list is longer — caps what one update can store. */
 const MAX_ROUTES = 20;
 
@@ -33,4 +37,50 @@ export function normalizePreviewRoutes(
     if (cleaned.length === MAX_ROUTES) break;
   }
   return cleaned;
+}
+
+/**
+ * The card's repository, as far as a preview URL needs it: the linked
+ * repository when the card names its id, else the one linked repository whose
+ * path is the card's `owner/name` (none when two hosts share the path).
+ */
+async function cardRepository(
+  ctx: StudioContext,
+  organizationId: string,
+  card: { repositoryId: string | null; repo: string | null | undefined },
+): Promise<RepositoryRecord | null> {
+  if (card.repositoryId) {
+    return ctx.storage.repositories.get(card.repositoryId, organizationId);
+  }
+  const path = card.repo?.trim().toLowerCase();
+  if (!path) return null;
+  const matches = (
+    await ctx.storage.repositories.listByOrg(organizationId)
+  ).filter((r) => r.path.toLowerCase() === path);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+/**
+ * A preview URL a run records on its card, accepted only as https on exactly
+ * the card repository's `previewHost`. The server probes this URL and the card
+ * renders it as a link, so a value anywhere else is refused, not stored.
+ */
+export async function acceptPreviewUrl(
+  ctx: StudioContext,
+  organizationId: string,
+  url: string,
+  card: { repositoryId: string | null; repo: string | null | undefined },
+): Promise<string> {
+  const repository = await cardRepository(ctx, organizationId, card);
+  if (!repository?.previewHost) {
+    throw new Error(
+      "previewUrl needs the card's repository to have a preview host (REPOSITORY_UPDATE previewHost)",
+    );
+  }
+  if (!isOnPreviewHost(url, repository.previewHost)) {
+    throw new Error(
+      `previewUrl must be an https URL on ${repository.previewHost}`,
+    );
+  }
+  return url;
 }
