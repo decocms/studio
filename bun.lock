@@ -19,7 +19,7 @@
     },
     "apps/api": {
       "name": "decocms",
-      "version": "4.747.1",
+      "version": "4.781.2",
       "bin": {
         "deco": "./dist/server/cli.js",
       },
@@ -208,7 +208,7 @@
     },
     "packages/e2e": {
       "name": "@decocms/e2e",
-      "version": "1.159.0",
+      "version": "1.163.0",
       "dependencies": {
         "@decocms/blocks": "8.8.0",
         "@decocms/shared": "workspace:*",
@@ -225,7 +225,7 @@
     },
     "packages/harness-runner": {
       "name": "@decocms/harness-runner",
-      "version": "0.20.1",
+      "version": "0.21.2",
       "bin": {
         "decocms-harness-runner": "./main.ts",
       },
@@ -278,7 +278,7 @@
     },
     "packages/sandbox": {
       "name": "@decocms/sandbox",
-      "version": "1.120.0",
+      "version": "1.121.6",
       "dependencies": {
         "@decocms/shared": "workspace:*",
         "@kubernetes/client-node": "^1.4.0",
@@ -295,7 +295,7 @@
     },
     "packages/sandbox-controller": {
       "name": "@decocms/sandbox-controller",
-      "version": "0.40.0",
+      "version": "0.41.6",
       "dependencies": {
         "@kubernetes/client-node": "^1.4.0",
       },
@@ -312,7 +312,7 @@
     },
     "packages/shared": {
       "name": "@decocms/shared",
-      "version": "0.302.0",
+      "version": "0.315.0",
       "dependencies": {
         "@modelcontextprotocol/ext-apps": "^1.7.1",
         "@modelcontextprotocol/sdk": "1.29.0",
@@ -342,7 +342,7 @@
     },
     "packages/ui": {
       "name": "@decocms/ui",
-      "version": "1.34.1",
+      "version": "1.35.0",
       "dependencies": {
         "@radix-ui/react-accordion": "^1.2.3",
         "@radix-ui/react-alert-dialog": "^1.1.6",
