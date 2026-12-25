@@ -95,6 +95,16 @@ interface PublishCompareProps {
    */
   v8?: { blocks: Record<string, unknown> | null };
   /**
+   * v7: the site's current blocks. A changed block that renders inside
+   * sections (a loader, a setting) compares on a page that shows it: the
+   * site root can redirect, and a redirect drops `__draft`, so both sides
+   * would render the same page.
+   */
+  blocks?: Record<string, unknown>;
+  /** Page keys this publish adds: a block compares on one only when no
+   *  published page shows it. */
+  newPages?: ReadonlySet<string>;
+  /**
    * The project is a mobile app (Settings › Preview): the site only
    * approximates it, and with `__draft=off` it shows its own published
    * pages, not the app's. The before side says so instead; both open on
@@ -163,6 +173,8 @@ export function PublishCompare({
   draft,
   lastPage,
   v8,
+  blocks,
+  newPages,
   mobileApp = false,
   onReady,
 }: PublishCompareProps) {
@@ -175,8 +187,18 @@ export function PublishCompare({
   const v8Section = v8 ? savedSection : null;
   /** That page; null when no page shows the block, undefined until known. */
   const v8SectionPath = v8Section
-    ? blockComparePath(v8Section, v8?.blocks, lastPage)
+    ? blockComparePath(v8Section, v8?.blocks, lastPage, newPages)
     : undefined;
+  /** v7: the page a changed non-section block shows on, or null. */
+  const v7BlockPath =
+    !v8 &&
+    !savedSection &&
+    change.kind === "block" &&
+    !change.isSiteApp &&
+    change.blockKey &&
+    blocks
+      ? (blockComparePath(change.blockKey, blocks, lastPage, newPages) ?? null)
+      : null;
   /** A v8 saved section no page shows: nothing to preview, only the code. */
   const onNoPage = v8Section !== null && v8SectionPath === null;
   const canRender =
@@ -192,7 +214,9 @@ export function PublishCompare({
   const [typedPath, setPath] = useState<string | null>(null);
   const path =
     typedPath ??
-    (v8Section ? (v8SectionPath ?? "") : initialComparePath(change, lastPage));
+    (v8Section
+      ? (v8SectionPath ?? "")
+      : (v7BlockPath ?? initialComparePath(change, lastPage)));
   const pathEditable = isComparePathEditable(change);
 
   const urlOn = (base: string | null | undefined) =>
@@ -229,7 +253,7 @@ export function PublishCompare({
 
   const pathHint = (() => {
     if (sectionKey !== null) return null;
-    if (v8Section !== null) {
+    if (v8Section !== null || v7BlockPath !== null) {
       const shown = path.trim();
       if (!shown) return null;
       return extractPathParams(shown).length > 0

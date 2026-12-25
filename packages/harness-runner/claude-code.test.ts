@@ -499,12 +499,12 @@ describe("buildOptions", () => {
 
   test("takes the model pin from this process's environment", () => {
     // Exec-per-run: the run's env IS this process's, so nothing is threaded
-    // through the wire and `Options.env` is left unset — the SDK defaults it to
-    // process.env, which is exactly the credential the CLI needs.
+    // through the wire and `Options.env` carries all of process.env, which is
+    // exactly the credential the CLI needs.
     process.env.CLAUDE_CODE_MODEL = "from-env";
     try {
       expect(options().model).toBe("from-env");
-      expect(options().env).toBeUndefined();
+      expect(options().env).toMatchObject(process.env);
     } finally {
       delete process.env.CLAUDE_CODE_MODEL;
     }
@@ -1163,7 +1163,7 @@ describe("studioCli runs", () => {
       resume: false,
       studioCliHome: "/tmp/studio-cli-example",
     });
-    expect(opts).not.toHaveProperty("env");
+    expect(opts.env).not.toHaveProperty("DECOCMS_HOME");
     expect((opts.systemPrompt as { append: string }).append).not.toContain(
       "decocms",
     );

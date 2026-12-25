@@ -20,6 +20,7 @@ import {
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
+  OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
   THREAD_GATE_QUEUE,
 } from "./dispatch-queue/queue-names";
@@ -71,8 +72,10 @@ function withSslmode(url: string, ssl: boolean): string {
 //   - "worker" — dequeue only the agent/automation RUN queues, so these pods
 //                execute decopilot streams + automation fires. Scale these on
 //                CPU (the LLM-stream load) without touching API pods.
-//   - "api"    — dequeue NOTHING (only DBOS's internal queue still runs). These
-//                pods serve HTTP, enqueue runs, and tail NATS for /stream, but
+//   - "api"    — dequeue only OAuth token refreshes (and DBOS's internal
+//                queue): one short HTTP call each, and a request with an
+//                expired token must not wait for a free worker. These pods
+//                serve HTTP, enqueue runs, and tail NATS for /stream, but
 //                never run the heavy agent loop.
 // Scheduled (cron) workflows and enqueueing are unaffected — they run on every
 // pod and stay exactly-once via DBOS's row-locked schedule, so an "api" pod can
@@ -103,13 +106,15 @@ const RUN_QUEUES = [
   CHANNEL_EVENTS_SERIAL_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
+  // Every role takes these (see "api" above).
+  OAUTH_REFRESH_QUEUE,
   // Board→Jira comment pushes are outbound I/O, i.e. worker load.
 ];
 const listenQueues: string[] | undefined =
   settings.dispatchRole === "worker"
     ? RUN_QUEUES
     : settings.dispatchRole === "api"
-      ? []
+      ? [OAUTH_REFRESH_QUEUE]
       : undefined; // "all" → omit → DBOS listens to every queue
 
 DBOS.setConfig(

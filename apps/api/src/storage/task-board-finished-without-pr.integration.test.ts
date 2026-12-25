@@ -102,12 +102,13 @@ describe("listItemsFinishedWithoutPr (real Postgres)", () => {
   it("returns a card whose newest run completed with nothing linked, stamped with when it ended", async () => {
     const task = await card("finished, PR unseen");
     await run(task.id, "failed", "2026-01-01T09:00:00Z");
-    await run(task.id, "completed", "2026-01-01T10:00:00Z");
+    const newest = await run(task.id, "completed", "2026-01-01T10:00:00Z");
 
     const found = (
       await taskBoard.listItemsFinishedWithoutPr(50, new Date())
     ).find((r) => r.id === task.id);
     expect(found?.organizationId).toBe(ORG);
+    expect(found?.threadId).toBe(newest);
     expect(found?.finishedAt.toISOString()).toBe("2026-01-01T10:00:00.000Z");
   });
 

@@ -83,7 +83,10 @@ const { DownstreamTokenStorage: RealDownstreamTokenStorage } = await import(
   "../../storage/downstream-token"
 );
 import type { DownstreamTokenData } from "../../storage/downstream-token";
-import type { DownstreamToken } from "../../storage/types";
+import type {
+  DownstreamToken,
+  StoredDownstreamToken,
+} from "../../storage/types";
 
 const mockTokenGet = mock(
   async (_connectionId: string): Promise<DownstreamToken | null> => ({
@@ -108,7 +111,11 @@ mock.module("../../storage/downstream-token", () => ({
   DownstreamTokenStorage: class MockDownstreamTokenStorage extends RealDownstreamTokenStorage {
     override async get(connectionId: string) {
       if (connectionId === "conn_github_1") {
-        return mockTokenGet(connectionId);
+        const token = await mockTokenGet(connectionId);
+        if (!token || mockTokenDelete.mock.calls.length > 0) return null;
+        // What a refresh saved, once it saved something.
+        const { calls } = mockTokenUpsert.mock;
+        return { ...token, ...calls.at(-1)?.[0], version: `v${calls.length}` };
       }
       return super.get(connectionId);
     }
@@ -137,6 +144,17 @@ mock.module("../../storage/downstream-token", () => ({
         return;
       }
       return super.delete(connectionId);
+    }
+    override async replaceIfUnchanged(
+      _read: StoredDownstreamToken,
+      data: DownstreamTokenData,
+    ) {
+      await mockTokenUpsert(data);
+      return true;
+    }
+    override async deleteIfUnchanged(read: StoredDownstreamToken) {
+      await mockTokenDelete(read.connectionId);
+      return true;
     }
   },
 }));

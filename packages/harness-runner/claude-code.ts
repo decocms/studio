@@ -773,9 +773,14 @@ export function buildOptions(args: {
     ...(cwd ? { cwd } : {}),
     settings: { skillOverrides: skillOverrides(cwd), ...memory },
     ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-    ...(input.studioCli && studioCliHome
-      ? { env: studioCliEnv(process.env, studioCliHome) }
-      : {}),
+    env: {
+      ...(input.studioCli && studioCliHome
+        ? studioCliEnv(process.env, studioCliHome)
+        : process.env),
+      // `session_state_changed`: how a run knows the CLI has no turn left to
+      // start (`awaitingIdle`).
+      CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
+    },
     // The pod is the isolation boundary and no approval UI exists upstream.
     permissionMode: input.mode === "plan" ? "plan" : "bypassPermissions",
     // Also what offers AskUserQuestion: without a callback the CLI has nobody to
@@ -1654,6 +1659,11 @@ async function runTurn(
     let awaitingQueuedTurn = false;
     // Each background task that settles starts a CLI turn of this same run.
     let awaitingBackground = false;
+    // Set once a CLI turn ended after its last background task settled: the CLI
+    // starts one more turn when the model has not read that, or goes idle.
+    let awaitingIdle = false;
+    // Whether this CLI says when it goes idle; one that does not is not waited on.
+    let reportsIdle = false;
     const background = new BackgroundTasks();
     let result: SdkResultMessage | null = null;
     // How the provider refused this image turn's first request, until something else starts the turn.
@@ -1662,7 +1672,7 @@ async function runTurn(
     // session that is kept for the next turn.
     for (;;) {
       const waitMs: number | null =
-        awaitingOwnTurn || awaitingQueuedTurn
+        awaitingOwnTurn || awaitingQueuedTurn || awaitingIdle
           ? QUEUED_TURN_WAIT_MS
           : awaitingBackground
             ? BACKGROUND_TASK_WAIT_MS
@@ -1678,7 +1688,8 @@ async function runTurn(
         console.error(
           `[claude-code] no turn followed in ${waitMs}ms (own message: ` +
             `${awaitingOwnTurn}, live message: ` +
-            `${awaitingQueuedTurn}, background tasks: ${background.size})`,
+            `${awaitingQueuedTurn}, idle: ${awaitingIdle}, ` +
+            `background tasks: ${background.size})`,
         );
         sessionHasQueuedWork = true;
         await endSession(stream);
@@ -1687,6 +1698,28 @@ async function runTurn(
       if (next.done) break;
       const message: SDKMessage = next.value;
       background.observe(message);
+      if (
+        message.type === "system" &&
+        message.subtype === "session_state_changed"
+      ) {
+        reportsIdle = true;
+        if (!awaitingIdle || message.state !== "idle") continue;
+        if (!liveMessages?.hasUnread()) return finishTurn(result);
+        // Sent between the turn's result and this: the CLI runs it next.
+        awaitingIdle = false;
+        awaitingQueuedTurn = true;
+        push([TURN_END]);
+        continue;
+      }
+      if (
+        awaitingIdle &&
+        (message.type === "stream_event" || message.type === "assistant") &&
+        message.parent_tool_use_id === null
+      ) {
+        // The first output of the CLI turn that reads the settled task.
+        awaitingIdle = false;
+        push([TURN_END]);
+      }
       if (
         turnUuid &&
         "user_message_uuids" in message &&
@@ -1891,13 +1924,18 @@ async function runTurn(
         push([TURN_END]);
         continue;
       }
+      // A CLI that does not say when it goes idle can still report a settled
+      // task in one more turn, so no session that ran one is kept.
+      if (background.any) sessionHasQueuedWork = true;
+      awaitingIdle =
+        background.any &&
+        reportsIdle &&
+        !message.is_error &&
+        !translator.isAwaitingUser();
+      if (awaitingIdle) continue;
       // Decided: this run finishes. Close BEFORE emitting, so a message that
       // arrives from here on is refused and queued as the next turn instead.
-      // A task that settled during the last model call is reported in one more
-      // turn, which nothing announces, so no session that ran one is kept.
-      if ((liveMessages?.close().length ?? 0) > 0 || background.any) {
-        sessionHasQueuedWork = true;
-      }
+      if ((liveMessages?.close().length ?? 0) > 0) sessionHasQueuedWork = true;
       return finishTurn(result);
     }
     // The session ended while waiting for a live message's turn: report the

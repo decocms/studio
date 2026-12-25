@@ -267,6 +267,48 @@ describe("the review frames (publish review)", () => {
     view.unmount();
   });
 
+  test("v7: a changed loader compares on the page that shows it; on / when none does", () => {
+    const loader: PublishChange = {
+      ...experiments,
+      blockKey: "Posts",
+      name: "Posts",
+      entry: undefined,
+      fromJson: { __resolveType: "site/loaders/posts.ts", slug: "a" },
+      toJson: { __resolveType: "site/loaders/posts.ts", slug: "b" },
+    };
+    const blocks = {
+      Posts: loader.toJson,
+      "pages-blog": {
+        __resolveType: "website/pages/Page.tsx",
+        path: "/blog",
+        sections: [
+          {
+            __resolveType: "site/sections/Featured.tsx",
+            posts: { __resolveType: "Posts" },
+          },
+        ],
+      },
+    };
+    const paths = (shown: Record<string, unknown>) => {
+      const view = render(
+        <PublishCompare
+          change={loader}
+          diff={null}
+          bodyPending={false}
+          previewServerUrl="https://site.example"
+          draft={{ kind: "pointer", pointer: "p@1" }}
+          lastPage={null}
+          blocks={shown}
+        />,
+      );
+      const result = frames(view.container).map((f) => new URL(f.src).pathname);
+      view.unmount();
+      return result;
+    };
+    expect(paths(blocks)).toEqual(["/blog", "/blog"]);
+    expect(paths({ Posts: loader.toJson })).toEqual(["/", "/"]);
+  });
+
   test("v8: a pane with no page to load is ready at once", () => {
     const onReady = mock(() => {});
     const view = render(

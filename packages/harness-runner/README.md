@@ -70,8 +70,14 @@ and `codex`, driven by `codex app-server`. Other identifiers get an
   resumed session. Every message is sent with a `uuid`, and a result that names
   another message or a non-human `origin` before this one was read is passed
   over. When the CLI then starts nothing for two minutes, the run fails and the
-  session ends. A session that ran a background task is not kept for the next
-  turn, because the CLI can still report the task in a turn nobody reads.
+  session ends.
+- Finish a Claude Code run that used background tasks only when the CLI goes
+  idle. A task that settles while the model writes its last message is reported
+  in one more turn, which nothing announces, so after such a run's result the
+  runner reads on until the CLI's `session_state_changed: idle`
+  (`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS`), for at most two minutes. A CLI that
+  never sends that event is not waited on. A session that ran a background task
+  is not kept for the next turn.
 - Reach Studio through the `decocms` CLI when the input sets `studioCli`:
   the run's minted key becomes a CLI session (`session.<host>.json`, mode
   0600) in a private directory named by `DECOCMS_HOME`, rewritten every turn

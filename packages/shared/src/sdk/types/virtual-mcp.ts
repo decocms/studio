@@ -7,7 +7,6 @@
 
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
-import { THREAD_RUNTIMES } from "../../thread/session-runtime";
 import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
@@ -65,10 +64,6 @@ const TABS_MAX = 20;
 
 /** Cap on knowledge files attached to an agent. */
 const KNOWLEDGE_MAX = 100;
-
-/** Cap on releases (named branches) per agent. Exported so the UI can gate
- * creation at the cap instead of letting the write 400 on the server. */
-export const RELEASES_MAX = 300;
 
 /** Cap on runtime env vars injected per sandbox. */
 const RUNTIME_ENV_MAX = 100;
@@ -837,44 +832,6 @@ const previewServerUrlMetadataField = z
   );
 
 /**
- * A named, color-coded release: a working version of the site backed by a git
- * branch. `metadata.releases` is a curated, user-managed list — NOT the full
- * git branch list — so the switcher shows only versions people named, never
- * every branch. The base branch renders as "No ar" and is never stored here;
- * the branch stays the content source of truth while name + color are Studio's.
- */
-export const ReleaseSchema = z.object({
-  branch: z.string().describe("Git branch backing this release"),
-  name: z.string().describe('User-facing name, e.g. "Black Friday 2026"'),
-  color: z.string().describe("Dot color token shown in the version switcher"),
-  createdBy: z.string().optional().describe("User ID who created the release"),
-  createdAt: z.string().optional().describe("ISO 8601 creation timestamp"),
-  runtime: z
-    .enum(THREAD_RUNTIMES)
-    .optional()
-    .describe(
-      "Session runtime the release was created in. Picking a 'sandbox' release opens a coding session on its branch, since a CMS session renders production's code and would hide the branch's code changes. Absent ⇒ the project's default.",
-    ),
-  preview: z
-    .enum(["pull-request"])
-    .optional()
-    .describe(
-      "Where a CMS session on this release renders. 'pull-request': the deploy preview of the branch's open pull request, so its code changes show beside the branch's content. Absent ⇒ the project's preview server.",
-    ),
-});
-
-export type Release = z.infer<typeof ReleaseSchema>;
-
-const releasesMetadataField = z
-  .array(ReleaseSchema)
-  .max(RELEASES_MAX)
-  .nullable()
-  .optional()
-  .describe(
-    "Curated list of named, branch-backed releases shown in the version switcher. The base branch ('No ar') is derived, not stored here.",
-  );
-
-/**
  * Shared metadata definition for VirtualMCP entity. Used in VirtualMCPEntitySchema,
  * VirtualMCPCreateDataSchema, and VirtualMCPUpdateDataSchema to avoid duplication.
  * Note: instructions is optional here; VirtualMCPEntitySchema makes it required.
@@ -974,7 +931,6 @@ const VirtualMcpMetadataFields = {
       "Blog: edit a post's body as one HTML document in `post.content` (the format sites built before `sections` read), instead of blocks in `post.sections`.",
     ),
   fastPreview: fastPreviewMetadataField,
-  releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
 } as const satisfies z.ZodRawShape;
 

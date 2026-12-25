@@ -10,6 +10,7 @@
 import { urlSlugBase } from "@decocms/shared/url-slug";
 import { changeUrlSlug, withAllocatedUrlSlug } from "./url-slug";
 import {
+  keepStoredReleases,
   readProjectRepositoryMetadata,
   resolveRepositoryLink,
   writeRepositoryMetadata,
@@ -589,10 +590,12 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
           repositoryId: stored.repository_id,
         },
       );
+      const next = keepStoredReleases(
+        writeRepositoryMetadata(link.metadata),
+        stored?.metadata,
+      );
       updateData.repository_id = link.repositoryId;
-      updateData.metadata = link.metadata
-        ? JSON.stringify(writeRepositoryMetadata(link.metadata))
-        : null;
+      updateData.metadata = next && JSON.stringify(next);
     }
 
     if (data.url_slug) {
