@@ -179,7 +179,7 @@ function PostEditorForm({
     initial,
     (next) => {
       // Not saved until fixed: the site can't show an update before the publication.
-      if (postDateError(next)) return;
+      if (postDateError(next, initial)) return;
       save.mutate({
         blockKey,
         data: buildPostBlock(blockKey, preparePostWrite(next)),
@@ -202,7 +202,7 @@ function PostEditorForm({
    * autosave has nothing left to write — and letting it fire would write to a
    * block key the move is about to retire, resurrecting the post's old form.
    */
-  const dateError = postDateError(post);
+  const dateError = postDateError(post, initial) !== null;
   const moveStatus = (next: PostStatus) => {
     if (dateError) {
       toast.error(t("sandbox.postEditor.dateModifiedBeforeDate"));
@@ -492,6 +492,7 @@ function PostEditorForm({
                   blockKey={blockKey}
                   move={move}
                   onMoveStatus={moveStatus}
+                  dateError={dateError}
                 />
                 <CustomFieldsPanel
                   schema={customFields}
@@ -591,6 +592,7 @@ function PostSettings({
   blockKey,
   move,
   onMoveStatus,
+  dateError,
 }: {
   post: Record<string, unknown>;
   decofile: Record<string, unknown>;
@@ -598,6 +600,8 @@ function PostSettings({
   blockKey: string;
   move: PostStatusMove;
   onMoveStatus: (next: PostStatus) => void;
+  /** A date edit left the update day before the publication day. */
+  dateError: boolean;
 }) {
   const t = useT();
   const status = postStatus(post);
@@ -732,9 +736,7 @@ function PostSettings({
           value={post.dateModified}
           onChange={(v) => onChange("dateModified", v)}
           error={
-            postDateError(post)
-              ? t("sandbox.postEditor.dateModifiedBeforeDate")
-              : null
+            dateError ? t("sandbox.postEditor.dateModifiedBeforeDate") : null
           }
           footer={
             <Button

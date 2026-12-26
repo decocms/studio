@@ -92,12 +92,26 @@ export type PostDateError = "modifiedBeforePublished";
 /**
  * Why the post's dates can't be saved, or `null`. Only an update day before
  * the publication day is refused: the site would have to hide one of them.
+ *
+ * Checked only once a person changes one of the two dates against `saved`,
+ * the post as stored. Posts saved before `dateModified` stopped being
+ * stamped on every save can hold a stamp before their publication day (a
+ * post planned ahead, or one whose `date` was the UTC day); refusing those
+ * would block every edit of a post nobody touched the dates of.
  */
 export function postDateError(
   payload: Record<string, unknown>,
+  saved?: Record<string, unknown>,
 ): PostDateError | null {
   const published = toPostDay(payload.date);
   const modified = toPostDay(payload.dateModified);
+  if (
+    saved &&
+    published === toPostDay(saved.date) &&
+    modified === toPostDay(saved.dateModified)
+  ) {
+    return null;
+  }
   if (published && modified && modified < published) {
     return "modifiedBeforePublished";
   }

@@ -88,6 +88,42 @@ describe("postDateError", () => {
     expect(postDateError({ date: "2026-10-21" })).toBeNull();
     expect(postDateError({ date: "", dateModified: "2026-01-01" })).toBeNull();
   });
+
+  describe("against the post as saved", () => {
+    // A legacy save stamp, before a publication day planned ahead.
+    const legacy = {
+      title: "P",
+      date: "2026-12-20",
+      dateModified: "2026-12-16T20:04:25.984Z",
+    };
+
+    test("a post nobody changed the dates of opens and saves", () => {
+      expect(postDateError(legacy, legacy)).toBeNull();
+      expect(postDateError({ ...legacy, title: "Edited" }, legacy)).toBeNull();
+    });
+
+    test("the dates stored as days are still the saved ones", () => {
+      expect(
+        postDateError({ ...legacy, dateModified: "2026-12-16" }, legacy),
+      ).toBeNull();
+    });
+
+    test("a changed date that leaves the update first is refused", () => {
+      expect(postDateError({ ...legacy, date: "2026-12-21" }, legacy)).toBe(
+        "modifiedBeforePublished",
+      );
+      expect(
+        postDateError({ ...legacy, dateModified: "2026-12-18" }, legacy),
+      ).toBe("modifiedBeforePublished");
+    });
+
+    test("fixing or clearing the update day is accepted", () => {
+      expect(
+        postDateError({ ...legacy, dateModified: "2026-12-20" }, legacy),
+      ).toBeNull();
+      expect(postDateError({ ...legacy, dateModified: "" }, legacy)).toBeNull();
+    });
+  });
 });
 
 describe("normalizePostDates", () => {
