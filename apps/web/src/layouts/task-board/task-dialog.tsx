@@ -2338,7 +2338,14 @@ function LinksSection({
               key={pr.url}
               pr={pr}
               routes={item.previewRoutes ?? []}
-              fallbackPreviewUrl={item.previewUrl ?? null}
+              fallbackPreviewUrl={
+                // The card's preview was checked against the card's repository,
+                // so only that repository's PR offers it.
+                `${pr.repoOwner}/${pr.repoName}`.toLowerCase() ===
+                item.repo?.trim().toLowerCase()
+                  ? (item.previewUrl ?? null)
+                  : null
+              }
               revalidating={prsFetching}
               previewThread={previewThread}
               readyToShip={readyToShip}
