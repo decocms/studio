@@ -201,6 +201,10 @@ export const TaskBoardItemSchema = z.object({
    *  `TaskBoardItem`, so — like `retryAttempts` — it MUST be modeled here or
    *  Ajv-revalidating MCP clients reject every response with `-32602`. */
   previewRoutes: z.array(z.string()),
+  /** A preview URL the run recorded for a change request whose CI names none,
+   *  on the repository's preview host; the card's preview button falls back
+   *  to it. Present on every `TaskBoardItem` — see `previewRoutes`. */
+  previewUrl: z.string().nullable(),
   /** `jira` for the hidden anchor of a Jira-triggered run — never in
    *  `TASK_BOARD_ITEM_LIST`; null for a card the board shows. */
   source: z.enum(["jira"]).nullable(),

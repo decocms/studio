@@ -35,6 +35,7 @@ type Row = {
   sandbox_image: string | null;
   legacy_connection_id: string | null;
   monitor_deploys: boolean;
+  preview_host: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -62,6 +63,7 @@ function toEntity(row: Row): RepositoryRecord {
     sandboxImage: SandboxImageSchema.catch("default").parse(row.sandbox_image),
     legacyConnectionId: row.legacy_connection_id,
     monitorDeploys: row.monitor_deploys,
+    previewHost: row.preview_host,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -226,6 +228,23 @@ export class RepositoryStorage {
     const row = await this.db
       .updateTable("repositories")
       .set({ monitor_deploys: monitorDeploys, updated_at: new Date() })
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .returningAll()
+      .executeTakeFirst();
+    return row ? toEntity(row as Row) : null;
+  }
+
+  /** Set or clear the host a card's recorded preview URL may point at.
+   *  Returns null when it is not this org's. */
+  async setPreviewHost(
+    id: string,
+    organizationId: string,
+    previewHost: string | null,
+  ): Promise<RepositoryRecord | null> {
+    const row = await this.db
+      .updateTable("repositories")
+      .set({ preview_host: previewHost, updated_at: new Date() })
       .where("id", "=", id)
       .where("organization_id", "=", organizationId)
       .returningAll()

@@ -47,6 +47,7 @@ describe("TaskBoardItemSchema – proxy round-trip validation", () => {
     keySeq: 1,
     externalUrl: null,
     previewRoutes: [],
+    previewUrl: null,
     source: null,
     retryAttempts: 0,
     harnessId: "claude-code",

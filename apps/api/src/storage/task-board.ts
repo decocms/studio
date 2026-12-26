@@ -597,6 +597,7 @@ export class TaskBoardStorage {
       dueDate?: string | null;
       externalUrl?: string | null;
       previewRoutes?: string[] | null;
+      previewUrl?: string | null;
       sortOrder?: number;
       /** See `applyHierarchy` for the rules. */
       parentId?: string | null;
@@ -661,6 +662,9 @@ export class TaskBoardStorage {
           : {}),
         ...(data.previewRoutes !== undefined
           ? { preview_routes: JSON.stringify(data.previewRoutes) }
+          : {}),
+        ...(data.previewUrl !== undefined
+          ? { preview_url: data.previewUrl }
           : {}),
         // A lane change without an explicit slot lands on top, like a create.
         ...(data.sortOrder !== undefined
@@ -3382,6 +3386,7 @@ export class TaskBoardStorage {
     due_date: string | Date | null;
     external_url?: string | null;
     preview_routes?: string[] | null;
+    preview_url?: string | null;
     source?: "jira" | null;
     sort_order: number;
     key_seq: number;
@@ -3417,6 +3422,7 @@ export class TaskBoardStorage {
           : row.due_date,
       externalUrl: row.external_url ?? null,
       previewRoutes: row.preview_routes ?? [],
+      previewUrl: row.preview_url ?? null,
       source: row.source ?? null,
       sortOrder: row.sort_order,
       keySeq: row.key_seq,

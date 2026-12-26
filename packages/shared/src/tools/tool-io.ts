@@ -1345,6 +1345,7 @@ export interface StudioToolIO {
         keySeq: number | null;
         externalUrl: string | null;
         previewRoutes: string[];
+        previewUrl: string | null;
         source: "jira" | null;
         retryAttempts: number;
         reviewCycleStartedAt: string | null;
@@ -1443,6 +1444,7 @@ export interface StudioToolIO {
         keySeq: number | null;
         externalUrl: string | null;
         previewRoutes: string[];
+        previewUrl: string | null;
         source: "jira" | null;
         retryAttempts: number;
         reviewCycleStartedAt: string | null;
@@ -1537,6 +1539,7 @@ export interface StudioToolIO {
       dueDate?: string | null | undefined;
       sortOrder?: number | undefined;
       previewRoutes?: string[] | undefined;
+      previewUrl?: string | null | undefined;
       parentId?: string | null | undefined;
       isEpic?: boolean | undefined;
       tagIds?: string[] | undefined;
@@ -1577,6 +1580,7 @@ export interface StudioToolIO {
         keySeq: number | null;
         externalUrl: string | null;
         previewRoutes: string[];
+        previewUrl: string | null;
         source: "jira" | null;
         retryAttempts: number;
         reviewCycleStartedAt: string | null;
@@ -10495,6 +10499,7 @@ export interface StudioToolIO {
         visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
+        previewHost: string | null;
         createdAt: string;
         updatedAt: string;
         usable: boolean;
@@ -10541,6 +10546,7 @@ export interface StudioToolIO {
         visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
+        previewHost: string | null;
         createdAt: string;
         updatedAt: string;
       };
@@ -10562,6 +10568,7 @@ export interface StudioToolIO {
         visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
+        previewHost: string | null;
         createdAt: string;
         updatedAt: string;
       };
@@ -10572,6 +10579,7 @@ export interface StudioToolIO {
       id: string;
       sandboxImage?: string | undefined;
       monitorDeploys?: boolean | undefined;
+      previewHost?: string | null | undefined;
     };
     output: {
       repository: {
@@ -10587,6 +10595,7 @@ export interface StudioToolIO {
         visibility: "internal" | "public" | "private" | null;
         sandboxImage: string;
         monitorDeploys: boolean;
+        previewHost: string | null;
         createdAt: string;
         updatedAt: string;
       };
