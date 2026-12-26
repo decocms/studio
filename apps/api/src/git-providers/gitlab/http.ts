@@ -12,8 +12,14 @@
  */
 
 import { apiBaseUrlFor } from "@decocms/shared/git-providers";
+import {
+  createGuardedRedirectFetch,
+  guardAgainstPrivateUrl,
+} from "../../mcp-clients/url-security";
+import { getSettings } from "../../settings";
 import { flattenErrorStrings, GitProviderError } from "../types";
 import { gitlabRetryAfterMs } from "./client";
+import { readGitlabOAuthConfig } from "./env";
 
 /** Matches every other GitLab caller: one REST call, not a download. */
 const GITLAB_TIMEOUT_MS = 15_000;
@@ -21,6 +27,36 @@ const GITLAB_TIMEOUT_MS = 15_000;
 /** REST v4 base for a GitLab host — gitlab.com and self-hosted alike. */
 export function gitlabApiBaseUrl(host: string): string {
   return apiBaseUrlFor("gitlab", host);
+}
+
+const guardedFetch = createGuardedRedirectFetch(
+  (url) => guardAgainstPrivateUrl(url),
+  (url, init) => fetch(url, init),
+);
+
+/**
+ * `fetch` for a GitLab API URL. A self-managed host is member-supplied, so
+ * it gets the private-network check MCP URLs get, on every redirect hop
+ * too; gitlab.com, the deployment's OAuth host, local mode and
+ * MCP_ALLOW_PRIVATE_URLS are exempt.
+ */
+export async function gitlabHostFetch(
+  url: string,
+  init: RequestInit,
+): Promise<Response> {
+  const settings = getSettings();
+  const host = new URL(url).host;
+  if (
+    settings.localMode ||
+    settings.mcpAllowPrivateUrls ||
+    host === "gitlab.com" ||
+    host === readGitlabOAuthConfig()?.host
+  ) {
+    return fetch(url, init);
+  }
+  const blocked = await guardAgainstPrivateUrl(url);
+  if (blocked) throw new Error(blocked);
+  return guardedFetch(url, init);
 }
 
 /**
@@ -105,7 +141,7 @@ export async function gitlabFetch(
   };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
   try {
-    return await fetch(url, {
+    return await gitlabHostFetch(url, {
       method: init.method ?? "GET",
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
