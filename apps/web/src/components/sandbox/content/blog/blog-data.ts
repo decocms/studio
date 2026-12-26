@@ -11,6 +11,7 @@
  * shared `useSaveBlock`/`useDeleteBlock`, whose `decoBlockFilePath` already
  * reproduces that encoding.
  */
+import { localDay, normalizePostDates } from "./post-dates";
 import { sanitizeSiteUrl } from "@decocms/shared/deco-site-production-url";
 import {
   isPlanningPostKey,
@@ -710,7 +711,7 @@ export function emptyDraftPostPayload(args: {
     title: args.title,
     slug: "",
     excerpt: "",
-    date: args.now.toISOString().slice(0, 10),
+    date: localDay(args.now),
     image: "",
     alt: "",
     authors: [],
@@ -945,12 +946,13 @@ export function reparentCategory(
 }
 
 /**
- * Stamp a post payload as modified now (full ISO date-time). Apply on every
- * write that changes an existing post — editor autosave, category cascades,
- * bulk updates — but NOT on create/duplicate, where `dateModified` would just
- * echo the creation date. Pure: returns a new payload.
+ * A post payload as it is written back: legacy status names renamed, and
+ * `date`/`dateModified` stored as bare days. Apply on every write that
+ * changes an existing post — editor autosave, category cascades, bulk
+ * updates. `dateModified` is editorial: only a person changes it, in the
+ * post's settings, so a save never stamps it. Pure: returns a new payload.
  */
-export function stampPostModified(
+export function preparePostWrite(
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
   // Only the legacy names: an absent status already means published.
@@ -959,7 +961,7 @@ export function stampPostModified(
     stored === "idea" || stored === "in_review"
       ? { status: postStatus(payload) }
       : {};
-  return { ...payload, ...normalized, dateModified: new Date().toISOString() };
+  return normalizePostDates({ ...payload, ...normalized });
 }
 
 function randomHex(length: number): string {
@@ -991,7 +993,7 @@ export function emptyBlogPayload(
         title: PLACEHOLDER_NAME.posts,
         excerpt: "",
         slug: `untitled-${randomHex(8)}`,
-        date: new Date().toISOString().slice(0, 10),
+        date: localDay(new Date()),
         image: "",
         alt: "",
         authors: [],
@@ -3106,7 +3108,7 @@ export function buildGeneratedPostPayload({
   const payload: Record<string, unknown> = {
     title: draft.title,
     slug: uniquePostSlug(draft.title, takenSlugs),
-    date: now.toISOString().slice(0, 10),
+    date: localDay(now),
     excerpt: draft.excerpt,
     image: draft.cover.url,
     alt: draft.cover.alt,

@@ -150,7 +150,7 @@ import {
   buildPostBlock,
   removeCategoryFromPost,
   scanBlogEntries,
-  stampPostModified,
+  preparePostWrite,
 } from "./blog/blog-data";
 import type { ContentSearchParams } from "./content-search-params";
 import {
@@ -1846,7 +1846,7 @@ function ContentBrowserReady({
               if (next === payload) continue;
               await saveBlock.mutateAsync({
                 blockKey: postKey,
-                data: buildPostBlock(postKey, stampPostModified(next)),
+                data: buildPostBlock(postKey, preparePostWrite(next)),
                 ...(v8
                   ? { base: { value: loaded[postKey], fromCache: true } }
                   : {}),

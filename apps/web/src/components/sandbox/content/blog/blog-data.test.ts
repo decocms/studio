@@ -33,7 +33,7 @@ import {
   filledTerms,
   selectBrandEvidence,
   setPostStatus,
-  stampPostModified,
+  preparePostWrite,
   scanCampaigns,
   buildCampaignBlock,
   emptyCampaign,
@@ -398,7 +398,9 @@ describe("discoverBlogBlockTypes", () => {
   test("a custom-path block named like a built-in looks like it when its schema says nothing", () => {
     const block = discoverBlogBlockTypes(
       metaWith(["acme-ui/sections/Blog/Paragraph.tsx"]),
-      { customPaths: ["acme-ui/sections/blog"] },
+      {
+        customPaths: ["acme-ui/sections/blog"],
+      },
     )[0]!;
     expect(block).toMatchObject({
       title: "Paragraph",
@@ -425,7 +427,9 @@ describe("discoverBlogBlockTypes", () => {
   test("a block under both a built-in prefix and a custom path is listed once", () => {
     const out = discoverBlogBlockTypes(
       metaWith(["site/sections/Blog/Post/Paragraph.tsx"]),
-      { customPaths: ["site/sections/blog"] },
+      {
+        customPaths: ["site/sections/blog"],
+      },
     );
     expect(out.map((b) => b.resolveType)).toEqual([
       "site/sections/Blog/Post/Paragraph.tsx",
@@ -1261,7 +1265,10 @@ describe("listPlanningPosts / listAllPostsWithMeta", () => {
     const decofile = {
       [`${PLANNING_POST_KEY_PREFIX}1`]: buildPlanningPostBlock(
         `${PLANNING_POST_KEY_PREFIX}1`,
-        { title: "An idea", status: "draft" },
+        {
+          title: "An idea",
+          status: "draft",
+        },
       ),
       ...decofileWithPosts({
         "collections/blog/posts/2": { title: "Live", status: "published" },
@@ -1472,20 +1479,46 @@ describe("relationPickerState", () => {
   });
 });
 
-describe("stampPostModified", () => {
-  test("sets dateModified to an ISO date-time, preserving other fields", () => {
-    const next = stampPostModified({ title: "P", slug: "p" });
-    expect(next.title).toBe("P");
-    expect(next.slug).toBe("p");
+describe("preparePostWrite", () => {
+  test("never stamps dateModified", () => {
+    expect(preparePostWrite({ title: "P", slug: "p" })).toEqual({
+      title: "P",
+      slug: "p",
+    });
+    expect(
+      preparePostWrite({ date: "2026-10-21", dateModified: "2026-11-02" })
+        .dateModified,
+    ).toBe("2026-11-02");
+  });
+
+  test("stores ISO dates as the bare day they stand for", () => {
+    const next = preparePostWrite({
+      date: "2026-10-21T00:00:00.000Z",
+      dateModified: "2026-10-21",
+    });
+    expect(next.date).toBe("2026-10-21");
+  });
+
+  test("saves an edited legacy post whose stamp is before its date", () => {
+    const next = preparePostWrite({
+      title: "Edited",
+      date: "2026-12-20",
+      dateModified: "2026-12-16T20:04:25.984Z",
+    });
+    expect(next.title).toBe("Edited");
+    expect(next.date).toBe("2026-12-20");
     expect(typeof next.dateModified).toBe("string");
-    const stamp = String(next.dateModified);
-    expect(new Date(stamp).toISOString()).toBe(stamp);
+    expect(String(next.dateModified)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  test("renames legacy statuses", () => {
+    expect(preparePostWrite({ status: "idea" }).status).not.toBe("idea");
   });
 
   test("does not mutate the input payload", () => {
-    const payload = { title: "P" };
-    stampPostModified(payload);
-    expect(payload).toEqual({ title: "P" });
+    const payload = { title: "P", date: "2026-10-21T00:00:00.000Z" };
+    preparePostWrite(payload);
+    expect(payload).toEqual({ title: "P", date: "2026-10-21T00:00:00.000Z" });
   });
 });
 
@@ -1854,7 +1887,10 @@ describe("renameCategoryOnPost reaches a draft", () => {
     const draft = { title: "D", categories: [{ name: "Old", slug: "old" }] };
     expect(
       renameCategoryOnPost(draft, "old", { name: "New", slug: "new" }),
-    ).toEqual({ title: "D", categories: [{ name: "New", slug: "new" }] });
+    ).toEqual({
+      title: "D",
+      categories: [{ name: "New", slug: "new" }],
+    });
   });
 });
 
@@ -1886,7 +1922,9 @@ describe("renameCategoryOnPost (name-only pass)", () => {
     const payload = { categories: [{ name: "Old", slug: "news" }] };
     expect(
       renameCategoryOnPost(payload, "news", { name: "New", slug: "news" }),
-    ).toEqual({ categories: [{ name: "New", slug: "news" }] });
+    ).toEqual({
+      categories: [{ name: "New", slug: "news" }],
+    });
   });
 
   test("is a no-op (same reference) when the name already matches", () => {
@@ -1917,7 +1955,9 @@ describe("renameCategoryOnPost (name-only pass)", () => {
     const payload = { categories: ["news"] };
     expect(
       renameCategoryOnPost(payload, "news", { name: "News", slug: "news" }),
-    ).toEqual({ categories: [{ name: "News", slug: "news" }] });
+    ).toEqual({
+      categories: [{ name: "News", slug: "news" }],
+    });
   });
 });
 
@@ -2425,7 +2465,9 @@ describe("sectionResolveTypes", () => {
   test("maps a component name to this site's own resolveType", () => {
     expect(
       sectionResolveTypes(metaWith(["site/sections/Blog/Post/Heading.tsx"])),
-    ).toEqual({ Heading: "site/sections/Blog/Post/Heading.tsx" });
+    ).toEqual({
+      Heading: "site/sections/Blog/Post/Heading.tsx",
+    });
   });
 
   test("a custom path beats the site's post sections, which beat the app", () => {
@@ -3152,7 +3194,9 @@ describe("brandBlockToSave", () => {
   test("an edited brand field wins over the stored copy", () => {
     expect(
       brandBlockToSave({ companyName: "Novo" }, { companyName: "Velho" }, null),
-    ).toEqual({ companyName: "Novo" });
+    ).toEqual({
+      companyName: "Novo",
+    });
   });
 
   test("a site with no rules to carry saves just the brand half", () => {

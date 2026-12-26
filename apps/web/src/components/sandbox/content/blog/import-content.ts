@@ -10,6 +10,7 @@
  * opt-in step, never part of import.
  */
 import { slugifyTitle, uniquePostSlug } from "./blog-data";
+import { localDay } from "./post-dates";
 
 /**
  * A parsed content section, before it is bound to the site's concrete block
@@ -834,7 +835,7 @@ export function buildImportedPostPayload({
   return {
     title: safeTitle,
     slug: safeTitle ? uniquePostSlug(safeTitle, takenSlugs) : slugifyTitle(""),
-    date: now.toISOString().slice(0, 10),
+    date: localDay(now),
     excerpt: "",
     image: "",
     alt: "",

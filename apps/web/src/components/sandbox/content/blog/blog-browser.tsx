@@ -53,7 +53,7 @@ import {
   missingFieldsLabel,
   removeCategoryFromPost,
   scanBlogEntries,
-  stampPostModified,
+  preparePostWrite,
   uniqueCategorySlug,
 } from "./blog-data";
 import { categoryAncestors, orderCategoryTree } from "./category-tree";
@@ -352,7 +352,7 @@ export function BlogBrowser({
             if (next === payload) continue;
             await saveBlock.mutateAsync({
               blockKey: postKey,
-              data: buildPostBlock(postKey, stampPostModified(next)),
+              data: buildPostBlock(postKey, preparePostWrite(next)),
               ...(v8
                 ? { base: { value: loaded[postKey], fromCache: true } }
                 : {}),
