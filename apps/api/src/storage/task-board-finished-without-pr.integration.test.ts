@@ -69,8 +69,8 @@ describe("listItemsFinishedWithoutPr (real Postgres)", () => {
       .where("id", "=", id)
       .execute();
 
-  const list = async () =>
-    (await taskBoard.listItemsFinishedWithoutPr(50, new Date())).map(
+  const list = async (settled = new Date()) =>
+    (await taskBoard.listItemsFinishedWithoutPr(50, new Date(), settled)).map(
       (r) => r.id,
     );
 
@@ -105,11 +105,12 @@ describe("listItemsFinishedWithoutPr (real Postgres)", () => {
     const newest = await run(task.id, "completed", "2026-01-01T10:00:00Z");
 
     const found = (
-      await taskBoard.listItemsFinishedWithoutPr(50, new Date())
+      await taskBoard.listItemsFinishedWithoutPr(50, new Date(), new Date())
     ).find((r) => r.id === task.id);
     expect(found?.organizationId).toBe(ORG);
     expect(found?.threadId).toBe(newest);
     expect(found?.finishedAt.toISOString()).toBe("2026-01-01T10:00:00.000Z");
+    expect(await list(new Date(task.updatedAt))).not.toContain(task.id);
   });
 
   it("skips a card whose PR is already linked", async () => {
@@ -176,7 +177,7 @@ describe("listItemsFinishedWithoutPr (real Postgres)", () => {
 
     const due = (before: string) =>
       taskBoard
-        .listItemsFinishedWithoutPr(50, new Date(before))
+        .listItemsFinishedWithoutPr(50, new Date(before), new Date())
         .then((rows) => rows.map((r) => r.id));
     expect(await due("2026-01-01T10:59:00Z")).not.toContain(task.id);
     expect(await due("2026-01-01T11:01:00Z")).toContain(task.id);
