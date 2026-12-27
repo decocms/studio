@@ -116,19 +116,11 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g node-gyp
 
-# Browser for the QA reviewer's `qa-screenshot` (below) and for real-browser
-# runs. Debian's own `chromium` package, driven by `playwright-core` — the API
-# only, no browser download. Playwright's `install --with-deps chromium` is
-# avoided on purpose: on Debian it falls back to an Ubuntu dependency list and
-# dies on obsolete font packages (ttf-unifont / ttf-ubuntu-font-family).
-#
-# `xvfb` (plus `xauth` for xvfb-run's cookie) gives the pod a display, so a
-# browser can run HEADED — not only `--headless`. That difference is
-# load-bearing: a score-based captcha (reCAPTCHA Enterprise) scores a plain
-# `--headless` browser as a bot and refuses it, while a headed one passes — same
-# machine, same IP, only the display differs. Anything that has to clear such a
-# captcha runs under `xvfb-run -a`. Chromium already pulls the X client
-# libraries, so this is a few MB against its ~700MB.
+# Headless browser for the QA reviewer's `qa-screenshot` (below). Debian's own
+# `chromium` package, driven by `playwright-core` — the API only, no browser
+# download. Playwright's `install --with-deps chromium` is avoided on purpose:
+# on Debian it falls back to an Ubuntu dependency list and dies on obsolete font
+# packages (ttf-unifont / ttf-ubuntu-font-family).
 #
 # This is the one heavy thing in the image that only ONE kind of run uses (~700MB
 # measured). It lives in the base image anyway, rather than a separate QA image:
@@ -141,20 +133,19 @@ RUN apt-get update \
 ARG PLAYWRIGHT_VERSION=1.55.0
 ENV QA_CHROMIUM=/usr/bin/chromium
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends chromium xvfb xauth \
+  && apt-get install -y --no-install-recommends chromium \
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
-  && chromium --version \
-  && xvfb-run -a node -e 'require("/usr/local/lib/node_modules/playwright-core").chromium.launch({ executablePath: "/usr/bin/chromium", headless: false, args: ["--no-sandbox"] }).then((b) => { console.log("chromium headed", b.version()); return b.close(); })'
+  && chromium --version
 
 # WebKit, for `qa-screenshot --engine=webkit`: Safari's engine, which Chromium
 # cannot stand in for (it re-aligns a smooth programmatic scroll to scroll-snap
 # points, WebKit does not). Playwright's own build, the revision this
 # playwright-core pins, since Debian ships no WebKit Playwright can drive.
 #
-# Headless WebKit runs the WPE MiniBrowser. The GTK build exists only for headed
-# runs, which go through Chromium under Xvfb (above), so it is deleted (~120MB).
-# The packages are what the WPE bundle links against, read off its ELF NEEDED
+# Headless WebKit runs the WPE MiniBrowser; the GTK one exists for headed runs,
+# which a pod with no display cannot do, so it is deleted (~120MB). The
+# packages are what the WPE bundle links against, read off its ELF NEEDED
 # entries on this Debian, plus what it loads at runtime: glib-networking for
 # TLS, GStreamer base/good/libav for <video> (libav is H.264, and Playwright
 # refuses to launch without it). Not gstreamer1.0-plugins-bad: Playwright's own
