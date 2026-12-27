@@ -1146,6 +1146,8 @@ export const settings = {
   "settings.secrets.sectionOrganization": "Organization",
   "settings.secrets.sectionPrivate": "Private to me",
   "settings.secrets.valueLabel": "Value",
+  "settings.secrets.showValue": "Show value",
+  "settings.secrets.hideValue": "Hide value",
   "settings.simpleModeSection.defaultBadge": "Default",
   "settings.simpleModeSection.defaultModels": "Default models",
   "settings.simpleModeSection.description":

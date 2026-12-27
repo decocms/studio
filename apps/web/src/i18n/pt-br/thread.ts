@@ -60,6 +60,7 @@ export const thread = {
     "Mais {count} resultado(s) — refine sua busca",
   "thread.branchPicker.new": "Nova",
   "thread.branchPicker.noBranchesFound": "Nenhuma branch encontrada.",
+  "thread.branchPicker.noDraftsFound": "Nenhum draft encontrado.",
   "thread.branchPicker.noPullRequestsFound":
     "Nenhum pull request corresponde à sua busca.",
   "thread.branchPicker.noOpenPullRequests": "Nenhum pull request aberto.",
@@ -67,6 +68,7 @@ export const thread = {
   "thread.branchPicker.otherBranchesInRepo": "Outras branches no repositório",
   "thread.branchPicker.prsTab": "PRs",
   "thread.branchPicker.searchBranches": "Pesquisar branches…",
+  "thread.branchPicker.searchDrafts": "Buscar por nome ou pessoa",
   "thread.branchPicker.searchingBranches": "Pesquisando branches…",
   "thread.branchPicker.searchPullRequests": "Pesquisar pull requests…",
   "thread.branchPicker.selectBranch": "Selecione uma branch…",

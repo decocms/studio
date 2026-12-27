@@ -534,6 +534,7 @@ export function ArrayField({
     index: number,
     innerPath: Crumb[],
     itemPrefix: () => Crumb[],
+    focused = false,
   ) => {
     const item = arrayItemDisplayValue(items[index], v8);
     const editorSchema = itemEditorSchema(
@@ -582,6 +583,7 @@ export function ArrayField({
               onBreadcrumbChange: (nextPath) => {
                 onBreadcrumbChange?.([...itemPrefix(), ...nextPath]);
               },
+              focused,
               meta,
               decofile,
               onSaveReferencedBlock,
@@ -634,10 +636,12 @@ export function ArrayField({
       return prefix;
     };
 
+    // Opened by its crumb: a section item shows its props, not a row that opens it.
     return renderItemEditor(
       selectedIndex,
       selection?.innerPath ?? [],
       arrayItemPrefix,
+      compact,
     );
   }
 

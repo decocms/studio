@@ -8,6 +8,7 @@ import {
 } from "@decocms/shared/thread/session-runtime";
 import { type Kysely, type Selectable, sql } from "kysely";
 import { z } from "zod";
+import { escapeLikePattern } from "./threads";
 import type {
   Database,
   ProjectDraft,
@@ -37,6 +38,24 @@ function decodeCursor(cursor: string): z.infer<typeof CursorSchema> {
     throw new Error("That cursor isn't one PROJECT_DRAFT_LIST returned.");
   }
 }
+
+/** Whether a draft's name, or its author's, contains `search`, whatever the
+ *  case and the accents. Without a search, every draft does. */
+const matchesSearch = (
+  search: string | undefined,
+  name: string,
+  createdBy: string,
+) => {
+  if (!search) return sql<boolean>`true`;
+  const plain = search.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const term = `%${escapeLikePattern(plain)}%`;
+  const contains = (column: string) => sql`
+    regexp_replace(normalize(${sql.ref(column)}, NFD), '[\\u0300-\\u036f]', '', 'g')
+      ILIKE ${term}`;
+  return sql<boolean>`(${contains(name)} OR EXISTS (
+    SELECT 1 FROM "user" WHERE "user".id = ${sql.ref(createdBy)}
+      AND ${contains("user.name")}))`;
+};
 
 const toDraft = (row: Selectable<ProjectDraftTable>): ProjectDraft => ({
   branch: row.branch,
@@ -89,6 +108,7 @@ export class ProjectDraftStorage {
     opts: {
       defaultRuntime: ThreadRuntime;
       kind?: DraftKind;
+      search?: string;
       branches?: string[];
       cursor?: string;
       limit: number;
@@ -105,6 +125,13 @@ export class ProjectDraftStorage {
         ),
       ])
       .where("project_id", "=", projectId)
+      .where(
+        matchesSearch(
+          opts.search,
+          "project_drafts.name",
+          "project_drafts.created_by",
+        ),
+      )
       .orderBy("content", "desc")
       .orderBy("created_at", "desc")
       .orderBy("branch", "desc");
@@ -159,7 +186,11 @@ export class ProjectDraftStorage {
   async listUnlistedCmsDrafts(
     organizationId: string,
     projectId: string,
-    { kind, branches }: { kind?: DraftKind; branches?: string[] },
+    {
+      kind,
+      search,
+      branches,
+    }: { kind?: DraftKind; search?: string; branches?: string[] },
   ): Promise<UnlistedCmsDraft[]> {
     const rows = await this.db
       .selectFrom("org_sites as site")
@@ -170,6 +201,9 @@ export class ProjectDraftStorage {
           .onRef("named.branch", "=", "draft.name"),
       )
       .selectAll("draft")
+      .select(
+        matchesSearch(search, "draft.name", "draft.created_by").as("matches"),
+      )
       .where("site.project_id", "=", projectId)
       .where("site.organization_id", "=", organizationId)
       .where("draft.via", "!=", "studio")
@@ -177,7 +211,7 @@ export class ProjectDraftStorage {
       .orderBy("draft.created_at", "desc")
       .orderBy("draft.name")
       .execute();
-    // Filtered after the colors: one looked up by branch keeps its list color.
+    // Filtered after the colors: one looked up or searched keeps its list color.
     return rows
       .map((row, index) => ({
         name: row.name,
@@ -187,7 +221,8 @@ export class ProjectDraftStorage {
         createdAt: row.created_at.toISOString(),
       }))
       .filter(
-        ({ name }) =>
+        ({ name }, index) =>
+          rows[index]!.matches &&
           (!branches || branches.includes(name)) &&
           (!kind ||
             name.startsWith(BLOG_DRAFT_BRANCH_PREFIX) === (kind === "blog")),

@@ -47,6 +47,7 @@ function card(overrides: Partial<TaskBoardItem> = {}): TaskBoardItem {
     keySeq: seq,
     externalUrl: null,
     previewRoutes: [],
+    previewUrl: null,
     source: null,
     retryAttempts: 0,
     reviewCycleStartedAt: null,
