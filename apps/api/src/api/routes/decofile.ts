@@ -391,14 +391,17 @@ function errorResponse(c: Context<DecofileEnv>, err: unknown) {
   }
   const providerStatus = repoErrorStatus(err);
   if (providerStatus !== null) {
-    /** 401/403 from the provider means OUR credential, not the caller's — map
-     *  it to 502 so the client doesn't treat it as a Studio auth failure. */
+    /** 401/403 from the provider means OUR credential, not the caller's: 424,
+     *  so the client doesn't treat it as a Studio auth failure. Not 502, whose
+     *  body the edge replaces, losing the reason. */
     const status =
       providerStatus === 404
         ? 404
         : providerStatus === 409 || providerStatus === 422
           ? 409
-          : 502;
+          : providerStatus === 401 || providerStatus === 403
+            ? 424
+            : 502;
     return c.json({ error: message }, status);
   }
   return c.json({ error: message }, 500);

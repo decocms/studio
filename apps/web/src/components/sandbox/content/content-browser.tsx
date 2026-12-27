@@ -1,3 +1,8 @@
+import {
+  contentReadFailure,
+  isDecofileEmpty,
+  toBlocksQueryState,
+} from "@/layouts/main-panel-tabs/blocks-tab-state";
 import { isBlockBody } from "@/cms/block-body";
 import { CmsBlockBoundary } from "@/cms/block-boundary";
 import { useBlogAi } from "@/hooks/use-blog-ai";
@@ -169,6 +174,7 @@ import { useNeverPublished } from "@/components/sections-editor/use-never-publis
 import { ItemActions } from "./item-actions";
 import { ItemRow } from "./item-row";
 import {
+  BlocksEmptyState,
   BlocksErrorState,
   ContentBackendWaiting,
   isSiteNotOwned,
@@ -566,6 +572,8 @@ function ContentBrowserReady({
     data: decofile,
     isLoading: decofileLoading,
     refetch: refetchDecofile,
+    status: decofileStatus,
+    error: decofileError,
   } = useDecofile(fetchParams, { fetchEnabled: devServerReady });
   // Hosted v8: the lists read only the index; the bodies a view shows are
   // loaded as it opens them (useEnsureDecofileBlocks). Type lists whose rows
@@ -689,6 +697,8 @@ function ContentBrowserReady({
     data: meta,
     isLoading: metaLoading,
     refetch: refetchMeta,
+    status: metaStatus,
+    error: metaError,
   } = useLiveMeta(fetchParams, {
     fetchEnabled: devServerReady,
     refetchInterval: (query) => {
@@ -979,9 +989,23 @@ function ContentBrowserReady({
   }
 
   if (dataMissing) {
+    const failure = contentReadFailure({
+      decofile: toBlocksQueryState({
+        status: decofileStatus,
+        data: decofile,
+        error: decofileError,
+      }),
+      meta: toBlocksQueryState({
+        status: metaStatus,
+        data: meta,
+        error: metaError,
+      }),
+      decofileEmpty: isDecofileEmpty(decofile),
+    });
+    if (failure === "framework-missing") return <BlocksEmptyState />;
     return (
       <BlocksErrorState
-        source="data"
+        source={failure ?? "data"}
         onRetry={() => {
           if (!decofile) void refetchDecofile();
           if (!meta) void refetchMeta();

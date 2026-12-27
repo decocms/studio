@@ -277,6 +277,29 @@ describe("sandbox-less Fast Preview (fastPreviewActive)", () => {
     ).toEqual({ kind: "error", source: "data" });
   });
 
+  test("a repository no account can read, or without Blocks, is not a data error", () => {
+    const failed = (errorStatus: number) => ({
+      status: "error" as const,
+      hasData: false,
+      errorStatus,
+    });
+    const resolve = (overrides: Partial<BlocksTabStateInput>) =>
+      resolveBlocksTabState(input({ fastPreviewActive: true, ...overrides }));
+    expect(resolve({ decofile: failed(424), meta: failed(424) })).toEqual({
+      kind: "error",
+      source: "repository",
+    });
+    expect(resolve({ meta: failed(404), decofileEmpty: true })).toEqual({
+      kind: "empty",
+      reason: "framework-missing",
+    });
+    // A Fresh site commits no schema: its blocks say it is a deco site.
+    expect(resolve({ meta: failed(404), decofileEmpty: false })).toEqual({
+      kind: "error",
+      source: "data",
+    });
+  });
+
   test("a failed read over a sandbox that is still booting is loading", () => {
     expect(
       resolveBlocksTabState(

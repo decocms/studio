@@ -1,3 +1,8 @@
+import {
+  contentReadFailure,
+  isDecofileEmpty,
+  toBlocksQueryState,
+} from "@/layouts/main-panel-tabs/blocks-tab-state";
 import type { ReactNode } from "react";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
@@ -21,6 +26,7 @@ import {
 } from "@/components/sections-editor/content-backend";
 import { BlocksSiteEditorProvider } from "@/components/sections-editor/blocks-site-editor";
 import {
+  BlocksEmptyState,
   BlocksErrorState,
   ContentBackendWaiting,
   isSiteNotOwned,
@@ -182,11 +188,15 @@ function BlogWorkspaceData({
     data: decofile,
     isLoading: decofileLoading,
     refetch: refetchDecofile,
+    status: decofileStatus,
+    error: decofileError,
   } = useDecofile(fetchParams, { fetchEnabled: devServerReady });
   const {
     data: meta,
     isLoading: metaLoading,
     refetch: refetchMeta,
+    status: metaStatus,
+    error: metaError,
   } = useLiveMeta(fetchParams, { fetchEnabled: devServerReady });
   /**
    * Hosted v8: the decofile lists the index, and a block's body loads when a
@@ -234,9 +244,23 @@ function BlogWorkspaceData({
   }
 
   if (dataMissing) {
+    const failure = contentReadFailure({
+      decofile: toBlocksQueryState({
+        status: decofileStatus,
+        data: decofile,
+        error: decofileError,
+      }),
+      meta: toBlocksQueryState({
+        status: metaStatus,
+        data: meta,
+        error: metaError,
+      }),
+      decofileEmpty: isDecofileEmpty(decofile),
+    });
+    if (failure === "framework-missing") return <BlocksEmptyState />;
     return (
       <BlocksErrorState
-        source="data"
+        source={failure ?? "data"}
         onRetry={() => {
           if (!decofile) void refetchDecofile();
           if (!meta) void refetchMeta();

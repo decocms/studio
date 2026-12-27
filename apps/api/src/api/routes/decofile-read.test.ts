@@ -12,7 +12,11 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { resetDecofileDiskCacheForTests } from "@/decofile/disk-cache";
-import type { RepoContentClient, TreeEntry } from "@/git-providers";
+import {
+  GitProviderError,
+  type RepoContentClient,
+  type TreeEntry,
+} from "@/git-providers";
 import type { DecofilePendingBlock } from "@/storage/types";
 import type { Env } from "../hono-env";
 import { createDecofileRoutes } from "./decofile";
@@ -132,6 +136,7 @@ function setup(
 
   return {
     calls,
+    client,
     pending,
     read: () => app(true).request("/decofile/p1/draft"),
     readScoped: (projects: string[], project: string) =>
@@ -201,6 +206,20 @@ for (const cache of [true, false]) {
       expect(doc["collections/blog/posts/abc"]).toMatchObject({
         post: { slug: "guia", status: "published" },
       });
+    });
+
+    it("answers 424 with the reason when no account can read the repository", async () => {
+      const { read, client } = setup({ home: BLOCK });
+      client.getBranch = async () => {
+        throw new GitProviderError({
+          provider: "github",
+          status: 401,
+          message: "linked without an account",
+        });
+      };
+      const res = await read();
+      expect(res.status).toBe(424);
+      expect(await res.json()).toEqual({ error: "linked without an account" });
     });
 
     it("serves an empty site", async () => {

@@ -1,3 +1,4 @@
+import { isRepositoryUnreadable } from "@/layouts/main-panel-tabs/blocks-tab-state";
 import { decofileCacheKey } from "@/cms/cache-key";
 import { useCmsBlocks } from "@/cms/use-blocks";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -254,7 +255,7 @@ export function useDecofile(
     // 502 for retry purposes.
     retry: (failureCount, error) => {
       if (protocol || fastPreviewActive || localOverride) {
-        return failureCount < 3;
+        return !isRepositoryUnreadable(error) && failureCount < 3;
       }
       const status = (error as { status?: number }).status;
       return status !== 502 && status !== 404 && failureCount < 2;

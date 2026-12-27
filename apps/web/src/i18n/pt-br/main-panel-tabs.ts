@@ -17,6 +17,10 @@ export const mainPanelTabs = {
   "mainPanelTabs.blocksTabStates.errorStateSandbox":
     "A visualização do projeto não pôde ser iniciada. Tente novamente para disponibilizar Blocos.",
   "mainPanelTabs.blocksTabStates.errorStateTitle": "Blocos indisponíveis",
+  "mainPanelTabs.blocksTabStates.repositoryAction": "Abrir repositórios",
+  "mainPanelTabs.blocksTabStates.repositoryDescription":
+    "Nenhuma conta conectada consegue ler o repositório deste projeto.",
+  "mainPanelTabs.blocksTabStates.repositoryTitle": "Repositório não conectado",
   "mainPanelTabs.blocksTabStates.retry": "Tentar novamente",
   "mainPanelTabs.blocksTabStates.setupContentEditing":
     "Configurar edição de conteúdo",

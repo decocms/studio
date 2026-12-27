@@ -33,11 +33,54 @@ export function toBlocksQueryState(query: {
   };
 }
 
+/** The content API's answer when no connected account can read the repository. */
+const REPOSITORY_UNREADABLE = 424;
+
+/** Whether a read failed because no connected account can read the repository. */
+export function isRepositoryUnreadable(error: unknown): boolean {
+  return errorStatus(error) === REPOSITORY_UNREADABLE;
+}
+
+/**
+ * Why the content could not be read, for a read no sandbox will retry:
+ * - `repository`: no connected account can read the repository. Retrying gets
+ *   the same answer until someone connects one.
+ * - `framework-missing`: the branch has no blocks and no committed schema, and
+ *   no running site served one either. Both are needed: a Fresh site never
+ *   commits its schema, and a new Blocks site may have no blocks yet.
+ * - `data`: anything else, so possibly transient.
+ */
+export function contentReadFailure(input: {
+  decofile: BlocksQueryState;
+  meta: BlocksQueryState;
+  decofileEmpty: boolean;
+}): "repository" | "framework-missing" | "data" | null {
+  const failed = [input.decofile, input.meta].filter(
+    (query) => query.status === "error" && !query.hasData,
+  );
+  if (failed.length === 0) return null;
+  if (failed.some((query) => query.errorStatus === REPOSITORY_UNREADABLE)) {
+    return "repository";
+  }
+  return input.decofileEmpty && input.meta.errorStatus === 404
+    ? "framework-missing"
+    : "data";
+}
+
+/** The decofile was read, and the branch has no block at all. */
+export function isDecofileEmpty(
+  decofile: Record<string, unknown> | null | undefined,
+): boolean {
+  return !!decofile && Object.keys(decofile).length === 0;
+}
+
 export interface BlocksTabStateInput {
   lifecyclePhase: LifecycleState["phase"];
   decofile: BlocksQueryState;
   meta: BlocksQueryState;
   hasEditableContent: boolean;
+  /** See {@link isDecofileEmpty}. */
+  decofileEmpty?: boolean;
   /** Sandbox-less Fast Preview: content comes from the decofile API (GitHub),
    *  not a sandbox — the lifecycle phase stays "idle" forever and must not
    *  gate the panel. Data readiness alone decides. */
@@ -60,7 +103,7 @@ export type BlocksTabState =
    *   stay reachable.
    */
   | { kind: "empty"; reason: "framework-missing" | "no-content" }
-  | { kind: "error"; source: "sandbox" | "data" };
+  | { kind: "error"; source: "sandbox" | "data" | "repository" };
 
 type PhaseClass =
   /** Setup failed for good — surface a sandbox error card. */
@@ -105,13 +148,16 @@ export function resolveBlocksTabState(
     // No sandbox: a failed decofile/meta read is real (no lifecycle
     // transition is coming to re-invalidate it). The protocol over a
     // sandbox's working tree reads through that sandbox, which may be booting.
-    const failed =
-      (input.decofile.status === "error" && !input.decofile.hasData) ||
-      (input.meta.status === "error" && !input.meta.hasData);
-    if (failed) {
-      return input.sandboxWarming
-        ? { kind: "loading" }
-        : { kind: "error", source: "data" };
+    const failure = contentReadFailure({
+      decofile: input.decofile,
+      meta: input.meta,
+      decofileEmpty: input.decofileEmpty === true,
+    });
+    if (failure) {
+      if (input.sandboxWarming) return { kind: "loading" };
+      return failure === "framework-missing"
+        ? { kind: "empty", reason: failure }
+        : { kind: "error", source: failure };
     }
     if (!input.decofile.hasData || !input.meta.hasData) {
       return { kind: "loading" };
