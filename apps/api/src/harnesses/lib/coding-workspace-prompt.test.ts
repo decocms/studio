@@ -139,6 +139,41 @@ describe("buildCodingWorkspacePrompt", () => {
     }
   });
 
+  test("Blocks v8 sites send content to the editor draft, not .deco/blocks", () => {
+    for (const isDecoSite of [true, false, undefined]) {
+      const prompt = buildCodingWorkspacePrompt({
+        repo: { owner: "deco", name: "site", linked: true },
+        workspaceKind: "repository",
+        cwd: "/repo",
+        isDecoSite,
+        blocksV8: true,
+      });
+      expect(prompt).toContain("This is a Blocks v8 site");
+      expect(prompt).toContain("`content_rpc` `blocks.apply`");
+      expect(prompt).toContain("App Context");
+      expect(prompt).toContain("Never call `publish` or `rollback`");
+      expect(prompt).toContain("do not fall back to editing repository files");
+      expect(prompt).toContain("Code changes");
+      // The v7 rules would send content to the stale repository copy.
+      expect(prompt).not.toContain("This is a Deco CMS site");
+      expect(prompt).not.toContain(
+        "Edit ONLY the matching `.deco/blocks/*.json`",
+      );
+    }
+  });
+
+  test("blocksV8: false keeps the repository content rules", () => {
+    const prompt = buildCodingWorkspacePrompt({
+      repo: { owner: "deco", name: "site", linked: true },
+      workspaceKind: "repository",
+      cwd: "/repo",
+      isDecoSite: true,
+      blocksV8: false,
+    });
+    expect(prompt).toContain("This is a Deco CMS site");
+    expect(prompt).not.toContain("This is a Blocks v8 site");
+  });
+
   test("does not include Decopilot-only tool vocabulary", () => {
     const prompt = buildCodingWorkspacePrompt({
       repo: {
