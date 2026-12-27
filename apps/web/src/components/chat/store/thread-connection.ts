@@ -316,6 +316,13 @@ export class ThreadConnection {
    * user has queued in the meantime.
    */
   private waitingForNewRun = false;
+  /**
+   * Set when the thread's `in_progress` status event arrives while this
+   * connection is waiting on a run it submitted, so a later `failed` status
+   * event is known to belong to that run — not to one the user stopped just
+   * before sending again (Stop force-fails that run and emits `failed` too).
+   */
+  private submittedRunStarted = false;
   private acceptPreStartRunStatus = true;
   /** `start` chunk opened a new assistant turn — don't seed the prior one. */
   private freshRunSubstream = false;
@@ -391,6 +398,7 @@ export class ThreadConnection {
     }
 
     this.runStatusStage.set("sending");
+    this.submittedRunStarted = false;
     this.status.set({ kind: "submitted" });
 
     const abort = new AbortController();
@@ -487,6 +495,34 @@ export class ThreadConnection {
   clearError(): void {
     const s = this.status.get();
     if (s.kind === "error") this.status.set({ kind: "ready" });
+  }
+
+  /**
+   * Feed a `decopilot.thread.status` event for this thread.
+   *
+   * A run that fails server-side can end without its `error` chunk reaching
+   * `/stream` (the failure aborts the stream before the chunk is published),
+   * leaving the connection `submitted`/`streaming` forever. The `failed`
+   * status event still arrives, so end the wait here: pull the persisted
+   * latest page — which carries the run's `Error: …` part — and surface that
+   * error through `failTo`, as an in-band `error` chunk would have.
+   */
+  async applyThreadStatus(status: string): Promise<void> {
+    const kind = this.status.get().kind;
+    if (kind !== "submitted" && kind !== "streaming") return;
+    if (status === "in_progress") {
+      this.submittedRunStarted = true;
+      return;
+    }
+    if (status !== "failed" || !this.submittedRunStarted) return;
+    this.submittedRunStarted = false;
+    this.forceCloseSubStream(true);
+    this.clearRunStatusStage();
+    this.status.set({ kind: "ready" });
+    await this.reconcileFromServer();
+    // A new turn may have been submitted while the page was in flight.
+    if (this.status.get().kind !== "ready") return;
+    this.failTo(new Error(lastRunErrorText(this.messages.get())));
   }
 
   // ── Internal: bootstrap ─────────────────────────────────────────────────
@@ -1255,6 +1291,28 @@ export class ThreadConnection {
     this.status.set({ kind: "error", error: err });
     this.observer?.onError?.(err);
   }
+}
+
+const PERSISTED_ERROR_PREFIX = "Error: ";
+
+/**
+ * The error text the server persisted for a failed run (the `Error: …` text
+ * part `emitError` writes on the reply), or a generic message when the page
+ * does not carry it yet.
+ */
+export function lastRunErrorText(messages: UIMessage[]): string {
+  const last = messages.at(-1);
+  if (last?.role === "assistant") {
+    for (const part of [...last.parts].reverse()) {
+      if (
+        part.type === "text" &&
+        part.text.startsWith(PERSISTED_ERROR_PREFIX)
+      ) {
+        return part.text.slice(PERSISTED_ERROR_PREFIX.length);
+      }
+    }
+  }
+  return "The run failed before it could reply. Try again.";
 }
 
 /**
