@@ -2,6 +2,8 @@ import type { SecretInfo } from "@/hooks/use-secrets";
 import { Suspense, useState } from "react";
 import {
   AlertCircle,
+  Eye,
+  EyeOff,
   Lock01,
   Plus,
   Trash01,
@@ -40,6 +42,7 @@ import {
 } from "@decocms/ui/components/select.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Textarea } from "@decocms/ui/components/textarea.tsx";
+import { cn } from "@decocms/ui/lib/utils.ts";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { Page } from "@/components/page";
 import {
@@ -151,6 +154,10 @@ function CreateSecretDialog({ open, onOpenChange }: CreateSecretDialogProps) {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [description, setDescription] = useState("");
+  const [showValue, setShowValue] = useState(false);
+  const valueToggleLabel = t(
+    showValue ? "settings.secrets.hideValue" : "settings.secrets.showValue",
+  );
   const createSecret = useCreateSecret();
 
   function reset() {
@@ -158,6 +165,7 @@ function CreateSecretDialog({ open, onOpenChange }: CreateSecretDialogProps) {
     setName("");
     setValue("");
     setDescription("");
+    setShowValue(false);
   }
 
   // Single close path so Cancel and Radix's outside-click/Escape both clear
@@ -245,15 +253,37 @@ function CreateSecretDialog({ open, onOpenChange }: CreateSecretDialogProps) {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="secret-value">
-              {t("settings.secrets.valueLabel")}
-            </Label>
-            <Input
+            <div className="flex items-center justify-between">
+              <Label htmlFor="secret-value">
+                {t("settings.secrets.valueLabel")}
+              </Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-pressed={showValue}
+                aria-label={valueToggleLabel}
+                title={valueToggleLabel}
+                onClick={() => setShowValue((shown) => !shown)}
+              >
+                {showValue ? <EyeOff size={14} /> : <Eye size={14} />}
+              </Button>
+            </div>
+            {/* A textarea, not a password input: an input drops the line
+                breaks of a pasted multi-line value such as a `.env` file. */}
+            <Textarea
               id="secret-value"
-              type="password"
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              autoComplete="new-password"
+              rows={3}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              className={cn(
+                "font-mono",
+                !showValue && "[-webkit-text-security:disc]",
+              )}
               required
             />
           </div>
