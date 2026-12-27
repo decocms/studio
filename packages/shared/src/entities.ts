@@ -186,6 +186,8 @@ export interface TaskBoardItem {
   /** Paths this task's work created or edited, joined onto a PR's deploy-preview
    *  origin by the card. Empty when the task named none. */
   previewRoutes: string[];
+  /** A preview URL the run recorded, on the repository's preview host. */
+  previewUrl: string | null;
   /** `jira` for the hidden anchor of a Jira-triggered run; null for a card the
    *  board shows. */
   source: "jira" | null;

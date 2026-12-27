@@ -55,7 +55,7 @@ import {
   reparentCategory,
   scanBlogEntries,
   slugifyTitle,
-  stampPostModified,
+  preparePostWrite,
   uniqueCategorySlug,
 } from "./blog-data";
 import {
@@ -289,7 +289,7 @@ function CategoryEditorForm({
     for (const { key, payload } of listAllPostPayloads(decofile)) {
       const next = renameCategoryOnPost(payload, oldSlug, ref);
       if (next === payload) continue;
-      writes[key] = buildPostBlock(key, stampPostModified(next));
+      writes[key] = buildPostBlock(key, preparePostWrite(next));
       posts += 1;
     }
     // Children only move when the slug itself changed; a name-only save would
