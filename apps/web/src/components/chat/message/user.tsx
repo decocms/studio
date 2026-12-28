@@ -6,6 +6,8 @@ import { FileNode } from "../tiptap/file/node.tsx";
 import { MentionNode } from "../tiptap/mention/node.tsx";
 import { CHAT_RICH_TEXT_CLASSES, chatStarterKit } from "../tiptap/rich-text.ts";
 import type { Metadata } from "../types.ts";
+import { resolveFileNodeSources } from "../message-size.ts";
+import { useProjectContext } from "@/sdk";
 import { MessageTextPart } from "./parts/text-part.tsx";
 import { MessageTimestamp } from "./timestamp.tsx";
 import {
@@ -59,6 +61,7 @@ export function MessageUser<T extends Metadata>({
   onScrollToPair,
 }: MessageProps<T>) {
   const { id, parts, metadata } = message;
+  const { org } = useProjectContext();
   const [isFocused, setIsFocused] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const overflowChecked = useRef(false);
@@ -80,8 +83,10 @@ export function MessageUser<T extends Metadata>({
     onScrollToPair?.();
   };
 
-  // Check if we have rich content to render
-  const hasTiptapDoc = metadata?.tiptapDoc;
+  // Rich content to render, its file chips pointed at their parts' bytes
+  const tiptapDoc = metadata?.tiptapDoc
+    ? resolveFileNodeSources(metadata.tiptapDoc, parts, org.slug)
+    : undefined;
 
   return (
     <>
@@ -121,8 +126,8 @@ export function MessageUser<T extends Metadata>({
                   />
                 ) : null,
               )}
-              {hasTiptapDoc ? (
-                <RichMessageContent tiptapDoc={metadata.tiptapDoc} />
+              {tiptapDoc ? (
+                <RichMessageContent tiptapDoc={tiptapDoc} />
               ) : (
                 parts.map((part, index) => {
                   if (part.type === "text") {

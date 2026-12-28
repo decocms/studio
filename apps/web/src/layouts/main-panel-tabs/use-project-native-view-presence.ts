@@ -49,7 +49,8 @@ export function useProjectNativeViewPresence(
         siteSlug,
         project?.metadata?.assetStorageConfigId,
       ),
-      releases: v8 && !!project?.metadata?.siteSlug,
+      // A v8 site owns its release history even when the slug lives in the title.
+      releases: v8 && !!siteSlug,
       hosting: hostingEnabled && ownsSite && controlPlaneViews.hosting,
       e2e: hostingEnabled && ownsSite && controlPlaneViews.e2e,
       // Every v8 site: its campaigns are content its editors own.

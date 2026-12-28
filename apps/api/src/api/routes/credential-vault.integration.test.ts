@@ -526,6 +526,54 @@ describe("Credential Vault Routes", () => {
     expect(res.status).toBe(401);
   });
 
+  describe("an order ingest leasing its store", () => {
+    let saved: ReturnType<typeof getSettings>;
+    const lease = () =>
+      app.fetch(
+        new Request(
+          "http://test/api/org_1/vault/connections/conn_configuration_target/configuration",
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${workloadToken}` },
+          },
+        ),
+      );
+    const consent = (granted: boolean) =>
+      new OrganizationSettingsStorage(database.db).setIngestionConsent(
+        "org_1",
+        { granted, by: "user_1", at: new Date().toISOString() },
+      );
+
+    beforeEach(() => {
+      saved = getSettings();
+      // The subject is installed at the order ingest's URL.
+      setGlobalSettings({
+        ...saved,
+        orderMonitorIngestUrl: "https://worker.example.test/mcp",
+        customerLakeUrl: "https://lake.example.test",
+        customerLakeAdminPassword: "password",
+        customerLakeTenantSecret: "secret",
+      });
+    });
+    afterEach(() => setGlobalSettings(saved));
+
+    it("is refused until a member consents, and again once it is taken back", async () => {
+      expect((await lease()).status).toBe(403);
+      await consent(true);
+      expect((await lease()).status).toBe(200);
+      await consent(false);
+      expect((await lease()).status).toBe(403);
+    });
+
+    it("doesn't gate an MCP that isn't an order ingest", async () => {
+      setGlobalSettings({
+        ...getSettings(),
+        orderMonitorIngestUrl: "https://other-ingest.example.test/mcp",
+      });
+      expect((await lease()).status).toBe(200);
+    });
+  });
+
   describe("an MCP reading its own configuration", () => {
     const STUDIO = "http://test";
     const exp = () => Math.floor(Date.now() / 1000) + 300;

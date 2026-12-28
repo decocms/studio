@@ -37,7 +37,8 @@ import { expect, test } from "../fixtures/test";
 const SHELL_TIMEOUT_MS = 60_000;
 
 /** UI copy — the header's split button and the popover's chrome. */
-const REVIEW_AND_PUBLISH = "Review & Publish";
+/** "Review changes", or "Review N changes" once the count is known. */
+const REVIEW_CHANGES = /^Review (?:1 change|\d+ changes|changes)$/;
 const RELEASE_NOTE = "Release note";
 
 /** The CTA carries its final count from the manifest beat onward. */
@@ -125,8 +126,7 @@ test.describe("fast preview publish stages", () => {
     );
 
     const primary = page.getByRole("button", {
-      name: REVIEW_AND_PUBLISH,
-      exact: true,
+      name: REVIEW_CHANGES,
     });
     await expect(primary).toBeVisible({ timeout: SHELL_TIMEOUT_MS });
     await primary.click();

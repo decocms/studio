@@ -8,6 +8,7 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import { type ChannelEvent, ChannelsStorage } from "./channels";
+import { OrganizationSettingsStorage } from "./organization-settings";
 
 describe("ChannelsStorage", () => {
   let database: StudioDatabase;
@@ -115,21 +116,94 @@ describe("ChannelsStorage", () => {
     expect(await channels.rotateToken(otherOrg, connection.id)).toBeNull();
   });
 
+  describe("a native connection", () => {
+    const site = "native.example.atlassian.net";
+    const native = (org: string, createdBy: string | null = null) =>
+      channels.createNativeConnection(org, {
+        source: "jira",
+        externalId: site,
+        name: site,
+        kind: "api_token",
+        createdBy,
+      });
+
+    test("is created linked, once per org and account", async () => {
+      const first = await native(orgId, "user_gone");
+      const again = await native(orgId);
+      expect(again.id).toBe(first.id);
+      expect(first).toMatchObject({
+        source: "jira",
+        external_id: site,
+        name: site,
+        kind: "api_token",
+        // Not a user (any more): the foreign key can't hold it.
+        created_by: null,
+        virtual: false,
+      });
+      const row = await database.db
+        .selectFrom("channels.connections")
+        .select(["created_at", "source_linked_at", "source_linked_by"])
+        .where("id", "=", first.id)
+        .executeTakeFirstOrThrow();
+      expect(row.source_linked_at).toEqual(row.created_at);
+      expect(row.source_linked_by).toBe("user_gone");
+      // The org's own credential: a shared account, nobody's own login.
+      expect(await channels.actionTarget(orgId, first.id)).toMatchObject({
+        source: "jira",
+        externalId: site,
+        linked: true,
+        kind: "bot",
+      });
+    });
+
+    test("two orgs can each connect the same site", async () => {
+      const ours = await native(orgId);
+      const theirs = await native(otherOrg);
+      expect(theirs.id).not.toBe(ours.id);
+      expect((await channels.actionTarget(otherOrg, theirs.id))?.linked).toBe(
+        true,
+      );
+    });
+
+    test("has nothing in the hub: no sync, no admin link, no token", async () => {
+      await new OrganizationSettingsStorage(database.db).upsert(orgId, {
+        flags: { channels_enabled: true },
+      });
+      const hub = await connect();
+      await channels.setSourceLink(orgId, hub.connection.id, "admin");
+      const { id } = await native(orgId);
+      const synced = (await channels.listSourceSyncs()).map((s) => s.id);
+      expect(synced).toContain(hub.connection.id);
+      expect(synced).not.toContain(id);
+      expect(
+        (await channels.listAdminConnections(orgId)).map((c) => c.id),
+      ).not.toContain(id);
+      expect(await channels.setSourceLink(orgId, id, null)).toBe("native");
+      expect(await channels.setSourceLink(orgId, id, "admin")).toBe("native");
+      expect((await channels.actionTarget(orgId, id))?.linked).toBe(true);
+      expect(await channels.rotateToken(orgId, id)).toBeNull();
+    });
+  });
+
   test("the same batch twice leaves the same rows", async () => {
     const { connection } = await connect();
     const batch: ChannelEvent[] = [
       {
         type: "conversation.upsert",
-        conversation: { id: "chat-1", kind: "group", title: "Team" },
+        conversation: { id: "chat-twice", kind: "group", title: "Team" },
       },
       { type: "person.upsert", person: { id: "p-1", name: "Person One" } },
-      message("chat-1", "m-1", "2026-01-01T10:00:00.000Z", {
+      message("chat-twice", "m-1", "2026-01-01T10:00:00.000Z", {
         text: "first",
         attachments: [{ name: "a.png", type: "image/png", size: 10 }],
       }),
-      message("chat-1", "m-2", "2026-01-01T10:01:00.000Z", { text: "draft" }),
+      message("chat-twice", "m-2", "2026-01-01T10:01:00.000Z", {
+        text: "draft",
+      }),
       // The same key again in one batch: the last one wins.
-      message("chat-1", "m-2", "2026-01-01T10:01:00.000Z", { text: "second" }),
+      message("chat-twice", "m-2", "2026-01-01T10:01:00.000Z", {
+        text: "second",
+      }),
     ];
     await channels.ingest(orgId, connection.id, batch);
     await channels.ingest(orgId, connection.id, batch);
@@ -139,7 +213,7 @@ describe("ChannelsStorage", () => {
 
     const { messages } = await channels.listMessages(orgId, {
       connectionId: connection.id,
-      conversationId: "chat-1",
+      conversationId: "chat-twice",
       limit: 10,
     });
     expect(messages.map((m) => [m.id, m.text])).toEqual([
@@ -154,6 +228,74 @@ describe("ChannelsStorage", () => {
       .listConnections(orgId)
       .then((all) => all.filter((c) => c.id === connection.id));
     expect(listed?.last_event_at).not.toBeNull();
+  });
+
+  test("a thread reads as its first message and its replies", async () => {
+    const { connection } = await connect();
+    await channels.ingest(orgId, connection.id, [
+      // Slack-shaped: the first message's id is the thread's, and it was
+      // stored before anyone replied, so it carries no thread_id.
+      message("chat-thread", "C1/100.1", "2026-01-01T10:00:00.000Z", {
+        text: "root",
+      }),
+      message("chat-thread", "C1/100.2", "2026-01-01T10:01:00.000Z", {
+        text: "elsewhere",
+      }),
+      message("chat-thread", "C1/100.3", "2026-01-02T10:00:00.000Z", {
+        text: "reply one",
+        thread_id: "C1/100.1",
+      }),
+      message("chat-thread", "C1/100.4", "2026-01-03T10:00:00.000Z", {
+        text: "reply two",
+        thread_id: "C1/100.1",
+      }),
+      message("chat-thread", "C1/100.5", "2026-01-03T11:00:00.000Z", {
+        text: "other thread",
+        thread_id: "C1/100.2",
+      }),
+    ]);
+    const page = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-thread",
+      threadId: "C1/100.1",
+      limit: 2,
+    });
+    expect(page.messages.map((m) => m.text)).toEqual([
+      "reply two",
+      "reply one",
+    ]);
+    const older = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "chat-thread",
+      threadId: "C1/100.1",
+      limit: 2,
+      before: page.nextBefore ?? undefined,
+    });
+    expect(older.messages.map((m) => m.text)).toEqual(["root"]);
+    expect(older.nextBefore).toBeNull();
+  });
+
+  test("reads back one message's raw, only in its own conversation and not once deleted", async () => {
+    const { connection } = await connect();
+    await channels.ingest(orgId, connection.id, [
+      message("board:42", "issue:1", "2026-01-01T10:00:00.000Z", {
+        raw: { key: "EX-1" },
+      }),
+      message("board:42", "issue:2", "2026-01-01T10:00:00.000Z"),
+    ]);
+    const raw = (conversation: string, id: string, org = orgId) =>
+      channels.messageRaw(org, connection.id, conversation, id);
+    expect(await raw("board:42", "issue:1")).toEqual({ key: "EX-1" });
+    expect(await raw("board:42", "issue:2")).toBeNull();
+    expect(await raw("board:43", "issue:1")).toBeNull();
+    expect(await raw("board:42", "issue:1", otherOrg)).toBeNull();
+    await channels.ingest(orgId, connection.id, [
+      {
+        type: "message.delete",
+        message: { id: "issue:1", conversation_id: "board:42" },
+      },
+    ]);
+    expect(await raw("board:42", "issue:1")).toBeNull();
   });
 
   test("an upsert that omits a field keeps what was stored", async () => {
@@ -174,6 +316,194 @@ describe("ChannelsStorage", () => {
     expect(messages[0]).toMatchObject({
       text: "hello",
       derived_text: "transcribed",
+    });
+  });
+
+  describe("messages addressed to the bot", () => {
+    const stored = async (connectionId: string) =>
+      database.db
+        .selectFrom("channels.messages")
+        .select([
+          "external_id",
+          "addressed",
+          "addressed_connection_id",
+          "mentions",
+          "text",
+        ])
+        .where("connection_id", "=", connectionId)
+        .orderBy("external_id")
+        .execute();
+
+    test("a later copy that doesn't say keeps addressed and mentions", async () => {
+      const { connection } = await connect();
+      const ts = "2026-03-01T10:00:00.000Z";
+      const addressed = (inserted: boolean) => ({
+        addressed: [
+          {
+            connectionId: connection.id,
+            addressedConnectionId: connection.id,
+            conversationId: "chat-1",
+            externalId: "m-1",
+            ts: new Date(ts),
+            inserted,
+          },
+        ],
+      });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, {
+            text: "@bot hi",
+            addressed: true,
+            mentions: ["bot"],
+          }),
+        ]),
+      ).toMatchObject(addressed(true));
+
+      // The hub's copy, a minute later: neither field.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { text: "@bot hi (edited)" }),
+        ]),
+      ).toMatchObject(addressed(false));
+      expect(await stored(connection.id)).toEqual([
+        {
+          external_id: "m-1",
+          addressed: true,
+          addressed_connection_id: connection.id,
+          mentions: ["bot"],
+          text: "@bot hi (edited)",
+        },
+      ]);
+
+      // The worker itself says it no longer is (an edit dropped the mention).
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", ts, { addressed: false, mentions: [] }),
+        ]),
+      ).toMatchObject({ addressed: [] });
+      expect(await stored(connection.id)).toEqual([
+        expect.objectContaining({
+          addressed: false,
+          addressed_connection_id: null,
+          mentions: [],
+        }),
+      ]);
+    });
+
+    test("turning the dispatcher on skips what was said before; off, or on again, keeps its position", async () => {
+      const { connection } = await connect();
+      const toggle = (enabled: boolean) =>
+        channels.setConversationDispatcher(orgId, {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          enabled,
+        });
+      const position = async () =>
+        database.db
+          .selectFrom("channels.conversations")
+          .select([
+            "dispatcher_enabled",
+            "dispatched_through_ts",
+            "dispatched_through_id",
+          ])
+          .where("connection_id", "=", connection.id)
+          .where("external_id", "=", "chat-1")
+          .executeTakeFirstOrThrow();
+      const at = (enabled: boolean, ts: string | null, id: string | null) => ({
+        dispatcher_enabled: enabled,
+        dispatched_through_ts: ts ? new Date(ts) : null,
+        dispatched_through_id: id,
+      });
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-2", "2026-03-01T10:01:00.000Z"),
+        message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+      ]);
+      expect(await position()).toEqual(at(false, null, null));
+
+      expect(await toggle(true)).toBe(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+
+      await channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-3", "2026-03-01T10:02:00.000Z"),
+      ]);
+      // On again while on: m-3 is still to be answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      await toggle(false);
+      expect(await position()).toEqual(
+        at(false, "2026-03-01T10:01:00.000Z", "m-2"),
+      );
+      // Back on: what came while it was off is not answered.
+      await toggle(true);
+      expect(await position()).toEqual(
+        at(true, "2026-03-01T10:02:00.000Z", "m-3"),
+      );
+    });
+
+    test("a batch with nothing addressed returns none", async () => {
+      const { connection } = await connect();
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", "2026-03-01T10:00:00.000Z"),
+          message("chat-1", "m-2", "2026-03-01T10:01:00.000Z", {
+            addressed: false,
+            mentions: ["someone"],
+          }),
+        ]),
+      ).toMatchObject({ addressed: [] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          {
+            type: "conversation.upsert",
+            conversation: { id: "chat-1", title: "No messages here" },
+          },
+        ]),
+      ).toMatchObject({ addressed: [] });
+    });
+
+    test("a deleted or withheld message is not reported, and a withheld one keeps no mentions", async () => {
+      const { connection } = await connect();
+      const at = "2026-03-01T10:00:00.000Z";
+      const said = { addressed: true, mentions: ["bot"] };
+      // Deleted further down the same batch.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+          {
+            type: "message.delete",
+            message: { id: "m-1", conversation_id: "chat-1" },
+          },
+        ]),
+      ).toMatchObject({ addressed: [] });
+      // Deleted before, upserted again.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-1", at, said),
+        ]),
+      ).toMatchObject({ addressed: [] });
+      // Withheld from the start, and withheld later.
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-2", at, { ...said, raw: { withheld: true } }),
+          message("chat-1", "m-3", at, said),
+        ]),
+      ).toMatchObject({ addressed: [{ externalId: "m-3" }] });
+      expect(
+        await channels.ingest(orgId, connection.id, [
+          message("chat-1", "m-3", at, { raw: { withheld: true } }),
+        ]),
+      ).toMatchObject({ addressed: [] });
+      expect(
+        (await stored(connection.id)).map((m) => [m.external_id, m.mentions]),
+      ).toEqual([
+        ["m-1", ["bot"]],
+        ["m-2", null],
+        ["m-3", null],
+      ]);
     });
   });
 
@@ -326,6 +656,112 @@ describe("ChannelsStorage", () => {
     ]);
   });
 
+  test("a copy read before the stored one changes nothing; a later one applies, and so does one that doesn't say when", async () => {
+    const { connection } = await connect();
+    const read = (minute: string) => ({
+      observed_at: new Date(`2026-01-01T10:${minute}:00.000Z`),
+    });
+    const send = (extra: Record<string, unknown>) =>
+      channels.ingest(orgId, connection.id, [
+        message("chat-1", "m-1", "2026-01-01T10:00:00.000Z", extra),
+      ]);
+    const stored = async () => {
+      const { messages } = await channels.listMessages(orgId, {
+        connectionId: connection.id,
+        conversationId: "chat-1",
+        limit: 10,
+      });
+      return messages.map((m) => [m.text, m.withheld]);
+    };
+
+    await send({ text: "first", ...read("01") });
+    await send({ raw: { withheld: true }, ...read("05") });
+    // Stored late: the content doesn't come back, and nothing is offered.
+    expect(
+      await send({ text: "first", raw: { withheld: false }, ...read("03") }),
+    ).toEqual({ addressed: [], inserted: [] });
+    expect(await stored()).toEqual([[null, true]]);
+
+    await send({ text: "newer", raw: { withheld: false }, ...read("06") });
+    expect(await stored()).toEqual([["newer", false]]);
+
+    await send({ text: "no time" });
+    expect(await stored()).toEqual([["no time", false]]);
+    // The stored time stays after a copy that doesn't say.
+    await send({ text: "first", ...read("03") });
+    expect(await stored()).toEqual([["no time", false]]);
+  });
+
+  test("an issue's root lists its card from what the source kept; other messages none", async () => {
+    const { connection } = await connect();
+    const issueRaw = {
+      key: "EX-1",
+      url: "https://example.atlassian.net/browse/EX-1",
+      status: "In Progress",
+      statusCategory: "indeterminate",
+      assignee: { accountId: "acct-bob", displayName: "Bob" },
+      issuetype: "Bug",
+      priority: "High",
+      labels: [],
+      sprint: null,
+      parentKey: null,
+    };
+    await channels.ingest(orgId, connection.id, [
+      message("board:1", "issue:1", "2026-01-01T10:00:00.000Z", {
+        kind: "issue",
+        text: "**EX-1** Checkout",
+        raw: issueRaw,
+      }),
+      message("board:1", "issue:2", "2026-01-01T10:01:00.000Z", {
+        kind: "issue",
+        text: "**EX-2** Login",
+        raw: {
+          ...issueRaw,
+          key: "EX-2",
+          url: "javascript:alert(1)",
+          assignee: null,
+        },
+      }),
+      message("board:1", "comment:1", "2026-01-01T10:02:00.000Z", {
+        kind: "comment",
+        text: "On it",
+        raw: issueRaw,
+      }),
+    ]);
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: connection.id,
+      conversationId: "board:1",
+      limit: 10,
+    });
+    expect(messages.map((m) => [m.id, m.issue])).toEqual([
+      ["comment:1", null],
+      [
+        "issue:2",
+        {
+          key: "EX-2",
+          url: null,
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: null,
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
+      [
+        "issue:1",
+        {
+          key: "EX-1",
+          url: "https://example.atlassian.net/browse/EX-1",
+          status: "In Progress",
+          status_category: "indeterminate",
+          assignee: { id: "acct-bob", name: "Bob" },
+          issue_type: "Bug",
+          priority: "High",
+        },
+      ],
+    ]);
+  });
+
   test("a message before its conversation creates a stub the conversation later fills", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [
@@ -391,6 +827,53 @@ describe("ChannelsStorage", () => {
     expect(await lastAt()).toBe("2026-04-01T00:00:00.000Z");
   });
 
+  test("receiving: false keeps when it first stopped, true clears it, omitted keeps what is stored", async () => {
+    const { connection } = await connect();
+    /** One batch, with an event per value. */
+    const say = (...values: (boolean | undefined)[]) =>
+      channels.ingest(
+        orgId,
+        connection.id,
+        values.map((receiving) => ({
+          type: "conversation.upsert" as const,
+          conversation: { id: "chat-1", receiving },
+        })),
+      );
+    const since = async () =>
+      (
+        await channels.listConversations(orgId, {
+          connectionId: connection.id,
+          limit: 1,
+        })
+      ).conversations[0]?.not_receiving_since;
+
+    await say(undefined);
+    expect(await since()).toBeNull();
+    await say(false);
+    expect(await since()).toEqual(expect.any(String));
+
+    const first = "2026-01-01T00:00:00.000Z";
+    await database.db
+      .updateTable("channels.conversations")
+      .set({ not_receiving_since: first })
+      .where("connection_id", "=", connection.id)
+      .execute();
+    await say(false);
+    await say(undefined);
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-02T00:00:00.000Z"),
+    ]);
+    expect(await since()).toBe(first);
+    await say(true);
+    expect(await since()).toBeNull();
+
+    // In one batch, the last event that says it wins.
+    await say(true, false, undefined);
+    expect(await since()).toEqual(expect.any(String));
+    await say(false, true, undefined);
+    expect(await since()).toBeNull();
+  });
+
   test("a delete marks the message deleted and hides it from search", async () => {
     const { connection } = await connect();
     await channels.ingest(orgId, connection.id, [
@@ -433,6 +916,56 @@ describe("ChannelsStorage", () => {
       }),
     ]);
     expect(await search()).toEqual([]);
+  });
+
+  test("only an upsert with restore brings a deleted message back", async () => {
+    const { connection } = await connect();
+    const listed = async () =>
+      (
+        await channels.listMessages(orgId, {
+          connectionId: connection.id,
+          conversationId: "chat-1",
+          limit: 10,
+        })
+      ).messages.map((m) => ({ id: m.id, deleted: m.deleted_at !== null }));
+    const del = (id: string): ChannelEvent => ({
+      type: "message.delete",
+      message: { id, conversation_id: "chat-1" },
+    });
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", { text: "one" }),
+      message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", { text: "two" }),
+    ]);
+    await channels.ingest(orgId, connection.id, [del("m-1"), del("m-2")]);
+
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", {
+        text: "one again",
+        restore: true,
+      }),
+      // Without it, a late copy (the hub's, a retry) doesn't undo the delete.
+      message("chat-1", "m-2", "2026-01-01T00:01:00.000Z", { text: "two" }),
+    ]);
+    expect(await listed()).toEqual([
+      { id: "m-2", deleted: true },
+      { id: "m-1", deleted: false },
+    ]);
+    const search = await channels.searchMessages(orgId, {
+      query: "again",
+      connectionId: connection.id,
+      limit: 10,
+    });
+    expect(search.map((m) => m.id)).toEqual(["m-1"]);
+
+    // A delete later in the same batch still wins.
+    await channels.ingest(orgId, connection.id, [
+      message("chat-1", "m-1", "2026-01-01T00:00:00.000Z", { restore: true }),
+      del("m-1"),
+    ]);
+    expect(await listed()).toEqual([
+      { id: "m-2", deleted: true },
+      { id: "m-1", deleted: true },
+    ]);
   });
 
   test("search matches stems in text and derived text", async () => {
@@ -523,6 +1056,114 @@ describe("ChannelsStorage", () => {
       "p-1",
       "Ana Renamed",
     ]);
+  });
+
+  test("a conversation's participants are its authors, with their person rows", async () => {
+    const { connection } = await connect();
+    const other = await connect();
+    await channels.ingest(orgId, connection.id, [
+      {
+        type: "person.upsert",
+        person: { id: "p-1", name: "Ana Example", email: "ana@example.com" },
+      },
+      { type: "person.upsert", person: { id: "p-2", phone: "5500000000002" } },
+      message("dm-1", "m-1", "2026-01-01T00:00:00.000Z", { author_id: "p-1" }),
+      message("dm-1", "m-2", "2026-01-01T00:01:00.000Z", { author_id: "p-1" }),
+      message("dm-1", "m-3", "2026-01-01T00:02:00.000Z", {
+        author_id: "p-2",
+        author_name: "Bob On The Message",
+      }),
+      // No author: nobody to name.
+      message("dm-1", "m-4", "2026-01-01T00:03:00.000Z"),
+      message("dm-2", "m-5", "2026-01-01T00:00:00.000Z", { author_id: "p-2" }),
+    ]);
+    await channels.recordAvatar(connection.id, "p-1", {
+      path: "channels/avatars/whatsapp/p-1",
+      next_check_at: "2026-02-01T00:00:00.000Z",
+    });
+    // The same conversation id elsewhere is another conversation.
+    await channels.ingest(orgId, other.connection.id, [
+      message("dm-1", "m-9", "2026-01-01T00:00:00.000Z", { author_id: "p-9" }),
+    ]);
+
+    const found = await channels.conversationParticipants(orgId, [
+      { connectionId: connection.id, conversationId: "dm-1" },
+      { connectionId: connection.id, conversationId: "dm-2" },
+      { connectionId: connection.id, conversationId: "no-such" },
+    ]);
+    const sorted = (key: string) =>
+      [...(found.get(key) ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+    expect(sorted(`${connection.id}\u0000dm-1`)).toEqual([
+      {
+        id: "p-1",
+        name: "Ana Example",
+        email: "ana@example.com",
+        phone: null,
+        avatarPath: "channels/avatars/whatsapp/p-1",
+        messages: 2,
+        lastMessageId: "m-2",
+      },
+      {
+        id: "p-2",
+        name: "Bob On The Message",
+        email: null,
+        phone: "5500000000002",
+        avatarPath: null,
+        messages: 1,
+        lastMessageId: "m-3",
+      },
+    ]);
+    expect(sorted(`${connection.id}\u0000dm-2`).map((p) => p.id)).toEqual([
+      "p-2",
+    ]);
+    expect(found.has(`${connection.id}\u0000no-such`)).toBe(false);
+    // Another org reads none of them.
+    expect(
+      (
+        await channels.conversationParticipants(otherOrg, [
+          { connectionId: connection.id, conversationId: "dm-1" },
+        ])
+      ).size,
+    ).toBe(0);
+    expect(await channels.connectionAccounts(orgId, [connection.id])).toEqual(
+      new Map([
+        [
+          connection.id,
+          { externalId: connection.external_id, name: "Support line" },
+        ],
+      ]),
+    );
+    expect(
+      (await channels.connectionAccounts(otherOrg, [connection.id])).size,
+    ).toBe(0);
+  });
+
+  test("a number's own authors: who wrote in the 1:1 chats of two or more other people", async () => {
+    const { connection } = await connect();
+    const ts = "2026-01-01T00:00:00.000Z";
+    const ana = "5511980000001@s.whatsapp.net";
+    const bia = "5511980000002@s.whatsapp.net";
+    await channels.ingest(orgId, connection.id, [
+      // Stored without the ninth digit her chat has.
+      { type: "person.upsert", person: { id: "p-ana", phone: "551180000001" } },
+      { type: "person.upsert", person: { id: "p-own", phone: "15550000009" } },
+      // Her number changed: once in a chat that isn't hers now.
+      { type: "person.upsert", person: { id: "p-bia", phone: "15550000002" } },
+      message(ana, "m-1", ts, { author_id: "p-ana" }),
+      message(ana, "m-2", ts, { author_id: "p-own" }),
+      message(bia, "m-3", ts, { author_id: "p-bia" }),
+      message(bia, "m-4", ts, { author_id: "p-own" }),
+    ]);
+    expect(await channels.ownNumberAuthors(orgId, connection.id)).toEqual(
+      new Set(["p-own"]),
+    );
+    expect(await channels.personRow(orgId, connection.id, "p-own")).toEqual({
+      email: null,
+      phone: "15550000009",
+    });
+    expect(
+      await channels.personRow(otherOrg, connection.id, "p-own"),
+    ).toBeUndefined();
   });
 
   test("messages page newest first through the cursor, ties broken by id", async () => {
@@ -813,6 +1454,45 @@ describe("ChannelsStorage", () => {
       expect(c?.labels.map((l) => l.value)).toEqual(["two"]);
     });
 
+    test("an event names visibility only for a new conversation, never for a stored one", async () => {
+      const { connection } = await connect();
+      const visibilityOf = async (id: string) =>
+        (
+          await channels.listConversations(orgId, {
+            connectionId: connection.id,
+            limit: 10,
+          })
+        ).conversations.find((c) => c.id === id)?.visibility;
+
+      await channels.ingest(orgId, connection.id, [
+        conv("born-external", { visibility: "external" }),
+        conv("born-internal"),
+      ]);
+      expect(await visibilityOf("born-external")).toBe("external");
+      expect(await visibilityOf("born-internal")).toBe("internal");
+
+      // The source says the opposite later: nothing moves.
+      await channels.ingest(orgId, connection.id, [
+        conv("born-external", { visibility: "internal", title: "Renamed" }),
+        conv("born-internal", { visibility: "external" }),
+      ]);
+      expect(await visibilityOf("born-external")).toBe("external");
+      expect(await visibilityOf("born-internal")).toBe("internal");
+
+      // A person's choice holds against the source too.
+      await channels.labelConversation(orgId, {
+        connectionId: connection.id,
+        conversationId: "born-internal",
+        add: [],
+        remove: [],
+        visibility: "external",
+      });
+      await channels.ingest(orgId, connection.id, [
+        conv("born-internal", { visibility: "internal" }),
+      ]);
+      expect(await visibilityOf("born-internal")).toBe("external");
+    });
+
     test("a share key reads only external conversations with one of its labels", async () => {
       const { connection } = await connect();
       await channels.ingest(orgId, connection.id, [
@@ -1064,7 +1744,6 @@ describe("ChannelsStorage", () => {
       });
       const rule = {
         id: "both",
-        visibility: "internal" as const,
         labels: [{ key: "account", value: "pinned" }],
       };
       expect(
@@ -1113,21 +1792,135 @@ describe("ChannelsStorage", () => {
         orgId,
         connection.id,
         [
-          {
-            id: "same",
-            visibility: "external",
-            labels: [{ key: "account", value: "r1" }],
-          },
-          {
-            id: "changes",
-            visibility: "external",
-            labels: [{ key: "account", value: "r2" }],
-          },
-          { id: "not-stored", visibility: "external", labels: [] },
+          { id: "same", labels: [{ key: "account", value: "r1" }] },
+          { id: "changes", labels: [{ key: "account", value: "r2" }] },
+          { id: "not-stored", labels: [] },
         ],
       );
       expect(changed).toBe(1);
       expect(await count("conversations", connection.id)).toBe(2);
+      // Relabeling leaves each one's visibility as it was.
+      const page = await channels.listConversations(orgId, {
+        connectionId: connection.id,
+        limit: 10,
+      });
+      expect(
+        Object.fromEntries(page.conversations.map((c) => [c.id, c.visibility])),
+      ).toEqual({ same: "external", changes: "internal" });
+    });
+  });
+
+  describe("a connection's policy", () => {
+    const entries = (connectionId: string) =>
+      database.db
+        .selectFrom("channels.connection_policy_entries")
+        .select(["list", "kind", "value"])
+        .where("connection_id", "=", connectionId)
+        .orderBy("id")
+        .execute();
+
+    test("none until set; set with no rules reads as an empty policy", async () => {
+      const { connection } = await connect();
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await channels.setConnectionPolicy(orgId, connection.id, {})).toBe(
+        true,
+      );
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual(
+        {},
+      );
+      expect(await channels.connectionPolicy("chan_missing")).toBeNull();
+    });
+
+    test("stores one normalized row per entry and reads the policy back", async () => {
+      const { connection } = await connect();
+      const policy = {
+        allow: {
+          email_domains: ["example.com"],
+          phones: ["15550000001"],
+          scope: "author" as const,
+        },
+        addressed_only: true,
+        block: {
+          emails: ["someone@example.org"],
+          email_domains: ["example.net"],
+          phones: ["15550000002"],
+        },
+        welcome_message: "Hi!",
+      };
+      await channels.setConnectionPolicy(orgId, connection.id, policy);
+      expect(await channels.connectionPolicy(connection.id)).toEqual({
+        organizationId: orgId,
+        source: "whatsapp",
+        externalId: expect.any(String),
+        name: "Support line",
+        virtual: false,
+        policy,
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "allow", kind: "email_domain", value: "example.com" },
+        { list: "allow", kind: "phone", value: "15550000001" },
+        { list: "block", kind: "email", value: "someone@example.org" },
+        { list: "block", kind: "email_domain", value: "example.net" },
+        { list: "block", kind: "phone", value: "15550000002" },
+      ]);
+    });
+
+    test("a set replaces the row and every entry", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001", "15550000002"], scope: "author" },
+        addressed_only: true,
+        welcome_message: "Hi!",
+      });
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        block: { phones: ["15550000001"] },
+      });
+      expect((await channels.connectionPolicy(connection.id))?.policy).toEqual({
+        block: { phones: ["15550000001"] },
+      });
+      expect(await entries(connection.id)).toEqual([
+        { list: "block", kind: "phone", value: "15550000001" },
+      ]);
+    });
+
+    test("another org's connection is not set, and nothing is written", async () => {
+      const { connection } = await connect(otherOrg);
+      expect(
+        await channels.setConnectionPolicy(orgId, connection.id, {
+          allow: { phones: ["15550000001"] },
+        }),
+      ).toBe(false);
+      expect((await channels.connectionPolicy(connection.id))?.policy).toBe(
+        null,
+      );
+      expect(await entries(connection.id)).toEqual([]);
+    });
+
+    test("the schema refuses an email on the allowlist and an unknown scope", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {});
+      await expect(
+        sql`INSERT INTO channels.connection_policy_entries (connection_id, list, kind, value)
+          VALUES (${connection.id}, 'allow', 'email', 'someone@example.org')`.execute(
+          database.db,
+        ),
+      ).rejects.toThrow();
+      await expect(
+        sql`UPDATE channels.connection_policies SET allow_scope = 'anyone'
+          WHERE connection_id = ${connection.id}`.execute(database.db),
+      ).rejects.toThrow();
+    });
+
+    test("goes with its connection", async () => {
+      const { connection } = await connect();
+      await channels.setConnectionPolicy(orgId, connection.id, {
+        allow: { phones: ["15550000001"] },
+      });
+      await channels.deleteConnection(orgId, connection.id);
+      expect(await count("connection_policies", connection.id)).toBe(0);
+      expect(await count("connection_policy_entries", connection.id)).toBe(0);
     });
   });
 });

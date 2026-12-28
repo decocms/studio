@@ -15,19 +15,65 @@ import type {
 type FullOrganization = NonNullable<GetFullOrganizationResult>;
 type MemberWithUser = FullOrganization["members"][number];
 
+/** Rows per query, and the most memberships one list reads. Without an
+ *  explicit limit the adapter stops at its default page, in no set order. */
+const MEMBERSHIP_PAGE_SIZE = 500;
+const MAX_LISTED_MEMBERSHIPS = 10_000;
+
 export async function listOrganizationsForUser(
   auth: BetterAuthInstance,
   userId: string,
 ): Promise<ListOrganizationsResult> {
   const { adapter } = await auth.$context;
-  const rows = await adapter.findMany<{
-    organization: ListOrganizationsResult[number];
-  }>({
-    model: "member",
-    where: [{ field: "userId", value: userId }],
-    join: { organization: true },
-  });
-  return rows.map((row) => row.organization);
+  const organizations: ListOrganizationsResult = [];
+  let after: string | undefined;
+  for (let read = 0; ; ) {
+    if (read >= MAX_LISTED_MEMBERSHIPS) {
+      console.warn(
+        `[auth] organization list for user ${userId} stopped at ${MAX_LISTED_MEMBERSHIPS} memberships`,
+      );
+      break;
+    }
+    const members = await adapter.findMany<{
+      id: string;
+      organizationId: string;
+    }>({
+      model: "member",
+      where: [
+        { field: "userId", value: userId },
+        ...(after
+          ? [{ field: "id", operator: "gt" as const, value: after }]
+          : []),
+      ],
+      sortBy: { field: "id", direction: "asc" },
+      limit: MEMBERSHIP_PAGE_SIZE,
+    });
+    // One `in` query per page: the adapter's `join` falls back to a lookup
+    // per row.
+    const orgs =
+      members.length > 0
+        ? await adapter.findMany<ListOrganizationsResult[number]>({
+            model: "organization",
+            where: [
+              {
+                field: "id",
+                operator: "in",
+                value: members.map((member) => member.organizationId),
+              },
+            ],
+            limit: members.length,
+          })
+        : [];
+    read += members.length;
+    const orgById = new Map(orgs.map((org) => [org.id, org]));
+    for (const member of members) {
+      const org = orgById.get(member.organizationId);
+      if (org) organizations.push(org);
+    }
+    if (members.length < MEMBERSHIP_PAGE_SIZE) break;
+    after = members[members.length - 1]?.id;
+  }
+  return organizations;
 }
 
 /**

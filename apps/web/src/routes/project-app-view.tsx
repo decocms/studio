@@ -8,13 +8,13 @@ import {
   useProjectContext,
   useMCPClient,
   useMCPToolsList,
-  useMCPToolCall,
+  useMCPToolCallQuery,
 } from "@/sdk";
 import type {
   McpUiDisplayMode,
   McpUiMessageRequest,
 } from "@modelcontextprotocol/ext-apps";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { contentBlocksToTiptapDoc } from "@decocms/shared/mcp-apps/content-blocks";
 import { MCPAppRenderer } from "@/mcp-apps/mcp-app-renderer";
 import {
@@ -44,6 +44,7 @@ function AppRenderer({
   tool,
   connectionId,
   orgId,
+  orgSlug,
   project,
   args,
   searchArgs,
@@ -59,11 +60,15 @@ function AppRenderer({
   };
   connectionId: string;
   orgId?: string;
+  orgSlug: string;
   /** Editor v8 only: the project the app is opened in. */
   project?: McpHostProject;
   args?: Record<string, unknown>;
   searchArgs?: AppArgs;
 }) {
+  // The cacheable GET (ETag, IndexedDB warm start) serves every connection but
+  // Studio's own `_self` one, which keeps the JSON-RPC read.
+  const viaGet = !connectionId.endsWith("_self");
   const navigate = useNavigate();
   const { sendMessage } = useChatStream();
   const { setAppContext, clearAppContext } = useChatPrefs();
@@ -91,11 +96,20 @@ function AppRenderer({
     ...args,
     ...(tool.annotations?.readOnlyHint && initialSearchArgs),
   };
-  const { data: toolResult } = useMCPToolCall({
+  // Not suspending: the app's HTML loads and its iframe boots while the entry
+  // tool runs (they don't depend on each other); the bridge sends the result to
+  // the view when it lands. A failed call reaches the view as a tool error.
+  const call = useMCPToolCallQuery({
     client,
     toolName: tool.name,
     toolArguments: toolInput,
   });
+  const toolResult: CallToolResult | undefined = call.error
+    ? {
+        isError: true,
+        content: [{ type: "text", text: call.error.message }],
+      }
+    : call.data;
 
   const clientId = getGatewayClientId(tool._meta);
   const strippedName = stripToolNamespace(tool.name, clientId);
@@ -149,6 +163,8 @@ function AppRenderer({
       <MCPAppRenderer
         resourceURI={resourceURI}
         orgId={orgId}
+        orgSlug={viaGet ? orgSlug : undefined}
+        connectionId={viaGet ? connectionId : undefined}
         project={project}
         toolInfo={{ tool: strippedTool }}
         toolInput={toolInput}
@@ -241,6 +257,7 @@ export function AppViewContent({
       tool={tool}
       connectionId={connectionId}
       orgId={org.id}
+      orgSlug={org.slug}
       project={project}
       args={args}
       searchArgs={searchArgs}

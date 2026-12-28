@@ -275,7 +275,7 @@ describe("a run that takes live messages", () => {
         },
       };
       // The message reaches the CLI while the tool runs…
-      const [, live] = await waitFor(2);
+      const [first, live] = await waitFor(2);
       yield {
         type: "user",
         parent_tool_use_id: null,
@@ -294,7 +294,7 @@ describe("a run that takes live messages", () => {
         message: live?.message,
       };
       yield* textMessage("msg_2", "Updating the changelog too");
-      yield result("r1", { user_message_uuids: [live?.uuid] });
+      yield result("r1", { user_message_uuids: [first?.uuid, live?.uuid] });
     };
     let accepted = false;
     const { chunks, inbox } = await run(true, (inbox) => {
@@ -344,10 +344,54 @@ describe("a run that takes live messages", () => {
     expect(types.indexOf("data-live-message")).toBeLessThan(
       types.indexOf("text:Second answer"),
     );
+    // The first turn's end is marked, so its answer goes out now.
+    expect(types.filter((t) => t === "data-turn-end")).toHaveLength(1);
+    expect(types.indexOf("text:First answer")).toBeLessThan(
+      types.indexOf("data-turn-end"),
+    );
+    expect(types.indexOf("data-turn-end")).toBeLessThan(
+      types.indexOf("text:Second answer"),
+    );
+    expect(chunks.find((c) => c.type === "data-turn-end")).toMatchObject({
+      transient: true,
+    });
     const finish = chunks.find((chunk) => chunk.type === "finish") as {
       messageMetadata?: { usage?: { outputTokens?: number } };
     };
     expect(finish.messageMetadata?.usage?.outputTokens).toBe(6);
+  });
+
+  test("a turn that ends with a background task running is marked, and the run goes on to its next turn", async () => {
+    script = async function* () {
+      yield init;
+      yield* textMessage("msg_1", "Waiting for the deploy");
+      yield {
+        type: "system",
+        subtype: "task_started",
+        task_id: "t1",
+        is_backgrounded: true,
+      };
+      yield result("r1");
+      yield { type: "system", subtype: "task_notification", task_id: "t1" };
+      yield* textMessage("msg_2", "It is live");
+      yield result("r2");
+    };
+    const { chunks } = await run(true, () => {});
+    const types = typesOf(chunks);
+    expect(types.filter((t) => t === "data-turn-end")).toHaveLength(1);
+    expect(types.indexOf("text:Waiting for the deploy")).toBeLessThan(
+      types.indexOf("data-turn-end"),
+    );
+    expect(types.indexOf("data-turn-end")).toBeLessThan(
+      types.indexOf("text:It is live"),
+    );
+    expect(types.filter((t) => t === "finish")).toHaveLength(1);
+    // Waits go to the background only where live messages reach the run.
+    const preToolUse = (
+      lastOptions.hooks as { PreToolUse?: unknown[] } | undefined
+    )?.PreToolUse;
+    const { backgroundWaitsHook } = await import("./claude-code");
+    expect(preToolUse).toContain(backgroundWaitsHook);
   });
 
   test("without the flag the prompt is a string and nothing is taken", async () => {

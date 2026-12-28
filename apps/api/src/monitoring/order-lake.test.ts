@@ -3,11 +3,14 @@ import { BUCKETS_PER_DAY, DAYS_AGO } from "./order-rules";
 
 const rowsBySql = new Map<string, Record<string, unknown>[]>();
 const failSql = new Set<string>();
+const paramsBySql = new Map<string, Record<string, string>>();
+let eventsSql = "";
 
 mock.module("../customer-lake/client", () => ({
   queryCustomerLake: async (
     _organizationId: string,
     sql: string,
+    params: Record<string, string> = {},
   ): Promise<Record<string, unknown>[]> => {
     if (sql.includes("FROM customer_lake.connections")) {
       return [{ timezone: "UTC" }];
@@ -32,7 +35,15 @@ mock.module("../customer-lake/client", () => ({
     if (sql.includes("toHour(created_at, {tz:String}) AS bucket"))
       return rowsBySql.get("hourly") ?? [];
     if (sql.includes("sumIf(total")) return rowsBySql.get("orders") ?? [];
-    if (sql.includes("uniqExactIf")) return rowsBySql.get("events") ?? [];
+    if (sql.includes("has(payment_methods, 'credit_card')")) {
+      paramsBySql.set("cards", params);
+      if (failSql.has("cards")) throw new Error("boom");
+      return rowsBySql.get("cards") ?? [];
+    }
+    if (sql.includes("AS is_denial")) {
+      eventsSql = sql;
+      return rowsBySql.get("events") ?? [];
+    }
     return [];
   },
 }));
@@ -41,7 +52,11 @@ const { HISTORY_DAYS, loadHourlyHistory, loadStoreDay } = await import(
   "./order-lake"
 );
 
-afterEach(() => rowsBySql.clear());
+afterEach(() => {
+  rowsBySql.clear();
+  failSql.clear();
+  paramsBySql.clear();
+});
 
 // The lake's shape for a per-bucket query: one row per day, buckets in
 // arbitrary order, UInt64 counts as strings.
@@ -105,6 +120,31 @@ describe("loadStoreDay", () => {
     expect(day?.done).toBe(0);
   });
 
+  it("reads card customers over the 45 minutes settled before `done`, across midnight", async () => {
+    rowsBySql.set("cards", [{ tried: "12", approved: "0" }]);
+
+    // 00:38 UTC: done = 2, so the window is buckets -2..1, 23:30 to 00:15.
+    const day = await loadStoreDay(
+      "org",
+      "conn",
+      new Date("2026-11-27T00:38:00Z"),
+    );
+
+    expect(day?.cards).toEqual({ tried: 12, approved: 0 });
+    expect(paramsBySql.get("cards")).toMatchObject({
+      from: "2026-11-26 23:30:00.000",
+      to: "2026-11-27 00:15:00.000",
+      at: "2026-11-27 00:38:00.000",
+    });
+  });
+
+  it("leaves card payments unread, not zero, when their query fails", async () => {
+    failSql.add("cards");
+    const day = await loadStoreDay("org", "conn", new Date());
+    expect(day?.cards).toBeUndefined();
+    expect(day?.days[0].placed).toHaveLength(BUCKETS_PER_DAY);
+  });
+
   it("spreads each day's buckets to their slots and leaves days without rows at zero", async () => {
     rowsBySql.set("orders", [
       dayRow(0, [5, 2]),
@@ -134,6 +174,17 @@ describe("loadStoreDay", () => {
     expect(day?.days[1].placed.every((n, b) => n === 1000 + b)).toBe(true);
     expect(day?.days[2].placed.every((n) => n === 0)).toBe(true);
     expect(day?.days[7].placed.every((n) => n === 0)).toBe(true);
+  });
+
+  // The mock can't run SQL: this only pins what makes an order count once, at
+  // the request a store may approve days later.
+  it("asks for each order's first cancellation event, the customer's request included", async () => {
+    await loadStoreDay("org", "conn", new Date());
+
+    expect(eventsSql).toContain("min(changed_at) AS first_at");
+    expect(eventsSql).toContain("'waiting-for-seller-decision'");
+    expect(eventsSql).toContain("GROUP BY order_id, is_denial");
+    expect(eventsSql).not.toMatch(/intDiv\(toHour\(changed_at/);
   });
 
   it("splits channels by day from one row per channel and day", async () => {

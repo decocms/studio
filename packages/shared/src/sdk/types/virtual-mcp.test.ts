@@ -1,7 +1,6 @@
 import { describe, expect, it, test } from "bun:test";
 import {
   AgentKickstartPromptSchema,
-  RELEASES_MAX,
   SandboxMapSchema,
   VirtualMCPEntitySchema,
   VirtualMCPCreateDataSchema,
@@ -471,31 +470,6 @@ test("VirtualMCPEntitySchema rejects more than 200 subAgents", () => {
     metadata: {
       instructions: null,
       subAgents: Array.from({ length: 201 }, (_, i) => `agent-${i}`),
-    },
-    connections: [],
-  });
-  expect(result.success).toBe(false);
-});
-
-test("VirtualMCPEntitySchema rejects more than RELEASES_MAX releases", () => {
-  const result = VirtualMCPEntitySchema.safeParse({
-    id: "x",
-    title: "x",
-    description: null,
-    icon: null,
-    created_at: "t",
-    updated_at: "t",
-    created_by: "u",
-    organization_id: "o",
-    status: "active",
-    pinned: false,
-    metadata: {
-      instructions: null,
-      releases: Array.from({ length: RELEASES_MAX + 1 }, (_, i) => ({
-        branch: `release-${i}`,
-        name: `Release ${i}`,
-        color: "#000000",
-      })),
     },
     connections: [],
   });

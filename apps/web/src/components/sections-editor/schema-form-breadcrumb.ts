@@ -206,6 +206,14 @@ function arrayCrumbNeededForDisambiguation(
  * crumb as `arrayLabel` INSTEAD of as a separate crumb, so disambiguation costs
  * no extra navigation stop: back from the item lands on the array's parent form,
  * never on a bare array list.
+ *
+ * An existing crumb counts as "this item is already open" only when it is an
+ * item crumb for the same array (`fieldKey`) and the same `itemIndex` — never by
+ * label alone. Two items can share a label, and a stale crumb (one whose index
+ * no longer resolves, e.g. after the item was removed or moved) can carry the
+ * clicked item's label; matching by label made the click a no-op. When the
+ * trail already holds an item crumb for this array, the new item crumb replaces
+ * it (and anything nested under it) instead of being appended after it.
  */
 export function buildArrayDrillDownBreadcrumb(
   breadcrumbPath: Crumb[],
@@ -218,23 +226,32 @@ export function buildArrayDrillDownBreadcrumb(
     itemLabelFromSchema?: boolean;
   },
 ): Crumb[] {
-  const normalizedItem = normalizeBreadcrumbLabel(itemLabel);
-  if (
-    breadcrumbPath.some(
-      (crumb) =>
-        labelsMatch(crumbLabel(crumb), normalizedItem) ||
-        labelsMatch(crumbLabel(crumb), itemLabel),
-    )
-  ) {
-    return breadcrumbPath;
-  }
+  const arrayKey = opts?.arrayKey;
+  const alreadyOpen = breadcrumbPath.some(
+    (crumb) =>
+      isItemCrumb(crumb) &&
+      crumb.itemIndex === itemIndex &&
+      (crumb.fieldKey != null && arrayKey != null
+        ? crumb.fieldKey === arrayKey
+        : labelsMatch(crumb.label, itemLabel)),
+  );
+  if (alreadyOpen) return breadcrumbPath;
+  const ownCrumbIndex = arrayKey
+    ? breadcrumbPath.findIndex(
+        (crumb) => isItemCrumb(crumb) && crumb.fieldKey === arrayKey,
+      )
+    : -1;
+  const base =
+    ownCrumbIndex >= 0
+      ? breadcrumbPath.slice(0, ownCrumbIndex)
+      : breadcrumbPath;
   const itemCrumb: ItemCrumb = { label: itemLabel, itemIndex };
   if (arrayCrumbNeededForDisambiguation(arrayLabel, itemLabel, opts)) {
     itemCrumb.arrayLabel = arrayLabel;
   }
   // Record the array's own key so resolution can match by key, not by label.
-  if (opts?.arrayKey) itemCrumb.fieldKey = opts.arrayKey;
-  return [...breadcrumbPath, itemCrumb];
+  if (arrayKey) itemCrumb.fieldKey = arrayKey;
+  return [...base, itemCrumb];
 }
 
 /**
@@ -642,13 +659,16 @@ function resolveActiveFieldKeyInScope(
     }
   }
 
-  for (const key of keys) {
-    const schema = properties[key];
-    if (!schema || !isArrayDrillDownField(schema, objValue[key])) continue;
-    const val = objValue[key];
-    if (!Array.isArray(val)) continue;
-    const labels = getArrayItemDisplayLabels(val, schema.items);
-    if (labels.some((label) => labelsMatch(label, head))) return key;
+  // Match the head crumb against each array's item labels. Skipped when the head crumb records its array's key: the fast-path above found no array with that key in this scope, so the item lives in a nested group, union or block-ref, and an array here that merely holds a same-label item must not claim it.
+  if (headFieldKey == null) {
+    for (const key of keys) {
+      const schema = properties[key];
+      if (!schema || !isArrayDrillDownField(schema, objValue[key])) continue;
+      const val = objValue[key];
+      if (!Array.isArray(val)) continue;
+      const labels = getArrayItemDisplayLabels(val, schema.items);
+      if (labels.some((label) => labelsMatch(label, head))) return key;
+    }
   }
 
   // Collect every object sibling that owns the trail rather than returning the

@@ -8,19 +8,23 @@
  * Personal rows never leave the hub. Sensitive (withheld) messages arrive
  * without content and clear whatever content Studio had for them.
  *
- * Who else may read a conversation comes along too: the hub's `visibility`
- * (pending = internal) and, as `account` labels, the accounts the hub's
- * `org_access` ties it to. The hub changes those without moving `mirrored_at`,
- * so rules passes re-read them, one window of conversations per pass.
+ * Labels and visibility are Studio's. The hub's `org_access` accounts and its
+ * `visibility` are not copied: conversations arrive without labels (so the
+ * ingest leaves the ones stored alone) and a new one arrives internal; from
+ * then on people set both here (CHANNELS_CONVERSATION_LABEL).
  *
  * The hub's copy of a message doesn't say where a worker stored its files
  * (`channel-uploads.ts`), so each batch looks them up where Studio would have
  * put them, and removes the folder of a message deleted or withheld there.
+ *
+ * Each tick also copies the hub connection's `kind` and `owner_email`: who
+ * connected the account decides what a person's own account ingests
+ * (`action-binding.ts`, `personal`).
  */
 
 import type { Pool } from "pg";
+import { dispatchIngestedMessages } from "@/automations/channel-message";
 import type {
-  ChannelConversationRules,
   ChannelEvent,
   ChannelSourceSync,
   ChannelsStorage,
@@ -30,13 +34,6 @@ import { channelMediaDir, MEDIA_VOLUME } from "./hub-media";
 
 /** Rows per connection per tick, conversations and messages together. */
 const HUB_BATCH = 1000;
-
-/**
- * Conversations a rules pass re-reads per connection. Passes walk the
- * connection's conversations window by window, so each one is re-read every
- * `ceil(total / RULES_BATCH)` passes.
- */
-const RULES_BATCH = 5000;
 
 /**
  * Message folders removed per connection per tick. A batch with more ends at
@@ -53,9 +50,6 @@ export interface ForwarderFiles {
   ): Promise<Map<string, "file" | "dir">>;
   delete(volume: string, path: string, opts: { actor: string }): Promise<void>;
 }
-
-/** The label key the hub's account links arrive under. */
-const ACCOUNT_LABEL_KEY = "account";
 
 export interface HubCursor {
   at: string;
@@ -77,10 +71,6 @@ export interface HubConversation extends HubRow {
   started_at: Date | null;
   last_message_at: Date | null;
   deleted_at: Date | null;
-  /** internal | external | null (pending: nobody outside the owner). */
-  visibility: string | null;
-  /** The accounts the hub's `org_access` ties it to. */
-  accounts: string[] | null;
 }
 
 export interface HubMessage extends HubRow {
@@ -174,23 +164,6 @@ function attachmentsOf(value: unknown) {
   });
 }
 
-/** A hub conversation's visibility and labels, as Studio keeps them. */
-export function rulesOf(c: {
-  external_id: string;
-  visibility: string | null;
-  accounts: string[] | null;
-}): ChannelConversationRules {
-  return {
-    id: c.external_id,
-    visibility: c.visibility === "external" ? "external" : "internal",
-    labels: [...new Set(c.accounts ?? [])]
-      .filter((a) => a.trim().length > 0 && a.length <= 200)
-      .sort()
-      .slice(0, 50)
-      .map((value) => ({ key: ACCOUNT_LABEL_KEY, value })),
-  };
-}
-
 /** Hub rows as ingestion events for a connection of `source`. */
 export function toEvents(
   source: string,
@@ -213,8 +186,8 @@ export function toEvents(
         started_at: opt(c.started_at),
         last_message_at: opt(c.last_message_at),
         deleted_at: opt(c.deleted_at),
-        visibility: rulesOf(c).visibility,
-        labels: rulesOf(c).labels,
+        // No `labels`: they are Studio's, and without them the ingest keeps
+        // the ones a conversation has.
       },
     });
   }
@@ -283,50 +256,13 @@ const next = (t: string) =>
       OR (${t}.mirrored_at >= $2::timestamptz
         AND (${t}.mirrored_at, ${t}.id COLLATE "C") > ($2::timestamptz, $3::text)))`;
 
-/** The accounts the hub ties conversation `c` to. */
-const ACCOUNTS_OF = `coalesce((SELECT array_agg(DISTINCT a.account_slug ORDER BY a.account_slug)
-    FROM channels.org_access a
-    WHERE a.conversation_id = c.id AND a.account_slug IS NOT NULL), '{}') AS accounts`;
-
-/**
- * One window of a hub connection's conversations, with their visibility and
- * accounts: window `pass` modulo how many windows there are.
- */
-async function readHubRules(
-  source: Pool,
-  hubConnectionId: string,
-  pass: number,
-): Promise<ChannelConversationRules[]> {
-  const total = Number(
-    (
-      await source.query<{ n: string }>(
-        `SELECT count(*) AS n FROM channels.conversations
-          WHERE primary_connection = $1 AND personal_owner IS NULL`,
-        [hubConnectionId],
-      )
-    ).rows[0]?.n ?? 0,
-  );
-  if (total === 0) return [];
-  const windows = Math.ceil(total / RULES_BATCH);
-  const offset = (Math.abs(Math.trunc(pass)) % windows) * RULES_BATCH;
-  const { rows } = await source.query<{
-    external_id: string;
-    visibility: string | null;
-    accounts: string[] | null;
-  }>(
-    `SELECT external_id, visibility, ${ACCOUNTS_OF}
-      FROM channels.conversations c
-      WHERE primary_connection = $1 AND personal_owner IS NULL
-      ORDER BY id COLLATE "C"
-      LIMIT $2 OFFSET $3`,
-    [hubConnectionId, RULES_BATCH, offset],
-  );
-  return rows.map(rulesOf);
-}
-
 /**
  * The next rows of one hub connection after `cursor`. Explicit columns only:
  * the hub login may not read every column (content_enc).
+ *
+ * A 1:1 chat is one hub conversation per person, shared by every number
+ * talking to them: only the messages that went through this number come,
+ * with the chat they belong to. A group follows its primary connection.
  */
 async function readHub(
   source: Pool,
@@ -338,10 +274,14 @@ async function readHub(
   const [conversations, messages] = await Promise.all([
     source.query<HubConversation>(
       `SELECT id, external_id, kind, title, parent_id, space, started_at,
-          last_message_at, deleted_at, visibility, ${ACCOUNTS_OF},
+          last_message_at, deleted_at,
           ${mirroredAt("c")} AS mirrored_at
         FROM channels.conversations c
-        WHERE primary_connection = $1 AND personal_owner IS NULL AND ${next("c")}
+        WHERE (primary_connection = $1 OR (kind = 'direct' AND EXISTS (
+            SELECT 1 FROM channels.messages m
+            WHERE m.conversation_id = c.id AND m.connection = $1
+              AND m.personal_owner IS NULL)))
+          AND personal_owner IS NULL AND ${next("c")}
         ORDER BY c.mirrored_at, c.id COLLATE "C"
         LIMIT $4`,
       params,
@@ -357,7 +297,9 @@ async function readHub(
           ${mirroredAt("m")} AS mirrored_at
         FROM channels.messages m
         JOIN channels.conversations c ON c.id = m.conversation_id
-        WHERE c.primary_connection = $1 AND c.personal_owner IS NULL
+        WHERE (CASE WHEN c.kind = 'direct' THEN m.connection = $1
+            ELSE c.primary_connection = $1 END)
+          AND c.personal_owner IS NULL
           AND m.personal_owner IS NULL AND ${next("m")}
         ORDER BY m.mirrored_at, m.id COLLATE "C"
         LIMIT $4`,
@@ -380,6 +322,23 @@ async function readHub(
       ).rows
     : [];
   return { ...batch, people };
+}
+
+/** The hub connection's kind and who connected it; null when it has no row. */
+async function readHubAccount(
+  source: Pool,
+  hubConnectionId: string,
+): Promise<{ kind: string | null; ownerEmail: string | null } | null> {
+  const { rows } = await source.query<{
+    kind: string | null;
+    owner_email: string | null;
+  }>(`SELECT kind, owner_email FROM channels.connections WHERE id = $1`, [
+    hubConnectionId,
+  ]);
+  const [row] = rows;
+  return row
+    ? { kind: row.kind ?? null, ownerEmail: row.owner_email?.trim() || null }
+    : null;
 }
 
 type HubBatch = Awaited<ReturnType<typeof readHub>>;
@@ -448,18 +407,19 @@ export async function forwardConnection(
   source: Pool,
   connection: ChannelSourceSync,
   /**
-   * `rulesPass`: also run that rules pass (see `readHubRules`). `files`: the
-   * org's files, to find and remove message media; without it neither happens.
+   * `files`: the org's files, to find and remove message media; without it
+   * neither happens.
    */
   opts: {
     limit?: number;
-    rulesPass?: number;
     files?: ForwarderFiles;
     maxRemovals?: number;
   } = {},
 ): Promise<{ forwarded: number; error?: string }> {
   const hubConnectionId = `${connection.source}:${connection.externalId}`;
   try {
+    const account = await readHubAccount(source, hubConnectionId);
+    if (account) await storage.recordSourceAccount(connection.id, account);
     const { batch, events, remove } = await resolveBatchFiles(
       connection.source,
       await readHub(
@@ -472,7 +432,12 @@ export async function forwardConnection(
       opts.maxRemovals,
     );
     if (batch.cursor) {
-      await storage.ingest(connection.organizationId, connection.id, events);
+      // The hub's copy may be the first Studio sees of a message.
+      await dispatchIngestedMessages(
+        connection.organizationId,
+        connection.source,
+        await storage.ingest(connection.organizationId, connection.id, events),
+      );
     }
     // After the messages, like the workers' route. A folder that can't be
     // removed stays: the cursor moves on all the same.
@@ -489,13 +454,6 @@ export async function forwardConnection(
           `[channels-forwarder] connection ${connection.id}: ${failures.length} of ${remove.length} media folders not removed: ${failures[0]}`,
         );
       }
-    }
-    if (opts.rulesPass !== undefined) {
-      await storage.applyConversationRules(
-        connection.organizationId,
-        connection.id,
-        await readHubRules(source, hubConnectionId, opts.rulesPass),
-      );
     }
     await storage.recordSourceSync(connection.id, batch.cursor);
     return { forwarded: batch.conversations.length + batch.messages.length };

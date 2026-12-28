@@ -1,4 +1,7 @@
-import { isCodexModel } from "@decocms/shared/harness/codex-models";
+import {
+  isCodexModel,
+  supportsCodex,
+} from "@decocms/shared/harness/codex-models";
 import { useState, type ReactNode } from "react";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
@@ -49,6 +52,11 @@ import {
   useFeaturesSettled,
   useModelDisclosure,
 } from "@/hooks/use-entitlements";
+import {
+  resolveCodexTierModelName,
+  type ModelTierPreferences,
+} from "@/hooks/model-slot-resolution";
+import { useNewChatHarness } from "./use-new-chat-harness";
 
 const TIER_ORDER: ChatTier[] = ["fast", "smart", "thinking"];
 
@@ -309,6 +317,28 @@ function useTierModelNames(): Record<ChatTier, string | undefined> {
   };
 }
 
+/**
+ * Model name under each tier for a Codex chat. Codex runs only Responses API
+ * models, so a Claude slot is skipped rather than named: without this, a Codex
+ * chat listed the Claude model it never runs.
+ */
+function useCodexTierModelNames(
+  userTiers: ModelTierPreferences,
+): Record<ChatTier, string> {
+  const org = useSimpleMode();
+  const codexKeys = useHostedAiProviderKeys().filter((key) =>
+    supportsCodex(key.providerId),
+  );
+  const codexDefaults = useAutoSimpleModeDefaults(codexKeys, isCodexModel);
+  const nameFor = (tier: ChatTier) =>
+    resolveCodexTierModelName(tier, org, userTiers, codexKeys, codexDefaults);
+  return {
+    fast: nameFor("fast"),
+    smart: nameFor("smart"),
+    thinking: nameFor("thinking"),
+  };
+}
+
 /** Hosted Decopilot tier picker used by `Chat.Input`. */
 export function TierTrigger() {
   const t = useT();
@@ -328,6 +358,10 @@ export function TierTrigger() {
   const updateUserModelPreferences = useUpdateUserModelPreferences();
   const harness = useOptionalChatTask()?.lockedHarness;
   const claudeCodeThread = harness === "claude-code";
+  // An unpinned chat runs on the harness its first message will pin.
+  const newChatHarness = useNewChatHarness();
+  const codexChat = (harness ?? newChatHarness) === "codex";
+  const codexModelNames = useCodexTierModelNames(userModelPrefs);
   // TWO gates, because this component is both a control and a disclosure.
   //
   // Whether the picker EXISTS is access: below Ultra there is no picker at all,
@@ -351,7 +385,9 @@ export function TierTrigger() {
     {
       key: "decopilot",
       rows: TIER_ORDER.map((tierOption) => {
-        const modelName = tierModelNames[tierOption];
+        const modelName = codexChat
+          ? codexModelNames[tierOption]
+          : tierModelNames[tierOption];
         const userSlot = userModelPrefs.tiers[tierOption];
         return {
           key: `decopilot-${tierOption}`,
@@ -378,7 +414,7 @@ export function TierTrigger() {
                     userSlot={userSlot}
                     autoSlot={autoDefaults.chat[tierOption]}
                     filterModels={
-                      harness === "codex"
+                      codexChat
                         ? (model) =>
                             isCodexModel(model.providerId, model.modelId)
                         : claudeCodeThread

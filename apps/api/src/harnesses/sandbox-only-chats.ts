@@ -138,9 +138,17 @@ export async function startThreadSandbox(
 }
 
 /**
- * The harness a user's new sandbox chat pins: Codex only when the org turned
- * it on and the user has a Codex credential; Claude Code otherwise. Existing
- * thread pins remain authoritative.
+ * The harness a user's new sandbox chat pins. Existing thread pins remain
+ * authoritative.
+ *
+ * - The org turned Codex on (`chat_harness_codex`): Codex for any member with
+ *   a Codex credential, as before.
+ * - Otherwise, Codex only for a member who linked their own ChatGPT
+ *   subscription and has no Claude Code plan: their own Claude or Copilot
+ *   plan, or one another member shared with the org. That plan already
+ *   outranks the org key at dispatch, so a member who has one keeps Claude
+ *   Code; linking ChatGPT next to it changes nothing.
+ * - Claude Code for everyone else.
  */
 export async function sandboxChatHarness(
   ctx: StudioContext,
@@ -149,10 +157,15 @@ export async function sandboxChatHarness(
 ): Promise<"claude-code" | "codex"> {
   if (!userId) return "claude-code";
   const settings = await ctx.storage.organizationSettings.get(organizationId);
-  if (!orgFlagEnabled(settings?.flags, "chat_harness_codex")) {
+  if (orgFlagEnabled(settings?.flags, "chat_harness_codex")) {
+    return (await hasCodexCredential(ctx, organizationId, userId))
+      ? "codex"
+      : "claude-code";
+  }
+  if (await userPlanCredentialId(ctx, organizationId, userId)) {
     return "claude-code";
   }
-  return (await hasCodexCredential(ctx, organizationId, userId))
+  return (await userPlanCredentialId(ctx, organizationId, userId, "codex"))
     ? "codex"
     : "claude-code";
 }

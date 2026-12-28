@@ -78,7 +78,11 @@ export function BuiltinAutomationSettings({
                     ? t("automations.builtin.chatPrDescription")
                     : automation.system_key === "agent_mentions"
                       ? t("automations.builtin.mentionsDescription")
-                      : t("automations.builtin.description")}
+                      : automation.system_key === "dex_alerts"
+                        ? t("automations.builtin.dexAlertsDescription")
+                        : automation.system_key === "dex"
+                          ? t("automations.builtin.dexDescription")
+                          : t("automations.builtin.description")}
         </p>
       </div>
     </div>

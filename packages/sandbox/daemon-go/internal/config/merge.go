@@ -171,5 +171,11 @@ func mergePm(current, patch *PackageManagerConfig) *PackageManagerConfig {
 	if patch.Path != nil {
 		out.Path = patch.Path
 	}
+	if patch.InstallCommand != nil {
+		out.InstallCommand = patch.InstallCommand
+	}
+	if patch.DevCommand != nil {
+		out.DevCommand = patch.DevCommand
+	}
 	return &out
 }

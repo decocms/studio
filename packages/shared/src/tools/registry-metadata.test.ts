@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  allCapabilitiesGranted,
   BASIC_USAGE_TOOLS,
   USER_ROLE_TOOLS,
   resolveCapabilities,
@@ -88,6 +89,7 @@ describe("channels permissions", () => {
     "CHANNELS_CONVERSATION_LIST",
     "CHANNELS_MESSAGE_LIST",
     "CHANNELS_MESSAGE_SEARCH",
+    "CHANNELS_MESSAGE_FEED",
   ];
 
   it("gives the built-in user channels:read, which a custom role can leave out", () => {
@@ -105,19 +107,43 @@ describe("channels permissions", () => {
     ).toBe(false);
   });
 
-  it("keeps channels:send out of the built-in user, apart from setup actions", () => {
+  it("keeps channels:send out of the built-in user", () => {
     expect(USER_ROLE_TOOLS.has("CHANNELS_ACTION_SEND")).toBe(false);
     expect(BASIC_USAGE_TOOLS.has("CHANNELS_ACTION_SEND")).toBe(false);
-    expect(USER_ROLE_TOOLS.has("CHANNELS_ACTION_CALL")).toBe(true);
     expect(USER_ROLE_TOOLS.has("CHANNELS_ACTION_LIST")).toBe(true);
     expect(
       resolveCapabilities({ self: [...USER_ROLE_TOOLS] })["channels:send"],
     ).toBe(false);
   });
 
-  it("lets the built-in user manage labels but not decide what's shared", () => {
+  it("keeps channels:manage out of the built-in user, who still manages ordinary connections", () => {
+    const manage = [
+      "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
+      "CHANNELS_CONNECTION_ROTATE_TOKEN",
+      "CHANNELS_CONNECTION_DELETE",
+      "CHANNELS_ACTION_CALL",
+      "CHANNELS_LABEL_CREATE",
+      "CHANNELS_LABEL_DELETE",
+      "CHANNELS_CONVERSATION_DISPATCHER_SET",
+      "CHANNELS_CONNECTION_POLICY_GET",
+      "CHANNELS_CONNECTION_POLICY_SET",
+    ];
+    for (const tool of manage) {
+      expect(USER_ROLE_TOOLS.has(tool), tool).toBe(false);
+      expect(BASIC_USAGE_TOOLS.has(tool), tool).toBe(false);
+    }
+    const user = resolveCapabilities({ self: [...USER_ROLE_TOOLS] });
+    expect(user["channels:manage"]).toBe(false);
+    expect(user["connections:manage"]).toBe(true);
+    expect(USER_ROLE_TOOLS.has("COLLECTION_CONNECTIONS_CREATE")).toBe(true);
+    // A custom role gets it by holding its tools; owners and admins hold all.
+    expect(resolveCapabilities({ self: manage })["channels:manage"]).toBe(true);
+    expect(allCapabilitiesGranted()["channels:manage"]).toBe(true);
+  });
+
+  it("keeps deciding what's shared out of the built-in user", () => {
     expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_LIST")).toBe(true);
-    expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_CREATE")).toBe(true);
     expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(BASIC_USAGE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
@@ -137,6 +163,9 @@ describe("permission requests", () => {
       "PERMISSION_REQUEST_LIST",
       "PERMISSION_REQUEST_DECIDE",
       "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
+      "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+      "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
     ]) {
       expect(BASIC_USAGE_TOOLS.has(tool)).toBe(true);
     }

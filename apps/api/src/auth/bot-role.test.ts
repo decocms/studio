@@ -26,13 +26,27 @@ describe("assignableAdminRole", () => {
 describe("botRolePermission", () => {
   const self = botRolePermission().self ?? [];
 
-  it("reads monitoring and the data lake, and manages automations", () => {
+  it("reads monitoring and the data lake, manages automations, and posts in channels", () => {
     for (const tool of [
       "MONITORING_STATS",
       "MONITORING_LOGS_LIST",
       "CUSTOMER_LAKE_QUERY",
       "AUTOMATION_CREATE",
       "AUTOMATION_RUN",
+      "CHANNELS_CONNECTION_LIST",
+      "CHANNELS_CONVERSATION_LIST",
+      "CHANNELS_ACTION_SEND",
+    ])
+      expect(self).toContain(tool);
+  });
+
+  it("browses the registry and creates a connection to send its connect link", () => {
+    for (const tool of [
+      "REGISTRY_ITEM_SEARCH",
+      "REGISTRY_ITEM_GET",
+      "COLLECTION_REGISTRY_APP_LIST",
+      "COLLECTION_REGISTRY_APP_GET",
+      "COLLECTION_CONNECTIONS_CREATE",
     ])
       expect(self).toContain(tool);
   });
@@ -42,8 +56,9 @@ describe("botRolePermission", () => {
     for (const tool of [
       "ORGANIZATION_MEMBER_ADD",
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
-      "COLLECTION_CONNECTIONS_CREATE",
+      "COLLECTION_CONNECTIONS_UPDATE",
       "COLLECTION_CONNECTIONS_DELETE",
+      "REPORTS_SETUP",
       "API_KEY_CREATE",
       "CHANGE_REQUEST_MERGE",
     ])

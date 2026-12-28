@@ -22,7 +22,7 @@ const init = {
   mcp_servers: [{ name: "studio", status: "pending", source: "dynamic" }],
   model: "claude-sonnet-5-5",
   permissionMode: "bypassPermissions",
-  claude_code_version: "2.1.280",
+  claude_code_version: "2.1.339",
   agents: ["general-purpose", "Explore"],
   skills: [
     "org-skill-a",
@@ -59,7 +59,7 @@ describe("buildRunContext", () => {
         STUDIO_SANDBOX_IMAGE_VERSION: "1.108.1",
       }),
     ).toEqual({
-      runner: { version: manifest.version, image: "1.108.1", cli: "2.1.280" },
+      runner: { version: manifest.version, image: "1.108.1", cli: "2.1.339" },
       model: "claude-sonnet-5-5",
       effort: "medium",
       permissionMode: "bypassPermissions",
@@ -103,7 +103,7 @@ describe("buildRunContext", () => {
     const context = buildRunContext(init, run, {}, {});
     expect(context.runner).toEqual({
       version: manifest.version,
-      cli: "2.1.280",
+      cli: "2.1.339",
     });
     expect(context.deferredTools).toBeUndefined();
     expect(context.tools.names).toEqual(init.tools);

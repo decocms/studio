@@ -83,6 +83,7 @@ import { useCmsPublishState } from "./use-cms-publish-state.ts";
 import {
   type ContentPublishState,
   useContentPublishState,
+  useCurrentBlocks,
 } from "./use-content-publish-state.ts";
 import { useResolvedPublishGate } from "@/components/sandbox/hooks/use-publish-gate.ts";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
@@ -444,6 +445,9 @@ interface PublishSource {
   /** A Blocks v8 site, with its current blocks: the compare never uses v7's
    *  isolated-section route there. Absent on v7. */
   v8?: { blocks: Record<string, unknown> | null };
+  /** v7: the editor's blocks, so a changed loader or setting compares on a
+   *  page that shows it. */
+  blocks?: Record<string, unknown>;
 }
 
 type CmsPublishContentProps = PublishDialogProps & {
@@ -503,6 +507,13 @@ function GitPublish(props: CmsPublishContentProps) {
     policy: props.publishPolicy,
     judgeEnabled: props.mode !== "review",
   });
+  const blocks = useCurrentBlocks(
+    useDecofileCacheKey({
+      orgSlug: props.orgSlug,
+      virtualMcpId: props.virtualMcpId,
+      branch: props.branch,
+    }),
+  );
   const discardable = state.discardablePaths;
   const canDiscardPaths = (paths: readonly string[]) =>
     discardable === null || paths.every((p) => discardable.has(p));
@@ -531,6 +542,7 @@ function GitPublish(props: CmsPublishContentProps) {
           : {}),
         hosted: false,
         otherWork: false,
+        blocks,
       }}
     />
   );
@@ -759,6 +771,11 @@ function CmsPublishView({
 
   const note = resolveVersionNote(editedNote, buildAutoNote(summary));
   const changes = [...summary.pages, ...summary.blocks, ...summary.other];
+  const newPages = new Set(
+    summary.pages.flatMap((page) =>
+      page.status === "new" && page.blockKey ? [page.blockKey] : [],
+    ),
+  );
   /** Falls back to the first change, so a discard never leaves the pane blank. */
   const selected =
     changes.find((change) => changeId(change) === activeId) ??
@@ -1068,6 +1085,8 @@ function CmsPublishView({
               draft={compareDraft}
               lastPage={lastPreviewPage}
               v8={source.v8}
+              blocks={source.blocks}
+              newPages={newPages}
               mobileApp={mobileApp}
               onReady={
                 smoothPanes ? () => markReady(changeId(change)) : undefined

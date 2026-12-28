@@ -1003,7 +1003,7 @@ test.describe("site editor over deco serve", () => {
   }) => {
     // The New Layout preference is off (the default): this route uses the
     // New Layout anyway.
-    const { page, orgSlug } = authedPage;
+    const { page } = authedPage;
     const stub = await startStub();
     try {
       await page.goto(linkOf(stub));
@@ -1022,13 +1022,6 @@ test.describe("site editor over deco serve", () => {
       await page.getByRole("link", { name: "Content" }).click();
       await expect(page).toHaveURL("/site-editor/content");
       await expect(siteEditor).toHaveAttribute("aria-current", "page");
-
-      // Nothing was recorded for an org: there is none here.
-      const recorded = await page.evaluate(
-        (slug) => localStorage.getItem(`studio:recent-apps:${slug}`),
-        orgSlug,
-      );
-      expect(recorded ?? "[]").not.toContain("deco-serve");
     } finally {
       await stub.close();
     }

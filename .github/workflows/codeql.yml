@@ -3,6 +3,9 @@ name: CodeQL
 on:
   pull_request:
     branches: [main]
+  # The merge queue requires the same checks as a PR, so the queue's merge
+  # commit is analyzed too.
+  merge_group:
   push:
     branches: [main]
   # CodeQL query packs ship new rules continuously, so re-scan the default
@@ -13,7 +16,8 @@ on:
 
 # A force-push to a PR obsoletes the in-flight scan — cancel it. Pushes to main
 # all run (no cancel) so every merged commit keeps its own set of alerts, and
-# scheduled runs are never cancelled by each other.
+# scheduled runs are never cancelled by each other. Merge-group refs are unique
+# per queue entry.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

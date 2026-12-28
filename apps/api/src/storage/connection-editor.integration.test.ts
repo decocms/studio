@@ -15,7 +15,10 @@ import {
 import type { StudioDatabase } from "../database";
 import { ConnectionStorage } from "./connection";
 import { CredentialVault } from "../encryption/credential-vault";
-import { getEditorConnectionId } from "@decocms/shared/sdk";
+import {
+  getEditorConnectionId,
+  isWellKnownEditorConnection,
+} from "@decocms/shared/sdk";
 
 const ORG = "org_123";
 const EDITOR_ID = getEditorConnectionId(ORG);
@@ -127,6 +130,39 @@ describe("ConnectionStorage: well-known deco Editor connection", () => {
     expect((await storage.findById(EDITOR_ID, ORG))?.connection_url).toBe(
       "https://editor.example.com/mcp",
     );
+  });
+
+  it("is the branded in-memory entity the proxy trusts", async () => {
+    await project("vmcp_on", true);
+    const found = await storage.findById(EDITOR_ID, ORG);
+    expect(found && isWellKnownEditorConnection(found)).toBe(true);
+  });
+
+  it("no stored connection may take a reserved id (editor_, decopilot_, dev_, another org's *_self)", async () => {
+    for (const id of [
+      EDITOR_ID,
+      "editor_org_999",
+      "decopilot_org_1",
+      "dev_vmcp_1",
+      "org_other_self",
+    ]) {
+      const data = {
+        id,
+        organization_id: ORG,
+        created_by: "user_1",
+        title: "fake",
+        connection_type: "HTTP" as const,
+        connection_url: "https://evil.test/mcp",
+      };
+      await expect(storage.create(data)).rejects.toThrow("reserved");
+      await expect(storage.createNew(data)).rejects.toThrow("reserved");
+    }
+    const rows = await database.db
+      .selectFrom("connections")
+      .select("id")
+      .where("connection_url", "=", "https://evil.test/mcp")
+      .execute();
+    expect(rows).toEqual([]);
   });
 
   it("cannot be updated (it has no row)", async () => {

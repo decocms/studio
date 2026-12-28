@@ -1,3 +1,4 @@
+import { postToStudioOAuth, STUDIO_OAUTH_PATHS } from "./oauth-endpoints";
 import type { Session } from "./session";
 
 export class RefreshFailedError extends Error {
@@ -59,12 +60,17 @@ export async function refreshSession(
 
   let res: Response;
   try {
-    res = await fetchImpl(`${session.target}/api/auth/mcp/token`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-      signal: AbortSignal.timeout(TOKEN_REFRESH_FETCH_TIMEOUT_MS),
-    });
+    res = await postToStudioOAuth(
+      fetchImpl,
+      session.target,
+      STUDIO_OAUTH_PATHS.token,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+        signal: AbortSignal.timeout(TOKEN_REFRESH_FETCH_TIMEOUT_MS),
+      },
+    );
   } catch (err) {
     throw new RefreshFailedError(
       "transient",

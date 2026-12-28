@@ -322,6 +322,17 @@ describe("draft files", () => {
     expect(parseDraftFile(null)).toBeNull();
   });
 
+  it('accept via "editor" and refuse an unknown via', () => {
+    const set = { operation: "set", data: { a: 1 }, user: "u", at: 1 };
+    const del = { operation: "delete", user: "u", at: 1 };
+    for (const file of [set, del]) {
+      const stored = JSON.parse(JSON.stringify({ ...file, via: "editor" }));
+      expect(parseDraftFile(stored)).toMatchObject({ via: "editor" });
+      expect(parseDraftFile({ ...file, via: "nope" })).toBeNull();
+      expect(parseDraftFile(file)).toBeNull();
+    }
+  });
+
   it("a malformed file fails the read", async () => {
     const delivery = memoryDeliveryStore();
     const slug = newDraftSlug();

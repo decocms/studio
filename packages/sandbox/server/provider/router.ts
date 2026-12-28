@@ -36,9 +36,14 @@ interface Wakeable {
   wake?(handle: string): Promise<void>;
 }
 
+/** Only providers that keep a sandbox across image releases (Freestyle) have it. */
+interface Stalable {
+  stale?(handle: string): Promise<boolean>;
+}
+
 /** A provider that can answer whether a handle is its own without a claim. */
 export type OwningSandboxProvider = SandboxProvider &
-  Partial<Pick<HostMethods, "daemonEndpoint">> &
+  Partial<Pick<HostMethods, "daemonEndpoint" | "listSandboxes">> &
   Wakeable & {
     owns(handle: string): Promise<boolean>;
   };
@@ -354,6 +359,11 @@ export class SandboxProviderRouter implements SandboxProvider {
     return (await this.owner(handle)).alive(handle);
   }
 
+  async stale(handle: string): Promise<boolean> {
+    const owner: SandboxProvider & Stalable = await this.owner(handle);
+    return (await owner.stale?.(handle)) ?? false;
+  }
+
   async *watchClaimLifecycle(
     handle: string,
     signal?: AbortSignal,
@@ -426,9 +436,12 @@ export class SandboxProviderRouter implements SandboxProvider {
     return owner.daemonEndpoint(handle);
   }
 
-  /** Only Kubernetes sandboxes take pushed credentials. */
+  /** Freestyle lists only the VMs its retire sweep is about to check. */
   listSandboxes(): ReturnType<HostMethods["listSandboxes"]> {
-    return this.providers.kubernetes?.listSandboxes?.() ?? [];
+    return [
+      ...(this.providers.kubernetes?.listSandboxes?.() ?? []),
+      ...(this.providers.freestyle?.listSandboxes?.() ?? []),
+    ];
   }
 
   listTenantPools(): ReturnType<HostMethods["listTenantPools"]> {

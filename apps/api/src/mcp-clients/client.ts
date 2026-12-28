@@ -28,6 +28,11 @@ export async function clientFromConnection(
   ctx: StudioContext,
   superUser = false,
 ): Promise<Client> {
+  // Turned off by hand (or by a takeover): nothing reaches it, whoever calls.
+  // An auto-disabled one ("error") still gets the proxy's re-probe.
+  if (connection.status === "inactive") {
+    throw new Error(`Connection inactive: ${connection.id}`);
+  }
   if (connection.connection_type === "VIRTUAL") {
     return createVirtualClient(connection, ctx, superUser);
   }

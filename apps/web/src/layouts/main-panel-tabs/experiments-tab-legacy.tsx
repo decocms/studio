@@ -91,6 +91,7 @@ import {
   TARGET_LIFT,
   type Verdict,
 } from "./experiment-results-model";
+import type { OpenStudioTest } from "./experiments-tab-choice";
 
 const STATUSES: ExperimentStatus[] = ["draft", "running", "paused", "ended"];
 
@@ -1645,14 +1646,18 @@ function Detail({
 
 export function LegacyExperimentsTab({
   virtualMcpId,
+  studioTest,
 }: {
   virtualMcpId: string;
+  studioTest?: OpenStudioTest;
 }) {
   const t = useT();
   const entity = useVirtualMCP(virtualMcpId);
   const siteSlug = resolveAgentSiteSlug(entity);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [ownKey, setOwnKey] = useState<string | null>(null);
+  const selectedKey = studioTest?.key ?? ownKey;
+  const setSelectedKey = studioTest?.set ?? setOwnKey;
 
   const { data: experiments, isLoading } = useExperiments(siteSlug ?? "");
   const update = useUpdateExperiment(siteSlug ?? "");

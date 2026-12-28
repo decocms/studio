@@ -25,7 +25,8 @@ import { expect, newApiContext, test } from "../fixtures/test";
 const SHELL_TIMEOUT_MS = 60_000;
 
 /** UI copy — the header's split button and the popover's chrome. */
-const REVIEW_AND_PUBLISH = "Review & Publish";
+/** "Review changes", or "Review N changes" once the count is known. */
+const REVIEW_CHANGES = /^Review (?:1 change|\d+ changes|changes)$/;
 const MORE_ACTIONS = "More actions";
 const SUBMIT_FOR_REVIEW = "Submit for review";
 
@@ -201,7 +202,7 @@ test.describe("fast preview with auto-commit off", () => {
 
     // Nothing is committed, yet the header has work to publish.
     await expect(
-      page.getByRole("button", { name: REVIEW_AND_PUBLISH, exact: true }),
+      page.getByRole("button", { name: REVIEW_CHANGES }),
     ).toBeVisible({ timeout: SHELL_TIMEOUT_MS });
 
     await page.getByRole("button", { name: MORE_ACTIONS }).click();

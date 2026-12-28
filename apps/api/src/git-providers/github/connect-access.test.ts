@@ -5,6 +5,7 @@ import {
   coversSelection,
   delegableRepositories,
   FlowAccessCache,
+  installationAccess,
   pageChoices,
   preselectedRepositoryIds,
   provesNothingDelegable,
@@ -27,6 +28,10 @@ function choices(count: number, prefix = "acme/repo-"): RepositoryChoice[] {
   }));
 }
 
+function access(count: number) {
+  return { repositories: choices(count), nonAdminCount: 0 };
+}
+
 describe("delegableRepositories", () => {
   test("keeps only repositories the user administers, in order", () => {
     expect(
@@ -37,6 +42,27 @@ describe("delegableRepositories", () => {
       { id: 1, name: "acme/repo-1" },
       { id: 4, name: "acme/repo-4" },
     ]);
+  });
+});
+
+describe("installationAccess", () => {
+  test("counts what the user sees but does not administer, across pages", () => {
+    expect(
+      installationAccess([
+        { repositories: [repo(1, true), repo(2, false)] },
+        { repositories: [repo(3), repo(4, false)] },
+      ]),
+    ).toEqual({
+      repositories: [{ id: 1, name: "acme/repo-1" }],
+      nonAdminCount: 3,
+    });
+  });
+
+  test("an empty installation hides nothing", () => {
+    expect(installationAccess([{ total_count: 0, repositories: [] }])).toEqual({
+      repositories: [],
+      nonAdminCount: 0,
+    });
   });
 });
 
@@ -181,11 +207,11 @@ describe("FlowAccessCache", () => {
       },
     ];
     cache.rememberInstallations("flow-a", installations);
-    cache.rememberRepositories("flow-a", 7, choices(2));
-    cache.rememberRepositories("flow-a", 8, choices(1));
+    cache.rememberRepositories("flow-a", 7, access(2));
+    cache.rememberRepositories("flow-a", 8, access(1));
     expect(cache.installations("flow-a")).toBe(installations);
-    expect(cache.repositories("flow-a", 7)).toHaveLength(2);
-    expect(cache.repositories("flow-a", 8)).toHaveLength(1);
+    expect(cache.repositories("flow-a", 7)?.repositories).toHaveLength(2);
+    expect(cache.repositories("flow-a", 8)?.repositories).toHaveLength(1);
     expect(cache.repositories("flow-a", 9)).toBeUndefined();
     expect(cache.installations("flow-b")).toBeUndefined();
     cache.forget("flow-a");
@@ -195,7 +221,7 @@ describe("FlowAccessCache", () => {
 
   test("entries expire with the flow", async () => {
     const cache = new FlowAccessCache(1);
-    cache.rememberRepositories("flow-a", 7, choices(2));
+    cache.rememberRepositories("flow-a", 7, access(2));
     await sleep(5);
     expect(cache.repositories("flow-a", 7)).toBeUndefined();
   });

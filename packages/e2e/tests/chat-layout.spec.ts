@@ -167,19 +167,21 @@ test.describe("chat layout composition", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/${orgSlug}/home`);
     // The page header's button and the chat topbar's open the same sheet.
-    const toggle = page.getByRole("button", {
-      name: /^(Expand|Toggle) sidebar$/,
-    });
+    // A resize swaps layouts, and the old one's button can stay mounted for a
+    // moment, so only a visible button counts.
+    const toggle = page
+      .getByRole("button", { name: /^(Expand|Toggle) sidebar$/ })
+      .filter({ visible: true });
     await expect(page.getByTestId("page-header")).toBeVisible({
       timeout: 90_000,
     });
     for (const width of [1440, 390, 1280, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      if (width > 768) await expect(toggle).toBeHidden();
-      else await expect(toggle).toBeVisible();
       await expect(
         page.locator('[data-testid="page-header"]:visible'),
       ).toHaveCount(1);
+      if (width > 768) await expect(toggle).toBeHidden();
+      else await expect(toggle).toBeVisible();
     }
     const topbar = page.locator('[data-slot="panel-topbar"]:visible');
     await expect(topbar).toHaveCount(1);

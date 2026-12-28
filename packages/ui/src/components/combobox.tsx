@@ -45,6 +45,8 @@ export interface ComboboxProps {
   onSearchChange?: (search: string) => void;
   /** The trigger's accessible name, for a combobox without a visible label. */
   ariaLabel?: string;
+  /** Shown under the list, e.g. a note that the options are incomplete. */
+  footer?: ReactNode;
 }
 
 export function Combobox({
@@ -63,6 +65,7 @@ export function Combobox({
   renderSearchAction,
   onSearchChange,
   ariaLabel,
+  footer,
 }: ComboboxProps) {
   const selectedOption = options.find((option) => option.value === value);
   const [open, setOpenState] = useState(false);
@@ -89,8 +92,10 @@ export function Combobox({
               triggerClassName,
             )}
           >
-            {selectedOption ? selectedOption.label : placeholder}
-            <ChevronSelectorVertical className="opacity-50" />
+            <span className="truncate">
+              {selectedOption ? selectedOption.label : placeholder}
+            </span>
+            <ChevronSelectorVertical className="shrink-0 opacity-50" />
           </Button>
         )}
       </PopoverTrigger>
@@ -138,6 +143,7 @@ export function Combobox({
               })}
             </CommandGroup>
           </CommandList>
+          {footer}
         </Command>
       </PopoverContent>
     </Popover>

@@ -6,9 +6,9 @@
  * step that never throws, so one broken connection doesn't stop the others.
  *
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
- * connections a deployment admin linked to the hub. Every tenth minute it
- * also brings each linked conversation's visibility and account labels back in step, one window per
- * pass, since the hub changes those without moving its cursor. The copy also
+ * connections a deployment admin linked to the hub, in orgs with
+ * `channels_enabled` on. Labels and visibility are Studio's: the copy brings
+ * neither (see `hub-forwarder.ts`). The copy also
  * finds the files workers stored for its messages and removes those of
  * messages deleted or withheld (see `hub-forwarder.ts`). After each
  * connection's copy, a bounded pass keeps its people's pictures in the org's
@@ -18,6 +18,7 @@
  */
 
 import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
 import type { Kysely } from "kysely";
 import { Pool } from "pg";
 import { ChannelsStorage } from "@/storage/channels";
@@ -32,9 +33,6 @@ export interface ChannelsHubForwarderRuntime {
   db: Kysely<Database>;
   sourceDatabaseUrl: string | undefined;
 }
-
-/** Minutes between passes that re-read every linked conversation's rules. */
-const RULES_EVERY_MINUTES = 10;
 
 /** Time a tick may spend on people's pictures, all connections together. */
 const AVATARS_TICK_BUDGET_MS = 25_000;
@@ -76,17 +74,12 @@ function hubPool(connectionString: string): Pool {
 }
 
 async function hubForwarderWorkflowFn(
-  scheduledTime: Date,
+  _scheduledTime: Date,
   _currentTime: Date,
 ): Promise<void> {
   // Env-derived, identical on every pod — deterministic across replays.
   const { db, sourceDatabaseUrl } = requireRuntime();
   if (!sourceDatabaseUrl) return;
-  // From the scheduled time, so a replay makes the same choice.
-  const rulesPass =
-    scheduledTime.getUTCMinutes() % RULES_EVERY_MINUTES === 0
-      ? Math.floor(scheduledTime.getTime() / (RULES_EVERY_MINUTES * 60_000))
-      : undefined;
 
   const connections = await DBOS.runStep(
     () => new ChannelsStorage(db).listSourceSyncs(),
@@ -98,16 +91,13 @@ async function hubForwarderWorkflowFn(
   // ponytail: every connection every tick, one after another (each capped at
   // HUB_BATCH rows); shard or cap connections per tick if they number hundreds.
   for (const connection of connections) {
-    const result = await DBOS.runStep(
-      async () => {
+    const { result, turns } = await DBOS.runStep(
+      placingTurns(async () => {
         const forwarded = await forwardConnection(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          {
-            rulesPass,
-            files: channelOrgFs(db, connection.organizationId),
-          },
+          { files: channelOrgFs(db, connection.organizationId) },
         );
         // After the messages, in the same step: it adds none to the workflow.
         await syncConnectionAvatars(
@@ -117,9 +107,10 @@ async function hubForwarderWorkflowFn(
           avatarsDeadline,
         );
         return forwarded;
-      },
+      }),
       { name: `forwardChannelConnection:${connection.id}` },
     );
+    await debounceTurns(turns);
     if (result.error) {
       console.warn(
         `[channels-forwarder] connection ${connection.id} failed: ${result.error}`,

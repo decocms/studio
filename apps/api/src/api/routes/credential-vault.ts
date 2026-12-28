@@ -3,6 +3,8 @@ import { Hono, type Context } from "hono";
 import { connectionProofKey, verifyStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
 import { configurationStateHash } from "@/mcp-clients/outbound/headers";
+import { ingestionConsented } from "@/monitoring/order-ingest-install";
+import { orderIngestUrls } from "@/monitoring/order-platforms";
 import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import {
   CREDENTIAL_ACCESS_TOKEN_READ_SCOPE,
@@ -120,6 +122,19 @@ async function authorizeVaultRequest(
   );
   if (!subject || subject.status !== "active") {
     return { ok: false, response: c.json({ error: "Unauthorized" }, 401) };
+  }
+
+  // The ingest worker reads a store only while the org consents, however the
+  // ingest was installed. Refused, it pauses the store.
+  const ingestUrl = orderIngestUrls()?.vtex;
+  if (
+    ingestUrl &&
+    subject.connection_url &&
+    URL.parse(subject.connection_url)?.origin ===
+      URL.parse(ingestUrl)?.origin &&
+    !(await ingestionConsented(ctx, organizationId))
+  ) {
+    return { ok: false, response: c.json({ error: "Forbidden" }, 403) };
   }
 
   const hasGrant = await ctx.storage.connectionCredentialVault.hasGrant({

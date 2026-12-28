@@ -3,7 +3,7 @@ description: >-
   Start a MinIO (S3-compatible) server as a detached container and wait until it
   accepts connections. MinIO only runs the server with an explicit command,
   which GitHub `services:` can't provide — so it has to be a step, not a service.
-  Shared by e2e.yml and storage-integration.yml so the pinned image version
+  Shared by the e2e and storage-integration jobs (test.yml) so the pinned image version
   lives in exactly one place.
 
 inputs:

@@ -10,10 +10,15 @@ import {
   FilePickerDialog,
   LAST_CONFIG_KEY,
 } from "@/components/file-picker/file-picker-dialog";
-import { matchSiteSlugConfig } from "@/components/file-picker/match-site-slug-config";
+import {
+  managedSiteConfig,
+  matchSiteSlugConfig,
+} from "@/components/file-picker/match-site-slug-config";
 import { useFileConfigsQuery } from "@/hooks/use-file-configs";
 import { useFilePickerUpload } from "@/hooks/use-file-picker";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
+import { isVtexVideoUrl } from "@/components/file-picker/asset-utils";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
 import { extractUrl } from "./extract-url";
 import { FieldLabel } from "./field-label";
@@ -21,6 +26,68 @@ import type { FieldProps } from "./field-props";
 import { basename, extension } from "./media-filename";
 import { MediaTransformControls } from "./media-transform-controls";
 import { resolveTargetConfigId } from "./resolve-target-config-id";
+import { videoEmbedUrl } from "./video-embed";
+
+/** Media Transforms' limits: a longer or larger video is delivered as uploaded. */
+const OPTIMIZABLE_VIDEO_BYTES = 16 * 1024 * 1024;
+const OPTIMIZABLE_VIDEO_SECONDS = 60;
+
+/** The file's duration in seconds, NaN when the browser cannot read it. */
+function videoDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    // A no-op on the browser-made blob: URL; it marks the src as escaped for CodeQL.
+    const src = encodeURI(URL.createObjectURL(file));
+    const done = (seconds: number) => {
+      URL.revokeObjectURL(src);
+      resolve(seconds);
+    };
+    video.preload = "metadata";
+    video.onloadedmetadata = () => done(video.duration);
+    video.onerror = () => done(Number.NaN);
+    video.src = src;
+  });
+}
+
+/** Whether the delivery CDN will serve this upload as is instead of an optimized copy. */
+async function exceedsVideoOptimization(
+  file: File,
+  uploadedBytes: number,
+): Promise<boolean> {
+  return (
+    uploadedBytes > OPTIMIZABLE_VIDEO_BYTES ||
+    (await videoDuration(file)) >= OPTIMIZABLE_VIDEO_SECONDS
+  );
+}
+
+/** The video's first frame as a JPEG, read from the local file (no request, no sound). */
+async function firstFrame(file: File): Promise<File | null> {
+  const video = document.createElement("video");
+  // A no-op on the browser-made blob: URL; it marks the src as escaped for CodeQL.
+  const src = encodeURI(URL.createObjectURL(file));
+  try {
+    video.muted = true;
+    video.preload = "auto";
+    await new Promise((resolve, reject) => {
+      video.onloadeddata = resolve;
+      video.onerror = reject;
+      video.src = src;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    const name = `${file.name.replace(/\.[^.]+$/, "")}-poster.jpg`;
+    return blob && new File([blob], name, { type: "image/jpeg" });
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+}
 
 function ExtBadge({ ext }: { ext: string }) {
   if (!ext) return null;
@@ -38,15 +105,19 @@ export function FileField({
   path,
   label,
   sandbox,
+  onPosterChange,
 }: FieldProps) {
   const t = useT();
   const project = useVirtualMCP(sandbox?.virtualMcpId);
   const explicitConfigId = project?.metadata?.assetStorageConfigId;
   const isVideo = schema.format === "video-uri";
   const strValue = extractUrl(value);
+  // The new media flow (embeds, posters, VTEX files) needs the org's flag.
+  const mediaFlow = useVtexMediaUpload();
+  const embedSrc = mediaFlow && isVideo ? videoEmbedUrl(strValue) : null;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
-  const fileName = strValue ? basename(strValue) : "";
+  const fileName = strValue ? basename(strValue, mediaFlow) : "";
   const ext = fileName ? extension(fileName) : "";
 
   // A connected `deco serve` writes uploads into the repository instead, so
@@ -63,8 +134,49 @@ export function FileField({
     configsQuery.data?.configs ?? [],
     sandbox?.siteSlug,
     explicitConfigId,
+    mediaFlow,
   );
   const lockedConfigId = lockedConfig?.id ?? null;
+  const fallbackConfigId = mediaFlow
+    ? (managedSiteConfig(configsQuery.data?.configs ?? [], sandbox?.siteSlug)
+        ?.id ?? null)
+    : null;
+
+  const targetConfigId = () =>
+    resolveTargetConfigId(
+      configsQuery.data?.configs ?? [],
+      lockedConfigId,
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(LAST_CONFIG_KEY)
+        : null,
+    );
+
+  /** Offers the uploaded video's first frame as the empty poster beside the field. */
+  function offerPoster(video: File | undefined) {
+    if (!mediaFlow || !isVideo || !video || !onPosterChange) return;
+    const setPoster = onPosterChange;
+    toast(t("sectionsEditor.fileField.posterOffer"), {
+      action: {
+        label: t("sectionsEditor.fileField.posterUse"),
+        onClick: async () => {
+          const frame = await firstFrame(video);
+          const configId = targetConfigId();
+          try {
+            if (!frame || !configId) throw new Error("no frame");
+            const result = await upload.mutateAsync({
+              configId,
+              file: frame,
+              virtualMcpId: sandbox?.virtualMcpId,
+              fallbackConfigId,
+            });
+            setPoster(result.publicUrl);
+          } catch {
+            toast.error(t("sectionsEditor.fileField.posterFailed"));
+          }
+        },
+      },
+    });
+  }
 
   async function handleFiles(files: FileList | File[] | null) {
     if (!files) return;
@@ -91,24 +203,33 @@ export function FileField({
       return;
     }
 
-    const targetConfigId = resolveTargetConfigId(
-      configsQuery.data?.configs ?? [],
-      lockedConfigId,
-      typeof window !== "undefined"
-        ? window.localStorage.getItem(LAST_CONFIG_KEY)
-        : null,
-    );
-    if (!targetConfigId) {
+    const configId = targetConfigId();
+    if (!configId) {
       setPickerOpen(true);
       return;
     }
 
     try {
       const result = await upload.mutateAsync({
-        configId: targetConfigId,
+        configId,
         file: list[0]!,
+        virtualMcpId: sandbox?.virtualMcpId,
+        fallbackConfigId,
       });
       onChange(result.publicUrl);
+      offerPoster(list[0]);
+      // The store's VTEX serves the file as uploaded (already compressed
+      // here); the delivery CDN's limits only concern Studio storage.
+      if (
+        mediaFlow &&
+        isVideo &&
+        result.vtex !== "uploaded" &&
+        (await exceedsVideoOptimization(list[0]!, result.size))
+      ) {
+        toast.info(t("sectionsEditor.fileField.videoNotOptimized"), {
+          description: t("sectionsEditor.fileField.videoNotOptimizedHint"),
+        });
+      }
       if (list.length > 1) {
         toast.info(
           t("sectionsEditor.fileField.multiFileWarning", {
@@ -169,7 +290,18 @@ export function FileField({
         )}
       >
         {strValue ? (
-          isVideo ? (
+          embedSrc ? (
+            <iframe
+              key={embedSrc}
+              src={embedSrc}
+              title={t("sectionsEditor.fileField.videoPreview")}
+              allow="encrypted-media; picture-in-picture"
+              // oxlint-disable-next-line react/iframe-missing-sandbox -- the frame is always youtube-nocookie.com or player.vimeo.com, so allow-same-origin keeps THEIR origin; YouTube's player stays blank without it
+              sandbox="allow-scripts allow-same-origin allow-presentation"
+              referrerPolicy="strict-origin-when-cross-origin"
+              className="block h-40 w-full border-0 bg-black"
+            />
+          ) : isVideo ? (
             <>
               <button
                 type="button"
@@ -247,7 +379,11 @@ export function FileField({
           type="url"
           value={strValue}
           onChange={(e) => onChange(e.target.value)}
-          placeholder="https://..."
+          placeholder={
+            mediaFlow && isVideo
+              ? t("sectionsEditor.fileField.videoUrlPlaceholder")
+              : "https://..."
+          }
           className="h-9 min-w-0 flex-1"
         />
         {!strValue && (
@@ -262,13 +398,15 @@ export function FileField({
             {t("sectionsEditor.fileField.browseButton")}
           </Button>
         )}
-        {isVideo && strValue && (
-          <MediaTransformControls
-            value={strValue}
-            onChange={onChange}
-            showMuted
-          />
-        )}
+        {isVideo &&
+          strValue &&
+          !(mediaFlow && (embedSrc || isVtexVideoUrl(strValue))) && (
+            <MediaTransformControls
+              value={strValue}
+              onChange={onChange}
+              showMuted
+            />
+          )}
         {strValue && (
           <Button
             type="button"
@@ -299,8 +437,13 @@ export function FileField({
           open={pickerOpen}
           onOpenChange={setPickerOpen}
           mode="any"
-          onSelect={(url) => onChange(url)}
+          onSelect={(url, uploaded) => {
+            onChange(url);
+            offerPoster(uploaded);
+          }}
           lockedConfigId={lockedConfigId ?? null}
+          virtualMcpId={sandbox?.virtualMcpId}
+          fallbackConfigId={fallbackConfigId}
         />
       )}
     </div>

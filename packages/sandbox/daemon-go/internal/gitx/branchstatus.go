@@ -255,7 +255,7 @@ func (m *BranchStatusMonitor) compute() *events.BranchMeta {
 	// For every other dirty path we still need the baseline: un-armed means boot
 	// has not settled (ArmBaseline runs at every boot outcome), so a non-user
 	// path here is boot dirt — reporting it as the user's work armed
-	// "Review & Publish" on an untouched, empty thread.
+	// "Review changes" on an untouched, empty thread.
 	if len(dirtyPaths) > 0 {
 		for p := range dirtyPaths {
 			if _, touched := userTouched[p]; touched {

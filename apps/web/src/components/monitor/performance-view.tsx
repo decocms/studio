@@ -2,7 +2,8 @@
  * The Monitor's Performance tab for a v7 site: how the CDN served it, from the
  * stats-lake warehouse (`/api/:org/monitor/:site/cdn/data`). Drawn with the
  * Monitor's own cards and charts; the standalone Monitor app keeps its fuller
- * screen with filters and bandwidth ratios.
+ * screen with filters and bandwidth ratios. A site deco doesn't host has no
+ * CDN here, so it gets only the Web Vitals its Deco Analytics tag measures.
  */
 
 import { type ReactNode, useState } from "react";
@@ -25,9 +26,11 @@ import {
 import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
 import { Page } from "@/components/page";
 import { storedExternalRegistration } from "@decocms/shared/deco-analytics";
 import {
+  isValidSiteSlug,
   resolveAgentSiteSlug,
   resolveAnalyticsSiteSlug,
 } from "@decocms/shared/site-slug";
@@ -40,7 +43,6 @@ import {
   type BreakdownRow,
   type CdnSummary,
   cacheColor,
-  fetchJson,
   formatBytes,
   formatCountry,
   formatNumber,
@@ -48,6 +50,10 @@ import {
   statusName,
   type TimelinePoint,
 } from "@/layouts/main-panel-tabs/cdn-tab";
+import {
+  fetchJson,
+  isNotConfigured,
+} from "@/layouts/main-panel-tabs/analytics-tab";
 import { relativeChange } from "@/layouts/main-panel-tabs/monitor-v8";
 import {
   SiteTelemetryMonitor,
@@ -58,16 +64,29 @@ import { KEYS } from "@/lib/query-keys";
 import {
   useProjectContext,
   useVirtualMCP,
-  useVirtualMCPsNonBlocking,
+  useVirtualMCPsNonBlockingRead,
 } from "@/sdk";
 import { weightedMean } from "./aggregate";
 import { RankedList } from "./analytics/panels";
-import type { SectionRange } from "./audience-view";
+import { type SectionRange, sectionRangeLabel } from "./audience-view";
 import { SegmentChips } from "./analytics/segment-bar";
+import { useAnalyticsStatus } from "./deco-analytics";
 import { DecoStack } from "./deco-stack";
 import { TopbarSelect } from "./topbar-select";
 import type { SiteProject } from "./org-insights";
 import { Spread, Trend } from "./parts";
+import {
+  ReadProblemState,
+  readProblem,
+  readProblemShort,
+} from "./read-problem";
+import {
+  ContactDecoButton,
+  LinkSiteButton,
+  RetryButton,
+} from "./notice-actions";
+import { SiteTokenNotice } from "./site-token-notice";
+import { SkeletonNotice } from "./skeleton-notice";
 import { ViewSwitch } from "./view-switch";
 
 const RANGES = ["today", "yesterday", "7d", "30d", "90d"] as const;
@@ -456,10 +475,19 @@ function UsageChart({ points }: { points: TimelinePoint[] }) {
 
 /** One v7 site's CDN performance, inside the Monitor. */
 function CdnPerformance({
+  projectId,
   base,
+  analyticsSite,
+  offCdnNotice,
   after,
 }: {
+  /** The project whose site this is, when there is one. */
+  projectId?: string;
   base: string;
+  /** Shown in place of the off-CDN screen when the cause is known to be another. */
+  offCdnNotice?: ReactNode;
+  /** The site in Deco Analytics, whose Web Vitals still show off deco's CDN. */
+  analyticsSite?: string;
   /** Drawn under the CDN, read over the same period. */
   after?: (range: Range) => ReactNode;
 }) {
@@ -488,14 +516,17 @@ function CdnPerformance({
   const countries = useCdnView<BreakdownRow[]>(base, "top-countries", range);
   const action = <RangeAction value={range} onChange={setRange} />;
 
-  if (summary.isError) {
+  if (summary.error) {
     return (
       <>
         {action}
-        <EmptyState
+        <ReadProblemState
+          error={summary.error}
           icon={<Globe01 className="size-5" />}
-          title={t("mainPanelTabs.cdnTab.errorTitle")}
-          description={(summary.error as Error).message}
+          shape="performance"
+          failedTitle={t("mainPanelTabs.cdnTab.errorTitle")}
+          projectId={projectId}
+          onRetry={() => void summary.refetch()}
         />
       </>
     );
@@ -507,11 +538,11 @@ function CdnPerformance({
       summary.data.total_requests === 0 &&
       !timeline.data?.some((p) => p.requests > 0));
   if (offCdn) {
+    if (offCdnNotice) return offCdnNotice;
     return (
       <>
         {action}
-        <p className="text-meta">{t("monitor.performance.offCdn")}</p>
-        {after?.(range)}
+        <OffCdn analyticsSite={analyticsSite}>{after?.(range)}</OffCdn>
       </>
     );
   }
@@ -634,7 +665,8 @@ const DECO_RANGE: Record<Range, SectionRange> = {
  * own telemetry for a Blocks v8 one (its own screen, as the Monitor app shows it).
  * A v8 project whose site sends no telemetry but reads Deco Analytics (one not
  * served by a Blocks v8 runtime) keeps the CDN view with its Deco Analytics
- * panels.
+ * panels. A site deco doesn't host (registered with Deco Analytics by domain)
+ * gets only its Web Vitals.
  */
 function SitePerformance({
   projectId,
@@ -647,16 +679,8 @@ function SitePerformance({
   const { org } = useProjectContext();
   const entity = useVirtualMCP(projectId);
   const v8 = useBlocksV8Project(projectId);
-  // A site deco doesn't host never reaches the CDN; its Deco Analytics is under Analytics.
   if (storedExternalRegistration(entity?.metadata)) {
-    return (
-      <Frame>
-        <EmptyState
-          icon={<Globe01 className="size-5" />}
-          title={t("monitor.performance.external")}
-        />
-      </Frame>
-    );
+    return <ExternalSitePerformance site={resolveAnalyticsSiteSlug(entity)} />;
   }
   if (v8) {
     // A v8 site reports under the site its token was issued for.
@@ -664,10 +688,12 @@ function SitePerformance({
     if (!v8Site) {
       return (
         <Frame>
-          <EmptyState
-            icon={<Globe01 className="size-5" />}
+          <SkeletonNotice
+            shape="performance"
+            illustration={<FeedbackIllustration kind="noSite" />}
             title={t("mainPanelTabs.cdnTab.noSiteTitle")}
             description={t("mainPanelTabs.monitorV8.noSiteBody")}
+            action={<LinkSiteButton projectId={projectId} />}
           />
         </Frame>
       );
@@ -682,11 +708,142 @@ function SitePerformance({
         key={v8Site}
         base={base}
         telemetry={telemetry}
-        cdn={<CdnSitePerformance projectId={projectId} project={project} />}
+        cdn={
+          <CdnSitePerformance
+            projectId={projectId}
+            project={project}
+            noTelemetry
+          />
+        }
       />
     );
   }
   return <CdnSitePerformance projectId={projectId} project={project} />;
+}
+
+/** Deco Analytics windows, so the period names the data it reads. */
+const VITALS_RANGES = [
+  "24h",
+  "7d",
+  "30d",
+] as const satisfies readonly SectionRange[];
+
+function ExternalSitePerformance({ site }: { site: string | null }) {
+  const valid = site !== null && isValidSiteSlug(site);
+  return valid ? (
+    <ExternalVitals site={site} />
+  ) : (
+    <Frame>
+      <ExternalEmpty />
+    </Frame>
+  );
+}
+
+function ExternalEmpty() {
+  return <OffCdnNotice />;
+}
+
+/** Nothing reaches deco's CDN, so nothing is counted; say so over the screen's shape. */
+function OffCdnNotice() {
+  const t = useT();
+  return (
+    <SkeletonNotice
+      shape="performance"
+      illustration={<FeedbackIllustration kind="offCdn" />}
+      title={t("monitor.performance.offCdnNotice.title")}
+      description={t("monitor.performance.offCdnNotice.description")}
+      action={<ContactDecoButton />}
+    />
+  );
+}
+
+/**
+ * Off deco's CDN the only numbers left are the Web Vitals from Deco Analytics.
+ * A site registered there keeps them under a one-line note; any other would
+ * get a blank screen, so it gets the notice instead.
+ */
+function OffCdn({
+  analyticsSite,
+  children,
+}: {
+  analyticsSite?: string;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const status = useAnalyticsStatus(
+    org.slug,
+    { analyticsSite: analyticsSite ?? "" },
+    analyticsSite !== undefined,
+  );
+  if (analyticsSite !== undefined && status.isLoading) {
+    return <Skeleton className="h-64" />;
+  }
+  if (status.data?.registered !== true) return <OffCdnNotice />;
+  return (
+    <>
+      <p className="text-meta">{t("monitor.performance.offCdn")}</p>
+      {children}
+    </>
+  );
+}
+
+function ExternalVitals({ site }: { site: string }) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const [range, setRange] = useState<SectionRange>("7d");
+  const project = { analyticsSite: site };
+  const status = useAnalyticsStatus(org.slug, project);
+
+  let body: ReactNode;
+  if (status.isLoading) {
+    body = <Skeleton className="h-64" />;
+  } else if (status.error) {
+    body = isNotConfigured(status.error) ? (
+      <EmptyState
+        icon={<Globe01 className="size-5" />}
+        title={t("mainPanelTabs.analyticsTab.backendNotConfiguredTitle")}
+        description={t(
+          "mainPanelTabs.analyticsTab.backendNotConfiguredDescription",
+        )}
+      />
+    ) : (
+      <EmptyState
+        icon={<Globe01 className="size-5" />}
+        title={t("mainPanelTabs.analyticsTab.statusError")}
+      >
+        <RetryButton onRetry={() => void status.refetch()} />
+      </EmptyState>
+    );
+  } else if (!status.data?.registered) {
+    body = <ExternalEmpty />;
+  } else {
+    body = (
+      <>
+        <SegmentChips />
+        <DecoStack project={project} section="vitals" range={range} />
+      </>
+    );
+  }
+
+  return (
+    <Frame>
+      <Page.Actions>
+        <TopbarSelect
+          label={t("monitor.audience.range")}
+          period
+          value={range}
+          options={VITALS_RANGES.map((r) => ({
+            value: r,
+            label: sectionRangeLabel(r, t),
+          }))}
+          onChange={setRange}
+        />
+      </Page.Actions>
+      <p className="text-meta">{t("monitor.performance.offCdn")}</p>
+      {body}
+    </Frame>
+  );
 }
 
 /** The v8 screen once the site has sent telemetry; the CDN view if it never did. */
@@ -714,9 +871,12 @@ function TelemetryOrCdn({
 function CdnSitePerformance({
   projectId,
   project,
+  noTelemetry = false,
 }: {
   projectId: string;
   project: SiteProject | undefined;
+  /** A v8 site that sent nothing: off the CDN too, it is missing its token. */
+  noTelemetry?: boolean;
 }) {
   const t = useT();
   const { org } = useProjectContext();
@@ -725,10 +885,12 @@ function CdnSitePerformance({
   if (!site) {
     return (
       <Frame>
-        <EmptyState
-          icon={<Globe01 className="size-5" />}
+        <SkeletonNotice
+          shape="performance"
+          illustration={<FeedbackIllustration kind="noSite" />}
           title={t("mainPanelTabs.cdnTab.noSiteTitle")}
           description={t("mainPanelTabs.cdnTab.noSiteBody")}
+          action={<LinkSiteButton projectId={projectId} />}
         />
       </Frame>
     );
@@ -737,7 +899,14 @@ function CdnSitePerformance({
     <Frame>
       <CdnPerformance
         key={site}
+        projectId={projectId}
         base={`/api/${org.slug}/monitor/${encodeURIComponent(site)}`}
+        analyticsSite={project?.analyticsSite}
+        offCdnNotice={
+          noTelemetry ? (
+            <SiteTokenNotice shape="performance" projectId={projectId} />
+          ) : undefined
+        }
         after={(range) =>
           project && (
             <>
@@ -892,12 +1061,14 @@ function OrgPerformance({
   const { org } = useProjectContext();
   const [range, setRange] = useState<Range>("7d");
   const prev = previousWindow(range);
-  const entities = useVirtualMCPsNonBlocking();
+  const { items: entities, settled: known } = useVirtualMCPsNonBlockingRead();
   // A Blocks v8 site's traffic is its own telemetry, read in the project, not the CDN's.
   const v8 = projects.map((p) =>
     blocksV8Project(entities.find((e) => e.id === p.id)),
   );
-  const onCdn = projects.filter((_, i) => !v8[i]);
+  // Until the projects load, none reads as v8: reading the CDN then would show
+  // numbers that vanish once they do.
+  const onCdn = known ? projects.filter((_, i) => !v8[i]) : [];
   const base = (p: SiteProject) =>
     `/api/${org.slug}/monitor/${encodeURIComponent(p.analyticsSite)}`;
   const summaries = useQueries({
@@ -920,7 +1091,7 @@ function OrgPerformance({
     ),
   });
   const action = <RangeAction value={range} onChange={setRange} />;
-  const loading = summaries.some((q) => q.isLoading);
+  const loading = !known || summaries.some((q) => q.isLoading);
 
   const all = projects
     .map((project, i) => {
@@ -938,29 +1109,52 @@ function OrgPerformance({
       (a, b) =>
         (b.summary?.total_requests ?? -1) - (a.summary?.total_requests ?? -1),
     );
-  // A project whose CDN read failed is left out; the error shows only when
-  // every read failed (the warehouse is down, not one project unreadable).
-  const rows = all.filter((r) => !r.error);
-  const serving = rows.filter((r) => (r.summary?.total_requests ?? 0) > 0);
+  // A project whose CDN read failed stays listed with the reason, and the
+  // totals leave it out; the whole screen is the error only when every read failed.
+  const unread = all.filter((r) => r.error);
+  const serving = all.filter(
+    (r) => !r.error && (r.summary?.total_requests ?? 0) > 0,
+  );
+  const unreadNote = unread.length > 0 && (
+    <p className="text-meta">
+      {t("monitor.performance.org.unread", {
+        count: unread.length,
+        projects: unread.map((r) => r.project.title).join(", "),
+      })}
+    </p>
+  );
 
+  // No CDN traffic is expected from them, so "no traffic" would read as missing data.
+  const allV8 = all.length > 0 && all.every((r) => r.v8);
   if (!loading && serving.length === 0) {
-    const failed = rows.length === 0 ? all.find((r) => r.error)?.error : null;
+    const failed = unread.length === all.length ? unread[0]?.error : null;
     return (
       <>
         {action}
         {failed ? (
-          <EmptyState
+          <ReadProblemState
+            error={failed}
             icon={<Globe01 className="size-5" />}
-            tone="error"
-            title={t("mainPanelTabs.cdnTab.errorTitle")}
-            description={failed.message}
+            shape="performance"
+            failedTitle={t("mainPanelTabs.cdnTab.errorTitle")}
           />
         ) : (
-          <EmptyState
-            icon={<Globe01 className="size-5" />}
-            title={t("monitor.performance.org.emptyTitle")}
-            description={t("monitor.performance.org.emptyDesc")}
-          />
+          <>
+            {unreadNote}
+            <EmptyState
+              icon={<Globe01 className="size-5" />}
+              title={
+                allV8
+                  ? t("monitor.performance.org.v8Title")
+                  : t("monitor.performance.org.emptyTitle")
+              }
+              description={
+                allV8
+                  ? t("monitor.performance.org.v8Desc")
+                  : t("monitor.performance.org.emptyDesc")
+              }
+            />
+          </>
         )}
       </>
     );
@@ -986,66 +1180,75 @@ function OrgPerformance({
       : [];
   });
 
-  return (
-    <>
-      {action}
-      {loading && serving.length === 0 ? (
+  // Nothing read yet: the project list would turn into the empty state once
+  // the reads come back without traffic, so it waits with the numbers.
+  if (loading && serving.length === 0) {
+    return (
+      <>
+        {action}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.requests")}
-              value={formatNumber(requests)}
-              caption={
-                comparable && (
-                  <Trend
-                    change={relativeChange(
-                      requests,
-                      sum((s) => s.total_requests, "previous"),
-                    )}
-                    better="none"
-                    reference=""
-                  />
-                )
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.cacheHit")}
-              value={formatRatio(weightedMean(cache) ?? 0)}
-              caption={
-                <Spread
-                  values={cache}
-                  format={formatRatio}
-                  lowerIsBetter={false}
+        <Skeleton className="h-64" />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {action}
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.requests")}
+            value={formatNumber(requests)}
+            caption={
+              comparable && (
+                <Trend
+                  change={relativeChange(
+                    requests,
+                    sum((s) => s.total_requests, "previous"),
+                  )}
+                  better="none"
+                  reference=""
                 />
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.avgLatency")}
-              value={formatMs(weightedMean(latency))}
-              caption={
-                <Spread values={latency} format={formatMs} lowerIsBetter />
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.errors5xx")}
-              value={formatNumber(errors)}
-              caption={
-                <span className="text-meta">
-                  {t("monitor.performance.errorShare", {
-                    share: shareOf(errors, requests),
-                  })}
-                </span>
-              }
-            />
-          </div>
+              )
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.cacheHit")}
+            value={formatRatio(weightedMean(cache) ?? 0)}
+            caption={
+              <Spread
+                values={cache}
+                format={formatRatio}
+                lowerIsBetter={false}
+              />
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.avgLatency")}
+            value={formatMs(weightedMean(latency))}
+            caption={
+              <Spread values={latency} format={formatMs} lowerIsBetter />
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.errors5xx")}
+            value={formatNumber(errors)}
+            caption={
+              <span className="text-meta">
+                {t("monitor.performance.errorShare", {
+                  share: shareOf(errors, requests),
+                })}
+              </span>
+            }
+          />
         </div>
-      )}
+      </div>
+      {unreadNote}
       {sites.length > 0 && <StackedRequests sites={sites} />}
       <section className="surface shrink-0 overflow-hidden">
         <table className="w-full text-sm">
@@ -1069,7 +1272,7 @@ function OrgPerformance({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
+            {all.map((row) => {
               const s = row.summary;
               const live = s && s.total_requests > 0;
               return (
@@ -1091,6 +1294,14 @@ function OrgPerformance({
                   {row.loading ? (
                     <td colSpan={4} className="px-4 py-2.5">
                       <Skeleton className="ml-auto h-5 w-48" />
+                    </td>
+                  ) : row.error ? (
+                    <td
+                      colSpan={4}
+                      className="text-meta px-4 py-2.5 text-right"
+                      title={row.error.message}
+                    >
+                      {readProblemShort(readProblem(row.error), t)}
                     </td>
                   ) : live ? (
                     <>
@@ -1148,8 +1359,8 @@ function shareOf(part: number, whole: number): string {
 }
 
 /**
- * The Performance tab: one project in full (CDN on v7, telemetry on v8), or
- * every project at once.
+ * The Performance tab: one project in full (CDN on v7, telemetry on v8, Web
+ * Vitals for a site deco doesn't host), or every project at once.
  */
 export function PerformanceScreen({
   projects,

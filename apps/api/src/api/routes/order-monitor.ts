@@ -10,7 +10,7 @@
  *   GET /traffic?at=&tz=&site=           → the sites' visitors (Deco Analytics), from the lake
  *
  *   GET /admin-orgs                      → whether you may look into other orgs, and which
- *   GET|PUT /alert-emails                → whether you get the org's new alerts by email
+ *   GET|PUT /alert-emails                → which of the org's new alerts you get by email
  *
  * `:connectionId` must be an active ingest install of the org in the path; the
  * lake read runs as that org's own user regardless.
@@ -154,6 +154,26 @@ async function storeAgentIds(
   return [...new Set(agents.map((a) => a.agentId))];
 }
 
+/** PUT /alert-emails. An omitted `onlyCritical` keeps its saved value. */
+export const AlertEmailSettingsBody = z.object({
+  subscribed: z.boolean(),
+  onlyCritical: z.boolean().optional(),
+});
+
+/** What a PUT saves: turning email off also clears critical-only, so turning
+ * it back on starts from every alert. */
+export function nextEmailSettings(
+  current: { onlyCritical: boolean },
+  body: z.infer<typeof AlertEmailSettingsBody>,
+) {
+  return body.subscribed
+    ? {
+        subscribed: true,
+        onlyCritical: body.onlyCritical ?? current.onlyCritical,
+      }
+    : { subscribed: false, onlyCritical: false };
+}
+
 /** `?at=`: any past instant, default now; the future is clamped to now. */
 function parseAt(raw: string | undefined): Date | null {
   if (!raw) return new Date();
@@ -182,12 +202,9 @@ export const createOrderMonitorRoutes = () => {
     if (g instanceof Response) return g;
     const userId = getUserId(g.ctx);
     if (!userId) return c.json({ error: "Unauthorized" }, 401);
-    return c.json({
-      subscribed: await g.ctx.storage.alerts.isEmailSubscribed(
-        g.organizationId,
-        userId,
-      ),
-    });
+    return c.json(
+      await g.ctx.storage.alerts.getEmailSettings(g.organizationId, userId),
+    );
   });
 
   app.put("/alert-emails", async (c) => {
@@ -195,18 +212,17 @@ export const createOrderMonitorRoutes = () => {
     if (g instanceof Response) return g;
     const userId = getUserId(g.ctx);
     if (!userId) return c.json({ error: "Unauthorized" }, 401);
-    const body = z
-      .object({ subscribed: z.boolean() })
-      .safeParse(await c.req.json().catch(() => null));
-    if (!body.success) {
-      return c.json({ error: "subscribed must be a boolean" }, 400);
-    }
-    await g.ctx.storage.alerts.setEmailSubscribed(
-      g.organizationId,
-      userId,
-      body.data.subscribed,
+    const body = AlertEmailSettingsBody.safeParse(
+      await c.req.json().catch(() => null),
     );
-    return c.json({ subscribed: body.data.subscribed });
+    if (!body.success) {
+      return c.json({ error: z.prettifyError(body.error) }, 400);
+    }
+    const alerts = g.ctx.storage.alerts;
+    const current = await alerts.getEmailSettings(g.organizationId, userId);
+    const settings = nextEmailSettings(current, body.data);
+    await alerts.setEmailSettings(g.organizationId, userId, settings);
+    return c.json(settings);
   });
 
   app.get("/ingest", async (c) => {

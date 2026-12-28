@@ -78,7 +78,7 @@ const STATES: Record<string, Partial<SelectCmsHeaderButtonInput>> = {
     pr: openPr,
     reviews: reviews({ mergeableState: "blocked" }),
   },
-  reviewAndPublish: { branch: ready({ aheadOfBase: 1 }) },
+  reviewChanges: { branch: ready({ aheadOfBase: 1 }) },
   getLatest: { branch: ready({ behindBase: 2 }) },
   upToDate: {},
 };
@@ -141,21 +141,21 @@ describe("hosted v8 header button", () => {
     );
   });
 
-  test("with unpublished work, Review & Publish has no chevron", () => {
-    const selected = select(STATES.reviewAndPublish ?? {});
+  test("with unpublished work, Review changes has no chevron", () => {
+    const selected = select(STATES.reviewChanges ?? {});
     // The item a hosted draft used to filter out by hand.
     expect(selected.menu.map((item) => item.key)).toEqual(["request-approval"]);
     const view = renderHeaderButton(hostedCmsHeaderButton(selected));
     const primary = view.getByRole("button", {
-      name: en["thread.cmsActions.reviewAndPublish"],
+      name: en["thread.cmsActions.reviewChanges"],
     });
     // Only its own label: nothing else reserves width.
-    expect(primary.textContent).toBe(en["thread.cmsActions.reviewAndPublish"]);
+    expect(primary.textContent).toBe(en["thread.cmsActions.reviewChanges"]);
     expect(view.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 
   test("v7 keeps the split button and its menu", () => {
-    const view = renderHeaderButton(select(STATES.reviewAndPublish ?? {}));
+    const view = renderHeaderButton(select(STATES.reviewChanges ?? {}));
     const trigger = view.getByRole("button", { name: "More actions" });
     expect(trigger).toBeInTheDocument();
     expect(trigger).not.toBeDisabled();
@@ -187,7 +187,7 @@ describe("hosted v8 header state (changes.list, never git)", () => {
     );
   };
 
-  test("listed changes are the count: Review & Publish", () => {
+  test("listed changes are the count: Review 2 changes", () => {
     expect(hostedHeaderState(list(["Home", "Footer"]), "draft-1")).toEqual({
       branchMeta: {
         kind: "ready",
@@ -201,14 +201,15 @@ describe("hosted v8 header state (changes.list, never git)", () => {
       },
       publishableChangeCount: 2,
     });
-    expect(button(["Home", "Footer"]).label).toBe(
-      en["thread.cmsActions.reviewAndPublish"],
+    expect(button(["Home", "Footer"]).label).toBe("Review 2 changes");
+    expect(button(["Home"]).label).toBe(
+      en["thread.cmsActions.reviewChangesOne"],
     );
   });
 
   test("no changes: nothing to publish, and nothing to get", () => {
     const empty = button([]);
-    expect(empty.label).not.toBe(en["thread.cmsActions.reviewAndPublish"]);
+    expect(empty.label).not.toBe(en["thread.cmsActions.reviewChanges"]);
     expect(empty.menu).toEqual([]);
   });
 

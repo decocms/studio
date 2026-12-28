@@ -161,6 +161,36 @@ export async function linkProjectSite(
 }
 
 /**
+ * Whether `slug` could become a site of `organizationId` now: the same rules
+ * as {@link linkProjectSite}, for no project yet. Read-only.
+ */
+export async function siteSlugAvailability(
+  deps: SiteClaimDeps,
+  input: { slug: string; organizationId: string },
+): Promise<
+  { available: true } | { available: false; reason: SiteClaimRefusal }
+> {
+  const row = await deps.orgSites.getBySlug(input.slug);
+  if (row) {
+    if (row.organizationId === null)
+      return { available: false, reason: "reserved" };
+    if (row.organizationId !== input.organizationId) {
+      return { available: false, reason: "other-org" };
+    }
+    return row.projectId === null
+      ? { available: true }
+      : { available: false, reason: "linked-elsewhere" };
+  }
+  if (await deps.otherOrgNamingSlug?.(input.slug, input.organizationId)) {
+    return { available: false, reason: "other-org-project" };
+  }
+  if (await deps.isDecoSite(input.slug)) {
+    return { available: false, reason: "deco.cx" };
+  }
+  return { available: true };
+}
+
+/**
  * The link made when a project is created or imported: its `siteSlug`, if it
  * has a valid one. Best-effort — logs and answers null instead of failing the
  * project's creation. A refused project keeps the slug unlinked (it can't

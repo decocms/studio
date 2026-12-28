@@ -104,7 +104,7 @@ const KNOWN_POST_KEYS = [
   "seo",
   "extraProps",
   "scheduledDatetime",
-  // Owned by Studio too, but written by status moves / `stampPostModified`.
+  // Owned by Studio too: written by status moves, and the date fields in `PostSettings`.
   "status",
   "dateModified",
   "planning",

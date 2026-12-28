@@ -52,6 +52,27 @@ export function delegableRepositories(
 }
 
 /**
+ * What the user may delegate in one installation, and how many repositories
+ * they can see there without administering them. The chooser uses that count
+ * to explain an empty list instead of showing it bare.
+ */
+export interface InstallationAccess {
+  repositories: RepositoryChoice[];
+  nonAdminCount: number;
+}
+
+export function installationAccess(
+  pages: InstallationRepositoriesPage[],
+): InstallationAccess {
+  const repositories = pages.flatMap(delegableRepositories);
+  const visible = pages.reduce(
+    (sum, page) => sum + page.repositories.length,
+    0,
+  );
+  return { repositories, nonAdminCount: visible - repositories.length };
+}
+
+/**
  * How many more pages follow the first. GitHub sends `total_count`; without
  * it a full page means "maybe more", which the walker resolves sequentially.
  */
@@ -130,7 +151,7 @@ export function preselectedRepositoryIds(
 interface FlowAccessEntry {
   expiresAt: number;
   installations?: GithubInstallation[];
-  repositories: Map<number, RepositoryChoice[]>;
+  repositories: Map<number, InstallationAccess>;
 }
 
 /**
@@ -150,7 +171,7 @@ export class FlowAccessCache {
   repositories(
     flowId: string,
     installationId: number,
-  ): RepositoryChoice[] | undefined {
+  ): InstallationAccess | undefined {
     return this.live(flowId)?.repositories.get(installationId);
   }
 
@@ -164,9 +185,9 @@ export class FlowAccessCache {
   rememberRepositories(
     flowId: string,
     installationId: number,
-    repositories: RepositoryChoice[],
+    access: InstallationAccess,
   ): void {
-    this.entry(flowId).repositories.set(installationId, repositories);
+    this.entry(flowId).repositories.set(installationId, access);
   }
 
   forget(flowId: string): void {

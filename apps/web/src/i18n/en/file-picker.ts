@@ -41,4 +41,16 @@ export const filePicker = {
   "filePicker.filePickerDialog.uploadSizeLimit": "Up to 100 MB.",
   "filePicker.filePickerDialog.uploading": "Uploading…",
   "filePicker.filePickerDialog.useThis": "Use this",
+  "filePicker.upload.vtexUploaded": "Saved to the store's VTEX",
+  "filePicker.upload.savedToStudio": "Saved to Studio storage",
+  "filePicker.upload.bucketRefused": "Your bucket refused the file.",
+  "filePicker.upload.vtexMissingPermission": "The store refused the VTEX key.",
+  "filePicker.upload.vtexTooLarge":
+    "VTEX takes images up to 4 MB and MP4 videos up to 30 MB.",
+  "filePicker.upload.vtexUnsupportedType":
+    "VTEX doesn't take this file format.",
+  "filePicker.upload.vtexFailed": "VTEX didn't take the file.",
+  "filePicker.upload.optimizingVideo": "Compressing video… {percent}%",
+  "filePicker.upload.tooLarge":
+    "Over 100 MB even after compression. Shorten or compress it, then upload again.",
 } as const;

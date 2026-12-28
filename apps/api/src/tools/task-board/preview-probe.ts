@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireAuth } from "@/core/studio-context";
-import { isTrustedPreviewHost } from "@/git-providers/preview-url";
+import {
+  isOnPreviewHost,
+  isTrustedPreviewHost,
+} from "@/git-providers/preview-url";
 
 /**
  * Is a PR's deploy preview actually up?
@@ -25,13 +28,19 @@ const PROBE_TIMEOUT_MS = 8000;
 /** Whether the preview at `url` answers right now. */
 export async function probePreview(
   url: string,
+  previewHosts: readonly string[] = [],
 ): Promise<{ available: boolean; status: number | null }> {
   // This makes the server fetch a URL chosen by the caller, so it is gated on
   // the same allowlist that decides whether a preview may be SHOWN at all
   // (previews are lifted from PR comments, which outside contributors write).
   // Re-checked here rather than trusted from the card: the input is an
   // argument, not something the card proves it got from `prs-get`.
-  if (!isTrustedPreviewHost(url)) {
+  // A card's recorded preview passes on a host the org set for one of its
+  // repositories (see `acceptPreviewUrl`).
+  if (
+    !isTrustedPreviewHost(url) &&
+    !previewHosts.some((host) => isOnPreviewHost(url, host))
+  ) {
     return { available: false, status: null };
   }
 
@@ -76,6 +85,12 @@ export const TASK_BOARD_PREVIEW_PROBE = defineTool({
   handler: async ({ url }, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
-    return await probePreview(url);
+    const organizationId = ctx.organization?.id;
+    const previewHosts = organizationId
+      ? (await ctx.storage.repositories.listByOrg(organizationId))
+          .map((r) => r.previewHost)
+          .filter((h): h is string => !!h)
+      : [];
+    return await probePreview(url, previewHosts);
   },
 });

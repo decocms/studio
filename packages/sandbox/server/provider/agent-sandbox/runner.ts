@@ -59,6 +59,7 @@ import {
   extraAppsPatch,
   gitCredentialRefreshPatch,
   withSandboxLock,
+  workloadPackageManager,
 } from "../shared";
 import type { RunnerStateStore, RunnerStateStoreOps } from "../state-store";
 import type {
@@ -1601,14 +1602,7 @@ export class AgentSandboxProvider {
   ) {
     return buildConfigPayload({
       runtime: opts?.workload?.runtime ?? "node",
-      packageManager: opts?.workload?.packageManager
-        ? {
-            name: opts.workload.packageManager,
-            ...(opts.workload.packageManagerPath
-              ? { path: opts.workload.packageManagerPath }
-              : {}),
-          }
-        : null,
+      packageManager: workloadPackageManager(opts?.workload),
       repo: opts?.repo ?? null,
       extraRepos: opts?.extraRepos ?? [],
       port: opts?.workload?.devPort ?? DEFAULT_DEV_PORT,

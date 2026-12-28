@@ -25,6 +25,7 @@ import { createCredentialVaultRoutes } from "./credential-vault";
 import { createDownstreamTokenRoutes } from "./downstream-token";
 import { createSandboxSignInRoutes } from "./sandbox-sign-in";
 import { createGitProviderRoutes } from "./git-providers";
+import { createWordpressConnectRoutes } from "./wordpress-connect";
 import { createFileUploadRoutes } from "./file-uploads";
 import { createKVRoutes } from "./kv";
 import { createOrgFsRoutes } from "./org-fs";
@@ -40,6 +41,7 @@ import { createInternalRepositoryRoutes } from "./internal-repositories";
 import { createOrganizationNoticeServiceRoutes } from "./organization-notices-service";
 import { createChannelAccountServiceRoutes } from "./channel-accounts-service";
 import { createChannelEventsRoutes } from "./channels-events";
+import { createChannelFilesRoutes } from "./channels-files";
 import { createTaskBoardImportRoutes } from "./task-board-import";
 import { createTaskBoardResolveRoutes } from "./task-board-resolve";
 import { createObjectStorageRoutes } from "./object-storage";
@@ -112,6 +114,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.route("/", createDownstreamTokenRoutes()); // /api/:org/connections/:connectionId/oauth-token
   app.route("/", createSandboxSignInRoutes()); // /api/:org/connections/:connectionId/sandbox-sign-in
   app.route("/", createGitProviderRoutes()); // /api/:org/git-providers/:type/connect
+  app.route("/", createWordpressConnectRoutes()); // /api/:org/wordpress/{connect,callback}
   app.route("/", createCredentialVaultRoutes()); // /api/:org/vault/connections/:connectionId/access-token
   app.route("/", createTaskBoardImportRoutes()); // /api/:org/internal/task-board/import — service-token batch import
   app.route("/", createTaskBoardResolveRoutes()); // /api/:org/internal/task-board/resolve, service-token call for cards whose Deco Score check passes
@@ -119,6 +122,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.route("/", createOrganizationNoticeServiceRoutes()); // /api/:org/internal/organization-notices
   app.route("/", createChannelAccountServiceRoutes()); // /api/:org/internal/channel-accounts
   app.route("/", createChannelEventsRoutes()); // /api/:org/channels/connections/:connectionId/{events,uploads} — a channel worker's own token; /api/channels/ingest (app.ts) needs no path
+  app.route("/", createChannelFilesRoutes()); // /api/:org/channels/connections/:connectionId/files — a virtual connection's attachments and pictures
   app.route("/", createInternalRepositoryRoutes()); // /api/:org/internal/repositories/... — service-token repository reads
   app.route("/", createThreadOutputsRoutes()); // /api/:org/threads/:threadId/outputs
   app.route("/tools", createToolsRestRoutes()); // /api/:org/tools[/:toolName] — REST builtin-tool dispatch

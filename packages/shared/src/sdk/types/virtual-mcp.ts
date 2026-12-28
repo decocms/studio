@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
-import { THREAD_RUNTIMES } from "../../thread/session-runtime";
+import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -64,10 +64,6 @@ const TABS_MAX = 20;
 
 /** Cap on knowledge files attached to an agent. */
 const KNOWLEDGE_MAX = 100;
-
-/** Cap on releases (named branches) per agent. Exported so the UI can gate
- * creation at the cap instead of letting the write 400 on the server. */
-export const RELEASES_MAX = 300;
 
 /** Cap on runtime env vars injected per sandbox. */
 const RUNTIME_ENV_MAX = 100;
@@ -474,6 +470,29 @@ const RuntimeMetadataSchema = z.object({
     .describe(
       "Additional monorepo apps previewed beside the one at `path`, each run by its own dev server on the main app's install. Started only when the organization's `multi_app_preview` flag is on.",
     ),
+  installCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that replaces the package manager's install (e.g. installing one workspace of a monorepo). Runs in `path` (repo root when unset). Null/absent/blank means the package manager's default install.",
+    ),
+  devCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
+    ),
+  vmSize: z
+    .enum(VM_SIZES)
+    .nullable()
+    .optional()
+    .describe(
+      "Size of the Freestyle VM a new sandbox runs on: `medium` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 32 GB disk). Null/absent means `medium`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
+    ),
   env: z
     .array(RuntimeEnvEntrySchema)
     .max(RUNTIME_ENV_MAX)
@@ -579,10 +598,22 @@ const SandboxRecordShape = {
         .describe(
           "Extra app paths the sandbox was given at SANDBOX_START; null when none were sent.",
         ),
+      installCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "metadata.runtime.installCommand at the time of SANDBOX_START",
+        ),
+      devCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("metadata.runtime.devCommand at the time of SANDBOX_START"),
     })
     .optional()
     .describe(
-      "Snapshot of metadata.runtime fields (selected/port/path/apps) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
+      "Snapshot of metadata.runtime fields (selected/port/path/apps/installCommand/devCommand) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
     ),
 } satisfies z.ZodRawShape;
 
@@ -785,21 +816,6 @@ const fastPreviewInPlaceMetadataField = z
   );
 
 /**
- * Reusable `metadata.pullRequestDrafts` field — per-project opt-in layered on
- * Fast Preview. When on, picking an open pull request in the version switcher
- * opens it as a CMS draft on its branch, rendered on the pull request's deploy
- * preview (its code, the branch's content through `?__draft=`), instead of
- * starting a coding sandbox. Requires `fastPreview`; inert on its own.
- */
-const pullRequestDraftsMetadataField = z
-  .boolean()
-  .nullable()
-  .optional()
-  .describe(
-    "With Fast Preview on, open a pull request from the version switcher as a CMS draft rendered on its deploy preview, instead of a coding sandbox. Requires fastPreview.",
-  );
-
-/**
  * Reusable `metadata.previewServerUrl` field — the deployment the CMS preview
  * renders against. Usually the live production site, but any deco-runtime
  * deployment works (a local `https://localhost:3100` during development, a
@@ -813,44 +829,6 @@ const previewServerUrlMetadataField = z
   .optional()
   .describe(
     "Preview server URL — the deployment the CMS preview renders against (often the live site, e.g. https://acme.com). Painted in the preview iframe, and the render target for Fast Preview drafts. Supersedes the legacy productionUrl key.",
-  );
-
-/**
- * A named, color-coded release: a working version of the site backed by a git
- * branch. `metadata.releases` is a curated, user-managed list — NOT the full
- * git branch list — so the switcher shows only versions people named, never
- * every branch. The base branch renders as "No ar" and is never stored here;
- * the branch stays the content source of truth while name + color are Studio's.
- */
-export const ReleaseSchema = z.object({
-  branch: z.string().describe("Git branch backing this release"),
-  name: z.string().describe('User-facing name, e.g. "Black Friday 2026"'),
-  color: z.string().describe("Dot color token shown in the version switcher"),
-  createdBy: z.string().optional().describe("User ID who created the release"),
-  createdAt: z.string().optional().describe("ISO 8601 creation timestamp"),
-  runtime: z
-    .enum(THREAD_RUNTIMES)
-    .optional()
-    .describe(
-      "Session runtime the release was created in. Picking a 'sandbox' release opens a coding session on its branch, since a CMS session renders production's code and would hide the branch's code changes. Absent ⇒ the project's default.",
-    ),
-  preview: z
-    .enum(["pull-request"])
-    .optional()
-    .describe(
-      "Where a CMS session on this release renders. 'pull-request': the deploy preview of the branch's open pull request, so its code changes show beside the branch's content. Absent ⇒ the project's preview server.",
-    ),
-});
-
-export type Release = z.infer<typeof ReleaseSchema>;
-
-const releasesMetadataField = z
-  .array(ReleaseSchema)
-  .max(RELEASES_MAX)
-  .nullable()
-  .optional()
-  .describe(
-    "Curated list of named, branch-backed releases shown in the version switcher. The base branch ('No ar') is derived, not stored here.",
   );
 
 /**
@@ -938,6 +916,13 @@ const VirtualMcpMetadataFields = {
     .describe(
       "Blocks form: opt in to showing a field's schema description as a hover tooltip on its title, instead of the default inline text below the title.",
     ),
+  vtexMediaUpload: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe(
+      "CMS images (up to 4 MB) and MP4 videos (up to 30 MB) go straight to the store's VTEX File Manager through the project's one VTEX connection (raw upload, authorized as its VTEX_FILE_MANAGER_UPLOAD tool); videos play through the connection's /media route. Other files, and any refusal or failure, save to the project's bucket. Off by default: turn it on only when the store's VTEX key has the \"Upload Image\" License Manager resource.",
+    ),
   legacyBlogPostFormat: z
     .boolean()
     .nullable()
@@ -946,9 +931,7 @@ const VirtualMcpMetadataFields = {
       "Blog: edit a post's body as one HTML document in `post.content` (the format sites built before `sections` read), instead of blocks in `post.sections`.",
     ),
   fastPreview: fastPreviewMetadataField,
-  releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
-  pullRequestDrafts: pullRequestDraftsMetadataField,
 } as const satisfies z.ZodRawShape;
 
 /**

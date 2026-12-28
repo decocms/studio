@@ -66,15 +66,9 @@ const ALWAYS_INCLUDE = [
   // externalized — so at runtime the bundle reaches into top-level
   // dist/server/node_modules/<pkg>/ for whichever version of <pkg> happened
   // to win the last-write-wins dedupe. That mismatched the inlined source
-  // and crashed with cryptic SyntaxErrors:
-  //   - "Export named 'ms' not found"  (better-auth needs ms@4 named exports
-  //     but ms@2.1.3 won the dedupe; fix: list @decocms/better-auth here +
-  //     nest ms@4 under it)
-  //   - "Export named 'createRateLimitKey' not found in @better-auth/core/
-  //     utils"  (better-auth@1.4.22 needs @better-auth/core@1.4.22, but
-  //     @decocms/better-auth's transitive @better-auth/core@1.4.6-beta.3
-  //     won; fix: list better-auth + @better-auth/sso here so nft sees the
-  //     1.4.22 chain and nests it under better-auth/)
+  // and crashed with cryptic SyntaxErrors such as "Export named
+  // 'createRateLimitKey' not found in @better-auth/core/utils" (better-auth
+  // needs its own @better-auth/core version, and another one won).
   //
   // Listing each better-auth-family package studio imports here turns them
   // into nft root entries (nft starts from the resolved file, skipping the
@@ -82,8 +76,9 @@ const ALWAYS_INCLUDE = [
   // trace. The version-conflict handler in pruneNodeModules then hoists one
   // version and nests the rest under their consuming package's
   // node_modules/<dep>/, where Node's resolution walk finds them first.
-  "@decocms/better-auth",
   "better-auth",
+  "@better-auth/api-key",
+  "@better-auth/oauth-provider",
   "@better-auth/sso",
   // Inlined, tsyringe (via @simplewebauthn/server) ran before reflect-metadata: 4.587.0 crashed on boot.
   "@better-auth/passkey",
@@ -275,7 +270,7 @@ async function pruneNodeModules(): Promise<Set<string>> {
   // Why we can't just dedupe by name (the original behavior): when two
   // versions of the same package coexist in the dependency graph, last-write
   // wins, and the loser silently never ships. Concrete fallout caught by
-  // smoke-tarball: @decocms/better-auth needs ms@4 (named exports, ESM-only)
+  // smoke-tarball: a better-auth build needed ms@4 (named exports, ESM-only)
   // while debug/express need ms@2.1.3 (default-callable CJS function). When
   // ms@2 won, better-auth's inlined `import { ms } from "ms"` crashed at
   // startup with "Export named 'ms' not found".
@@ -371,17 +366,12 @@ async function pruneNodeModules(): Promise<Set<string>> {
   // so builds are deterministic.
   for (const [packageName, versions] of versionsByName.entries()) {
     // Workspace packages stay inlined (bun build will pull source directly).
-    // @decocms/better-auth is the one published @decocms/* dep, so it ships
-    // like any other.
     //
     // Because workspace deps (e.g. @decocms/shared) are inlined from source
     // rather than read from npm at runtime, the published `decocms` CLI only
     // picks up a harness change when studio itself re-releases and re-bundles.
     // A harness-only version bump does NOT reach `decocms@latest` on its own.
-    if (
-      packageName.startsWith("@decocms/") &&
-      packageName !== "@decocms/better-auth"
-    ) {
+    if (packageName.startsWith("@decocms/")) {
       console.log(`📦 Bundling inline (workspace): ${packageName}`);
       continue;
     }

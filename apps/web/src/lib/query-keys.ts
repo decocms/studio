@@ -17,6 +17,10 @@ export const KEYS = {
   mcpOAuthConsent: (authorizeQuery: string) =>
     ["mcp-oauth-consent", authorizeQuery] as const,
 
+  // Invitations addressed to the signed-in user (sidebar inbox)
+  userInvitations: (userId: string | undefined) =>
+    ["user-invitations", userId] as const,
+
   // Polled separately from publicConfig (which is cached forever) to detect
   // a deployed version newer than the client's own build.
   appVersionCheck: () => ["appVersionCheck"] as const,
@@ -212,6 +216,23 @@ export const KEYS = {
 
   agentEntryThreads: (orgId: string, userId: string, virtualMcpId: string) =>
     ["agent-entry-threads", orgId, userId, virtualMcpId] as const,
+  // Which of those threads' branches hold a code draft.
+  codeDraftBranches: (orgId: string, projectId: string, branches: string[]) =>
+    ["code-draft-branches", orgId, projectId, branches] as const,
+
+  // The draft on one of a project's branches.
+  projectDraft: (orgId: string, projectId: string, branch: string) =>
+    ["project-draft", orgId, projectId, branch] as const,
+  // The version switcher's pages of drafts, all of them or a search's; `All` is
+  // the prefix of every kind and search.
+  projectDraftPages: (
+    orgId: string,
+    projectId: string,
+    kind: string | null,
+    search: string,
+  ) => ["project-draft-pages", orgId, projectId, kind, search] as const,
+  projectDraftPagesAll: (orgId: string, projectId: string) =>
+    ["project-draft-pages", orgId, projectId] as const,
 
   // Most recent thread per agent.
   virtualMcpLastUsed: (orgId: string, ids: string[]) =>
@@ -536,6 +557,9 @@ export const KEYS = {
     ["automations", organizationId, virtualMcpId ?? null] as const,
   automation: (organizationId: string, id: string) =>
     ["automation", organizationId, id] as const,
+  /** Under `automation`, so refreshing the automation refreshes it. */
+  automationDexChannels: (organizationId: string, id: string) =>
+    ["automation", organizationId, id, "dex-channels"] as const,
   automationRuns: (
     organizationId: string,
     automationId: string,
@@ -649,13 +673,6 @@ export const KEYS = {
   providerRepoSearch: (orgId: string, accountId: string, query: string) =>
     ["provider-repo-search-pages", orgId, accountId, query] as const,
 
-  // Jira integration (Settings → Jira)
-  jiraIntegration: (orgId: string) => ["jira-integration", orgId] as const,
-  jiraBoards: (orgId: string, query: string) =>
-    ["jira-boards", orgId, query] as const,
-  jiraBoardColumns: (orgId: string, boardId: string | null) =>
-    ["jira-board-columns", orgId, boardId] as const,
-  jiraAutomations: (orgId: string) => ["jira-automations", orgId] as const,
   // Cross-volume recent-files feed (Library home). Separate root key so a
   // volume named like the segment can never collide; mutations invalidate it
   // explicitly alongside the volume prefix.
@@ -698,6 +715,8 @@ export const KEYS = {
   aiPlanEntitlements: (orgId: string) =>
     ["ai-plan-entitlements", orgId] as const,
   aiPlanCatalog: (orgId: string) => ["ai-plan-catalog", orgId] as const,
+  /** Whether AI credits can go on the org's invoice, and what is waiting there. */
+  aiCreditsInvoice: (orgId: string) => ["ai-credits-invoice", orgId] as const,
   /** The bounded poll that runs after Stripe redirects back, until the webhook
    *  has landed the new tier — see `use-checkout-return.ts`. Holds a tick
    *  counter, never a value anything renders. */
@@ -747,6 +766,34 @@ export const KEYS = {
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
+  // A deco.chat connection's setup (`setup_status`): under its connection's key.
+  channelsChatSetup: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "chat-setup"] as const,
+  // A Jira connection's boards (its `board:` conversations), for backfills.
+  channelsJiraBoards: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,
+  // A Jira connection's webhook URL and signing secret (`webhook_setup`).
+  channelsJiraWebhook: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "jira-webhook"] as const,
+  // The statuses of a Jira connection's selected boards (`list_statuses`):
+  // under its conversations, so a new board selection reads them again.
+  channelsJiraStatuses: (orgId: string, connectionId: string | null) =>
+    [
+      "channels",
+      orgId,
+      "conversations",
+      connectionId,
+      "jira-statuses",
+    ] as const,
+  // A connection's conversations a channel_trigger may be narrowed to.
+  channelsTriggerConversations: (orgId: string, connectionId: string) =>
+    [
+      "channels",
+      orgId,
+      "conversations",
+      connectionId,
+      "trigger-picker",
+    ] as const,
   channelsConversations: (
     orgId: string,
     connectionId: string,
@@ -771,6 +818,31 @@ export const KEYS = {
     connectionId: string,
     conversationId: string,
   ) => ["channels", orgId, "messages", connectionId, conversationId] as const,
+  // What a connection's worker lets the caller run on it.
+  channelsActions: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "actions", connectionId] as const,
+  // The events a connection emits, which a channel_trigger starts on.
+  channelsEvents: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "events", connectionId] as const,
+  // A connection's picker of what it ingests, as its worker lists it.
+  channelsPicker: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "picker", connectionId] as const,
+  // One thread of a conversation; under its messages, so refreshing those refreshes it
+  channelsThread: (
+    orgId: string,
+    connectionId: string,
+    conversationId: string,
+    threadId: string,
+  ) =>
+    [
+      "channels",
+      orgId,
+      "messages",
+      connectionId,
+      conversationId,
+      "thread",
+      threadId,
+    ] as const,
   // The caller's own channel accounts (per user; the tool call is org-scoped)
   channelAccounts: (orgId: string, userId: string) =>
     ["channel-accounts", orgId, userId] as const,
@@ -780,6 +852,29 @@ export const KEYS = {
     claimId: string,
     userId: string | null,
   ) => ["channel-account-claim", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim hands its org over, for this person
+  channelClaimTakeover: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-takeover", orgSlug, claimId, userId] as const,
+  // Whether a connect link's claim signs in as its account's user, for this viewer
+  channelClaimSignIn: (
+    orgSlug: string,
+    claimId: string,
+    userId: string | null,
+  ) => ["channel-claim-sign-in", orgSlug, claimId, userId] as const,
+  // A connect link's connection (outside the shell, so not the collection cache)
+  connectLinkConnection: (orgSlug: string, connectionId: string) =>
+    ["connect-link-connection", orgSlug, connectionId] as const,
+  // Whether this Studio can connect self-hosted WordPress sites (connect-wp link)
+  connectWordpressAvailable: (orgSlug: string) =>
+    ["connect-wordpress-available", orgSlug] as const,
+  // A connect link back from OAuth: its one code exchange, by OAuth state
+  connectLinkOAuth: (state: string) => ["connect-link-oauth", state] as const,
+  // A connect link opened already connected: the bot that would get it, if any
+  connectLinkGrantee: (orgSlug: string, connectionId: string) =>
+    ["connect-link-grantee", orgSlug, connectionId] as const,
   // Permission requests in Settings: the viewer's own, or the ones waiting for them
   permissionRequestList: (orgId: string, scope: "mine" | "to_decide") =>
     ["permission-request-list", orgId, scope] as const,
@@ -954,9 +1049,12 @@ export const KEYS = {
     ["monitor", org, "source-icons"] as const,
   /** Every alerts read of the org, so one event refreshes them all. */
   alertsAll: (org: string) => ["alerts", org] as const,
-  /** The org's open or acked alerts (`ALERTS_LIST`). */
-  alerts: (org: string, status: "open" | "acked") =>
+  /** The org's open, acked or latest alerts (`ALERTS_LIST`). */
+  alerts: (org: string, status: "open" | "recent") =>
     ["alerts", org, status] as const,
+  /** Acked alerts created between two local days (empty = no bound). */
+  alertsHistory: (org: string, from: string, to: string) =>
+    ["alerts", org, "acked", from, to] as const,
   alertRules: (org: string) => ["alert-rules", org] as const,
   alertEmails: (org: string, userId: string) =>
     ["alert-emails", org, userId] as const,
@@ -1053,9 +1151,6 @@ export const KEYS = {
   // Hosted Deco CMS (v8): a project's releases and site tokens.
   hostedReleases: (orgSlug: string, virtualMcpId: string) =>
     ["hosted-releases", orgSlug, virtualMcpId] as const,
-  // A hosted v8 site's drafts (`GET /api/cms/:site/drafts`), for the
-  // version switcher: the ones the CLI made too.
-  hostedDrafts: (site: string) => ["hosted-drafts", site] as const,
   hostedSiteTokens: (orgSlug: string, virtualMcpId: string) =>
     ["hosted-site-tokens", orgSlug, virtualMcpId] as const,
   sandboxInvoke: (sandboxKey: string, loaderKey: string) =>

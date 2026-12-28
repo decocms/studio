@@ -78,6 +78,9 @@ export type RunIdentity =
       organization?: string;
       /** The run reaches the org connections its dispatcher may use. */
       reachesOrgConnections: boolean;
+      /** Its own role decides which, not a person's: Dex, in a founder's
+       *  direct chat. */
+      withItsOwnRole?: boolean;
     };
 
 const MAX_NAME_CHARS = 80;
@@ -129,8 +132,11 @@ export function runIdentityParagraph(identity: RunIdentity): string {
         ? `You are the general assistant of ${organization}.`
         : "You are this organization's general assistant.",
       identity.reachesOrgConnections
-        ? "You can reach the organization's connections that the person you " +
-          `are talking to can use: ${connectionTools("their")}.`
+        ? "You can reach the organization's connections that " +
+          (identity.withItsOwnRole
+            ? "your own role here may use"
+            : "the person you are talking to can use") +
+          `: ${connectionTools("their")}.`
         : null,
     ]
       .filter(Boolean)
@@ -155,7 +161,9 @@ export function runIdentityParagraph(identity: RunIdentity): string {
 /**
  * Who a run's model is told it is, or null for a run that gets no identity
  * paragraph: board, reviewer, Jira, triggered and automation runs carry a
- * persona prompt of their own. Reads only what the dispatch already loaded.
+ * persona prompt of their own. Dex's runs in a founder's direct chat were
+ * given the org's connections (`homeChat`), so they get it: it is what says
+ * how to reach them. Reads only what the dispatch already loaded.
  */
 export function resolveRunIdentity(args: {
   organization: { id: string; name?: string; slug?: string };
@@ -165,7 +173,7 @@ export function resolveRunIdentity(args: {
   /** `runMetadata.runClass`: set by the board and by triggered runs. */
   runClass: string | undefined;
   thread: RunThread | null | undefined;
-  /** The run was given the org's connections as an interactive home chat. */
+  /** The run was given the org's connections, as an interactive home chat is. */
   homeChat: boolean;
   /** The connections on the run's key. */
   connections: readonly { id: string; title: string }[];
@@ -176,7 +184,8 @@ export function resolveRunIdentity(args: {
   /** The Studio tools the run's key carries. */
   selfTools: readonly string[];
 }): RunIdentity | null {
-  if (isUnattendedRun(args)) return null;
+  const unattended = isUnattendedRun(args);
+  if (!args.homeChat && unattended) return null;
   const organization = args.organization.name ?? args.organization.slug;
   const viaStudio = (connections: readonly { id: string }[]) =>
     args.selfTools.includes("CONNECTION_TOOLS_SEARCH") &&
@@ -187,6 +196,7 @@ export function resolveRunIdentity(args: {
       kind: "home",
       organization,
       reachesOrgConnections: args.homeChat && viaStudio(args.connections),
+      ...(unattended ? { withItsOwnRole: true } : {}),
     };
   }
   const title = args.agent?.title?.trim();

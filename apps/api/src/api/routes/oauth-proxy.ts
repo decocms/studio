@@ -13,7 +13,7 @@
  */
 
 import { Hono } from "hono";
-import { oAuthProtectedResourceMetadata } from "better-auth/plugins";
+import { mcpProtectedResourceMetadata } from "../../auth/mcp-oauth";
 import { ContextFactory } from "../../core/context-factory";
 import type { StudioContext } from "../../core/studio-context";
 import { auth } from "../../auth";
@@ -36,6 +36,8 @@ import {
   scopesFromOrigin,
   syntheticProtectedResourceMetadata,
 } from "./oauth-proxy-metadata";
+import { clientMetadataDocumentOrigin } from "./oauth-client-metadata";
+import { getSettings } from "@/settings";
 
 // Define Hono variables type
 type Variables = {
@@ -402,15 +404,14 @@ function protectedResourceUrlFromDiscovery(url: URL): string {
 }
 
 async function studioProtectedResourceMetadata(
-  request: Request,
   resource?: string,
 ): Promise<Response> {
-  const res = await oAuthProtectedResourceMetadata(auth)(request);
-  const data = (await res.json()) as Record<string, unknown>;
+  const { options } = await auth.$context;
+  const data = mcpProtectedResourceMetadata(String(options.baseURL));
   if (resource) {
     data.resource = resource;
   }
-  return Response.json(data, res);
+  return Response.json(data);
 }
 
 /**
@@ -501,7 +502,6 @@ export const protectedResourceMetadataHandler = async (c: {
   // instead of falling through to a connection lookup for id "self".
   if (connectionId === "self") {
     return studioProtectedResourceMetadata(
-      c.req.raw,
       protectedResourceUrlFromDiscovery(requestUrl),
     );
   }
@@ -522,7 +522,6 @@ export const protectedResourceMetadataHandler = async (c: {
   // the same `resource` override as the `self` branch above.
   if (connectionUrl.startsWith("virtual://")) {
     return studioProtectedResourceMetadata(
-      c.req.raw,
       protectedResourceUrlFromDiscovery(requestUrl),
     );
   }
@@ -688,17 +687,16 @@ export const createOrgScopedWellKnownProtectedResourceRoutes = () => {
  * (observed: a ~15s hang on a cold CDN edge for OpenRouter's protected-resource
  * endpoint) must not stall discovery for the full socket lifetime. 4s is ample
  * headroom for a healthy metadata endpoint (real ones answer well under 1s)
- * while aborting a true hang fast enough that 3 attempts stay comfortably under
- * the OAuth-proxy E2E suite's 15s budget.
+ * while aborting a true hang fast enough that 3 attempts stay well under the
+ * time an MCP client waits for discovery.
  */
 const METADATA_FETCH_TIMEOUT_MS = 4000;
 
 /**
  * GET/POST a third-party endpoint with a bounded per-attempt timeout. Discovery
  * endpoints occasionally hang; without a deadline a single slow upstream stalls
- * OAuth discovery indefinitely (and tipped the protected-resource E2E test past
- * its 15s timeout). Returns the fetch Response; aborts (and throws) after
- * `timeoutMs`. Callers that swallow errors to a fallback (null/false) pass no
+ * OAuth discovery indefinitely. Returns the fetch Response; aborts (and
+ * throws) after `timeoutMs`. Callers that swallow errors to a fallback (null/false) pass no
  * retry; callers that want transient-failure resilience use
  * `fetchMetadataWithRetry`.
  */
@@ -718,10 +716,9 @@ function fetchWithTimeout(
  * GET with a bounded per-attempt timeout and bounded retry for transient
  * failures. The metadata endpoints are third-party; a momentary 5xx, network
  * blip, or slow/hung response otherwise surfaces to the client as a hard 502 or
- * a stalled request (and made the OAuth-proxy E2E suite flaky against live
- * providers like Supabase and OpenRouter). Aborts each attempt after
- * `timeoutMs`, retries network errors / timeouts / 5xx responses with short
- * backoff; 4xx (incl. 404/401, which drive well-known format fallback) is
+ * a stalled request (seen from providers like Supabase and OpenRouter). Aborts
+ * each attempt after `timeoutMs`, retries network errors / timeouts / 5xx
+ * responses with short backoff; 4xx (incl. 404/401, which drive well-known format fallback) is
  * returned as-is so the caller's discovery logic is unchanged.
  */
 /** Wraps a 5xx response so `retry()` (which retries on throw) re-probes it. */
@@ -878,7 +875,10 @@ const authServerMetadataHandler = async (c: {
       : `${requestUrl.origin}/oauth-proxy/${connectionId}`;
 
     // Rewrite OAuth endpoint URLs to go through our proxy
-    const rewrittenData = rewriteAuthServerMetadata(data, proxyBase);
+    const rewrittenData = rewriteAuthServerMetadata(data, proxyBase, {
+      clientMetadataDocument:
+        clientMetadataDocumentOrigin(getSettings()) !== null,
+    });
 
     return new Response(JSON.stringify(rewrittenData), {
       status: 200,

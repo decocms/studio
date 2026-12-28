@@ -42,6 +42,7 @@ import { useSearch } from "@tanstack/react-router";
 import { useNavigateToAgent } from "@/hooks/use-navigate-to-agent";
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import {
+  EDITOR_SIDEBAR_ROW_LABEL_KEY,
   editorDestinationRoute,
   isEditorAppRowActive,
   type EditorAppRoute,
@@ -67,8 +68,16 @@ interface NavDestination {
  *  on it, and its replacement should report as the same series. */
 export const SETTINGS_DESTINATION = "settings" as const;
 
-/** The display order `useNavDestinations` maps over. The keyed record below is
- *  exhaustive over it, so the two cannot drift. */
+/** The org's rows in display order. Monitor leads: it is the org's home. */
+export const ORG_DESTINATION_KEYS = [
+  "monitor",
+  "files",
+  "plan",
+  "tasks",
+] as const;
+
+/** A project's rows in display order, before its own settings. The keyed
+ *  record below is exhaustive over it, so the two cannot drift. */
 export const NAV_DESTINATION_KEYS = [
   "overview",
   "files",
@@ -77,11 +86,10 @@ export const NAV_DESTINATION_KEYS = [
   "tasks",
 ] as const;
 
-/** A project's rows: the org's, then its own settings. */
 export function navDestinationKeys(inProject: boolean) {
   return inProject
     ? ([...NAV_DESTINATION_KEYS, SETTINGS_DESTINATION] as const)
-    : NAV_DESTINATION_KEYS;
+    : ORG_DESTINATION_KEYS;
 }
 
 type NavDestinationKey =
@@ -129,24 +137,20 @@ function useNavDestinations(
 
   /** Keyed, not ordered — `NAV_DESTINATION_KEYS` fixes the order below. */
   const rows: Record<NavDestinationKey, NavDestination> = {
+    /** A project's only: the org opens on its Monitor. */
     overview: {
       key: "overview",
       label: t("sidebar.navDestinations.overview"),
       icon: <Home02 size={16} />,
-      /** Inside a project, the rows are that project's. */
-      isActive: scopeId
-        ? leafPath === PROJECT_ROUTE.root ||
-          leafPath === `${PROJECT_ROUTE.root}/`
-        : leafPath === DESTINATION_ROUTE.home ||
-          leafPath === DESTINATION_ROUTE.orgIndex,
+      isActive:
+        leafPath === PROJECT_ROUTE.root ||
+        leafPath === `${PROJECT_ROUTE.root}/`,
       trackAs: "overview",
-      link: scopeId
-        ? {
-            to: PROJECT_ROUTE.root,
-            params: { org: org.slug, agentId: scopeId },
-            state: withProjectOverviewState,
-          }
-        : { to: DESTINATION_ROUTE.home, params: { org: org.slug } },
+      link: {
+        to: PROJECT_ROUTE.root,
+        params: { org: org.slug, agentId: scopeId ?? "" },
+        state: withProjectOverviewState,
+      },
     },
     plan: {
       key: "plan",
@@ -186,10 +190,11 @@ function useNavDestinations(
     },
     monitor: {
       key: "monitor",
-      label: t("sidebar.navDestinations.monitor"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.monitor),
       icon: <Activity size={16} />,
       isActive:
         leafPath === DESTINATION_ROUTE.monitoring ||
+        leafPath === DESTINATION_ROUTE.orgIndex ||
         leafPath === PROJECT_ROUTE.monitoring,
       trackAs: "monitor",
       link: scopeId
@@ -233,7 +238,7 @@ function useNavDestinations(
     (key) => rows[key],
   );
   if (!editorConnectionId || !scopeId) return destinations;
-  /** Editor v8: a project's Monitor and Settings open the Editor app. */
+  /** Editor v8: a project's Monitor opens the Editor app; Settings stays native. */
   return destinations.map((row) => {
     const editor = editorDestinationRoute(row.key, editorConnectionId);
     return editor ? { ...row, editor } : row;

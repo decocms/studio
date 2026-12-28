@@ -24,6 +24,7 @@ import { PAGE_INSET, Page } from "@/components/page";
 import { Panel } from "@/components/panel";
 import { RequireCapability } from "@/components/require-capability";
 import { useCapability } from "@/hooks/use-capability";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { SettingsPage } from "@/components/settings/settings-section";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
@@ -231,8 +232,10 @@ export function ContextShell({
   children: ReactNode;
 }) {
   const t = useT();
-  // Channels shows to whoever may read it.
+  // Channels shows with its org flag and to whoever may read it.
+  const channelsFlag = useOrgFlag("channels_enabled");
   const channelsRead = useCapability("channels:read").granted;
+  const channelsEnabled = channelsFlag && channelsRead;
   const groups =
     scope === "org"
       ? ORG_GROUPS
@@ -242,7 +245,8 @@ export function ContextShell({
   const label = groups
     .flatMap((group) => group.items)
     .find((item) => item.id === section)?.labelKey;
-  const navGroups = channelsRead
+  /** Channels is behind its org flag; the section itself says so when it's off. */
+  const navGroups = channelsEnabled
     ? groups
     : groups.map((group) => ({
         ...group,

@@ -79,10 +79,10 @@ export function AssetsTab({ virtualMcpId }: { virtualMcpId: string }) {
   }
 
   if (blocksV8Project(entity)) {
-    return <AssetsGallery config={config} />;
+    return <AssetsGallery config={config} virtualMcpId={virtualMcpId} />;
   }
 
-  return <AssetsBrowser config={config} />;
+  return <AssetsBrowser config={config} virtualMcpId={virtualMcpId} />;
 }
 
 function NoBucketState() {
@@ -104,7 +104,13 @@ function NoBucketState() {
   );
 }
 
-function AssetsBrowser({ config }: { config: FileConfigInfo }) {
+function AssetsBrowser({
+  config,
+  virtualMcpId,
+}: {
+  config: FileConfigInfo;
+  virtualMcpId: string;
+}) {
   const t = useT();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -126,7 +132,11 @@ function AssetsBrowser({ config }: { config: FileConfigInfo }) {
     const failures: string[] = [];
     for (const f of list) {
       try {
-        await upload.mutateAsync({ configId: config.id, file: f });
+        await upload.mutateAsync({
+          configId: config.id,
+          file: f,
+          virtualMcpId,
+        });
       } catch (err) {
         failures.push(
           `${f.name} (${err instanceof Error ? err.message : "upload failed"})`,

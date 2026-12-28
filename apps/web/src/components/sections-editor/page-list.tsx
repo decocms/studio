@@ -281,12 +281,15 @@ export function pagesShowingBlock(
  * The page to preview a saved block on (a Blocks v8 site has no
  * isolated-section route): of the pages that show it
  * ({@link pagesShowingBlock}), the home page first, then static pages by
- * path, then dynamic ones by path. `null` when no page shows it.
+ * path, then dynamic ones by path. `null` when no page shows it. Pages in
+ * `avoid` (ones a draft adds, which its published side lacks) only when no
+ * other page shows it.
  */
 export function previewPageForBlock(
   decofile: Record<string, unknown>,
   blockKey: string,
   meta?: LiveMeta | null,
+  avoid?: ReadonlySet<string>,
 ): PageEntry | null {
   const rank = (page: PageEntry) =>
     normalizePagePath(page.path) === "/"
@@ -294,7 +297,9 @@ export function previewPageForBlock(
       : /:[A-Za-z0-9_-]|\*/.test(page.path)
         ? 2
         : 1;
-  const [first] = pagesShowingBlock(decofile, blockKey, meta).sort(
+  const showing = pagesShowingBlock(decofile, blockKey, meta);
+  const kept = avoid ? showing.filter((page) => !avoid.has(page.key)) : [];
+  const [first] = (kept.length > 0 ? kept : showing).sort(
     (a, b) =>
       rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );

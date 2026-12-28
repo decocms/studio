@@ -85,7 +85,12 @@ import { SiteTokenSection } from "./settings/site-token-section";
 import { BlocksV8SiteSection } from "./settings/blocks-v8-site-section";
 import { EditorV8Section } from "./settings/editor-v8-section";
 import { cmsSiteOf } from "@/cms/cms-api";
-import { PreviewSettingsRows } from "./settings/preview-settings-rows";
+import { isEditorV8Project } from "@decocms/shared/editor-v8";
+import { usePublicConfigOptional } from "@/hooks/use-public-config";
+import {
+  PreviewSettingsRows,
+  editorSettingsUrlOf,
+} from "./settings/preview-settings-rows";
 import { BackgroundCommitRow } from "@/components/sandbox/runtime-card/background-commit-row";
 import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { ALL_ITEMS_SELECTED } from "./selection-utils";
@@ -101,9 +106,11 @@ import { omitServerManagedMetadata } from "@/lib/omit-server-managed-metadata";
 import { RepositoryCard } from "./settings/repository-card";
 import { RuntimeFields } from "@/components/sandbox/runtime-card/runtime-fields";
 import { RuntimeAppsField } from "@/components/sandbox/runtime-card/runtime-apps-field";
+import { RuntimeCommandsField } from "@/components/sandbox/runtime-card/runtime-commands-field";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
 import { FieldDescriptionTooltipsField } from "@/components/sandbox/runtime-card/field-description-tooltips-field";
+import { VtexMediaUploadField } from "@/components/sandbox/runtime-card/vtex-media-upload-field";
 import { LegacyBlogPostFormatField } from "@/components/sandbox/runtime-card/legacy-blog-post-format-field";
 import { PublishPolicyField } from "./publish-policy-field";
 import { ContentEditingField } from "./content-editing-field";
@@ -918,6 +925,8 @@ function VirtualMcpDetailViewWithData({
   // never shows them.
   const hostedCms = useBlocksV8Project(virtualMcp.id);
   const cmsSite = cmsSiteOf(virtualMcp.metadata);
+  const editorV8 = isEditorV8Project(virtualMcp.metadata);
+  const mcpAppUrlOrigins = usePublicConfigOptional()?.mcpAppUrlOrigins;
   const views = useProjectViews({
     virtualMcpId: virtualMcp.id,
     form,
@@ -1158,6 +1167,11 @@ function VirtualMcpDetailViewWithData({
                     )}
                     {!cmsOff && (
                       <SettingsCardRow>
+                        <VtexMediaUploadField control={form.control} />
+                      </SettingsCardRow>
+                    )}
+                    {!cmsOff && (
+                      <SettingsCardRow>
                         <LegacyBlogPostFormatField control={form.control} />
                       </SettingsCardRow>
                     )}
@@ -1188,6 +1202,16 @@ function VirtualMcpDetailViewWithData({
                       previewServerUrl={form.watch("metadata.previewServerUrl")}
                       fastPreview={form.watch("metadata.fastPreview")}
                       backgroundCommit={<BackgroundCommitRow />}
+                      editorV8={editorV8}
+                      editorSettingsUrl={
+                        editorV8
+                          ? editorSettingsUrlOf(
+                              mcpAppUrlOrigins,
+                              org.slug,
+                              cmsSite,
+                            )
+                          : null
+                      }
                     />
                   </SettingsCard>
                 </SettingsSection>
@@ -1241,6 +1265,9 @@ function VirtualMcpDetailViewWithData({
                         <RuntimeAppsField control={form.control} />
                       </SettingsCardRow>
                     )}
+                    <SettingsCardRow>
+                      <RuntimeCommandsField control={form.control} />
+                    </SettingsCardRow>
                     <SettingsCardRow>
                       <EnvVarsField
                         control={form.control}

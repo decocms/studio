@@ -24,7 +24,7 @@ func TestSplice_ReturnsWhenUpstreamClosesEvenIfClientNeverDoes(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		splice(clientConn, bufio.NewReader(clientConn), upstreamConn, nil)
+		splice(clientConn, bufio.NewReader(clientConn), upstreamConn)
 		close(done)
 	}()
 
@@ -54,7 +54,7 @@ func TestServeUpstream_WriteFailureSendsCloseFrame(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		serveUpstream(clientConn, bufio.NewReader(clientConn), req, 3000, upstream, nil)
+		serveUpstream(clientConn, bufio.NewReader(clientConn), req, 3000, upstream)
 		close(done)
 	}()
 

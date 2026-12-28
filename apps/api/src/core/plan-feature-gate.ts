@@ -290,6 +290,19 @@ export async function orgHasFeature(
 }
 
 /**
+ * The gateway's answer behind `orgHasFeature`, without its fail-open: null
+ * when there is no answer (plans off, gateway unreachable with nothing cached).
+ */
+export async function orgFeatureAnswer(
+  ctx: StudioContext,
+  organizationId: string,
+  feature: PlanFeature,
+): Promise<boolean | null> {
+  const state = await getOrgPlanState(requestUserId(ctx), organizationId);
+  return state ? isFeatureAllowed(state.features, feature) : null;
+}
+
+/**
  * `orgHasFeature` for a caller with no request user, such as a scheduled
  * sweep: the plan is read as `userId`, which the caller takes from the org's
  * own data (the install's `created_by`). Same fail-open as `orgHasFeature`.

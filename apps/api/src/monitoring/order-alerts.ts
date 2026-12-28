@@ -44,6 +44,7 @@ const RULE_NOUN: Record<Rule, string> = {
   denied_spike: "Payment denials",
   cancel_spike: "Cancellations",
   checkout_failures: "Failed checkouts",
+  card_failures: "Card payments",
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -65,10 +66,16 @@ export function alertTitle(
       v.expected > 0 ? Math.round((1 - v.observed / v.expected) * 100) : 100;
     return `Orders at ${store} are ${below} % below expected since ${since}`;
   }
+  if (rule === "card_failures") {
+    return `Card payments at ${store} are failing: ${round(v.observed)} of ${round(v.expected)} customers got through since ${since}`;
+  }
   return `${RULE_NOUN[rule]} at ${store}: ${round(v.observed)} in an hour vs ${round(v.expected)} expected, since ${since}`;
 }
 
 export function alertBody(rule: Rule, v: OrderMonitorVerdict): string {
+  if (rule === "card_failures") {
+    return `Card payments: ${round(v.observed)} of ${round(v.expected)} customers who paid by card between ${bucketTime(v.from)} and ${bucketTime(v.to)} had an order not declined.`;
+  }
   return `${RULE_NOUN[rule]}: ${round(v.observed)} between ${bucketTime(v.from)} and ${bucketTime(v.to)} vs ${round(v.expected)} expected.`;
 }
 

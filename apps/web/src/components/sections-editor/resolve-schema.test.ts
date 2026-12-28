@@ -1512,6 +1512,43 @@ describe("resolveSchema – recursive data types (hang guard)", () => {
     );
   });
 
+  test("marks a nullable recursive def (Node.child: Node | null)", () => {
+    const meta: LiveMeta = {
+      manifest: {
+        blocks: {
+          sections: {
+            "site/sections/Tree.tsx": { $ref: "#/definitions/Tree" },
+          },
+        },
+      },
+      schema: {
+        definitions: {
+          Tree: {
+            type: "object",
+            properties: { root: { $ref: "#/definitions/Node" } },
+          },
+          Node: {
+            type: "object",
+            properties: {
+              label: { type: "string" },
+              child: {
+                anyOf: [{ $ref: "#/definitions/Node" }, { type: "null" }],
+              },
+            },
+          },
+        },
+      },
+    };
+    const child = resolveSchema("site/sections/Tree.tsx", meta)?.properties
+      ?.root?.properties?.child;
+    expect(child?.type).toBe("object");
+    expect(child?.properties).toBeUndefined();
+    expect(child?.recursiveRef).toBe("#/definitions/Node");
+
+    const expanded = resolveSchemaRef(child!.recursiveRef!, meta);
+    expect(expanded.properties?.label?.type).toBe("string");
+  });
+
   test("marks a recursive array def (Item.children: Item[])", () => {
     const meta: LiveMeta = {
       manifest: {

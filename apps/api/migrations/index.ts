@@ -24,6 +24,49 @@ import * as migration280permissionrequests from "./280-permission-requests";
 import * as migration281orgfsvolume from "./281-org-fs-volume";
 import * as migration282connectionsecretdelivery from "./282-connection-secret-delivery";
 import * as migration283organizationdomainsretireautojoin from "./283-organization-domains-retire-auto-join";
+import * as migration284channelsvirtualconnections from "./284-channels-virtual-connections";
+import * as migration285channelsconversationmoves from "./285-channels-conversation-moves";
+import * as migration286sandboxreposnapshots from "./286-sandbox-repo-snapshots";
+import * as migration288channelsconnectionowner from "./288-channels-connection-owner";
+import * as migration289channelsmessagefeed from "./289-channels-message-feed";
+import * as migration290automationalertopenedtrigger from "./290-automation-alert-opened-trigger";
+import * as migration291botrolechannels from "./291-bot-role-channels";
+import * as migration292channelsaddressed from "./292-channels-addressed";
+import * as migration293taskboardchannelorigin from "./293-task-board-channel-origin";
+import * as migration294channelaccounttakeover from "./294-channel-account-takeover";
+import * as migration295threadrunnotify from "./295-thread-run-notify";
+import * as migration296botroleregistry from "./296-bot-role-registry";
+import * as migration297channelclaimsignin from "./297-channel-claim-sign-in";
+import * as migration298botrolestatic from "./298-bot-role-static";
+import * as migration299dexeveryorg from "./299-dex-every-org";
+import * as migration300wordpressconnectstates from "./300-wordpress-connect-states";
+import * as migration301jirachannelconnections from "./301-jira-channel-connections";
+import * as migration302jirawebhooksigning from "./302-jira-webhook-signing";
+import * as migration305channelmessagetrigger from "./305-channel-message-trigger";
+import * as migration306sharekeyevents from "./306-share-key-events";
+import * as migration308dmautomations from "./308-dm-automations";
+import * as migration309dmautomationsdex from "./309-dm-automations-dex";
+import * as migration310dmautomationsagain from "./310-dm-automations-again";
+import * as migration311channelhandovers from "./311-channel-handovers";
+import * as migration312channelsnativewebhooks from "./312-channels-native-webhooks";
+import * as migration313channelsegmentturns from "./313-channel-segment-turns";
+import * as migration314orgingestionconsent from "./314-org-ingestion-consent";
+import * as migration316alertemailfilters from "./316-alert-email-filters";
+import * as migration317mcpoauthprovider from "./317-mcp-oauth-provider";
+import * as migration318channelfollowups from "./318-channel-follow-ups";
+import * as migration319morningfollowups from "./319-morning-follow-ups";
+import * as migration320channelsegmenttake from "./320-channel-segment-take";
+import * as migration321founderdexprtools from "./321-founder-dex-pr-tools";
+import * as migration322automationtoolcall from "./322-automation-tool-call";
+import * as migration323channeltrigger from "./323-channel-trigger";
+import * as migration324jirachannelevents from "./324-jira-channel-events";
+import * as migration325retirelegacytriggers from "./325-retire-legacy-triggers";
+import * as migration326channelconnectionpolicy from "./326-channel-connection-policy";
+import * as migration327channelmessageobservedat from "./327-channel-message-observed-at";
+import * as migration328projectdrafts from "./328-project-drafts";
+import * as migration329taskboardpreviewurl from "./329-task-board-preview-url";
+import * as migration331channelconversationnotreceiving from "./331-channel-conversation-not-receiving";
+import * as migration332credentials from "./332-credentials";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -281,6 +324,7 @@ import * as migration202redactbase64threadparts from "./202-redact-base64-thread
 import * as migration203taskboardpreviewroutes from "./203-task-board-preview-routes.ts";
 import * as migration204gitprovideraccountsandrepositories from "./204-git-provider-accounts-and-repositories.ts";
 import * as migration205repositoryreferences from "./205-repository-references.ts";
+import * as migration315channelofferedat from "./315-channel-offered-at";
 
 /**
  * Core migrations for the Studio application.
@@ -608,6 +652,52 @@ const migrations: Record<string, Migration> = {
   "282-connection-secret-delivery": migration282connectionsecretdelivery,
   "283-organization-domains-retire-auto-join":
     migration283organizationdomainsretireautojoin,
+  "284-channels-virtual-connections": migration284channelsvirtualconnections,
+  "285-channels-conversation-moves": migration285channelsconversationmoves,
+  "286-sandbox-repo-snapshots": migration286sandboxreposnapshots,
+  "288-channels-connection-owner": migration288channelsconnectionowner,
+  "289-channels-message-feed": migration289channelsmessagefeed,
+  "290-automation-alert-opened-trigger":
+    migration290automationalertopenedtrigger,
+  "291-bot-role-channels": migration291botrolechannels,
+  "292-channels-addressed": migration292channelsaddressed,
+  "293-task-board-channel-origin": migration293taskboardchannelorigin,
+  "294-channel-account-takeover": migration294channelaccounttakeover,
+  "295-thread-run-notify": migration295threadrunnotify,
+  "296-bot-role-registry": migration296botroleregistry,
+  "297-channel-claim-sign-in": migration297channelclaimsignin,
+  "298-bot-role-static": migration298botrolestatic,
+  "299-dex-every-org": migration299dexeveryorg,
+  "300-wordpress-connect-states": migration300wordpressconnectstates,
+  "301-jira-channel-connections": migration301jirachannelconnections,
+  "302-jira-webhook-signing": migration302jirawebhooksigning,
+  "305-channel-message-trigger": migration305channelmessagetrigger,
+  "306-share-key-events": migration306sharekeyevents,
+  "308-dm-automations": migration308dmautomations,
+  "309-dm-automations-dex": migration309dmautomationsdex,
+  "310-dm-automations-again": migration310dmautomationsagain,
+  "311-channel-handovers": migration311channelhandovers,
+  "312-channels-native-webhooks": migration312channelsnativewebhooks,
+  "313-channel-segment-turns": migration313channelsegmentturns,
+  "314-org-ingestion-consent": migration314orgingestionconsent,
+  "315-channel-offered-at": migration315channelofferedat,
+  "316-alert-email-filters": migration316alertemailfilters,
+  "317-mcp-oauth-provider": migration317mcpoauthprovider,
+  "318-channel-follow-ups": migration318channelfollowups,
+  "319-morning-follow-ups": migration319morningfollowups,
+  "320-channel-segment-take": migration320channelsegmenttake,
+  "321-founder-dex-pr-tools": migration321founderdexprtools,
+  "322-automation-tool-call": migration322automationtoolcall,
+  "323-channel-trigger": migration323channeltrigger,
+  "324-jira-channel-events": migration324jirachannelevents,
+  "325-retire-legacy-triggers": migration325retirelegacytriggers,
+  "326-channel-connection-policy": migration326channelconnectionpolicy,
+  "327-channel-message-observed-at": migration327channelmessageobservedat,
+  "328-project-drafts": migration328projectdrafts,
+  "329-task-board-preview-url": migration329taskboardpreviewurl,
+  "331-channel-conversation-not-receiving":
+    migration331channelconversationnotreceiving,
+  "332-credentials": migration332credentials,
 };
 
 export default migrations;

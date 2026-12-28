@@ -29,7 +29,6 @@ import {
   labelOptions,
   labelText,
   useChannelLabels,
-  useHubLinked,
   type Visibility,
 } from "./sharing.tsx";
 
@@ -233,7 +232,6 @@ export function BulkBar({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const hubLinked = useHubLinked(connectionId);
   const labels = useChannelLabels();
   const [picking, setPicking] = useState(false);
   /** Label value id → put it on all (true) or take it off all (false). */
@@ -340,7 +338,7 @@ export function BulkBar({
         <Button
           variant="outline"
           size="sm"
-          disabled={none || busy || hubLinked}
+          disabled={none || busy}
           onClick={() => setVisibility("external")}
         >
           {t("channelsSharing.makeExternal")}
@@ -348,7 +346,7 @@ export function BulkBar({
         <Button
           variant="outline"
           size="sm"
-          disabled={none || busy || hubLinked}
+          disabled={none || busy}
           onClick={() => setVisibility("internal")}
         >
           {t("channelsSharing.makeInternal")}
@@ -387,11 +385,6 @@ export function BulkBar({
           </PopoverContent>
         </Popover>
       </div>
-      {hubLinked && (
-        <p className="text-xs text-muted-foreground">
-          {t("channelsSharing.bulkHubVisibility")}
-        </p>
-      )}
     </div>
   );
 }

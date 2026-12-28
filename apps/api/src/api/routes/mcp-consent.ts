@@ -1,11 +1,12 @@
 /**
- * Backing endpoints for the MCP OAuth consent page (`/oauth/consent`).
+ * Backing endpoint for the MCP OAuth consent page (`/oauth/consent`).
  *
- *   GET  /api/auth/custom/mcp-consent   describe the client asking for access
- *   POST /api/auth/custom/mcp-consent   record the signed-in user's approval
+ *   GET /api/auth/custom/mcp-consent   describe the client asking for access
  *
- * The page then sends the browser back to `/api/auth/mcp/authorize`, whose
- * consent hook now lets the code through.
+ * The OAuth provider sends the browser to the page with a signed copy of the
+ * authorization request. The page shows what this returns, then posts the
+ * user's answer and that signed query to `/api/auth/oauth2/consent`, which
+ * records the consent and redirects back to the client.
  */
 
 import { Hono } from "hono";
@@ -20,13 +21,8 @@ import {
 interface ClientRow {
   clientId: string;
   name: string | null;
-  redirectUrls: string;
+  redirectUris: string[] | string | null;
   disabled: boolean | null;
-}
-
-interface ConsentRow {
-  id: string;
-  scopes: string | null;
 }
 
 const describeQuery = z.object({
@@ -35,18 +31,27 @@ const describeQuery = z.object({
   scope: z.string().max(1024).optional(),
 });
 
-const grantBody = z.object({
-  client_id: z.string().min(1).max(256),
-  scope: z.string().max(1024).optional(),
-});
-
 async function findClient(clientId: string): Promise<ClientRow | null> {
   const ctx = await auth.$context;
   const client = await ctx.adapter.findOne<ClientRow>({
-    model: "oauthApplication",
+    model: "oauthClient",
     where: [{ field: "clientId", value: clientId }],
   });
   return client && !client.disabled ? client : null;
+}
+
+function redirectUrisOf(client: ClientRow): string[] {
+  const uris = client.redirectUris;
+  if (Array.isArray(uris)) return uris;
+  if (typeof uris !== "string") return [];
+  try {
+    const parsed: unknown = JSON.parse(uris);
+    return Array.isArray(parsed)
+      ? parsed.filter((uri): uri is string => typeof uri === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /** `scheme://host` for display; a native app scheme has no web origin. */
@@ -67,11 +72,11 @@ app.get("/", async (c) => {
 
   const client = await findClient(client_id);
   if (!client) return c.json({ error: "Unknown client" }, 404);
-  if (!client.redirectUrls.split(",").includes(redirect_uri)) {
+  if (!redirectUrisOf(client).includes(redirect_uri)) {
     return c.json({ error: "redirect_uri is not registered" }, 400);
   }
-  // The page's Deny button navigates here, so a script URI registered before
-  // the registration rule existed must not get this far.
+  // A script URI registered before the registration rule existed must not
+  // reach the page.
   const { baseURL } = await auth.$context;
   if (
     !isAllowedMcpRedirectUri(redirect_uri, studioHostsOf(baseURL, c.req.raw))
@@ -84,69 +89,6 @@ app.get("/", async (c) => {
     redirectTarget: redirectTarget(redirect_uri),
     scopes: parseScopes(scope),
   });
-});
-
-app.post("/", async (c) => {
-  // A JSON body forces a CORS preflight; Fetch Metadata rejects the rest.
-  const mediaType = c.req.header("content-type")?.split(";")[0]?.trim();
-  if (mediaType?.toLowerCase() !== "application/json") {
-    return c.json({ error: "Content-Type must be application/json" }, 415);
-  }
-  const site = c.req.header("sec-fetch-site");
-  if (site && site !== "same-origin") {
-    return c.json({ error: "Forbidden" }, 403);
-  }
-
-  const session = await auth.api.getSession({ headers: c.req.raw.headers });
-  if (!session) return c.json({ error: "Unauthorized" }, 401);
-
-  const parsed = grantBody.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) return c.json({ error: "Invalid request" }, 400);
-  const { client_id, scope } = parsed.data;
-
-  if (!(await findClient(client_id))) {
-    return c.json({ error: "Unknown client" }, 404);
-  }
-
-  const ctx = await auth.$context;
-  const where = [
-    { field: "clientId", value: client_id },
-    { field: "userId", value: session.user.id },
-  ];
-  const existing = await ctx.adapter.findOne<ConsentRow>({
-    model: "oauthConsent",
-    where,
-  });
-  const scopes = new Set([
-    ...(existing?.scopes?.split(" ").filter(Boolean) ?? []),
-    ...parseScopes(scope),
-  ]);
-  const now = new Date();
-  if (existing) {
-    await ctx.adapter.update({
-      model: "oauthConsent",
-      where: [{ field: "id", value: existing.id }],
-      update: {
-        scopes: [...scopes].join(" "),
-        consentGiven: true,
-        updatedAt: now,
-      },
-    });
-  } else {
-    await ctx.adapter.create({
-      model: "oauthConsent",
-      data: {
-        clientId: client_id,
-        userId: session.user.id,
-        scopes: [...scopes].join(" "),
-        consentGiven: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-    });
-  }
-
-  return c.body(null, 204);
 });
 
 export default app;

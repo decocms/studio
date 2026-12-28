@@ -77,10 +77,14 @@ export function createAutomationContextFactory(
     // undefined values from the unauthenticated base context.
     ctx.boundAuth = createBoundAuthClient({
       auth: ctx.authInstance,
+      // Without it a key can't be verified here (`apiKey.verify` checks the
+      // key's organization), and a channel added with a key reads empty.
+      db: deps.db,
       headers: new Headers(),
       role: membership.role,
       permissions,
       userId,
+      organizationId: orgId,
     });
     ctx.access = new AccessControl(
       userId,
@@ -88,6 +92,10 @@ export function createAutomationContextFactory(
       ctx.boundAuth,
       membership.role,
       "self",
+      undefined, // getToolMeta set later by defineTool
+      // Flow 2 needs it to read a multi-role member's custom statements
+      // (`bot,bot-extras` has no single stored permission to pass above).
+      orgId,
     );
 
     // The base context was built without `req`, so every org-scoped facet

@@ -9,7 +9,7 @@
  * deployment someone else posted can name any host.
  */
 
-import { isPullRequestDraftBranch } from "@decocms/shared/thread/session-runtime";
+import { pullRequestDraftsCapability } from "@decocms/shared/thread/session-runtime";
 import type { StudioContext } from "@/core/studio-context";
 import {
   changeRequestClientForTarget,
@@ -59,6 +59,7 @@ export async function resolvePullRequestMetaTarget(
   ctx: StudioContext,
   input: {
     organizationId: string;
+    projectId: string;
     metadata: Record<string, unknown> | null;
     connectionIds: readonly string[];
     branch: string;
@@ -66,7 +67,12 @@ export async function resolvePullRequestMetaTarget(
     orgOwnsSite: boolean;
   },
 ): Promise<SiteMetaTarget | null> {
-  if (!isPullRequestDraftBranch(input.metadata, input.branch)) return null;
+  if (!pullRequestDraftsCapability(input.metadata)) return null;
+  const draft = await ctx.storage.projectDrafts.get(
+    input.projectId,
+    input.branch,
+  );
+  if (draft?.preview !== "pull-request") return null;
   const repository = parseRepositoryBinding(
     input.metadata,
     input.connectionIds,

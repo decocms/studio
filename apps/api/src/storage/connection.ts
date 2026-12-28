@@ -7,6 +7,7 @@ import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
  */
 
 import {
+  keepStoredReleases,
   readProjectRepositoryMetadata,
   resolveRepositoryLink,
   writeRepositoryMetadata,
@@ -31,15 +32,18 @@ import type {
   StdioConnectionParameters,
 } from "../tools/connection/schema";
 import { isStdioParameters } from "../tools/connection/schema";
-import type { PublicConnectionEntity } from "../tools/connection/public-connection";
+import {
+  publicConfiguration,
+  type PublicConnectionEntity,
+} from "../tools/connection/public-connection";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
   getWellKnownDecopilotConnection,
   editorConnectionOrigin,
   getWellKnownEditorConnection,
+  isReservedConnectionId,
   parseEditorConnectionId,
   isDecopilot,
-  redactSecretConfiguration,
 } from "@decocms/shared/sdk";
 import { getConnectionSlug } from "@decocms/shared/utils/connection-slug";
 import { urlSlugBase } from "@decocms/shared/url-slug";
@@ -303,6 +307,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   async create(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const now = new Date().toISOString();
 
     // Skip findById() here — it decrypts secrets we don't need just for the org check.
@@ -326,6 +332,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   async createNew(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     return this.insertNew(id, data, new Date().toISOString());
   }
 
@@ -334,6 +342,10 @@ export class ConnectionStorage implements ConnectionStoragePort {
     data: Partial<ConnectionEntity>,
     now: string,
   ): Promise<ConnectionEntity> {
+    // Ids Studio mints in memory (editor_, decopilot_, dev_, another org's
+    // *_self) are never stored: a row with one could pose as a built-in.
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const { url_slug: _urlSlug, ...rest } = data;
     const slug = getConnectionSlug(data);
     const row = await withAllocatedUrlSlug(
@@ -706,7 +718,10 @@ export class ConnectionStorage implements ConnectionStoragePort {
           )
         : null;
     const storedMetadata = link
-      ? writeRepositoryMetadata(link.metadata)
+      ? keepStoredReleases(
+          writeRepositoryMetadata(link.metadata),
+          project.stored?.metadata,
+        )
       : data.metadata;
 
     for (const [key, value] of Object.entries(data)) {
@@ -739,9 +754,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
           result[key] = JSON.stringify(params);
         }
       } else if (JSON_FIELDS.includes(key as (typeof JSON_FIELDS)[number])) {
-        result[key] = value
-          ? JSON.stringify(key === "metadata" ? storedMetadata : value)
-          : null;
+        const json = key === "metadata" ? storedMetadata : value;
+        result[key] = json ? JSON.stringify(json) : null;
       } else {
         result[key] = value;
       }
@@ -811,10 +825,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
       await this.deserializeConnection(row);
     return {
       ...rest,
-      configuration_state: redactSecretConfiguration(
-        rest.configuration_state,
-        rest.configuration_secret_fields,
-      ),
+      ...publicConfiguration(rest),
       has_connection_token: row.has_connection_token,
     };
   }
@@ -966,6 +977,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
     };
   }
 }
+
+const RESERVED_ID_ERROR =
+  "This connection id is reserved for a built-in connection";
 
 const BUILT_IN_EDITOR_ERROR =
   "The deco Editor connection is built in and cannot be changed";

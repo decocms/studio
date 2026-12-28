@@ -1,9 +1,10 @@
 /**
  * One store's day in the customer lake, as the order rules read it: orders by
- * creation time, cancellations and payment denials by when they happened, per
- * 15-minute bucket of the store's local day, for day 0 and the days the rules
- * compare it with. The sweep reads it at its scheduled time; the Monitor UI
- * reads the same function, so the chart shows what the sweep judged.
+ * creation time, cancellations by when they were first asked for or made, and
+ * payment denials by when they happened, per 15-minute bucket of the store's
+ * local day, for day 0 and the days the rules compare it with. The sweep reads
+ * it at its scheduled time; the Monitor UI reads the same function, so the
+ * chart shows what the sweep judged.
  *
  * Runs as the org's own lake user, so the row policy applies.
  */
@@ -11,6 +12,9 @@
 import { queryCustomerLake } from "../customer-lake/client";
 import {
   BUCKETS_PER_DAY,
+  CARD_DECLINE_MIN,
+  CARD_SETTLE,
+  CARD_WINDOW,
   DAYS_AGO,
   type DayAgo,
   type DaySeries,
@@ -74,17 +78,55 @@ const HOURLY_SQL = byDay(
   ["placed", "revenue"],
 );
 
-// uniqExact absorbs hook retries that wrote the same event twice.
+// An order counts as canceled once, at its first cancellation event. VTEX sends
+// several (`request-cancel`, `cancel`, `canceled`), and a store approves requests
+// in batches, days after customers made them: counted at each event, such a batch
+// reads as a spike. Reading 60 days back finds the first event behind one on the
+// oldest reference day: VTEX has repeated a `cancel` 30 days later. Denials count
+// at every event; uniqExact absorbs hook retries that wrote the same one twice.
 const EVENTS_SQL = byDay(
   `
-  SELECT ${daysAgo("changed_at")} AS days_ago, ${bucket("changed_at")} AS bucket,
-    uniqExactIf(order_id, status = 'canceled' AND source_status != 'payment-denied') AS canceled,
-    uniqExactIf(order_id, source_status = 'payment-denied') AS denied
-  FROM customer_lake.order_events
-  WHERE connection_id = {conn:String} AND ${inRange("changed_at")}
+  SELECT ${daysAgo("first_at")} AS days_ago, ${bucket("first_at")} AS bucket,
+    uniqExactIf(order_id, NOT is_denial) AS canceled,
+    uniqExactIf(order_id, is_denial) AS denied
+  FROM (
+    SELECT order_id, source_status = 'payment-denied' AS is_denial, min(changed_at) AS first_at
+    FROM customer_lake.order_events
+    WHERE connection_id = {conn:String}
+      AND (status = 'canceled' OR source_status IN ('payment-denied', 'waiting-for-seller-decision'))
+      AND changed_at < ${AT}
+      AND (changed_at >= ${AT} - INTERVAL 60 DAY
+           OR changed_at BETWEEN ${AT} - INTERVAL 395 DAY AND ${AT} - INTERVAL 363 DAY)
+    GROUP BY order_id, is_denial, if(is_denial, changed_at, NULL)
+  )
+  WHERE ${inRange("first_at")}
   GROUP BY days_ago, bucket`,
   ["canceled", "denied"],
 );
+
+// `card_failures`' window: a customer is anyone who paid by card (an order
+// without a customer key counts as its own), and got through when one of their
+// card orders was not canceled within CARD_DECLINE_MIN. Events after `at` are
+// not read, so a replayed tick gets the same answer.
+const CARDS_SQL = `
+  SELECT uniqExact(customer) AS tried, uniqExactIf(customer, NOT declined) AS approved
+  FROM (
+    SELECT if(o.customer_key = '', o.order_id, o.customer_key) AS customer,
+      ifNull(e.order_id != ''
+        AND e.canceled_at <= o.created_at + INTERVAL ${CARD_DECLINE_MIN} MINUTE, 0) AS declined
+    FROM (
+      SELECT order_id, customer_key, created_at FROM customer_lake.orders FINAL
+      WHERE connection_id = {conn:String} AND source_status != ''
+        AND has(payment_methods, 'credit_card')
+        AND created_at >= {from:DateTime64(3, 'UTC')} AND created_at < {to:DateTime64(3, 'UTC')}
+    ) AS o
+    LEFT JOIN (
+      SELECT order_id, min(changed_at) AS canceled_at FROM customer_lake.order_events
+      WHERE connection_id = {conn:String} AND status = 'canceled'
+        AND changed_at >= {from:DateTime64(3, 'UTC')} AND changed_at < ${AT}
+      GROUP BY order_id
+    ) AS e ON e.order_id = o.order_id
+  )`;
 
 // Chart only, for reference days before the install's first event:
 // `updated_at` is an order's last change, which for a canceled order is usually
@@ -103,8 +145,8 @@ const APPROX_CANCELS_SQL = byDay(
 );
 
 // A VTEX store's `order_events` start at the install: its backfill writes only
-// `orders`. The Shopify backfill writes the cancellation and expiry events of
-// the history it loads, so those start where it does (`eventHistoryDaysAgo`).
+// `orders`. The Shopify and Wake backfills write the cancellation events of
+// the history they load, so those start where they do (`eventHistoryDaysAgo`).
 const FIRST_EVENT_SQL = `
   SELECT ${daysAgo("minOrNull(changed_at)")} AS days_ago
   FROM customer_lake.order_events
@@ -308,7 +350,8 @@ export async function loadStoreDay(
   if (!timezone) return null;
 
   const params = { conn: connectionId, tz: timezone, at: toLakeTime(at) };
-  const [orders, events, [first], backfill, approx, channels] =
+  const done = doneBuckets(at, timezone);
+  const [orders, events, [first], backfill, cards, approx, channels] =
     await Promise.all([
       queryBuckets(organizationId, ORDERS_SQL, params),
       queryBuckets(organizationId, EVENTS_SQL, params),
@@ -320,6 +363,25 @@ export async function loadStoreDay(
         });
         return [];
       }),
+      // Without it `card_failures` reads as low volume; the other rules stand.
+      queryCustomerLake(organizationId, CARDS_SQL, {
+        ...params,
+        from: toLakeTime(
+          localBucketStart(at, timezone, done - CARD_SETTLE - CARD_WINDOW),
+        ),
+        to: toLakeTime(localBucketStart(at, timezone, done - CARD_SETTLE)),
+      }).then(
+        ([row]) => ({
+          tried: Number(row?.tried ?? 0),
+          approved: Number(row?.approved ?? 0),
+        }),
+        (err) => {
+          console.warn("[order-monitor] card orders read failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return undefined;
+        },
+      ),
       // Chart only: don't sink the real orders/events data over this.
       opts.approximate
         ? queryBuckets(organizationId, APPROX_CANCELS_SQL, params).catch(
@@ -366,7 +428,7 @@ export async function loadStoreDay(
   return {
     timezone,
     currency,
-    done: doneBuckets(at, timezone),
+    done,
     now: localMinutes(at, timezone) / 15,
     days,
     dstBuckets: dstBuckets(at, timezone),
@@ -384,6 +446,7 @@ export async function loadStoreDay(
         ? { oldest: Math.max(...backfill.map((r) => Number(r.days_ago))) }
         : {}),
     },
+    cards,
     approximate,
     channels,
   };

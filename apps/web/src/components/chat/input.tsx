@@ -71,6 +71,10 @@ import {
   type TiptapInputHandle,
 } from "./tiptap/input";
 import { isTiptapDocEmpty } from "./tiptap/utils";
+import {
+  draftExceedsMessageBodyLimit,
+  MAX_ATTACHMENTS_MB,
+} from "./message-size";
 import { ToolsPopover } from "./tools-popover";
 import { SessionStats } from "./usage-stats";
 import { authClient } from "@/lib/auth-client.ts";
@@ -386,13 +390,10 @@ export function ChatInput({
   onOpenContextPanel,
   showConnectionsBanner = false,
   homeTaskComposer = false,
-  taskHint = true,
 }: {
   onOpenContextPanel?: () => void;
   showConnectionsBanner?: boolean;
   homeTaskComposer?: boolean;
-  /** The PR-review promise under the composer; off where the work is not code. */
-  taskHint?: boolean;
 }) {
   const t = useT();
   const stream = useOptionalChatStream();
@@ -632,6 +633,13 @@ export function ChatInput({
       return;
     }
     if (composerAction === "send" && tiptapDoc) {
+      // Kept in the composer so the user can drop a file and send again.
+      if (draftExceedsMessageBodyLimit(tiptapDoc)) {
+        toast.error(
+          t("chat.chatContext.messageTooLarge", { limit: MAX_ATTACHMENTS_MB }),
+        );
+        return;
+      }
       track("chat_message_sent", {
         thread_id: taskId || null,
         mode: chatMode,
@@ -1010,12 +1018,6 @@ export function ChatInput({
               </div>
             </form>
           </TiptapProvider>
-
-          {taskIntake && taskHint && (
-            <p className="px-3 pt-3 text-left text-xs text-muted-foreground">
-              {t("chat.input.taskHint")}
-            </p>
-          )}
 
           {/* Connections Banner Footer - always visible on home */}
           {showConnectionsBanner && (

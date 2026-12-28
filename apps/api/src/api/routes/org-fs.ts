@@ -67,6 +67,7 @@ import { isValidVolume } from "@/file-storage/org-fs-path";
 import { orgFsWriteDenial } from "@/file-storage/org-fs-write-guard";
 import { verifyOrgFsUploadToken } from "@/file-storage/upload-grant";
 import { sniffAvatarType } from "@/file-storage/user-fs";
+import { waitForEntry } from "@/file-storage/wait-for-entry";
 import {
   buildPublicOrgFs,
   getPublicSets,
@@ -1144,6 +1145,8 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       const password =
         typeof body?.password === "string" ? body.password : undefined;
       try {
+        // Sharing what the sandbox just saved: give it time to sync first.
+        await waitForEntry(r.fs, volume, path);
         const entry = await r.fs.setShareMode(volume, path, mode, {
           actor: r.ctx.auth!.user!.id,
           password,

@@ -64,11 +64,19 @@ import { ExperimentStorage } from "../storage/experiments";
 import { OrganizationBillingStorage } from "../storage/organization-billing";
 import type { Database, Permission } from "../storage/types";
 import { UserStorage } from "../storage/user";
-import { AccessControl } from "./access-control";
+import { isProvisionalUserId } from "../storage/channel-account-takeover";
+import { AccessControl, ForbiddenError } from "./access-control";
 import {
   getFullOrganizationForUser,
   listOrganizationsForUser,
 } from "./sessionless-organization";
+import {
+  deleteApiKeyForUser,
+  getApiKeyForUser,
+  listApiKeysForUser,
+  pageApiKeys,
+} from "./sessionless-api-keys";
+import { APIError } from "better-auth/api";
 import { buildWildcardPermission } from "./permission-wildcard";
 import {
   activeOrganizations,
@@ -78,6 +86,7 @@ import {
 import type {
   BetterAuthInstance,
   BoundAuthClient,
+  ListApiKeysResult,
   StudioContext,
   Timings,
 } from "./studio-context";
@@ -251,7 +260,7 @@ export function resolveCallerConnectionId(
   return user?.connectionId ?? req?.headers.get("x-caller-id") ?? undefined;
 }
 
-// The `self:<TOOL>` scopes auth/index.ts advertises.
+// The `self:<TOOL>` scopes auth/index.ts accepts.
 // ponytail: an OAuth token counts as narrowed only below half of these (heuristic ceiling); upgrade path = store an explicit "all tools" marker scope at consent.
 const ADVERTISED_TOOL_SCOPE_COUNT = Object.values(getToolsByCategory()).flat()
   .length;
@@ -273,7 +282,7 @@ function getOrgSlugFromRequestPath(req: Request): string | undefined {
   return undefined;
 }
 
-// Type for the hasPermission API (from @decocms/better-auth organization plugin)
+// Type for the hasPermission API (from the Better Auth organization plugin)
 type HasPermissionAPI = (params: {
   headers: Headers;
   body: { permission: Permission; organizationId?: string };
@@ -341,13 +350,24 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
     : { headers };
 
   // Better Auth holds no session for these credentials, so its session-gated
-  // organization endpoints reject them; read through its adapter instead.
-  const readsOrgsViaAdapter =
-    authMethod === "mcpOAuth" || authMethod === "studioJwt";
+  // organization and API key endpoints reject them; use its adapter instead.
+  const sessionless = authMethod === "mcpOAuth" || authMethod === "studioJwt";
+  // Key listing and deletion stay off for Studio JWTs: those are minted for
+  // downstream MCP servers, which must not read or revoke the user's keys.
+  const sessionlessApiKeys = authMethod === "mcpOAuth";
+  // Callers whose own keys are read straight from Better Auth's table. Its
+  // `/api-key/list` stops at `defaultFindManyLimit` rows, so listing it would
+  // hide keys from a user with more than that. Studio JWTs and callers with no
+  // auth method keep Better Auth's session-gated endpoints, which refuse them.
+  const ownApiKeysFromTable =
+    sessionlessApiKeys || authMethod === "session" || authMethod === "apiKey";
 
   // Get hasPermission from Better Auth's organization plugin (for browser sessions)
-  const hasPermissionApi = (auth.api as { hasPermission?: HasPermissionAPI })
-    .hasPermission;
+  // Narrowed to the call shape used here; Better Auth's own type carries the
+  // organization's role generics.
+  const hasPermissionApi = (
+    auth.api as unknown as { hasPermission?: HasPermissionAPI }
+  ).hasPermission;
 
   return {
     isApiKeyPrincipal,
@@ -392,13 +412,13 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
       // Flow 2: Browser sessions.
       //
-      // Fast path: resolve BUILT-IN roles in-memory. The caller
+      // Fast path: resolve static roles (built-in and `bot`) in-memory. The caller
       // (AccessControl.checkResource) passes the member's role for the SAME
       // effective org as `organizationId`, so this matches what Better Auth
       // would resolve server-side — without two DB-backed calls. For custom /
       // multi-role / unknown roles this returns "fallback" and we drop to the
       // unchanged Better Auth path below. Admin/owner already bypassed above and
-      // in AccessControl, so in practice only `user` is resolved here.
+      // in AccessControl, so in practice only `user` and `bot` resolve here.
       // See auth/builtin-role-permission.ts for the full parity argument.
       const builtinDecision = resolveBuiltinRolePermission(
         options?.role,
@@ -516,7 +536,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       get: async (organizationId) => {
-        if (readsOrgsViaAdapter) {
+        if (sessionless) {
           const id = organizationId ?? authOrganizationId;
           return id && userId
             ? getFullOrganizationForUser(auth, userId, id)
@@ -533,7 +553,7 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
         // API/UI surface, so filter them here — no caller of this method ever
         // sees them. A future restore flow would read archived orgs from
         // storage directly, not via this method.
-        const orgs = readsOrgsViaAdapter
+        const orgs = sessionless
           ? userId
             ? await listOrganizationsForUser(auth, userId)
             : []
@@ -568,6 +588,12 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 
     apiKey: {
       create: async (data) => {
+        // Every key minted for the caller comes through here. A channel
+        // account's provisional user (signed in from a connect link, or its
+        // MCP OAuth token) gets none: a key would outlive the org's takeover.
+        if (db && userId && (await isProvisionalUserId(db, userId))) {
+          throw new ForbiddenError("This account can't create API keys.");
+        }
         // Don't pass headers - Better Auth treats requests with headers as "client" requests
         // and blocks server-only properties like `permissions`. By not passing headers and
         // providing userId in the body, Better Auth treats this as a server-side call.
@@ -580,8 +606,33 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
         });
       },
 
-      list: async () => {
-        return auth.api.listApiKeys(sessionArgs);
+      list: async (options) => {
+        if (ownApiKeysFromTable) {
+          return userId
+            ? listApiKeysForUser(auth, userId, options)
+            : { keys: [], nextCursor: null };
+        }
+        return pageApiKeys(
+          (await auth.api.listApiKeys(sessionArgs)).apiKeys,
+          options,
+        );
+      },
+
+      get: async (keyId) => {
+        if (ownApiKeysFromTable) {
+          return userId ? getApiKeyForUser(auth, userId, keyId) : null;
+        }
+        try {
+          return (await auth.api.getApiKey({
+            ...sessionArgs,
+            query: { id: keyId },
+          })) as ListApiKeysResult[number];
+        } catch (error) {
+          if (error instanceof APIError && error.status === "NOT_FOUND") {
+            return null;
+          }
+          throw error;
+        }
       },
 
       update: async (data) => {
@@ -596,10 +647,64 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
       },
 
       delete: async (keyId) => {
+        if (sessionlessApiKeys) {
+          if (!userId) throw new Error("User ID required to delete API key");
+          await deleteApiKeyForUser(auth, userId, keyId);
+          return;
+        }
         await auth.api.deleteApiKey({
           ...sessionArgs,
           body: { keyId },
         });
+      },
+
+      verify: async (key) => {
+        try {
+          const result = (await auth.api.verifyApiKey({ body: { key } })) as {
+            valid?: boolean;
+            key?: {
+              id: string;
+              // The owning user (the column is still `userId`, see auth/schema-options.ts).
+              referenceId: string;
+              metadata?: Record<string, unknown> | null;
+              permissions?: Permission | null;
+            } | null;
+          } | null;
+          if (!result?.valid || !result.key) return null;
+          const metadata = result.key.metadata ?? {};
+          const organization = metadata.organization;
+          const organizationId =
+            typeof organization === "object" &&
+            organization !== null &&
+            "id" in organization &&
+            typeof organization.id === "string"
+              ? organization.id
+              : null;
+          // Same refusal as a request made with the key: an archived
+          // organization's keys open nothing. Without a database to ask,
+          // nothing is known, so nothing opens.
+          if (
+            organizationId &&
+            (!db ||
+              (await isOrgArchivedCached(
+                db,
+                DEFAULT_TIMINGS,
+                organizationId,
+                "auth_query_org_for_api_key",
+              )))
+          ) {
+            return null;
+          }
+          return {
+            id: result.key.id,
+            userId: result.key.referenceId,
+            permissions: result.key.permissions ?? {},
+            metadata,
+          };
+        } catch {
+          // An unknown key throws; the reason carries nothing worth keeping.
+          return null;
+        }
       },
     },
   };
@@ -608,11 +713,14 @@ export function createBoundAuthClient(ctx: AuthContext): BoundAuthClient {
 import { createMCPProxy } from "@/api/routes/mcp-proxy-factory";
 import { ConnectionEntity } from "@/tools/connection/schema";
 import {
+  BOT_ROLE,
   BUILTIN_ROLES,
   type BuiltinRole,
   hasAdminRole,
+  isStaticRole,
   rolesOf,
 } from "@decocms/shared/auth/roles";
+import { botRolePermission } from "../auth/bot-role";
 import {
   API_KEY_SESSION_CALL,
   checkApiKeyPermission,
@@ -627,12 +735,16 @@ import {
   OrgScopedAsyncResearchJobStorage,
   SqlAsyncResearchJobStorage,
 } from "@/storage/async-research-jobs";
-import { createClientPool } from "@/mcp-clients/outbound/client-pool";
+import {
+  createClientPool,
+  OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+} from "@/mcp-clients/outbound/client-pool";
 import { AIProviderKeyStorage } from "@/storage/ai-provider-keys";
 import { SecretStorage } from "@/storage/secrets";
 import { OrgFileConfigStorage } from "@/storage/org-file-configs";
 import { OrgSiteStorage } from "@/storage/org-sites";
 import { DraftStorage } from "@/storage/cms-drafts";
+import { ProjectDraftStorage } from "@/storage/project-drafts";
 import { DecofilePendingBlockStorage } from "@/storage/decofile-pending-blocks";
 import { OrgRepoSyncStorage } from "@/storage/org-repo-syncs";
 import { GitProviderAccountStorage } from "@/storage/git-provider-accounts";
@@ -649,8 +761,11 @@ import { DemoBoardStorage } from "@/storage/demo-board";
 import { NotificationStorage } from "@/storage/notifications";
 import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
+import { OrganizationRoleStorage } from "@/storage/organization-roles";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { OrgFs } from "@/file-storage/org-fs";
 import { OAuthPkceStateStorage } from "@/storage/oauth-pkce-states";
@@ -669,6 +784,7 @@ import { decorateStorageWithAssetHoisting } from "../object-storage/asset-hoiste
  * Built-in roles have no row in the organizationRole table, so this returns
  * undefined for them. owner/admin additionally bypass all checks at runtime;
  * `user` falls through to its (intentionally empty) Better Auth role grant.
+ * `bot` has no row either; its statement comes from code.
  */
 export async function fetchRolePermissions(
   db: Kysely<Database>,
@@ -679,6 +795,7 @@ export async function fetchRolePermissions(
   if (BUILTIN_ROLES.includes(role as BuiltinRole)) {
     return undefined;
   }
+  if (role === BOT_ROLE) return botRolePermission();
 
   // Query custom role permissions from the organizationRole table
   const roleRecord = await db
@@ -702,8 +819,50 @@ export async function fetchRolePermissions(
 }
 
 /**
+ * `fetchRolePermissions` for many (organization, role) pairs in one query,
+ * keyed by `rolePermissionKey`. Built-in roles and unparseable rows are absent;
+ * `bot` maps to its static statement.
+ */
+export async function fetchRolePermissionsForOrgs(
+  db: Kysely<Database>,
+  pairs: readonly { organizationId: string; role: string }[],
+): Promise<Map<string, Permission>> {
+  const out = new Map<string, Permission>();
+  for (const { organizationId, role } of pairs) {
+    if (role === BOT_ROLE) {
+      out.set(rolePermissionKey(organizationId, role), botRolePermission());
+    }
+  }
+  const custom = pairs.filter(({ role }) => !isStaticRole(role));
+  if (custom.length === 0) return out;
+  const rows = await db
+    .selectFrom("organizationRole")
+    .select(["organizationId", "role", "permission"])
+    .where("organizationId", "in", [
+      ...new Set(custom.map((p) => p.organizationId)),
+    ])
+    .where("role", "in", [...new Set(custom.map((p) => p.role))])
+    .execute();
+  for (const row of rows) {
+    if (!row.permission) continue;
+    try {
+      out.set(
+        rolePermissionKey(row.organizationId, row.role),
+        JSON.parse(row.permission) as Permission,
+      );
+    } catch {
+      console.error(`[Auth] Failed to parse permissions for role: ${row.role}`);
+    }
+  }
+  return out;
+}
+
+export const rolePermissionKey = (organizationId: string, role: string) =>
+  `${organizationId}\u0000${role}`;
+
+/**
  * The statements behind a member's role — each entry of Better Auth's
- * comma-joined multi-role string, OR-ed by the caller. Built-in roles come
+ * comma-joined multi-role string, OR-ed by the caller. Static roles come
  * from code; a custom role with no stored row contributes an empty statement,
  * which grants nothing.
  */
@@ -715,7 +874,7 @@ async function fetchRoleStatements(
   const builtin = getCachedBuiltinRoleStatements();
   return Promise.all(
     rolesOf(role).map(async (one) => {
-      if (BUILTIN_ROLES.includes(one as BuiltinRole)) return builtin[one] ?? {};
+      if (isStaticRole(one)) return builtin[one] ?? {};
       return (await fetchRolePermissions(db, organizationId, one)) ?? {};
     }),
   );
@@ -904,6 +1063,9 @@ async function authenticateRequest(
   tokenOrganizationId?: string;
   organization?: OrganizationContext;
   onBehalfOf?: boolean;
+  impersonatedBy?: string;
+  credentialExpiresAt?: Date;
+  oauthClientId?: string;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -916,12 +1078,13 @@ async function authenticateRequest(
           headers: req.headers,
         }) as Promise<{
           userId: string;
+          clientId?: string | null;
           scopes: string | null;
           accessTokenExpiresAt: Date | string | null;
         } | null>,
     );
 
-    // Better Auth's getMcpSession returns the token row without checking expiry.
+    // getMcpSession (auth/mcp-session.ts) leaves the expiry check to the caller.
     if (session && isTokenUsable(session, new Date())) {
       const userId = session.userId;
 
@@ -1019,8 +1182,15 @@ async function authenticateRequest(
         .filter((scope) => scope.startsWith("self:"))
         .map((scope) => scope.slice("self:".length));
 
+      const credentialExpiresAt = session.accessTokenExpiresAt
+        ? new Date(session.accessTokenExpiresAt)
+        : undefined;
       return {
         method: "mcpOAuth",
+        ...(session.clientId ? { oauthClientId: session.clientId } : {}),
+        ...(credentialExpiresAt && !Number.isNaN(credentialExpiresAt.getTime())
+          ? { credentialExpiresAt }
+          : {}),
         user: {
           id: userId,
           role,
@@ -1141,9 +1311,11 @@ async function authenticateRequest(
         key?: {
           id: string;
           name?: string | null;
-          userId: string;
+          // The owning user (the column is still `userId`, see auth/schema-options.ts).
+          referenceId: string;
           metadata?: { organization?: OrganizationContext };
           permissions?: Permission;
+          expiresAt?: Date | string | null;
         };
       } | null;
 
@@ -1171,7 +1343,7 @@ async function authenticateRequest(
 
         // Look up user's organization role for admin/owner bypass
         let role: string | undefined;
-        const userId = result.key.userId;
+        const userId = result.key.referenceId;
         if (userId && orgMetadata?.id) {
           role = await resolveAndCacheRole(
             db,
@@ -1195,19 +1367,25 @@ async function authenticateRequest(
           memberRoleCache,
         );
 
+        const keyExpiresAt = result.key.expiresAt
+          ? new Date(result.key.expiresAt)
+          : undefined;
         return {
           method: "apiKey",
+          ...(keyExpiresAt && !Number.isNaN(keyExpiresAt.getTime())
+            ? { credentialExpiresAt: keyExpiresAt }
+            : {}),
           onBehalfOf: !!onBehalfOf,
           apiKeyId: result.key.id,
           // On-behalf-of fully replaces the principal (id + role) so user/role
           // stay consistent; the actor never inherits the key owner's role.
-          user: onBehalfOf ?? { id: result.key.userId, role },
+          user: onBehalfOf ?? { id: userId, role },
           role: onBehalfOf ? onBehalfOf.role : role,
           permissions, // Store the API key's permissions
           apiKey: {
             id: result.key.id,
             name: result.key.name ?? "",
-            userId: result.key.userId,
+            userId,
             metadata: result.key.metadata as
               | Record<string, unknown>
               | undefined,
@@ -1267,7 +1445,10 @@ async function authenticateRequest(
         name?: string;
         image?: string | null;
       };
-      session: { activeOrganizationId?: string };
+      session: {
+        activeOrganizationId?: string;
+        impersonatedBy?: string | null;
+      };
     } | null;
 
     if (session) {
@@ -1391,8 +1572,10 @@ async function authenticateRequest(
         }
       }
 
+      const impersonatedBy = session.session.impersonatedBy ?? undefined;
       return {
         method: "session",
+        ...(impersonatedBy ? { impersonatedBy } : {}),
         user: {
           id: session.user.id,
           email: session.user.email,
@@ -1630,6 +1813,7 @@ export async function createStudioContextFactory(
     orgFileConfigs: new OrgFileConfigStorage(config.db, vault),
     orgSites: new OrgSiteStorage(config.db),
     cmsDrafts: new DraftStorage(config.db),
+    projectDrafts: new ProjectDraftStorage(config.db),
     decofilePendingBlocks: new DecofilePendingBlockStorage(config.db),
     orgRepoSyncs: new OrgRepoSyncStorage(config.db),
     gitProviderAccounts: new GitProviderAccountStorage(config.db),
@@ -1650,7 +1834,10 @@ export async function createStudioContextFactory(
     alerts: new AlertStorage(config.db),
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
+    channelCredentials: new ChannelCredentialStorage(config.db, vault),
+    channelWebhooks: new ChannelWebhookStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
+    organizationRoles: new OrganizationRoleStorage(config.db),
     orgFsEntries: new OrgFsEntryStorage(config.db),
     oauthPkceStates: new OAuthPkceStateStorage(config.db),
     codexSubscriptions: new CodexSubscriptionStorage(config.db, vault),
@@ -1687,7 +1874,11 @@ export async function createStudioContextFactory(
     // request cycle (e.g., virtual MCP calling multiple tools on the same connection).
     // Must NOT be a singleton — per-request Studio token headers get baked into
     // the transport at creation time and would go stale across requests.
-    const clientPool = createClientPool();
+    // Nothing disposes it when the request ends (streamed responses outlive the
+    // handler), so idle clients close themselves instead of staying connected.
+    const clientPool = createClientPool({
+      idleTimeoutMs: OUTBOUND_CLIENT_IDLE_TIMEOUT_MS,
+    });
     // Authenticate request (OAuth session or API key)
     const authResult = req
       ? await config.observability.tracer.startActiveSpan(
@@ -1744,6 +1935,15 @@ export async function createStudioContextFactory(
         : undefined,
       ...(authResult.method ? { method: authResult.method } : {}),
       ...(authResult.onBehalfOf ? { onBehalfOf: true } : {}),
+      ...(authResult.impersonatedBy
+        ? { impersonatedBy: authResult.impersonatedBy }
+        : {}),
+      ...(authResult.credentialExpiresAt
+        ? { credentialExpiresAt: authResult.credentialExpiresAt }
+        : {}),
+      ...(authResult.oauthClientId
+        ? { oauthClientId: authResult.oauthClientId }
+        : {}),
     };
 
     if (authResult.apiKey) {

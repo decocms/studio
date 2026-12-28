@@ -36,10 +36,9 @@ import {
   type MonitorBoard,
   ordersSource,
   type ProjectRow,
-  measureDeploy,
   type Signal,
   type SourceRow,
-  type StoreHours,
+  splitUnreadStores,
   storeStatus,
   storeTimezone,
   sum,
@@ -64,6 +63,7 @@ export function useLiveBoard(
   const monitoring = useFeature("monitoring");
   const storesEnabled = config.orderMonitorEnabled === true && monitoring;
   const shopifyMonitor = useOrgFlag("order_monitor_shopify");
+  const wakeMonitor = useOrgFlag("order_monitor_wake");
   const storesQuery = useOrderMonitorStores(orgSlug, storesEnabled);
   const allStores = monitoring ? (storesQuery.data ?? []) : [];
   // Another org's board: its stores and sites only; your alerts, projects,
@@ -73,21 +73,29 @@ export function useLiveBoard(
   const alerts = viewing ? [] : ownAlerts;
   // Empty means "no store" only once the read answered; disabled keeps its old upsell meaning. See ordersSourceState.
   const storesConfirmed = !storesEnabled || storesQuery.isSuccess;
-  const stores = scopeId
+  const scopedStores = scopeId
     ? allStores.filter((s) => s.agentIds.includes(scopeId))
     : allStores;
   // A past day ends at midnight in each store's own timezone.
   const dayQueries = useOrderMonitorDays(
     orgSlug,
-    stores.map((s) => ({
+    scopedStores.map((s) => ({
       connectionId: s.connectionId,
       at: date ? localInstant(date, "23:59:59", storeTimezone(s)) : undefined,
     })),
   );
+  const { readable: stores, unread: unreadStores } = splitUnreadStores(
+    scopedStores,
+    dayQueries,
+    date ? null : new Date(),
+  );
+  const unreadIds = new Set(unreadStores.map((u) => u.store.connectionId));
   const dayOf = new Map(
-    stores.flatMap((store, i) => {
+    scopedStores.flatMap((store, i) => {
       const day = dayQueries[i]?.data;
-      return day ? [[store.connectionId, day] as const] : [];
+      return day && !unreadIds.has(store.connectionId)
+        ? [[store.connectionId, day] as const]
+        : [];
     }),
   );
   const days = [...dayOf.values()];
@@ -119,8 +127,11 @@ export function useLiveBoard(
   const pushes = useRepositoryDeploys(monitored.map((r) => r.id)).data ?? [];
 
   const daysReady = days.length === stores.length && stores.length > 0;
-  // A store whose day failed would leave every total waiting on it.
-  const dayError = dayQueries.find((q) => q.error)?.error ?? null;
+  // The board fails only when no store's day could be read.
+  const dayError =
+    stores.length === 0
+      ? (dayQueries.find((q) => q.error)?.error ?? null)
+      : null;
 
   // Open alerts are now's; a past day shows none. A store alert belongs to
   // the projects that sell through the store, so a scoped board keeps only
@@ -165,6 +176,7 @@ export function useLiveBoard(
       connections,
       storesConfirmed,
       shopifyMonitor,
+      wakeMonitor,
       lastEvaluated,
     }),
     {
@@ -480,21 +492,7 @@ export function useLiveBoard(
     ];
   });
 
-  const storeHours = (connectionId: string): StoreHours[] => {
-    const day = dayOf.get(connectionId);
-    return day
-      ? [
-          {
-            start: Date.parse(localInstant(day.date, "00:00:00", day.timezone)),
-            done: day.done,
-            today: day.orders.today,
-            w1: day.orders.w1,
-          },
-        ]
-      : [];
-  };
   const repositoryOf = new Map(monitored.map((r) => [r.id, r]));
-  // Each push is measured on the orders of the stores its projects sell through.
   const deployHistory: Deploy[] | null =
     monitored.length === 0
       ? null
@@ -511,9 +509,6 @@ export function useLiveBoard(
             return !!binding && sameRepositoryBinding(binding, target);
           });
           if (scopeId && bound.length === 0) return [];
-          const own = stores.filter((s) =>
-            bound.some((p) => s.agentIds.includes(p.id)),
-          );
           return [
             {
               id: `${push.repositoryId}:${last.sha}`,
@@ -524,11 +519,6 @@ export function useLiveBoard(
               message: last.message,
               author: last.author,
               task: null,
-              around: null,
-              ...measureDeploy(
-                Date.parse(push.at),
-                own.flatMap((s) => storeHours(s.connectionId)),
-              ),
             },
           ];
         });
@@ -554,6 +544,7 @@ export function useLiveBoard(
         store,
         day: dayOf.get(store.connectionId),
       })),
+      unreadStores,
       deploys:
         deployHistory?.filter((d) => {
           const at = Date.parse(d.at);

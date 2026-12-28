@@ -10,9 +10,16 @@ import {
 } from "@/database/test-db-pg";
 import { OrgFs } from "@/file-storage/org-fs";
 import { DevObjectStorage } from "@/object-storage/dev-object-storage";
+import {
+  type ChannelMessageDeps,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
+import { createAutomationsStorage } from "@/storage/automations";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { type ChannelSourceSync, ChannelsStorage } from "@/storage/channels";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { type ForwarderFiles, forwardConnection } from "./hub-forwarder";
+import { allowedMessages } from "./policy-gate";
 
 /**
  * The forwarder against a fake channels hub: a second database on the same
@@ -59,7 +66,6 @@ describe("hub forwarder", () => {
     id: string,
     opts: {
       limit?: number;
-      rulesPass?: number;
       files?: ForwarderFiles;
       maxRemovals?: number;
     } = {},
@@ -74,12 +80,13 @@ describe("hub forwarder", () => {
       personal_owner?: string;
       title?: string;
       visibility?: "internal" | "external";
+      kind?: "group" | "direct";
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.conversations
         (id, source, external_id, kind, title, primary_connection, personal_owner, visibility, mirrored_at)
-        VALUES ($1, 'whatsapp', $2, 'group', $3, $4, $5, $6, now() - make_interval(mins => $7))
+        VALUES ($1, 'whatsapp', $2, $8, $3, $4, $5, $6, now() - make_interval(mins => $7))
         ON CONFLICT (id) DO UPDATE SET title = excluded.title, visibility = excluded.visibility,
           mirrored_at = excluded.mirrored_at`,
       [
@@ -90,6 +97,7 @@ describe("hub forwarder", () => {
         extra.personal_owner ?? null,
         extra.visibility ?? null,
         minutesAgo,
+        extra.kind ?? "group",
       ],
     );
 
@@ -111,15 +119,17 @@ describe("hub forwarder", () => {
       personal?: boolean;
       attachments?: unknown[];
       deleted?: boolean;
+      /** The hub connection the message went through. */
+      connection?: string;
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.messages
         (id, source, conversation_id, external_id, author_id, author_name, ts, text,
-         content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at)
+         content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at, connection)
         VALUES ($1, 'whatsapp', $2, $3, 'whatsapp:person-1', 'Member One',
           '2026-11-01T10:00:00Z', $4, 'sealed', $5, $6, now() - make_interval(mins => $7),
-          $8::jsonb, CASE WHEN $9 THEN now() END)
+          $8::jsonb, CASE WHEN $9 THEN now() END, $10)
         ON CONFLICT (id) DO UPDATE SET text = excluded.text, withheld = excluded.withheld,
           mirrored_at = excluded.mirrored_at, attachments = excluded.attachments,
           deleted_at = excluded.deleted_at`,
@@ -133,6 +143,7 @@ describe("hub forwarder", () => {
         minutesAgo,
         extra.attachments ? JSON.stringify(extra.attachments) : null,
         extra.deleted ?? false,
+        extra.connection ?? null,
       ],
     );
 
@@ -144,6 +155,13 @@ describe("hub forwarder", () => {
       .orderBy("external_id")
       .execute();
 
+  const setFlag = (org: string, on: boolean) =>
+    sql`
+      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
+      VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
+      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
+    `.execute(database.db);
+
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -152,6 +170,7 @@ describe("hub forwarder", () => {
       INSERT INTO "organization" (id, name, slug, "createdAt")
       VALUES (${orgId}, ${orgId}, ${orgId}, ${new Date().toISOString()})
     `.execute(database.db);
+    await setFlag(orgId, true);
 
     const sourceUrl = new URL(
       process.env.DATABASE_URL ??
@@ -170,7 +189,8 @@ describe("hub forwarder", () => {
     await admin.query(`
       CREATE SCHEMA channels;
       CREATE TABLE channels.connections (
-        id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL);
+        id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
+        kind text, owner_email text);
       CREATE TABLE channels.conversations (
         id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
         kind text, title text, parent_id text, space text,
@@ -189,7 +209,7 @@ describe("hub forwarder", () => {
         duration_ms integer, edited_at timestamptz, deleted_at timestamptz,
         mirrored_at timestamptz NOT NULL DEFAULT now(),
         withheld boolean NOT NULL DEFAULT false, personal_owner text,
-        content_enc text);
+        content_enc text, connection text);
       CREATE TABLE channels.people (
         id text PRIMARY KEY, source text NOT NULL, external_id text NOT NULL,
         name text, email text, phone text,
@@ -204,7 +224,8 @@ describe("hub forwarder", () => {
         channels.org_access TO ${READER};
       GRANT SELECT (id, source, conversation_id, external_id, author_id, author_name,
         ts, text, derived_text, kind, reply_to, thread_id, attachments, offset_ms,
-        duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner)
+        duration_ms, edited_at, deleted_at, mirrored_at, withheld, personal_owner,
+        connection)
         ON channels.messages TO ${READER};
       INSERT INTO channels.people (id, source, external_id, name, phone)
         VALUES ('whatsapp:person-1', 'whatsapp', 'person-1', 'Member One', '+5500000000');
@@ -220,6 +241,29 @@ describe("hub forwarder", () => {
     await admin?.end();
     await closeTestPgDatabase(database);
     await rm(`./data/assets/${orgId}`, { recursive: true, force: true });
+  });
+
+  test("copies the account's kind and who connected it, and keeps up with the hub", async () => {
+    const { id, hubId } = await connect();
+    const target = () => channels.actionTarget(orgId, id);
+    expect(await target()).toMatchObject({ kind: null, ownerEmail: null });
+
+    await admin.query(
+      `UPDATE channels.connections SET kind = 'indexer', owner_email = ' owner@example.com ' WHERE id = $1`,
+      [hubId],
+    );
+    expect(await forward(id)).toEqual({ forwarded: 0 });
+    expect(await target()).toMatchObject({
+      kind: "indexer",
+      ownerEmail: "owner@example.com",
+    });
+
+    await admin.query(
+      `UPDATE channels.connections SET kind = 'bot', owner_email = NULL WHERE id = $1`,
+      [hubId],
+    );
+    await forward(id);
+    expect(await target()).toMatchObject({ kind: "bot", ownerEmail: null });
   });
 
   test("the first sync copies conversations, messages and their authors, ids at the source", async () => {
@@ -348,6 +392,91 @@ describe("hub forwarder", () => {
     expect(conversations).toEqual([{ external_id: "work-group" }]);
   });
 
+  test("a 1:1 chat brings only the messages that went through this number, whoever holds it", async () => {
+    const a = await connect();
+    const b = await connect();
+    // The other number talked to the person first, so the hub's chat is its.
+    await conversation(a.hubId, "person-chat", 10, {
+      kind: "direct",
+      title: "Person",
+    });
+    await message("person-chat", "via-a", 9, { connection: a.hubId });
+    await message("person-chat", "via-b", 8, { connection: b.hubId });
+    await message("person-chat", "unknown-number", 7);
+
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+    expect(
+      (await studioMessages(b.id)).map((m) => [
+        m.conversation_id,
+        m.external_id,
+      ]),
+    ).toEqual([["person-chat", "via-b"]]);
+    const { conversations } = await channels.listConversations(orgId, {
+      connectionId: b.id,
+      limit: 10,
+    });
+    expect(conversations.map((c) => [c.id, c.title])).toEqual([
+      ["person-chat", "Person"],
+    ]);
+
+    expect(await forward(a.id)).toEqual({ forwarded: 2 });
+    expect((await studioMessages(a.id)).map((m) => m.external_id)).toEqual([
+      "via-a",
+    ]);
+
+    // A group still follows its primary connection, whatever its messages say.
+    await conversation(a.hubId, "shared-group", 6);
+    await message("shared-group", "g1", 5, { connection: b.hubId });
+    expect(await forward(b.id)).toEqual({ forwarded: 0 });
+    expect(await forward(a.id)).toEqual({ forwarded: 2 });
+    expect(
+      (await studioMessages(a.id))
+        .filter((m) => m.conversation_id === "shared-group")
+        .map((m) => m.external_id),
+    ).toEqual(["g1"]);
+  });
+
+  test("the hub's copies go through the connection's policy: a 1:1 message counts as addressed, a group's doesn't", async () => {
+    const { id, hubId } = await connect();
+    await channels.setConnectionPolicy(orgId, id, { addressed_only: true });
+    await conversation(hubId, "policy-chat", 10, { kind: "direct" });
+    await conversation(hubId, "policy-group", 10);
+    await message("policy-chat", "p-direct", 9, { connection: hubId });
+    await message("policy-group", "p-group", 9);
+
+    const allowed: string[] = [];
+    const deps: ChannelMessageDeps = {
+      automations: createAutomationsStorage(database.db),
+      segments: new ChannelSegmentsStorage(database.db),
+      debounceTurn: async () => {},
+      fire: async () => {},
+      // Left out: what is let through stays unmarked, what is refused is
+      // No `markOffered`: only the policy marks, what it refuses.
+      policy: async (messages) => {
+        const kept = await allowedMessages({ channels }, messages);
+        allowed.push(...kept.map((m) => m.externalId));
+        return kept;
+      },
+    };
+    setChannelMessageDispatcher(deps);
+    try {
+      expect(await forward(id)).toEqual({ forwarded: 4 });
+    } finally {
+      setChannelMessageDispatcher(null);
+    }
+    expect(allowed).toEqual(["p-direct"]);
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "offered_at"])
+      .where("connection_id", "=", id)
+      .orderBy("external_id")
+      .execute();
+    expect(rows.map((r) => [r.external_id, r.offered_at !== null])).toEqual([
+      ["p-direct", false],
+      ["p-group", true],
+    ]);
+  });
+
   test("rows younger than the settle window wait for a later tick", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "fresh-group", 0);
@@ -377,7 +506,7 @@ describe("hub forwarder", () => {
     ).toBeNull();
   });
 
-  test("copies only connections an admin linked, whatever their org's settings hold", async () => {
+  test("copies only connections an admin linked, and only while their org's flag is on", async () => {
     const { id } = await connect();
     // Another org connects the same account id: nobody linked it, it gets nothing.
     const other = "org_channels_forwarder_other";
@@ -386,6 +515,7 @@ describe("hub forwarder", () => {
       VALUES (${other}, ${other}, ${other}, ${new Date().toISOString()})
       ON CONFLICT (id) DO NOTHING
     `.execute(database.db);
+    await setFlag(other, true);
     const mine = await syncOf(id);
     const copy = await channels.createConnection({
       organizationId: other,
@@ -403,17 +533,14 @@ describe("hub forwarder", () => {
     expect(listed.some((c) => c.id === id)).toBe(false);
     await channels.setSourceLink(orgId, id, "admin-1");
 
-    // A value left in the settings by the retired org flag changes nothing.
-    await sql`
-      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
-      VALUES (${orgId}, '{"channels_enabled": false}'::jsonb, now(), now())
-      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
-    `.execute(database.db);
+    // Linked but with the flag off: nothing either.
+    await setFlag(orgId, false);
     listed = await channels.listSourceSyncs();
-    expect(listed.some((c) => c.id === id)).toBe(true);
+    expect(listed.some((c) => c.id === id)).toBe(false);
+    await setFlag(orgId, true);
   });
 
-  test("brings the hub's visibility and accounts along as visibility and labels", async () => {
+  test("leaves the hub's accounts behind; a new conversation is internal whatever the hub says", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "client-group", 10, { visibility: "external" });
     await grant("client-group", "acme");
@@ -425,60 +552,198 @@ describe("hub forwarder", () => {
       limit: 10,
     });
     const byId = new Map(page.conversations.map((c) => [c.id, c]));
-    expect(byId.get("client-group")?.visibility).toBe("external");
-    expect(
-      byId.get("client-group")?.labels.map((l) => `${l.key}=${l.value}`),
-    ).toEqual(["account=acme"]);
-    // Pending in the hub is internal here.
+    // External in the hub, tied to an account there: Studio decides both.
+    expect(byId.get("client-group")?.visibility).toBe("internal");
+    expect(byId.get("client-group")?.labels).toEqual([]);
     expect(byId.get("pending-group")?.visibility).toBe("internal");
     expect(byId.get("pending-group")?.labels).toEqual([]);
   });
 
-  test("a rules pass picks up changes the hub makes without moving its cursor", async () => {
+  test("a visibility set in Studio survives the hub's copies", async () => {
     const { id, hubId } = await connect();
-    await conversation(hubId, "moving-group", 10);
+    await conversation(hubId, "opened-here-group", 10, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 10, {
+      visibility: "external",
+    });
     await forward(id);
+    const visibilityOf = async () =>
+      new Map(
+        (
+          await channels.listConversations(orgId, {
+            connectionId: id,
+            limit: 10,
+          })
+        ).conversations.map((c) => [c.id, c.visibility]),
+      );
+    await channels.labelConversation(orgId, {
+      connectionId: id,
+      conversationId: "opened-here-group",
+      add: [],
+      remove: [],
+      visibility: "external",
+    });
 
-    // The hub restamps rules without touching mirrored_at.
-    await admin.query(
-      `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:moving-group'`,
-    );
-    await grant("moving-group", "acme");
+    // The hub sends both again, still saying the opposite of Studio.
+    await conversation(hubId, "opened-here-group", 5, {
+      visibility: "internal",
+    });
+    await conversation(hubId, "external-in-hub-group", 5, {
+      visibility: "external",
+    });
     await forward(id);
-    let [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    expect(conv?.visibility).toBe("internal");
+    const after = await visibilityOf();
+    expect(after.get("opened-here-group")).toBe("external");
+    expect(after.get("external-in-hub-group")).toBe("internal");
+  });
 
-    await forward(id, { rulesPass: 0 });
-    [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    expect(conv?.visibility).toBe("external");
-    expect(conv?.labels.map((l) => l.value)).toEqual(["acme"]);
+  test("labels are Studio's: a label removed here stays removed, and older copied ones stay put", async () => {
+    const { id, hubId } = await connect();
+    await conversation(hubId, "labelled-group", 10);
+    await grant("labelled-group", "acme");
+    await forward(id);
+    const labelsOf = async () =>
+      (
+        await channels.listConversations(orgId, { connectionId: id, limit: 10 })
+      ).conversations[0]?.labels.map(
+        (l) => `${l.key}=${l.value} (${l.source})`,
+      );
+    expect(await labelsOf()).toEqual([]);
 
-    // A label a person set survives the source dropping its own.
+    // A person labels it, the hub re-stamps it: the label stays.
     const { value } = await channels.createLabel(orgId, {
-      key: "topic",
-      value: "billing",
+      key: "account",
+      value: "acme",
     });
     if (!value) throw new Error("no value");
     await channels.labelConversation(orgId, {
       connectionId: id,
-      conversationId: "moving-group",
+      conversationId: "labelled-group",
       add: [value.id],
       remove: [],
     });
-    await admin.query(
-      `DELETE FROM channels.org_access WHERE conversation_id = 'whatsapp:moving-group'`,
-    );
-    await forward(id, { rulesPass: 0 });
-    [conv] = (
-      await channels.listConversations(orgId, { connectionId: id, limit: 10 })
-    ).conversations;
-    expect(conv?.labels.map((l) => `${l.key}=${l.value}`)).toEqual([
-      "topic=billing",
+    await conversation(hubId, "labelled-group", 5, { title: "Renamed" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual(["account=acme (manual)"]);
+
+    // Removed here, it doesn't come back from the hub's account link.
+    await channels.labelConversation(orgId, {
+      connectionId: id,
+      conversationId: "labelled-group",
+      add: [],
+      remove: [value.id],
+    });
+    await conversation(hubId, "labelled-group", 4, { title: "Again" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual([]);
+
+    // One an earlier forwarder set (`ingest`) is left as it is.
+    await channels.ingest(orgId, id, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: "labelled-group",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
     ]);
+    await conversation(hubId, "labelled-group", 3, { title: "Once more" });
+    expect(await forward(id)).toEqual({ forwarded: 1 });
+    expect(await labelsOf()).toEqual(["account=acme (ingest)"]);
+  });
+
+  test("a conversation the hub hands to another connection moves in Studio, copied once", async () => {
+    const a = await connect();
+    const b = await connect();
+    await conversation(a.hubId, "handover-group", 10, { title: "Handover" });
+    await message("handover-group", "m1", 9);
+    await message("handover-group", "m2", 8);
+    expect(await forward(a.id)).toEqual({ forwarded: 3 });
+    // The other connection is already past those rows in the hub.
+    await conversation(b.hubId, "settled-group", 7);
+    await message("settled-group", "x1", 6);
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+    const { value } = await channels.createLabel(orgId, {
+      key: "topic",
+      value: "handover",
+    });
+    if (!value) throw new Error("no value");
+    await channels.labelConversation(orgId, {
+      connectionId: a.id,
+      conversationId: "handover-group",
+      add: [value.id],
+      remove: [],
+    });
+
+    // The hub re-stamps the conversation, not its messages.
+    await admin.query(
+      `UPDATE channels.conversations
+        SET primary_connection = $1, mirrored_at = now() - interval '4 minutes'
+        WHERE id = 'whatsapp:handover-group'`,
+      [b.hubId],
+    );
+    await message("handover-group", "m3", 3);
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+
+    const moved = async () =>
+      (await studioMessages(b.id))
+        .filter((m) => m.conversation_id === "handover-group")
+        .map((m) => [m.external_id, m.text, m.raw]);
+    expect(await moved()).toEqual([
+      ["m1", "text of m1", { withheld: false }],
+      ["m2", "text of m2", { withheld: false }],
+      ["m3", "text of m3", { withheld: false }],
+    ]);
+    expect(await studioMessages(a.id)).toEqual([]);
+    const listed = async (connectionId: string) =>
+      (
+        await channels.listConversations(orgId, { connectionId, limit: 10 })
+      ).conversations.map((c) => ({
+        id: c.id,
+        title: c.title,
+        visibility: c.visibility,
+        labels: c.labels.map((l) => `${l.key}=${l.value}`),
+      }));
+    expect(await listed(a.id)).toEqual([]);
+    expect(await listed(b.id)).toContainEqual({
+      id: "handover-group",
+      title: "Handover",
+      visibility: "internal",
+      labels: ["topic=handover"],
+    });
+    const { messages } = await channels.listMessages(orgId, {
+      connectionId: b.id,
+      conversationId: "handover-group",
+      limit: 10,
+    });
+    expect(messages.map((m) => m.author_name)).toEqual([
+      "Member One",
+      "Member One",
+      "Member One",
+    ]);
+
+    // Neither cursor brings anything back, and nothing returns to the first.
+    expect(await forward(a.id)).toEqual({ forwarded: 0 });
+    expect(await forward(b.id)).toEqual({ forwarded: 0 });
+    expect(await studioMessages(a.id)).toEqual([]);
+
+    // Later changes to the messages it brought reach them where they are.
+    await message("handover-group", "m1", 2, { text: "edited" });
+    await message("handover-group", "m2", 2, { text: null, withheld: true });
+    await admin.query(
+      `UPDATE channels.conversations SET visibility = 'external' WHERE id = 'whatsapp:handover-group'`,
+    );
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+    expect(await moved()).toEqual([
+      ["m1", "edited", { withheld: false }],
+      ["m2", null, { withheld: true }],
+      ["m3", "text of m3", { withheld: false }],
+    ]);
+    // The hub's visibility doesn't follow: it stays what Studio has.
+    expect(await listed(b.id)).toContainEqual(
+      expect.objectContaining({ id: "handover-group", visibility: "internal" }),
+    );
   });
 
   describe("the files workers store for its messages", () => {

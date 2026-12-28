@@ -1,14 +1,14 @@
 import { describe, expect, it } from "bun:test";
+import type { OrderMonitorStore } from "@decocms/shared/order-monitor";
 import {
   connectSteps,
   countsAsShopifyStore,
-  measureDeploy,
   ordersByPlatform,
   ordersPlatforms,
   ordersSource,
   ordersSourceState,
   type SourceRow,
-  type StoreHours,
+  splitUnreadStores,
 } from "./board";
 
 describe("ordersSourceState", () => {
@@ -27,16 +27,16 @@ describe("ordersSourceState", () => {
 });
 
 describe("ordersPlatforms", () => {
-  const none = { vtex: 0, shopify: 0 };
+  const none = { vtex: 0, shopify: 0, wake: 0 };
 
   it("is VTEX without the Shopify monitor, whatever is connected", () => {
     expect(ordersPlatforms([], none, false)).toEqual(["vtex"]);
-    expect(ordersPlatforms([], { vtex: 0, shopify: 2 }, false)).toEqual([
-      "vtex",
-    ]);
-    expect(ordersPlatforms(["vtex"], { vtex: 1, shopify: 1 }, false)).toEqual([
-      "vtex",
-    ]);
+    expect(
+      ordersPlatforms([], { vtex: 0, shopify: 2, wake: 0 }, false),
+    ).toEqual(["vtex"]);
+    expect(
+      ordersPlatforms(["vtex"], { vtex: 1, shopify: 1, wake: 0 }, false),
+    ).toEqual(["vtex"]);
   });
 
   it("goes by the stores even without the monitor: another org's, looked into", () => {
@@ -44,22 +44,21 @@ describe("ordersPlatforms", () => {
   });
 
   it("is the stores' platforms once any is monitored, VTEX first", () => {
-    expect(ordersPlatforms(["shopify"], { vtex: 1, shopify: 1 }, true)).toEqual(
-      ["shopify"],
-    );
+    expect(
+      ordersPlatforms(["shopify"], { vtex: 1, shopify: 1, wake: 0 }, true),
+    ).toEqual(["shopify"]);
     expect(ordersPlatforms(["shopify", "vtex", "shopify"], none, true)).toEqual(
       ["vtex", "shopify"],
     );
   });
 
   it("is the store connections' platforms while no store is monitored", () => {
-    expect(ordersPlatforms([], { vtex: 0, shopify: 1 }, true)).toEqual([
-      "shopify",
-    ]);
-    expect(ordersPlatforms([], { vtex: 2, shopify: 1 }, true)).toEqual([
-      "vtex",
-      "shopify",
-    ]);
+    expect(ordersPlatforms([], { vtex: 0, shopify: 1, wake: 0 }, true)).toEqual(
+      ["shopify"],
+    );
+    expect(ordersPlatforms([], { vtex: 2, shopify: 1, wake: 0 }, true)).toEqual(
+      ["vtex", "shopify"],
+    );
   });
 
   it("is everything that can be connected, with nothing connected yet", () => {
@@ -69,7 +68,7 @@ describe("ordersPlatforms", () => {
 });
 
 describe("ordersByPlatform", () => {
-  const none = { vtex: 0, shopify: 0 };
+  const none = { vtex: 0, shopify: 0, wake: 0 };
   const states = (
     stores: Parameters<typeof ordersByPlatform>[0],
     connections = none,
@@ -100,22 +99,22 @@ describe("ordersByPlatform", () => {
       shopify: "live",
     });
     // A store connection with no store in the monitor yet still has to be finished.
-    expect(states([], { vtex: 1, shopify: 0 })).toEqual({
+    expect(states([], { vtex: 1, shopify: 0, wake: 0 })).toEqual({
       vtex: "partial",
       shopify: "off",
     });
-    expect(states([], { vtex: 0, shopify: 1 })).toEqual({
+    expect(states([], { vtex: 0, shopify: 1, wake: 0 })).toEqual({
       vtex: "off",
       shopify: "partial",
     });
-    expect(states(["vtex"], { vtex: 1, shopify: 1 })).toEqual({
+    expect(states(["vtex"], { vtex: 1, shopify: 1, wake: 0 })).toEqual({
       vtex: "live",
       shopify: "partial",
     });
   });
 
   it("doesn't nag a connected store while the store list hasn't answered", () => {
-    expect(states([], { vtex: 1, shopify: 1 }, false)).toEqual({
+    expect(states([], { vtex: 1, shopify: 1, wake: 0 }, false)).toEqual({
       vtex: "live",
       shopify: "live",
     });
@@ -396,58 +395,71 @@ describe("countsAsShopifyStore", () => {
   });
 });
 
-const HOUR = 3_600_000;
-const START = Date.parse("2026-10-20T03:00:00.000Z");
-
-/** A flat week-earlier day of 100 orders an hour; today as given. */
-function store(today: (number | null)[], done = 96): StoreHours {
-  return { start: START, done, today, w1: Array(24).fill(100) };
-}
-const flat = (overrides: Record<number, number>) =>
-  Array.from({ length: 24 }, (_, h) => overrides[h] ?? 100);
-
-describe("measureDeploy", () => {
-  const at = START + 10.5 * HOUR;
-
-  it("is unmeasured without a store", () => {
-    expect(measureDeploy(at, []).verdict).toBe("unmeasured");
+describe("splitUnreadStores", () => {
+  const shop = (connectionId: string): OrderMonitorStore => ({
+    connectionId,
+    title: connectionId,
+    platform: "vtex",
+    agentIds: [],
+    rules: [],
   });
+  const ok = { error: null };
+  const failed = (message: string) => ({ error: new Error(message) });
+  // 23:30 on Nov 10 in São Paulo, already Nov 11 in UTC.
+  const now = new Date("2026-11-11T02:30:00Z");
+  const readOn = (date: string) => ({ date, timezone: "America/Sao_Paulo" });
 
-  it("is unmeasured off the day shown or at its edges", () => {
-    const s = store(flat({}));
-    expect(measureDeploy(START - HOUR, [s]).verdict).toBe("unmeasured");
-    expect(measureDeploy(START + 0.5 * HOUR, [s]).verdict).toBe("unmeasured");
-    expect(measureDeploy(START + 23.5 * HOUR, [s]).verdict).toBe("unmeasured");
-  });
-
-  it("settles until the hour after is fully in", () => {
-    const result = measureDeploy(at, [store(flat({}), 11 * 4)]);
-    expect(result.verdict).toBe("settling");
-    expect(result.settlesAt).toBe(new Date(START + 12 * HOUR).toISOString());
-  });
-
-  it("reads a drop in the hour after as a regression", () => {
-    const result = measureDeploy(at, [store(flat({ 11: 50 }))]);
-    expect(result.verdict).toBe("regression");
-    expect(result.impact[0]?.change).toBeCloseTo(-0.5);
-  });
-
-  it("discounts the day's own curve with the week before", () => {
-    const s = { ...store(flat({ 11: 200 })), w1: flat({ 11: 200 }) };
-    expect(measureDeploy(at, [s]).verdict).toBe("neutral");
-  });
-
-  it("calls a rise an improvement and sums stores", () => {
-    const result = measureDeploy(at, [
-      store(flat({ 11: 150 })),
-      store(flat({ 11: 150 })),
-    ]);
-    expect(result.verdict).toBe("improvement");
-  });
-
-  it("is unmeasured when the hour before is too quiet to judge", () => {
-    expect(measureDeploy(at, [store(flat({ 9: 3 }))]).verdict).toBe(
-      "unmeasured",
+  it("keeps the stores that read when one fails", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b"), shop("c")],
+      [ok, failed("timeout"), ok],
+      now,
     );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "c"]);
+    expect(unread).toEqual([{ store: shop("b"), message: "timeout" }]);
+  });
+
+  it("marks every store unread when all fail", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [failed("x"), failed("y")],
+      now,
+    );
+    expect(readable).toEqual([]);
+    expect(unread.map((u) => u.message)).toEqual(["x", "y"]);
+  });
+
+  it("keeps a store still loading readable", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [ok, undefined],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("keeps a store whose refresh failed after its day was read", () => {
+    const { readable, unread } = splitUnreadStores(
+      [shop("a"), shop("b")],
+      [{ ...failed("timeout"), data: readOn("2026-11-10") }, ok],
+      now,
+    );
+    expect(readable.map((s) => s.connectionId)).toEqual(["a", "b"]);
+    expect(unread).toEqual([]);
+  });
+
+  it("drops a failed refresh's day once midnight passed in the store", () => {
+    const reads = [{ ...failed("timeout"), data: readOn("2026-11-09") }];
+    expect(splitUnreadStores([shop("a")], reads, now).unread).toHaveLength(1);
+    // A past day on screen is still that day.
+    expect(splitUnreadStores([shop("a")], reads, null).unread).toEqual([]);
+  });
+
+  it("returns nothing for no stores", () => {
+    expect(splitUnreadStores([], [], now)).toEqual({
+      readable: [],
+      unread: [],
+    });
   });
 });

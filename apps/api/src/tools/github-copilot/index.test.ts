@@ -32,7 +32,13 @@ interface FakeShare {
 }
 
 function ctx(
-  opts: { stored?: string | null; claude?: boolean; shares?: FakeShare[] } = {},
+  opts: {
+    stored?: string | null;
+    /** The stored token's expiry: a past one is a token a run was rejected with. */
+    expiresAt?: string | null;
+    claude?: boolean;
+    shares?: FakeShare[];
+  } = {},
 ) {
   const upsert = mock(async () => ({ linkedAt: "2026-01-01T00:00:00.000Z" }));
   // Oldest first, like the storage; shareExclusive keeps that order's winner.
@@ -62,7 +68,12 @@ function ctx(
       githubCopilotSubscriptions: {
         upsert,
         find: mock(async () =>
-          opts.stored ? { linkedAt: "2026-01-01T00:00:00.000Z" } : null,
+          opts.stored
+            ? {
+                linkedAt: "2026-01-01T00:00:00.000Z",
+                expiresAt: opts.expiresAt ?? null,
+              }
+            : null,
         ),
         findLiveToken: mock(async () => opts.stored ?? null),
       },
@@ -207,5 +218,28 @@ describe("GITHUB_COPILOT_STATUS orgShare", () => {
   test("is null when nobody shares", async () => {
     const { ctx: c } = ctx();
     expect((await GITHUB_COPILOT_STATUS.handler({}, c)).orgShare).toBeNull();
+  });
+});
+
+describe("GITHUB_COPILOT_STATUS after a rejected token", () => {
+  test("reads as not connected but still linked, so the UI shows it expired", async () => {
+    const { ctx: c } = ctx({
+      stored: "github_pat_rejected",
+      expiresAt: "2026-01-02T00:00:00.000Z",
+    });
+    const out = await GITHUB_COPILOT_STATUS.handler({}, c);
+    expect(out.connected).toBe(false);
+    expect(out.linkedAt).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  test("an expired own plan no longer keeps the org's share from covering you", async () => {
+    const { ctx: c } = ctx({
+      stored: "github_pat_rejected",
+      expiresAt: "2026-01-02T00:00:00.000Z",
+      shares: [otherShare],
+    });
+    expect(
+      (await GITHUB_COPILOT_STATUS.handler({}, c)).orgShare?.coversMe,
+    ).toBe(true);
   });
 });

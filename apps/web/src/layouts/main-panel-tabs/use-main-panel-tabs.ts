@@ -59,6 +59,7 @@ import { resolveCmsMode } from "@decocms/shared/sdk/types";
 import { useReportsOnly } from "@/hooks/use-organization-settings";
 import { useProjectScope } from "@/hooks/use-project-scope";
 import { useT } from "@/i18n/use-t.ts";
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 import { useProjectNativeViewPresence } from "./use-project-native-view-presence";
 import {
   projectDefaultViewUnavailable,
@@ -239,10 +240,12 @@ export function useMainPanelTabs(ctx: {
   /** Resolve the Site Editor's available subviews before validating a stored
    * default, so a retired Content/Code default cannot fall back to itself when
    * that subview is no longer present. */
+  const editorV8 = useCurrentProjectEditorV8();
   const surfaceTabIds = resolveSurfaceTabs({
     hasSource: previewSource === "repo" || reportsOnly,
     runtime,
     cmsMode,
+    editorV8,
   });
   const showContent = surfaceTabIds.includes("content");
   // The agent's configured default main view — but never a project view that is

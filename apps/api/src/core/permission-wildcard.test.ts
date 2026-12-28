@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createAccessControl } from "@decocms/better-auth/plugins/access";
+import { createAccessControl } from "better-auth/plugins/access";
 import { buildWildcardPermission } from "./permission-wildcard";
 
 // Pure-logic unit test (TESTING.md unit tier). No mocks: `createAccessControl`

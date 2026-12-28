@@ -106,7 +106,8 @@ export async function fetchJson(url: string): Promise<unknown> {
       body && typeof body === "object" && "error" in body
         ? String((body as { error: unknown }).error)
         : `request failed (${res.status})`;
-    throw new Error(err);
+    // The status tells a plan (403) or a foreign site (404) from an outage.
+    throw Object.assign(new Error(err), { status: res.status });
   }
   return body;
 }

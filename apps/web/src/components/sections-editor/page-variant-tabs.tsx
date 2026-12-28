@@ -42,6 +42,11 @@ import { resolveEffectiveMatcherRule } from "./matcher-rules";
 import { resolveMatcherIconName } from "./matcher-icons";
 import { useBlocksSiteEditor } from "./blocks-site-editor";
 import type { PageVariant } from "./page-variants";
+import type { VariantSchedule } from "./variant-schedule";
+import {
+  useScheduleTitle,
+  VariantScheduleDetails,
+} from "./variant-schedule-view";
 import type { LiveMeta } from "./resolve-schema";
 import { EditorRowActionsTrigger, editorRowClassName } from "./editor-list-row";
 
@@ -139,6 +144,7 @@ function remapEntryIndices(entries: VariantTabEntry[]): VariantTabEntry[] {
 
 function PageVariantRowContent({
   label,
+  schedule,
   effectiveRule,
   matchers,
   canDelete,
@@ -148,6 +154,7 @@ function PageVariantRowContent({
   onDelete,
 }: {
   label: string;
+  schedule: VariantSchedule | null;
   effectiveRule: Record<string, unknown> | undefined;
   matchers: Array<{ resolveType: string; iconName: string }>;
   canDelete: boolean;
@@ -157,6 +164,7 @@ function PageVariantRowContent({
   onDelete?: () => void;
 }) {
   const t = useT();
+  const scheduleTitle = useScheduleTitle();
   const compact = useNewBlocksEditor();
   return (
     <>
@@ -189,9 +197,18 @@ function PageVariantRowContent({
       ) : (
         <VariantTabIcon rule={effectiveRule} matchers={matchers} />
       )}
-      <span className="min-w-0 flex-1 truncate text-sm font-medium">
-        {label}
-      </span>
+      {schedule ? (
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
+          <span className="truncate text-sm font-medium" title={label}>
+            {scheduleTitle(schedule) ?? label}
+          </span>
+          <VariantScheduleDetails schedule={schedule} />
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+          {label}
+        </span>
+      )}
 
       {!dragging && (
         <DropdownMenu>
@@ -241,6 +258,7 @@ function PageVariantRowContent({
 
 function SortablePageVariantRow({
   entry,
+  schedule,
   isActive,
   canDelete,
   decofile,
@@ -252,6 +270,7 @@ function SortablePageVariantRow({
   onDelete,
 }: {
   entry: VariantTabEntry;
+  schedule: VariantSchedule | null;
   isActive: boolean;
   canDelete: boolean;
   decofile: Record<string, unknown>;
@@ -308,6 +327,7 @@ function SortablePageVariantRow({
     >
       <PageVariantRowContent
         label={entry.variant.label}
+        schedule={schedule}
         effectiveRule={effectiveRule}
         matchers={matchers}
         canDelete={canDelete}
@@ -321,11 +341,13 @@ function SortablePageVariantRow({
 
 function PageVariantRowPreview({
   variant,
+  schedule,
   decofile,
   meta,
   matchers,
 }: {
   variant: PageVariant;
+  schedule: VariantSchedule | null;
   decofile: Record<string, unknown>;
   meta?: LiveMeta | null;
   matchers: Array<{ resolveType: string; iconName: string }>;
@@ -349,6 +371,7 @@ function PageVariantRowPreview({
     >
       <PageVariantRowContent
         label={variant.label}
+        schedule={schedule}
         effectiveRule={effectiveRule}
         matchers={matchers}
         canDelete={false}
@@ -361,6 +384,7 @@ function PageVariantRowPreview({
 export function PageVariantTabs({
   listKey,
   variants,
+  schedules,
   activeIndex,
   decofile,
   meta,
@@ -374,6 +398,8 @@ export function PageVariantTabs({
 }: {
   listKey: string;
   variants: PageVariant[];
+  /** Per variant, its dates when it is scheduled (`variantSchedule`). */
+  schedules: ReadonlyArray<VariantSchedule | null>;
   activeIndex: number;
   decofile: Record<string, unknown>;
   meta?: LiveMeta | null;
@@ -506,6 +532,7 @@ export function PageVariantTabs({
               <SortablePageVariantRow
                 key={entry.id}
                 entry={entry}
+                schedule={schedules[entry.index] ?? null}
                 isActive={entry.index === activeIndex}
                 canDelete={canDelete}
                 decofile={decofile}
@@ -529,6 +556,7 @@ export function PageVariantTabs({
             {activeEntry ? (
               <PageVariantRowPreview
                 variant={activeEntry.variant}
+                schedule={schedules[activeEntry.index] ?? null}
                 decofile={decofile}
                 meta={meta}
                 matchers={matchers}

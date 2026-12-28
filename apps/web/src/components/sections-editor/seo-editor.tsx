@@ -45,7 +45,9 @@ interface SeoEditorProps {
 /**
  * Hosted v8: loads the blocks the site's default SEO may live in
  * ({@link siteSeoBlockNames}) with the SEO views that read it. Always ready
- * on other backends (they hold every body).
+ * on other backends (they hold every body) and while `scope` is null (no
+ * SEO view open). The sections editor calls this on every render, so the
+ * names are listed only when `scope` is set.
  */
 export function useEnsureSiteSeoBlocks(
   scope: { orgSlug: string; virtualMcpId: string; branch: string } | null,
@@ -54,7 +56,7 @@ export function useEnsureSiteSeoBlocks(
 ): HostedBlocksLoad {
   return useEnsureDecofileBlocks(
     scope,
-    decofile ? siteSeoBlockNames(decofile, meta) : [],
+    scope && decofile ? siteSeoBlockNames(decofile, meta) : [],
   );
 }
 

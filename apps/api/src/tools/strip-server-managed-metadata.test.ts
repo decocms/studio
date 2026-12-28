@@ -38,6 +38,12 @@ describe("stripServerManagedMetadata", () => {
   });
 });
 
+test("stripServerManagedMetadata removes the drafts an old tab sends", () => {
+  expect(
+    stripServerManagedMetadata({ fastPreview: true, releases: [] }),
+  ).toEqual({ fastPreview: true });
+});
+
 describe("metadataKeptOnClear", () => {
   test("keeps the server-managed keys and the site slug", () => {
     expect(

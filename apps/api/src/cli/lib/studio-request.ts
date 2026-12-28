@@ -1,6 +1,6 @@
 import { getValidSession, SessionExpiredError } from "./get-valid-session";
 import { RefreshFailedError } from "./refresh-session";
-import type { Session } from "./session";
+import { accessTokenFor, type Session } from "./session";
 
 export interface SessionOptions {
   dataDir: string;
@@ -97,9 +97,22 @@ export async function readDataArg(
   return { bytes: data, contentType: JSON_TYPE };
 }
 
+/** The org slug of an org-scoped route (`/api/<slug>/...`), if `pathname` is one. */
+function orgOfApiPath(pathname: string): string | undefined {
+  const segment = /^\/api\/([^/]+)/.exec(pathname)?.[1];
+  if (!segment) return undefined;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Sends an authenticated request to the session's studio. `path` must resolve
  * to the same origin as the session, so the token never leaves that studio.
+ * The token is the one the session holds for the path's org (see
+ * `accessTokenFor`).
  */
 export async function studioFetch(
   session: Session,
@@ -122,7 +135,10 @@ export async function studioFetch(
   if (init.body && !headers.has("content-type")) {
     headers.set("content-type", init.body.contentType);
   }
-  headers.set("authorization", `Bearer ${session.accessToken}`);
+  headers.set(
+    "authorization",
+    `Bearer ${accessTokenFor(session, orgOfApiPath(url.pathname))}`,
+  );
   return (init.fetch ?? fetch)(url, {
     method: init.method,
     headers,
@@ -137,7 +153,8 @@ export async function studioFetch(
 export async function writeResponse(
   res: Response,
   session: Session,
-  output: (chunk: Uint8Array) => Promise<void> = defaultOutput,
+  output: (chunk: Uint8Array) => Promise<void> = (chunk) =>
+    writeStdout(chunk, res.ok ? 0 : 1),
 ): Promise<number> {
   if (!res.ok) {
     console.error(`HTTP ${res.status} ${res.statusText}`.trim());
@@ -161,8 +178,15 @@ async function defaultReadStdin(): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await Bun.stdin.arrayBuffer());
 }
 
-function defaultOutput(chunk: Uint8Array): Promise<void> {
+/** Ends the process with `exitCode` when the reader has enough, as `| head`. */
+function writeStdout(chunk: Uint8Array, exitCode: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    process.stdout.write(chunk, (err) => (err ? reject(err) : resolve()));
+    process.stdout.write(chunk, (err) => {
+      // Thrown, this error would wait for the copy of the response that
+      // `tools call` reads only later, and the process would never end.
+      if (err && "code" in err && err.code === "EPIPE") process.exit(exitCode);
+      if (err) reject(err);
+      else resolve();
+    });
   });
 }

@@ -64,6 +64,10 @@ const buildApp = (
     await next();
   });
   app.use("/api/:org/*", resolveOrgFromPath);
+  // An MCP-shaped path: anonymous callers must still reach mcpAuth there.
+  app.get("/api/:org/mcp/:connectionId", (c) =>
+    c.json({ orgId: c.get("studioContext").organization?.id }),
+  );
   app.get("/api/:org/probe", (c) => {
     const ctx = c.get("studioContext");
     return c.json({
@@ -239,15 +243,21 @@ describe("resolveOrgFromPath", () => {
     expect(await res.json()).toEqual({ role: "member" });
   });
 
-  it("passes unauthenticated requests through with org set (so MCP OAuth discovery works)", async () => {
+  it("passes unauthenticated MCP requests through with org set (so MCP OAuth discovery works)", async () => {
     // Cursor/Claude rely on mcpAuth returning 401 with a WWW-Authenticate header
     // pointing at the protected-resource metadata URL. If this middleware blocks
-    // unauthenticated callers with 403, OAuth discovery never starts.
+    // unauthenticated MCP callers, OAuth discovery never starts.
     const app = buildApp(db, { user: undefined });
-    const res = await app.request("/api/acme/probe");
+    const res = await app.request("/api/acme/mcp/conn_x");
     expect(res.status).toBe(200); // probe handler doesn't enforce auth
     const body = await res.json();
     expect(body.orgId).toBe("org-1"); // org is set so downstream handlers can use it
+  });
+
+  it("rejects unauthenticated requests to member-only routes", async () => {
+    const app = buildApp(db, { user: undefined });
+    const res = await app.request("/api/acme/probe");
+    expect(res.status).toBe(401);
   });
 
   it("rebinds storage.threads + objectStorage to the path-resolved org", async () => {

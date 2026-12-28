@@ -3,6 +3,7 @@ import {
   listFromFilter,
   listsAllow,
   permissionListFilter,
+  toggleListEntry,
   unionListFilters,
 } from "./permission-list";
 
@@ -93,5 +94,21 @@ describe("unionListFilters", () => {
       ]),
     ).toEqual({ kind: "only", names: ["a", "b"] });
     expect(unionListFilters([])).toEqual({ kind: "only", names: [] });
+  });
+});
+
+describe("toggleListEntry", () => {
+  it("adds and removes a name on a list of names", () => {
+    expect(toggleListEntry(["a"], "b")).toEqual(["a", "b"]);
+    expect(toggleListEntry(["a", "b"], "a")).toEqual(["b"]);
+  });
+
+  it("turns a name off under * with a denial, and back on by lifting it", () => {
+    expect(toggleListEntry(["*"], "a")).toEqual(["*", "!a"]);
+    expect(toggleListEntry(["*", "!a", "!b"], "a")).toEqual(["*", "!b"]);
+  });
+
+  it("grants a denied name on a list without *", () => {
+    expect(toggleListEntry(["x", "!a"], "a")).toEqual(["x", "a"]);
   });
 });

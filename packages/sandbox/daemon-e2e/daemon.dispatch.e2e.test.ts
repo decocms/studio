@@ -413,6 +413,72 @@ describe("daemon e2e: dispatch runs a harness", () => {
     HOOK_TIMEOUT_MS,
   );
 
+  const post = (path: string) =>
+    fetch(url(d, path), { method: "POST", headers: authHeaders() });
+
+  it(
+    "a client that detaches leaves the run going, and the next dispatch continues it",
+    async () => {
+      const runId = "thrd_e2e:run-detach";
+      const ids = (frames: DispatchFrame[]) =>
+        frames.flatMap((f) => (f.chunks as { id: string }[]).map((c) => c.id));
+      const before: DispatchFrame[] = [];
+      for await (const { frame } of readFrames(await dispatch("slow", runId))) {
+        before.push(frame);
+        if (ids(before).length === 2 && !frame.done) {
+          const res = await post(
+            `/_sandbox/runs/${encodeURIComponent(runId)}/detach`,
+          );
+          expect(res.status).toBe(204);
+        }
+      }
+      expect(before.at(-1)).toMatchObject({
+        done: true,
+        error: { code: "detached" },
+      });
+
+      // Let the run finish with nobody attached, the harder half of the seam.
+      await new Promise((r) => setTimeout(r, 1_200));
+      const after: DispatchFrame[] = [];
+      for await (const { frame } of readFrames(await dispatch("slow", runId))) {
+        after.push(frame);
+      }
+      // A restarted harness would count from 1 again.
+      expect([...ids(before), ...ids(after)]).toEqual(["1", "2", "3", "4"]);
+      expect(after.at(-1)?.done).toBe(true);
+      expect(after.at(-1)?.error ?? null).toBeNull();
+    },
+    HOOK_TIMEOUT_MS,
+  );
+
+  it(
+    "a reattached run can still be cancelled",
+    async () => {
+      const runId = "run-detach-cancel";
+      const first = await dispatch("hang", runId);
+      await new Promise((r) => setTimeout(r, 500));
+      expect((await post(`/_sandbox/runs/${runId}/detach`)).status).toBe(204);
+      await first.text();
+
+      const second = await dispatch("hang", runId);
+      await new Promise((r) => setTimeout(r, 200));
+      await fetch(url(d, `/_sandbox/runs/${runId}`), {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      const frames: DispatchFrame[] = [];
+      for await (const { frame } of readFrames(second)) frames.push(frame);
+      expect(frames.at(-1)?.error?.code).toBe("cancelled");
+    },
+    HOOK_TIMEOUT_MS,
+  );
+
+  it("detach needs the bearer, and a run with a client", async () => {
+    const path = "/_sandbox/runs/run-nobody/detach";
+    expect((await fetch(url(d, path), { method: "POST" })).status).toBe(401);
+    expect((await post(path)).status).toBe(409);
+  });
+
   it(
     "cancelling a run kills the harness and reports `cancelled`, not `sandbox_gone`",
     async () => {

@@ -52,7 +52,7 @@ mock.module("./use-app-bridge.ts", () => ({
 }));
 mock.module("../lib/posthog-client", () => ({ track: () => {} }));
 
-const { MCPAppRenderer, URL_FRAME_SANDBOX } = await import(
+const { MCPAppRenderer, URL_FRAME_SANDBOX, urlFrameAllow } = await import(
   "./mcp-app-renderer"
 );
 
@@ -103,5 +103,14 @@ describe("MCPAppRenderer: srcdoc vs app URL", () => {
     expect(f.getAttribute("srcdoc")).toBeNull();
     expect(f.getAttribute("sandbox")).toBe(URL_FRAME_SANDBOX);
     expect(URL_FRAME_SANDBOX).toContain("allow-same-origin");
+  });
+
+  it("URL frame may write the clipboard; srcdoc frame only if declared", () => {
+    state.editorV8 = true;
+    expect(iframe().getAttribute("allow")).toBe("clipboard-write");
+    state.editorV8 = false;
+    expect(iframe().getAttribute("allow")).toBeNull();
+    expect(urlFrameAllow("microphone")).toBe("microphone; clipboard-write");
+    expect(urlFrameAllow("clipboard-write")).toBe("clipboard-write");
   });
 });

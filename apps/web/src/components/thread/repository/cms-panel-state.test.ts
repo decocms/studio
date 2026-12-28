@@ -325,7 +325,7 @@ describe("selectCmsHeaderButton — 4. waiting for approval", () => {
 });
 
 describe("selectCmsHeaderButton — 5. ready to publish", () => {
-  test("open PR + clean → Review & Publish (brand)", () => {
+  test("open PR + clean → Review changes (brand)", () => {
     const r = selectCmsHeaderButton(
       input({
         branch: ready({ aheadOfBase: 2 }),
@@ -333,7 +333,7 @@ describe("selectCmsHeaderButton — 5. ready to publish", () => {
         reviews: reviews(),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.variant).toBe("brand");
     expect(r.menu).toEqual([
@@ -345,17 +345,17 @@ describe("selectCmsHeaderButton — 5. ready to publish", () => {
     ]);
   });
 
-  test("reviews still loading (null → unknown) → Review & Publish", () => {
+  test("reviews still loading (null → unknown) → Review changes", () => {
     const r = selectCmsHeaderButton(
       input({ branch: ready({ aheadOfBase: 2 }), pr: pr(), reviews: null }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
   /** "unstable"/"behind" left with `mergeable_state`; CI now lives in `checks`. */
   test.each(["clean", "unknown"] as const)(
-    "mergeableState=%s → Review & Publish",
+    "mergeableState=%s → Review changes",
     (mergeableState) => {
       const r = selectCmsHeaderButton(
         input({
@@ -364,7 +364,7 @@ describe("selectCmsHeaderButton — 5. ready to publish", () => {
           reviews: reviews({ mergeableState }),
         }),
       );
-      expect(r.label).toBe("Review & Publish");
+      expect(r.label).toBe("Review changes");
       expect(r.variant).toBe("brand");
     },
   );
@@ -442,11 +442,11 @@ describe("selectCmsHeaderButton — 5. ready to publish", () => {
 });
 
 describe("selectCmsHeaderButton — 6. draft (no open PR)", () => {
-  test("ahead of base, no PR → Review & Publish + Submit for review", () => {
+  test("ahead of base, no PR → Review changes + Submit for review", () => {
     const r = selectCmsHeaderButton(
       input({ branch: ready({ aheadOfBase: 3 }) }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
     expect(r.variant).toBe("brand");
     expect(r.menu).toEqual([
@@ -470,7 +470,7 @@ describe("selectCmsHeaderButton — 6. draft (no open PR)", () => {
         }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(menuKeys(r.menu)).toEqual(["request-approval"]);
   });
 
@@ -481,7 +481,7 @@ describe("selectCmsHeaderButton — 6. draft (no open PR)", () => {
         pr: pr({ state: "closed", merged: false }),
       }),
     );
-    expect(r.label).toBe("Review & Publish");
+    expect(r.label).toBe("Review changes");
     expect(r.action).toBe("publish");
   });
 
@@ -755,7 +755,7 @@ describe("status read failure", () => {
         statusError: "repository not initialized",
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
   });
 
   test("no error still reads as Loading while the branch is unknown", () => {
@@ -817,7 +817,7 @@ describe("post-write status refresh", () => {
         branch: ready({ aheadOfBase: 1 }),
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
   });
 
   test("a genuinely clean branch still settles on Up to date", () => {
@@ -854,7 +854,7 @@ describe("saving", () => {
     const r = selectCmsHeaderButton(
       input({ branch: ready({ aheadOfBase: 2 }), saving: false }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
   });
 });
 
@@ -863,7 +863,7 @@ describe("uncommitted work", () => {
     const r = selectCmsHeaderButton(
       input({ branch: ready({ aheadOfBase: 0, workingTreeDirty: true }) }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
     expect(r.action).toBe("publish");
     expect(r.disabled).toBeFalsy();
   });
@@ -883,7 +883,7 @@ describe("uncommitted work", () => {
         pr: pr({ state: "closed", merged: true, headSha: "merged-sha" }),
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
     expect(r.action).toBe("publish");
   });
 });
@@ -903,14 +903,14 @@ describe("publish manifest gates the draft state", () => {
     expect(r.action).toBeUndefined();
   });
 
-  test("a positive manifest count → Review & Publish", () => {
+  test("a positive manifest count → Review N changes", () => {
     const r = selectCmsHeaderButton(
       input({
         branch: ready({ aheadOfBase: 2 }),
         publishableChangeCount: 3,
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe("Review 3 changes");
     expect(r.action).toBe("publish");
   });
 
@@ -923,7 +923,7 @@ describe("publish manifest gates the draft state", () => {
         publishableChangeCount: 0,
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
     expect(r.action).toBe("publish");
   });
 
@@ -956,7 +956,7 @@ describe("publish manifest gates the draft state", () => {
         publishableChangeCount: 0,
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
     expect(r.action).toBe("publish");
   });
 });
@@ -995,7 +995,7 @@ describe("merged pull request", () => {
         pr: pr({ state: "closed", merged: true, headSha: "merged-sha" }),
       }),
     );
-    expect(r.label).toBe(threadEn["thread.cmsActions.reviewAndPublish"]);
+    expect(r.label).toBe(threadEn["thread.cmsActions.reviewChanges"]);
     expect(r.action).toBe("publish");
   });
 });

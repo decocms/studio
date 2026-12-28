@@ -59,7 +59,7 @@ interface BetterAuthApiKeyResult {
   key?: {
     id: string;
     name: string;
-    userId: string;
+    referenceId: string;
     permissions: Permission;
     metadata?: Record<string, unknown>;
   };
@@ -270,7 +270,7 @@ describe("Access Control Integration Tests", () => {
           key: {
             id: storedKey.id,
             name: `API Key ${storedKey.id}`,
-            userId: storedKey.userId,
+            referenceId: storedKey.userId,
             permissions: storedKey.permissions,
             metadata,
           },

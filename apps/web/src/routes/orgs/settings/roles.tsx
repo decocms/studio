@@ -9,6 +9,7 @@ import { useT } from "@/i18n/use-t.ts";
 import { KEYS } from "@/lib/query-keys";
 import { track } from "@/lib/posthog-client";
 import { getRoleDotColor } from "@/lib/role-color";
+import { rolesOf } from "@decocms/shared/auth/roles";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
@@ -112,7 +113,7 @@ function RolesPageContent() {
   type Member = (typeof members)[number];
 
   const getMemberCount = (roleSlug: string) =>
-    members.filter((m: Member) => m.role === roleSlug).length;
+    members.filter((m: Member) => rolesOf(m.role).includes(roleSlug)).length;
 
   const builtinRows: RoleRow[] = BUILTIN_ROLE_KEYS.map((r) => ({
     kind: "builtin" as const,

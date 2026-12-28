@@ -29,12 +29,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@decocms/ui/components/select.tsx";
+import { isScopableProject } from "@decocms/shared/sdk";
 import type { ConnectionEntity } from "@decocms/shared/sdk/types/connection";
 import type { RegistryItem } from "@/components/store/types";
 import { fetchOrderMonitorIngestUrl } from "@/hooks/use-order-monitor";
+import { useScopeId } from "@/hooks/use-project-scope";
 import { useT } from "@/i18n/use-t.ts";
 import { authClient } from "@/lib/auth-client";
-import { KEYS } from "@/lib/query-keys";
+import { invalidateVirtualMcpQueries, KEYS } from "@/lib/query-keys";
 import { callStudioTool } from "@/lib/studio-tools";
 import {
   SELF_MCP_ALIAS_ID,
@@ -42,6 +44,7 @@ import {
   useConnections,
   useMCPClient,
   useProjectContext,
+  useVirtualMCPNonBlocking,
 } from "@/sdk";
 import { extractConnectionData } from "@/utils/extract-connection-data";
 
@@ -74,6 +77,28 @@ const reason = (error: unknown) =>
     "",
   );
 
+/** What ingests were named before they carried their store's account. */
+const GENERIC_INGEST_TITLE = "VTEX order monitoring";
+
+/**
+ * The ingest's name, which is the store's name in the Monitor: its VTEX
+ * account, so an org with several stores can tell them apart.
+ */
+export const ingestTitle = (accountName: unknown) =>
+  typeof accountName === "string" && accountName.trim() !== ""
+    ? `VTEX · ${accountName.trim()}`
+    : GENERIC_INGEST_TITLE;
+
+/**
+ * The VTEX connection to offer first: the one the project already aggregates,
+ * since the project's Monitor shows only the stores of its own connections;
+ * else the org's first.
+ */
+export const preferredVtex = <C extends { id: string }>(
+  vtex: readonly C[],
+  inProject: ReadonlySet<string>,
+): C | undefined => vtex.find((c) => inProject.has(c.id)) ?? vtex[0];
+
 /** VTEX refused the app key: fixed in the dialog, not reported as a dead end. */
 class RejectedKeyError extends Error {}
 
@@ -86,10 +111,21 @@ export const missingVtexResources = (message: string) =>
 /**
  * Installs the order ingest on a VTEX connection: `vtexId` reuses one,
  * none creates it from the registry; `keys` saves its account and app key.
+ * From a project's Monitor the VTEX connection also joins the project: a
+ * store belongs to the projects that aggregate its VTEX connection, so
+ * without it the project's Monitor would keep asking to connect.
  */
 function useVtexInstall() {
   const t = useT();
   const { org } = useProjectContext();
+  const routeId = useScopeId();
+  // The Super Agent's route is org-wide, as the Monitor reads it.
+  const projectId =
+    routeId && isScopableProject({ id: routeId }) ? routeId : null;
+  const project = useVirtualMCPNonBlocking(projectId);
+  const inProject = new Set(
+    (project?.connections ?? []).map((c) => c.connection_id),
+  );
   const { data: session } = authClient.useSession();
   const connections = useConnections();
   const actions = useCollectionActions<ConnectionEntity>(
@@ -154,13 +190,21 @@ function useVtexInstall() {
       const existing =
         ingests.find((c) => boundTo(c) === vtexId) ??
         ingests.find((c) => boundTo(c) === undefined);
+      const title = ingestTitle(
+        keys?.accountName ??
+          vtex.find((c) => c.id === vtexId)?.configuration_state?.accountName,
+      );
       const ingest =
         existing ??
         (await actions.create.mutateAsync({
-          title: "VTEX order monitoring",
+          title,
           connection_type: "HTTP",
           connection_url: ingestUrl,
         }));
+      // An ingest from before still carries the generic name: it gets its
+      // store's. A name someone chose stays.
+      const rename =
+        existing && existing.title === GENERIC_INGEST_TITLE ? { title } : {};
       // Saving the binding is what installs it: the ingest leases the VTEX key
       // through it and registers the store's order hook. An ingest that never
       // bound would list as a store that never gets data, so it goes.
@@ -168,6 +212,7 @@ function useVtexInstall() {
         await actions.update.mutateAsync({
           id: ingest.id,
           data: {
+            ...rename,
             configuration_state: { VTEX: { __type: "vtex", value: vtexId } },
             // Stated, not discovered: without the grant the install gets no
             // vault token, and Studio saves the binding despite its failure.
@@ -187,12 +232,38 @@ function useVtexInstall() {
           ? new RejectedKeyError(t("monitor.vtex.rejected"))
           : new Error(message);
       }
+      // Read fresh: the cached project may predate another tab's edit.
+      if (projectId) {
+        const { item } = await callStudioTool(
+          org.slug,
+          "COLLECTION_VIRTUAL_MCP_GET",
+          { id: projectId },
+        );
+        const connections = item?.connections ?? [];
+        if (item && !connections.some((c) => c.connection_id === vtexId)) {
+          await callStudioTool(org.slug, "COLLECTION_VIRTUAL_MCP_UPDATE", {
+            id: projectId,
+            data: {
+              connections: [
+                ...connections,
+                {
+                  connection_id: vtexId,
+                  selected_tools: null,
+                  selected_resources: null,
+                  selected_prompts: null,
+                },
+              ],
+            },
+          });
+          invalidateVirtualMcpQueries(queryClient, org.id);
+        }
+      }
       await queryClient.invalidateQueries({
         queryKey: KEYS.orderMonitor(org.slug),
       });
     },
   });
-  return { vtex, install };
+  return { vtex, inProject, install };
 }
 
 /**
@@ -209,10 +280,15 @@ export function VtexConnectButton({
   className?: string;
   variant?: "outline";
 }) {
-  const { vtex, install } = useVtexInstall();
+  const { vtex, inProject, install } = useVtexInstall();
   const [open, setOpen] = useState(false);
   const [rejected, setRejected] = useState<string>();
-  const direct = vtex.length === 1 && hasKeys(vtex[0]);
+  // Straight away when there is one connection to pick: the org's only one,
+  // or the one the project aggregates.
+  const target = preferredVtex(vtex, inProject);
+  const direct =
+    hasKeys(target) &&
+    (vtex.length === 1 || (!!target && inProject.has(target.id)));
   return (
     <>
       <Button
@@ -223,7 +299,7 @@ export function VtexConnectButton({
         onClick={() =>
           direct
             ? install.mutate(
-                { vtexId: vtex[0]?.id },
+                { vtexId: target?.id },
                 {
                   onError: (error) => {
                     if (!(error instanceof RejectedKeyError)) {
@@ -267,11 +343,12 @@ function VtexConnectDialog({
   onClose: () => void;
 }) {
   const t = useT();
-  const { vtex, install: connect } = useVtexInstall();
+  const { vtex, inProject, install: connect } = useVtexInstall();
   const [picked, setPicked] = useState<string>();
-  // The first one by default, so a retry after a failed step reuses what the
-  // first try created instead of creating another.
-  const current = vtex.find((c) => c.id === picked) ?? vtex[0];
+  // The project's own by default, else the first, so a retry after a failed
+  // step reuses what the first try created instead of creating another.
+  const current =
+    vtex.find((c) => c.id === picked) ?? preferredVtex(vtex, inProject);
   const askKeys = !!rejected || !hasKeys(current);
   const [keys, setKeys] = useState<Keys>({
     accountName: String(current?.configuration_state?.accountName ?? ""),

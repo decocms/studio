@@ -42,6 +42,21 @@ export function trafficAlertBody(
   return `${NOUN[rule]}: ${round(v.observed)} between ${pad(v.hour)}:00 and ${pad((v.hour + 1) % 24)}:00 vs ${round(v.expected)} expected.`;
 }
 
+/**
+ * The Monitor on the local day of the judged hour. Without the day the link
+ * opens on today, where an alert from the small hours is gone by the time
+ * anyone reads it.
+ */
+export function trafficAlertLink(
+  orgSlug: string,
+  hourStart: Date,
+  timezone: string,
+): string {
+  // en-CA formats as YYYY-MM-DD, the Monitor's `date`.
+  const date = hourStart.toLocaleDateString("en-CA", { timeZone: timezone });
+  return `/${encodeURIComponent(orgSlug)}/monitoring?${new URLSearchParams({ date })}`;
+}
+
 /** The org's thresholds for the traffic rules, the defaults for any it never set. */
 export async function loadTrafficThresholds(
   alerts: AlertStorage,

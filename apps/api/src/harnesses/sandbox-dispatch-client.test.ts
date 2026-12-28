@@ -6,6 +6,7 @@ import { connectionGrantsFor } from "./org-mcp-grants";
 import { withModelMetadata } from "./with-model-metadata";
 import {
   cancelDaemonRun,
+  daemonHoldsRun,
   describeTermination,
   dispatchWithContinuation,
   errorForTerminal,
@@ -17,14 +18,22 @@ import {
   runConnectionCandidates,
   sandboxStateInstruction,
   selectRunConnections,
+  runKeyRequest,
   runStudioSurface,
+  runSurfaceFor,
   studioCliForRun,
   isUnreachableStatus,
   ndjsonLines,
   pushSandboxEnv,
+  RunDetachedError,
   RunSupersededError,
   SandboxUnreachableError,
 } from "./sandbox-dispatch-client";
+import { runAccessFor } from "./run-access";
+import {
+  mcpEndpointHeaders,
+  mcpKeyMetadata,
+} from "@/mcp-clients/virtual-mcp/mint-endpoint";
 import { AUTOMATION_THREAD_KEY } from "@/storage/automations";
 import { sandboxPathsAsUploads } from "@/tools/task-board/description-uploads";
 
@@ -114,6 +123,7 @@ describe("runConnectionCandidates", () => {
         if (linked instanceof Error) throw linked;
         return linked;
       },
+      isDexDmRun: async () => false,
       ...args,
     });
     return { ids: candidates.map((c) => c.id), homeChat, lookups, lists };
@@ -186,6 +196,53 @@ describe("runConnectionCandidates", () => {
     });
     expect(run.ids).toEqual(["conn_a"]);
     expect(run.lookups).toEqual([]);
+  });
+
+  test("Dex's runs in a founder's direct chat count as a home chat, under the flag, the exclusions and the default agent", async () => {
+    const thread = {
+      id: "thrd_1",
+      trigger_id: null,
+      metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" },
+    };
+    const asked: (string | undefined)[] = [];
+    const isDexDmRun = async (automationId: string | undefined) => {
+      asked.push(automationId);
+      return true;
+    };
+    const dm = { runClass: "new_task", isDexDmRun };
+    const morning = { threadRead: Promise.resolve(thread), isDexDmRun };
+    for (const run of [dm, morning]) {
+      expect(await dispatch(run, ["tbi_1"])).toEqual({
+        ids: everyOrgConnection,
+        homeChat: true,
+        lookups: [],
+        lists: 1,
+      });
+      for (const not of [
+        { flags: { home_chat_org_connections: false } },
+        { agentId: "vir_project" },
+      ]) {
+        expect((await dispatch({ ...run, ...not })).homeChat).toBe(false);
+      }
+    }
+    expect(asked).toEqual([undefined, "auto_1"]);
+  });
+
+  test("a direct chat lookup that throws leaves the run its agent's connections", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const run = await dispatch({
+        runClass: "new_task",
+        agentRead: ownOnly,
+        isDexDmRun: async () => {
+          throw new Error("lookup failed for org_1");
+        },
+      });
+      expect(run).toMatchObject({ ids: ["conn_a"], homeChat: false });
+      expect(String(warn.mock.calls[0]?.[0])).not.toContain("org_1");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a thread that is missing or cannot be read is not a home chat", async () => {
@@ -365,10 +422,15 @@ describe("runStudioSurface", () => {
   const surface = (
     overrides: { selfTools?: string[]; organizationSlug?: string } = {},
   ) => {
+    const { organizationSlug = "acme", ...others } = overrides;
     const { mounted, ...rest } = runStudioSurface({
-      organizationSlug: "acme",
+      access: runAccessFor({
+        organization: { id: "org_1", slug: organizationSlug },
+        runClass: undefined,
+        threadId: "thrd_1",
+      }),
       selfTools: ["CONNECTION_TOOL_CALL"],
-      ...overrides,
+      ...others,
       connections,
       ownIds: new Set(["conn_own"]),
     });
@@ -391,8 +453,178 @@ describe("runStudioSurface", () => {
   });
 
   test("no slug, no CLI", () => {
-    expect(surface({ organizationSlug: undefined })).toEqual({
+    expect(surface({ organizationSlug: "" })).toEqual({
       mounted: ["conn_own", "conn_figma"],
+    });
+  });
+});
+
+/**
+ * The org, key and CLI surface of a run, assembled the way `mcpForRun` does it.
+ * The expected values are what the run got when it took the org off the
+ * context, so a trigger reading differently from `RunAccess` breaks here.
+ */
+describe("run surface assembly", () => {
+  const organization = {
+    id: "org_example",
+    slug: "example-org",
+    name: "Example Org",
+  };
+  const publicUrl = "https://studio.example.test";
+  const connections = [
+    { id: "conn_own", title: "Own", slug: "own" },
+    { id: "conn_other", title: "Other", slug: "other" },
+    {
+      id: "conn_figma",
+      title: "Figma",
+      slug: "figma",
+      connection_url: "https://mcp.figma.com/mcp",
+    },
+  ];
+  const key = {
+    headers: mcpEndpointHeaders("key_run", organization),
+    expiresAt: 1_900_000_000_000,
+  };
+  const assemble = (runClass: string | undefined, selfTools: string[]) => {
+    const access = runAccessFor({
+      organization,
+      runClass,
+      threadId: "thrd_example",
+    });
+    const request = runKeyRequest({
+      access,
+      threadId: "thrd_example",
+      toolNames: [...selfTools, "cms:read"],
+      grants: { conn_own: ["*"], conn_figma: ["*"] },
+      runMetadata: { runClass: runClass ?? "" },
+    });
+    const { threadGrant, ...metadata } = mcpKeyMetadata({
+      organization: request.organization,
+      target: request.target,
+      threadId: request.threadId,
+      runMetadata: request.runMetadata,
+    });
+    const surface = runSurfaceFor({
+      access,
+      key,
+      publicUrl,
+      selfTools,
+      connections,
+      ownIds: new Set(["conn_own"]),
+      projectMetadata: null,
+    });
+    return {
+      request: { ...request, runMetadata: undefined },
+      metadata,
+      hasThreadGrant: typeof threadGrant === "string",
+      orgHeader: mcpEndpointHeaders("key_run", request.organization)[
+        "x-org-id"
+      ],
+      mounted: surface.mounted.map((connection) => connection.id),
+      servers: surface.servers,
+      studioCli: surface.studioCli,
+    };
+  };
+  const selfTools = ["TASK_BOARD_ITEM_LIST", "CONNECTION_TOOL_CALL"];
+
+  test("a chat run gets the host org's key, CLI and servers", () => {
+    expect(assemble(undefined, selfTools)).toEqual({
+      request: {
+        organization,
+        apiKeyName: "claude-code-run",
+        target: "thread",
+        threadId: "thrd_example",
+        permissions: {
+          self: ["TASK_BOARD_ITEM_LIST", "CONNECTION_TOOL_CALL", "cms:read"],
+          conn_own: ["*"],
+          conn_figma: ["*"],
+        },
+        runMetadata: undefined,
+      },
+      metadata: { organization, runMetadata: { runClass: "" } },
+      hasThreadGrant: true,
+      orgHeader: "org_example",
+      mounted: ["conn_figma"],
+      servers: [
+        {
+          name: "figma",
+          url: "https://studio.example.test/api/example-org/mcp/conn_figma",
+          headers: key.headers,
+        },
+      ],
+      studioCli: {
+        org: "example-org",
+        orgs: { "example-org": key },
+      },
+    });
+  });
+
+  // A channel message runs as a card (`new_task`) or as the bot's chat.
+  test("a channel card run gets the same org, key, CLI and servers as a chat", () => {
+    const chat = assemble(undefined, selfTools);
+    const channel = assemble("new_task", selfTools);
+    expect({
+      ...channel,
+      metadata: { ...channel.metadata, runMetadata: undefined },
+    }).toEqual({
+      ...chat,
+      metadata: { ...chat.metadata, runMetadata: undefined },
+    });
+    expect(channel.metadata.runMetadata).toEqual({ runClass: "new_task" });
+  });
+
+  test("without CONNECTION_TOOL_CALL the agent's own is mounted under the host slug", () => {
+    const run = assemble("new_task", ["TASK_BOARD_ITEM_LIST"]);
+    expect(run.mounted).toEqual(["conn_own", "conn_figma"]);
+    expect(run.servers.map((server) => server.url)).toEqual([
+      "https://studio.example.test/api/example-org/mcp/conn_own",
+      "https://studio.example.test/api/example-org/mcp/conn_figma",
+    ]);
+    expect(run.studioCli).toEqual({
+      org: "example-org",
+      orgs: { "example-org": key },
+    });
+  });
+
+  test("an org without a slug gets no CLI and no servers", () => {
+    const access = runAccessFor({
+      organization: { id: "org_example" },
+      runClass: undefined,
+      threadId: "thrd_example",
+    });
+    const surface = runSurfaceFor({
+      access,
+      key,
+      publicUrl,
+      selfTools,
+      connections,
+      ownIds: new Set(["conn_own"]),
+      projectMetadata: null,
+    });
+    expect(surface).toEqual({
+      mounted: [connections[0]!, connections[2]!],
+      servers: [],
+    });
+  });
+
+  test("an Editor v8 project keeps connectionApps beside the org tokens", () => {
+    const surface = runSurfaceFor({
+      access: runAccessFor({
+        organization,
+        runClass: undefined,
+        threadId: "thrd_example",
+      }),
+      key,
+      publicUrl,
+      selfTools,
+      connections: [],
+      ownIds: new Set(),
+      projectMetadata: { editorV8: true },
+    });
+    expect(surface.studioCli).toEqual({
+      org: "example-org",
+      connectionApps: true,
+      orgs: { "example-org": key },
     });
   });
 });
@@ -426,6 +658,27 @@ describe("harnessSessionKey", () => {
         }),
       ),
     ).toBe(harnessSessionKey(turn()));
+  });
+
+  test("a new run key in the CLI's org tokens keeps the session, as it does in `mcp`", () => {
+    const cli = (bearer: string) => ({
+      org: "example-org",
+      orgs: {
+        "example-org": {
+          headers: { Authorization: `Bearer ${bearer}` },
+          expiresAt: 1,
+        },
+      },
+    });
+    expect(harnessSessionKey(turn({ studioCli: cli("key_second") }))).toBe(
+      harnessSessionKey(turn({ studioCli: cli("key_first") })),
+    );
+    expect(harnessSessionKey(turn({ studioCli: cli("key_first") }))).toBe(
+      harnessSessionKey(turn({ studioCli: { org: "example-org" } })),
+    );
+    expect(
+      harnessSessionKey(turn({ studioCli: { org: "example-org" } })),
+    ).not.toBe(harnessSessionKey(turn()));
   });
 
   test("anything that shapes the session gets a new one", () => {
@@ -557,6 +810,8 @@ describe("ndjsonLines", () => {
     }
     expect(seen).toEqual([{ chunks: [] }]);
     expect(thrown).toBeInstanceOf(SandboxUnreachableError);
+    // The daemon may still have the run, so it is worth re-attaching to.
+    expect((thrown as SandboxUnreachableError).streamLost).toBe(true);
   });
 
   test("a chunk boundary mid multi-byte character does not lose the rest of the line", async () => {
@@ -1044,6 +1299,398 @@ describe("dispatchWithContinuation", () => {
   });
 });
 
+describe("dispatchWithContinuation — a sandbox still waking", () => {
+  const envPushTimeout = () =>
+    new SandboxUnreachableError(
+      "could not push the model env to the sandbox: The operation timed out",
+    );
+  const silent = () =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 90s",
+      undefined,
+      {
+        silentSince: 1_000,
+      },
+    );
+
+  test("an attempt that got nothing out of the sandbox restarts it on the next one", async () => {
+    const recovers: unknown[] = [];
+    const before = Date.now();
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch([], envPushTimeout())()
+            : dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers[0]).toBeUndefined();
+    const [, second] = recovers as Array<{ step: string; silentSince: number }>;
+    expect(second?.step).toBe("restart");
+    // Since the failed attempt started, not the epoch.
+    expect(second?.silentSince).toBeGreaterThanOrEqual(before);
+  });
+
+  // The failure that ended runs as unreachable without the restart ever being
+  // tried: the env push timed out on a VM still waking, and the next dispatch
+  // went silent. Both spent the no-progress budget.
+  test("an env-push timeout then a silence reaches the restart and then a replacement", async () => {
+    const recovers: Array<{ step: string } | undefined> = [];
+    let recovered: "restarted" | "replaced" | undefined;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxAttempts: 2,
+        recovered: () => recovered,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          // What the provider reports for the ensure this attempt asked for.
+          recovered =
+            recover?.step === "restart"
+              ? "restarted"
+              : recover?.step === "replace"
+                ? "replaced"
+                : undefined;
+          if (recovers.length === 1) return dispatch([], envPushTimeout())();
+          if (recovers.length === 2) return dispatch([], silent())();
+          return dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers.map((r) => r?.step)).toEqual([
+      undefined,
+      "restart",
+      "replace",
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual(["start", "finish"]);
+  });
+
+  test("a provider that does not restart still gives up after two attempts without progress", async () => {
+    let attempts = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxAttempts: 2,
+      recovered: () => undefined,
+      dispatchOnce: () => {
+        attempts++;
+        return dispatch([], attempts === 1 ? envPushTimeout() : silent())();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow("no output from the sandbox");
+    expect(attempts).toBe(2);
+  });
+
+  test("a stream that broke is continued without a restart, progress or not", async () => {
+    for (const before of [[], [chunk("start"), chunk("text-delta")]]) {
+      const recovers: unknown[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          dispatchOnce: (_resume, _revalidate, recover) => {
+            recovers.push(recover);
+            return recovers.length === 1
+              ? dispatch(
+                  before,
+                  new SandboxUnreachableError(
+                    "the sandbox stream broke mid-run",
+                    undefined,
+                    { streamLost: true },
+                  ),
+                )()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(recovers).toEqual([undefined, undefined]);
+    }
+  });
+
+  test("a stream that broke after progress is continued without a restart", async () => {
+    const recovers: unknown[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch(
+                [chunk("start"), chunk("text-delta")],
+                new SandboxUnreachableError("the sandbox stream broke mid-run"),
+              )()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers).toEqual([undefined, undefined]);
+  });
+});
+
+describe("daemonHoldsRun", () => {
+  test("a daemon that answers the detach can take a re-attach", () => {
+    // 204: it let go of the stream it was still writing into.
+    expect(daemonHoldsRun(204)).toBe(true);
+    // 409: nothing attached — it saw the drop, or no longer has the run.
+    expect(daemonHoldsRun(409)).toBe(true);
+  });
+
+  test("anything else needs the continuation's ensure", () => {
+    // 401: a daemon recreated under the claim, on a token we do not hold.
+    for (const status of [null, 401, 404, 410, 500, 502, 503]) {
+      expect(daemonHoldsRun(status)).toBe(false);
+    }
+  });
+});
+
+describe("dispatchWithContinuation — re-attach on a lost stream", () => {
+  type Call = {
+    resume: { reason: string } | null;
+    revalidate: boolean;
+    recover: unknown;
+    reattach: boolean;
+  };
+  const silent = () =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 90s",
+      undefined,
+      {
+        silentSince: 1_000,
+      },
+    );
+
+  test("a silent stream on a daemon that still answers re-attaches to the same run", async () => {
+    const calls: Call[] = [];
+    let probes = 0;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => {
+          probes++;
+          return true;
+        },
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start"), chunk("text-delta")], silent())()
+            : // The daemon replays what it buffered, then the run goes on.
+              dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "text-delta",
+      "finish",
+    ]);
+    expect(probes).toBe(1);
+    // No revalidation and no restart: either would disturb the live run.
+    expect(calls[1]).toMatchObject({
+      revalidate: false,
+      recover: undefined,
+      reattach: true,
+    });
+  });
+
+  test("a stream cut short or broken is re-attached too", async () => {
+    for (const lost of [
+      new SandboxUnreachableError(
+        "the sandbox stream broke mid-run",
+        undefined,
+        {
+          streamLost: true,
+        },
+      ),
+      new SandboxUnreachableError(
+        "the sandbox stopped streaming after 3 chunks without finishing the run",
+        undefined,
+        { streamLost: true },
+      ),
+    ]) {
+      const calls: Call[] = [];
+      await collect(
+        dispatchWithContinuation({
+          runId: "run_1",
+          resume: null,
+          aborted: () => false,
+          releaseLostStream: async () => true,
+          dispatchOnce: (resume, revalidate, recover, reattach) => {
+            calls.push({ resume, revalidate, recover, reattach });
+            return calls.length === 1
+              ? dispatch([chunk("start")], lost)()
+              : dispatch([chunk("finish")])();
+          },
+        }),
+      );
+      expect(calls.map((c) => c.reattach)).toEqual([false, true]);
+    }
+  });
+
+  test("a sandbox that never answered the dispatch is not probed for a run", async () => {
+    let probes = 0;
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => {
+          probes++;
+          return true;
+        },
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch(
+                [],
+                new SandboxUnreachableError("sandbox dispatch failed (503)"),
+              )()
+            : dispatch([chunk("start"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(probes).toBe(0);
+    expect(calls[1]).toMatchObject({ revalidate: true, reattach: false });
+  });
+
+  test("a daemon that does not answer the probe goes to the continuation path", async () => {
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => false,
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start"), chunk("text-delta")], silent())()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls[1]).toMatchObject({
+      revalidate: true,
+      recover: { step: "restart", silentSince: 1_000 },
+      reattach: false,
+    });
+    expect(calls[1]?.resume?.reason).toContain("no output from the sandbox");
+  });
+
+  test("a probe that throws is a daemon that did not answer", async () => {
+    const calls: Call[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: () => Promise.reject(new Error("ECONNREFUSED")),
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length === 1
+            ? dispatch([chunk("start")], silent())()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls.map((c) => c.reattach)).toEqual([false, false]);
+  });
+
+  test("failed re-attaches spend none of the continuation budget, then the pod is revalidated", async () => {
+    const calls: Call[] = [];
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxAttempts: 2,
+        maxReattaches: 2,
+        releaseLostStream: async () => true,
+        dispatchOnce: (resume, revalidate, recover, reattach) => {
+          calls.push({ resume, revalidate, recover, reattach });
+          return calls.length < 4
+            ? dispatch(calls.length === 1 ? [chunk("start")] : [], silent())()
+            : dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(calls.map((c) => [c.reattach, c.revalidate])).toEqual([
+      [false, false],
+      [true, false],
+      [true, false],
+      [false, true],
+    ]);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "finish",
+    ]);
+  });
+
+  test("a run whose stream cannot be re-attached nor continued fails as unreachable", async () => {
+    let dispatches = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxAttempts: 2,
+      maxReattaches: 2,
+      releaseLostStream: async () => true,
+      dispatchOnce: () => {
+        dispatches++;
+        return dispatch([], silent())();
+      },
+    });
+    const err = await collect(run).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SandboxUnreachableError);
+    expect((err as Error).message).toStartWith("[SANDBOX_UNREACHABLE]");
+    // first dispatch, two re-attaches, one continuation on a revalidated pod.
+    expect(dispatches).toBe(4);
+  });
+
+  test("progress between losses grants the re-attach budget again, up to the total cap", async () => {
+    const reattachFlags: boolean[] = [];
+    await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        maxReattaches: 1,
+        maxTotalReattaches: 3,
+        // Keep the continuation from ending the run first.
+        maxAttempts: 10,
+        maxTotalAttempts: 10,
+        releaseLostStream: async () => true,
+        dispatchOnce: (_resume, _revalidate, _recover, reattach) => {
+          reattachFlags.push(reattach);
+          if (reattachFlags.length > 5) return dispatch([chunk("finish")])();
+          return dispatch([chunk("text-delta")], silent())();
+        },
+      }),
+    );
+    // Three re-attaches, each after progress, then the cap hands the next loss
+    // to the continuation path.
+    expect(reattachFlags).toEqual([false, true, true, true, false, false]);
+  });
+});
+
 // Which terminal code continues the turn, which drops it quietly, and which
 // fails it. `sandbox_gone` is the one that changed: the daemon reported an
 // evicted pod as `cancelled`, so a turn nobody stopped was settled as a
@@ -1063,6 +1710,10 @@ describe("errorForTerminal", () => {
 
   // A cancel a human asked for, and a harness that really crashed, are the
   // run's own outcome — continuing either would re-run work that already ended.
+  test("a run this pod left is neither continued here nor failed", () => {
+    expect(errorForTerminal("detached", "")).toBeInstanceOf(RunDetachedError);
+  });
+
   test("a real terminal fails the run", () => {
     for (const code of ["cancelled", "harness_crashed", "bad_input"]) {
       const err = errorForTerminal(code, "why");

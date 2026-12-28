@@ -71,7 +71,10 @@ export const CONNECTION_DECRYPT_DISABLE_THRESHOLD = 3;
  * persistently-failing downstream (fast-fail via the cheap DB status gate).
  */
 
-/** Non-auth failures (aggregated across replicas) before a connection is durably disabled. */
+/**
+ * Persistent failures (aggregated across replicas) before a connection is durably
+ * disabled. Load-related failures never count; see mcp-clients/connection-failure.
+ */
 export const CONNECTION_DISABLE_FAILURE_THRESHOLD = 5;
 
 /**

@@ -37,13 +37,32 @@ describe("assertSiteSlugUnchanged", () => {
     expect(refused(site, { siteSlug: "" })).toBe(true);
   });
 
-  it("refuses setting a slug on a project without one", () => {
-    expect(refused(plain, { siteSlug: "grab" })).toBe(true);
-    expect(refused(plain, { siteSlug: null })).toBe(false);
+  it("lets a project without one get any valid slug, once", () => {
+    expect(assertSiteSlugUnchanged(plain, { siteSlug: "grab" })).toEqual({
+      slug: "grab",
+      legacyTitle: false,
+    });
+    expect(assertSiteSlugUnchanged(plain, { siteSlug: " Grab " })).toEqual({
+      slug: "grab",
+      legacyTitle: false,
+    });
+    expect(assertSiteSlugUnchanged(plain, { siteSlug: null })).toBe(null);
+    expect(assertSiteSlugUnchanged(site, { siteSlug: "acme" })).toBe(null);
+  });
+
+  it("refuses an invalid new slug", () => {
+    expect(() =>
+      assertSiteSlugUnchanged(plain, { siteSlug: "no/slashes" }),
+    ).toThrow("A site slug is 1-60 characters");
+    expect(() =>
+      assertSiteSlugUnchanged(plain, { siteSlug: "a".repeat(61) }),
+    ).toThrow("A site slug is 1-60 characters");
   });
 
   it("treats a legacy title slug as the current slug", () => {
-    expect(refused(legacy, { siteSlug: "legacy-shop" })).toBe(false);
+    expect(
+      assertSiteSlugUnchanged(legacy, { siteSlug: "legacy-shop" }),
+    ).toEqual({ slug: "legacy-shop", legacyTitle: true });
     expect(refused(legacy, { siteSlug: "other" })).toBe(true);
   });
 

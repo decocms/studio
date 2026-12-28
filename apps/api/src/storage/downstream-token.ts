@@ -7,7 +7,8 @@
 
 import type { Kysely } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
-import type { Database, DownstreamToken } from "./types";
+import { decryptGrant, encryptGrant, isGrantExpired } from "./credentials";
+import type { Database, DownstreamToken, StoredDownstreamToken } from "./types";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 
 /**
@@ -29,12 +30,15 @@ export interface DownstreamTokenData {
  * Downstream Token Storage Implementation
  */
 export class DownstreamTokenStorage {
+  readonly table = "downstream_tokens";
+  readonly isExpired = isGrantExpired;
+
   constructor(
     private db: Kysely<Database>,
     private vault: CredentialVault,
   ) {}
 
-  async get(connectionId: string): Promise<DownstreamToken | null> {
+  async get(connectionId: string): Promise<StoredDownstreamToken | null> {
     const row = await this.db
       .selectFrom("downstream_tokens")
       .selectAll()
@@ -48,16 +52,7 @@ export class DownstreamTokenStorage {
 
   async upsert(data: DownstreamTokenData): Promise<DownstreamToken> {
     const now = new Date().toISOString();
-
-    // Encrypt sensitive fields
-    const encryptedAccessToken = await this.vault.encrypt(data.accessToken);
-    const encryptedRefreshToken = data.refreshToken
-      ? await this.vault.encrypt(data.refreshToken)
-      : null;
-    const encryptedClientSecret = data.clientSecret
-      ? await this.vault.encrypt(data.clientSecret)
-      : null;
-    const expiresAt = data.expiresAt?.toISOString() ?? null;
+    const columns = await this.encryptColumns(data);
 
     // Atomic upsert on the connectionId unique index — race-free under concurrent calls.
     const row = await this.db
@@ -65,27 +60,12 @@ export class DownstreamTokenStorage {
       .values({
         id: generatePrefixedId("dtok"),
         connectionId: data.connectionId,
-        accessToken: encryptedAccessToken,
-        refreshToken: encryptedRefreshToken,
-        scope: data.scope,
-        expiresAt,
-        clientId: data.clientId,
-        clientSecret: encryptedClientSecret,
-        tokenEndpoint: data.tokenEndpoint,
+        ...columns,
         createdAt: now as unknown as string,
         updatedAt: now as unknown as string,
       })
       .onConflict((oc) =>
-        oc.column("connectionId").doUpdateSet({
-          accessToken: encryptedAccessToken,
-          refreshToken: encryptedRefreshToken,
-          scope: data.scope,
-          expiresAt,
-          clientId: data.clientId,
-          clientSecret: encryptedClientSecret,
-          tokenEndpoint: data.tokenEndpoint,
-          updatedAt: now,
-        }),
+        oc.column("connectionId").doUpdateSet({ ...columns, updatedAt: now }),
       )
       .returning(["id", "createdAt"])
       .executeTakeFirstOrThrow();
@@ -112,89 +92,58 @@ export class DownstreamTokenStorage {
       .execute();
   }
 
-  /**
-   * Check if token is expired or will expire within buffer time.
-   *
-   * Note: the default buffer is 0 (actual expiry). Callers that can refresh
-   * should pass a buffer (e.g. 5 minutes) to refresh proactively.
-   */
-  isExpired(token: DownstreamToken, bufferMs: number = 0): boolean {
-    if (!token.expiresAt) {
-      // No expiry = never expires
-      return false;
-    }
+  /** Save `data` only if the row is still the one `read` came from. */
+  async replaceIfUnchanged(
+    read: StoredDownstreamToken,
+    data: DownstreamTokenData,
+  ): Promise<boolean> {
+    const result = await this.db
+      .updateTable("downstream_tokens")
+      .set({
+        ...(await this.encryptColumns(data)),
+        updatedAt: new Date().toISOString(),
+      })
+      .where("connectionId", "=", read.connectionId)
+      .where("accessToken", "=", read.version)
+      .executeTakeFirst();
+    return result.numUpdatedRows > 0n;
+  }
 
-    const expiresAt =
-      token.expiresAt instanceof Date
-        ? token.expiresAt
-        : new Date(token.expiresAt);
+  /** Delete the row only if it is still the one `read` came from. */
+  async deleteIfUnchanged(read: StoredDownstreamToken): Promise<boolean> {
+    const result = await this.db
+      .deleteFrom("downstream_tokens")
+      .where("connectionId", "=", read.connectionId)
+      .where("accessToken", "=", read.version)
+      .executeTakeFirst();
+    return result.numDeletedRows > 0n;
+  }
 
-    const expiryTime = expiresAt.getTime();
-    if (Number.isNaN(expiryTime)) {
-      // Fail-safe: if date is invalid, treat as expired
-      return true;
-    }
-
-    return expiryTime - bufferMs < Date.now();
+  private async encryptColumns(data: DownstreamTokenData) {
+    const grant = await encryptGrant(this.vault, data);
+    return {
+      accessToken: grant.secret,
+      refreshToken: grant.refresh_token,
+      scope: grant.scope,
+      expiresAt: grant.expires_at?.toISOString() ?? null,
+      clientId: grant.client_id,
+      clientSecret: grant.client_secret,
+      tokenEndpoint: grant.token_endpoint,
+    };
   }
 }
 
 /**
  * Row shape as read back from `downstream_tokens`, before decryption.
  */
-export interface RawDownstreamTokenRow {
-  id: string;
-  connectionId: string;
-  accessToken: string;
-  refreshToken: string | null;
-  scope: string | null;
-  expiresAt: Date | string | null;
-  createdAt: Date | string;
-  updatedAt: Date | string;
-  clientId: string | null;
-  clientSecret: string | null;
-  tokenEndpoint: string | null;
-}
+export type RawDownstreamTokenRow = DownstreamToken;
 
-/**
- * Decrypt sensitive fields from a database row. Corrupted ciphertext (a
- * tampered value, or a row encrypted under a vault key that has since been
- * rotated) makes AES-GCM's tag check throw — that must not crash the caller.
- * Callers already treat a missing row as "no cached token, go refresh/reconnect";
- * an undecryptable row degrades to the same outcome instead of a 500.
- * Exported standalone (no `this.db`) so it's unit-testable without Postgres.
- */
-export async function decryptDownstreamTokenRow(
+/** Exported standalone (no `this.db`) so it's unit-testable without Postgres. */
+export function decryptDownstreamTokenRow(
   vault: CredentialVault,
   row: RawDownstreamTokenRow,
-): Promise<DownstreamToken | null> {
-  try {
-    const accessToken = await vault.decrypt(row.accessToken);
-    const refreshToken = row.refreshToken
-      ? await vault.decrypt(row.refreshToken)
-      : null;
-    const clientSecret = row.clientSecret
-      ? await vault.decrypt(row.clientSecret)
-      : null;
-
-    return {
-      id: row.id,
-      connectionId: row.connectionId,
-      accessToken,
-      refreshToken,
-      scope: row.scope,
-      expiresAt: row.expiresAt,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      clientId: row.clientId,
-      clientSecret,
-      tokenEndpoint: row.tokenEndpoint,
-    };
-  } catch (error) {
-    console.warn("[DownstreamToken] failed to decrypt token row", {
-      connectionId: row.connectionId,
-      message: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
+): Promise<StoredDownstreamToken | null> {
+  const warning = "[DownstreamToken] failed to decrypt token row";
+  const { connectionId } = row;
+  return decryptGrant(vault, row, warning, { connectionId });
 }

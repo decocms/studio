@@ -259,6 +259,21 @@ describe("rewriteAuthServerMetadata", () => {
     expect(out.registration_endpoint).toBeUndefined();
     expect(out.authorization_endpoint).toBe(`${base}/authorize`);
   });
+
+  test("hides CIMD support when Studio does not publish its metadata document", () => {
+    const origin = {
+      issuer: "https://auth.example.com",
+      client_id_metadata_document_supported: true,
+    };
+    expect(
+      rewriteAuthServerMetadata(origin, base)
+        .client_id_metadata_document_supported,
+    ).toBe(true);
+    expect(
+      rewriteAuthServerMetadata(origin, base, { clientMetadataDocument: false })
+        .client_id_metadata_document_supported,
+    ).toBe(false);
+  });
 });
 
 describe("resourceMetadataChallenge", () => {

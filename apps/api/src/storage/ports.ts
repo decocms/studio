@@ -19,6 +19,7 @@ import type {
 import type {
   AsyncResearchJob,
   AsyncResearchJobCitation,
+  CmsDraftListRow,
   CmsDraftRow,
   DomainJoinMode,
   DomainVerificationMethod,
@@ -29,11 +30,13 @@ import type {
   OrganizationJoinRequest,
   OrganizationInviteLink,
   OrgSite,
+  OrgSiteWithProject,
   OrganizationSettings,
   Thread,
   ThreadMessage,
 } from "./types";
 import type {
+  IngestionConsent,
   PlanObjective,
   UserModelPreferences,
 } from "@decocms/shared/organization/schema";
@@ -385,6 +388,10 @@ export interface OrganizationSettingsStoragePort {
   setPlanObjective(
     organizationId: string,
     objective: PlanObjective | null,
+  ): Promise<OrganizationSettings>;
+  setIngestionConsent(
+    organizationId: string,
+    consent: IngestionConsent,
   ): Promise<OrganizationSettings>;
 }
 
@@ -793,7 +800,7 @@ export interface OrganizationInviteLinkStoragePort {
 /** The hosted CMS's named drafts (`drafts` table, migration 263). */
 export interface DraftStoragePort {
   /** The site's drafts, newest first. */
-  list(site: string): Promise<CmsDraftRow[]>;
+  list(site: string): Promise<CmsDraftListRow[]>;
   get(site: string, name: string): Promise<CmsDraftRow | null>;
   /**
    * Inserts the row unless (site, name) exists, then reads the row that is
@@ -854,6 +861,17 @@ export interface OrgSiteStoragePort {
   }): Promise<OrgSite>;
   /** Every slug this org owns, slug-ascending. */
   listByOrg(organizationId: string): Promise<OrgSite[]>;
+  /**
+   * Every site the given orgs own, slug-ascending, each with its linked
+   * project when that project belongs to the same org; only `slug` when
+   * given. One query.
+   */
+  listWithProjects(
+    organizationIds: string[],
+    slug?: string,
+    /** At most this many rows (the first in slug order). */
+    limit?: number,
+  ): Promise<OrgSiteWithProject[]>;
   /** Authorization primitive: does this org own this slug? */
   isOwnedBy(slug: string, organizationId: string): Promise<boolean>;
 }

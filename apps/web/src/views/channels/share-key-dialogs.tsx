@@ -1,13 +1,14 @@
 /**
  * Making a share key, and the one time its value is shown. The form says in
  * the creator's terms what the key will do: which labels it reads through,
- * whether it also sends, and when it stops working.
+ * whether it also sends or starts automations, and when it stops working.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "@untitledui/icons";
 import { useState } from "react";
 import { Alert, AlertDescription } from "@decocms/ui/components/alert.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
+import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import {
   Dialog,
   DialogContent,
@@ -62,6 +63,7 @@ export function ShareKeyDialog({
   const [name, setName] = useState("");
   const [valueIds, setValueIds] = useState<string[]>([]);
   const [canSend, setCanSend] = useState(false);
+  const [events, setEvents] = useState(false);
   // A key that never expires is a choice, not what happens by default.
   const [expiry, setExpiry] = useState<Expiry>("90");
 
@@ -69,6 +71,7 @@ export function ShareKeyDialog({
     setName("");
     setValueIds([]);
     setCanSend(false);
+    setEvents(false);
     setExpiry("90");
   };
 
@@ -78,6 +81,7 @@ export function ShareKeyDialog({
         name: name.trim(),
         label_value_ids: valueIds,
         can_send: canSend,
+        events,
         expires_in_days: expiry === "never" ? undefined : Number(expiry),
       }),
     onSuccess: async (created) => {
@@ -192,6 +196,25 @@ export function ShareKeyDialog({
                   </span>
                 </label>
               ))}
+            </div>
+            <div className="flex items-start gap-2.5 rounded-lg border px-3 py-2.5">
+              <Checkbox
+                id="share-key-events"
+                className="mt-0.5"
+                checked={events}
+                onCheckedChange={(checked) => setEvents(checked === true)}
+              />
+              <label
+                htmlFor="share-key-events"
+                className="flex cursor-pointer flex-col gap-1 text-sm"
+              >
+                <span className="font-medium text-foreground">
+                  {t("channelsSharing.form.events")}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {t("channelsSharing.form.eventsHint")}
+                </span>
+              </label>
             </div>
           </fieldset>
           <div className="flex flex-col gap-2">

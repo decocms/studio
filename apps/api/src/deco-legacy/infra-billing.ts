@@ -371,6 +371,10 @@ function unwrapBankSlipUrl(raw: string | null): string | null {
   }
 }
 
+/** PostgREST's default row cap. The UI sums what is still owed from this list,
+ *  so a lower limit would understate it. */
+const MAX_INVOICES = 1000;
+
 /** Both spellings appear in the Airtable-mirrored status column. */
 const CANCELED_STATUSES = new Set(["canceled", "cancelled"]);
 
@@ -406,7 +410,7 @@ async function loadPlanAndInvoices(
     supabaseGet<LegacyInvoiceRow>(
       config.supabaseUrl,
       config.serviceKey,
-      `invoices?team=eq.${teamId}&select=id,status,due_date,value,reference_month,nf_url,bank_slip_url&order=reference_month.desc&limit=60`,
+      `invoices?team=eq.${teamId}&select=id,status,due_date,value,reference_month,nf_url,bank_slip_url&order=reference_month.desc.nullslast&limit=${MAX_INVOICES}`,
     ),
     teamStripeSubscriptionId(teamId),
   ]);

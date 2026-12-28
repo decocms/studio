@@ -41,16 +41,23 @@ async function memberOnCustomRoles(
   orgId: string,
   permissions: Record<string, string[]>[],
 ): Promise<ApiContext> {
+  const orgRow = await db.query<{ slug: string }>(
+    `SELECT slug FROM "organization" WHERE id = $1`,
+    [orgId],
+  );
+  const orgSlug = orgRow.rows[0]?.slug;
+  if (!orgSlug) throw new Error(`org not found for id ${orgId}`);
   const roleSlugs: string[] = [];
   for (const permission of permissions) {
     const roleSlug = `scoped-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    // Better Auth's create-role refuses the `projects` resource; the tool takes it.
     const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      { data: { organizationId: orgId, role: roleSlug, permission } },
+      `/api/${orgSlug}/tools/ORGANIZATION_ROLE_CREATE`,
+      { data: { role: roleSlug, permission } },
     );
     expect(
       createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
+      `ORGANIZATION_ROLE_CREATE failed: ${await createRole.text().catch(() => "")}`,
     ).toBe(true);
     roleSlugs.push(roleSlug);
   }
@@ -185,6 +192,20 @@ test.describe("project-scoped role", () => {
     expect(pinB.ok(), "member must not mutate an out-of-scope project").toBe(
       false,
     );
+
+    // A project's drafts follow it. Naming one is managing the project, which
+    // this role can't do even on project A.
+    const drafts = async (tool: string, projectId: string, input = {}) =>
+      (
+        await memberCtx.post(`/api/${owner.orgSlug}/tools/${tool}`, {
+          data: { projectId, ...input },
+        })
+      ).ok();
+    expect(await drafts("PROJECT_DRAFT_LIST", projectAId)).toBe(true);
+    expect(await drafts("PROJECT_DRAFT_LIST", projectBId)).toBe(false);
+    expect(
+      await drafts("PROJECT_DRAFT_ADD", projectAId, { branch: "a", name: "A" }),
+    ).toBe(false);
 
     await ownerCtx.dispose();
     await memberCtx.dispose();

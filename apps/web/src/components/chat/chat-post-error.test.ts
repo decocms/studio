@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { chatPostErrorMessage, planRefusalKind } from "./chat-post-error";
+import {
+  chatPostErrorMessage,
+  isPayloadTooLargeError,
+  planRefusalKind,
+} from "./chat-post-error";
 
 describe("chatPostErrorMessage", () => {
   it("unwraps the route's JSON envelope", () => {
@@ -38,5 +42,33 @@ describe("chatPostErrorMessage", () => {
   it("reports no refusal for an ordinary error", () => {
     expect(planRefusalKind(new Error("boom"))).toBeNull();
     expect(planRefusalKind(null)).toBeNull();
+  });
+});
+
+describe("isPayloadTooLargeError", () => {
+  it("marks a 413 from the route's JSON envelope", () => {
+    const message = chatPostErrorMessage('{"error":"Payload too large"}', 413);
+    expect(message).toBe("[PAYLOAD_TOO_LARGE] Payload too large");
+    expect(isPayloadTooLargeError(new Error(message))).toBe(true);
+    expect(planRefusalKind(new Error(message))).toBeNull();
+  });
+
+  it("decides by status when a proxy answers 413 with its own page", () => {
+    const html = chatPostErrorMessage(
+      "<html><h1>413 Request Entity Too Large</h1></html>",
+      413,
+    );
+    expect(isPayloadTooLargeError(new Error(html))).toBe(true);
+    expect(
+      isPayloadTooLargeError(new Error(chatPostErrorMessage("", 413))),
+    ).toBe(true);
+  });
+
+  it("is false for other failures", () => {
+    expect(
+      isPayloadTooLargeError(new Error(chatPostErrorMessage("", 504))),
+    ).toBe(false);
+    expect(isPayloadTooLargeError(new Error("Payload too large"))).toBe(false);
+    expect(isPayloadTooLargeError(null)).toBe(false);
   });
 });

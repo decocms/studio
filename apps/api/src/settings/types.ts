@@ -8,6 +8,24 @@
 /** Pod dispatch role — selects which DBOS run queues a pod dequeues. */
 export type DispatchRole = "all" | "worker" | "api";
 
+/** The channel workers Studio can call, one per source of `action-binding.ts`. */
+export const CHANNEL_WORKER_SOURCES = [
+  "whatsapp",
+  "discord",
+  "slack",
+  "gchat",
+  "teams",
+  "grain",
+] as const;
+
+export type ChannelWorkerSource = (typeof CHANNEL_WORKER_SOURCES)[number];
+
+/** One channel worker: its https origin and the bearer it takes as admin. */
+export interface ChannelWorker {
+  url: string;
+  token: string;
+}
+
 export interface Settings {
   // Core
   nodeEnv: "production" | "development" | "test";
@@ -178,6 +196,10 @@ export interface Settings {
 
   // Feature Flags
   enableDecoImport: boolean;
+  /** Offer the OAuth client ID metadata document to MCP authorization
+   *  servers (OAUTH_CLIENT_ID_METADATA_DOCUMENT, default on). Turn it off when
+   *  those servers cannot reach BASE_URL. */
+  oauthClientIdMetadataDocument: boolean;
   /** MCP read/list caching. On by default in production, off in development;
    *  MCP_CACHE_ENABLED explicitly overrides either default. */
   mcpCacheEnabled: boolean;
@@ -316,6 +338,11 @@ export interface Settings {
    *  flag (env `MCP_APP_URL_ORIGINS`, comma separated; default
    *  https://editor.decocms.com; empty disables). Exposed via /api/config. */
   mcpAppUrlOrigins: string[];
+  /** Per first-party app id (`@decocms/shared/app-catalog`), the origins whose
+   *  connections get the caller's app token from the proxy. `plp` comes from
+   *  env `PLP_APP_ORIGINS` (comma separated; default none). The editor is not
+   *  here: only its built-in connection gets its token. */
+  appConnectionOrigins: Readonly<Record<string, readonly string[]>>;
   /** Deco Analytics READ surface base URL (e.g.
    *  https://analytics.infra.deco.cx). Read by the per-site Analytics tab's BFF
    *  proxy to fetch the tenant-scoped `/data` views. This is the read half of
@@ -362,15 +389,18 @@ export interface Settings {
    *  `connection_url` of each org's plan-diagnosis connection. No default:
    *  unset = the PLAN_DIAGNOSIS_* tools report the service as unset. */
   planDiagnosisMcpUrl: string | undefined;
+  /** The self-hosted WordPress MCP's AUTH_TOKEN
+   *  (WORDPRESS_SELFHOSTED_MCP_TOKEN), the `connection_token` of the
+   *  connections the connect-wp link creates. Unset = that link is off. */
+  wordpressSelfhostedMcpToken: string | undefined;
   /** The channels hub's Postgres (CHANNELS_SOURCE_DATABASE_URL), read by the
    *  hub forwarder job. Unset = the job does nothing. */
   channelsSourceDatabaseUrl: string | undefined;
-  /** The bearer each channel worker accepts as admin (CHANNELS_HUB_TOKEN).
-   *  Unset = the CHANNELS_ACTION_* tools refuse. */
-  channelsHubToken: string | undefined;
-  /** Each channel worker's https origin by source (CHANNELS_WORKER_URLS, a
-   *  JSON object). Unset or malformed = the CHANNELS_ACTION_* tools refuse. */
-  channelsWorkerUrls: Record<string, string> | undefined;
+  /** Each channel worker by source, from CHANNELS_WORKER_<SOURCE>_URL and
+   *  CHANNELS_WORKER_<SOURCE>_TOKEN (e.g. CHANNELS_WORKER_WHATSAPP_URL). A
+   *  source is here only when both are set and the URL is https; the
+   *  CHANNELS_ACTION_* tools refuse for any other. */
+  channelsWorkers: Partial<Record<ChannelWorkerSource, ChannelWorker>>;
   /** How many store diagnoses an org may start in 24 h with the built-in
    *  engine (PLAN_ENGINE_MAX_DAILY_STARTS, default 10; 0 = none). Each page
    *  of a run counts. */

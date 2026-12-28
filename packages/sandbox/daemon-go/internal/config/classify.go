@@ -100,7 +100,13 @@ func Classify(before, after *TenantConfig) Transition {
 	}
 
 	if after != nil && after.Application != nil && after.Application.PackageManager != nil {
-		if before.PmName() != after.PmName() || before.PmPath() != after.PmPath() {
+		// A changed install or dev override is a pm-change too: the install step
+		// reinstalls only when its fingerprint (which carries the install
+		// override) moved, then the start step restarts dev when the command
+		// it would run differs from the running one.
+		if before.PmName() != after.PmName() || before.PmPath() != after.PmPath() ||
+			before.InstallCommand() != after.InstallCommand() ||
+			before.DevCommand() != after.DevCommand() {
 			return Transition{Kind: KindPmChange}
 		}
 	}

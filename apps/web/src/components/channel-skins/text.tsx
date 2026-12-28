@@ -22,13 +22,15 @@ export interface ChatTextProps {
    * bold). Default: told from the text itself (`isMarkdown`).
    */
   markdown?: boolean;
+  /** Plain `@handle` mentions, as deco.chat writes them, drawn as mentions. */
+  handles?: boolean;
 }
 
 /** Markdown's own marks, which mrkdwn never writes. */
 const isMarkdown = (text: string) =>
   /\*\*\S|^#{1,6}\s|^\s*\|.+\|\s*$|\]\(https?:\/\//m.test(text);
 
-export function ChatText({ text, open, markdown }: ChatTextProps) {
+export function ChatText({ text, open, markdown, handles }: ChatTextProps) {
   const t = useT();
   const md = markdown ?? isMarkdown(text);
   const words = {
@@ -36,12 +38,18 @@ export function ChatText({ text, open, markdown }: ChatTextProps) {
     channel: t("channelSkins.channel"),
     group: t("channelSkins.group"),
   };
-  return <div className="sk-text">{blocks(text, { open, md, words })}</div>;
+  return (
+    <div className="sk-text">
+      {blocks(text, { open, md, words, handles: !!handles })}
+    </div>
+  );
 }
 
 interface Ctx {
   open?: (url: string) => void;
   md: boolean;
+  /** Plain `@handle` is a mention (deco.chat). */
+  handles?: boolean;
   /** What a mention without its name reads as. */
   words: { someone: string; channel: string; group: string };
 }
@@ -218,17 +226,28 @@ const decode = (s: string) =>
  * and no space just inside, so "2 * 3 * 4" and snake_case stay as written;
  * an address is taken whole before any mark (a `*` inside a URL is the URL's).
  */
-const TOKEN = new RegExp(
+const MARKS = [
+  /`(?<code>[^`\n]+)`/,
+  /<(?<entity>(?:[@#!]|https?:\/\/|mailto:|tel:)[^<>\s|][^<>]*)>/,
+  /\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^)\s]+)\)/,
+  /(?<url>https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]])/,
+  /\*\*(?=\S)(?<strong>[^\n]*?\S)\*\*/,
+  /~~(?=\S)(?<del>[^\n]*?\S)~~/,
+  /(?<![\w*])\*(?=\S)(?<star>[^*\n]*\S)\*(?![\w*])/,
+  /(?<![\w_])_(?=\S)(?<em>[^_\n]*\S)_(?![\w_])/,
+  /(?<![\w~])~(?=\S)(?<strike>[^~\n]*\S)~(?![\w~])/,
+];
+const TOKEN = new RegExp(MARKS.map((r) => r.source).join("|"), "g");
+/**
+ * The same, plus a plain @handle (deco.chat): not an email's (nothing
+ * word-like right before it), a path's (`@types/node`) or a link's
+ * (`@https://…`, which stays a link).
+ * Only where `handles` is asked for, so no other skin tokenizes differently.
+ */
+const TOKEN_HANDLES = new RegExp(
   [
-    /`(?<code>[^`\n]+)`/,
-    /<(?<entity>(?:[@#!]|https?:\/\/|mailto:|tel:)[^<>\s|][^<>]*)>/,
-    /\[(?<label>[^\]\n]+)\]\((?<href>https?:\/\/[^)\s]+)\)/,
-    /(?<url>https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]])/,
-    /\*\*(?=\S)(?<strong>[^\n]*?\S)\*\*/,
-    /~~(?=\S)(?<del>[^\n]*?\S)~~/,
-    /(?<![\w*])\*(?=\S)(?<star>[^*\n]*\S)\*(?![\w*])/,
-    /(?<![\w_])_(?=\S)(?<em>[^_\n]*\S)_(?![\w_])/,
-    /(?<![\w~])~(?=\S)(?<strike>[^~\n]*\S)~(?![\w~])/,
+    ...MARKS,
+    /(?<![\w@.+])@(?<handle>\w[\w-]*(?:\.\w[\w-]*)*)(?![\w.-]*(?:\/|:\/\/))/,
   ]
     .map((r) => r.source)
     .join("|"),
@@ -238,7 +257,7 @@ const TOKEN = new RegExp(
 function inline(text: string, ctx: Ctx, prefix = ""): ReactNode[] {
   const out: ReactNode[] = [];
   let at = 0;
-  for (const m of text.matchAll(TOKEN)) {
+  for (const m of text.matchAll(ctx.handles ? TOKEN_HANDLES : TOKEN)) {
     const i = m.index ?? 0;
     if (i > at) out.push(decode(text.slice(at, i)));
     const g = m.groups ?? {};
@@ -262,6 +281,12 @@ function inline(text: string, ctx: Ctx, prefix = ""): ReactNode[] {
     else if (g.del || g.strike)
       out.push(
         <s key={key}>{inline(g.del || g.strike || "", ctx, `${key}:`)}</s>,
+      );
+    else if (g.handle)
+      out.push(
+        <span key={key} className="sk-mention">
+          @{g.handle}
+        </span>,
       );
     at = i + m[0].length;
   }

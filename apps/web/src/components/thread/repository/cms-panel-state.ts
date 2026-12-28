@@ -87,6 +87,18 @@ export interface SelectCmsHeaderButtonInput {
   t: TFunction;
 }
 
+/**
+ * The publish entry point's label. It opens the review dialog, not a publish,
+ * so it names the review and, when known, how many changes it will list.
+ */
+function reviewChangesLabel(t: TFunction, count: number | null): string {
+  if (count === 1) return t("thread.cmsActions.reviewChangesOne");
+  if (count !== null && count > 1) {
+    return t("thread.cmsActions.reviewChangesCount", { count });
+  }
+  return t("thread.cmsActions.reviewChanges");
+}
+
 function viewChangeRequestItem(t: TFunction): CmsMenuItem {
   return {
     key: "view-change-request",
@@ -214,7 +226,7 @@ export function isCmsStateSettling(input: {
  *
  * Prefers the publish manifest's own count — the exact set the dialog lists,
  * auto-generated artifacts already excluded — so with a manifest the header
- * won't advertise "Review & publish" over a branch whose only drift is
+ * won't advertise "Review changes" over a branch whose only drift is
  * regenerated `*.gen.json` or tailwind output that the dialog drops (which
  * would open the dialog onto "Everything published" with a disabled Publish).
  * Falls back to the raw `aheadOfBase` commit count only when no manifest is
@@ -404,7 +416,7 @@ export function selectCmsHeaderButton(
     // clean / unstable / behind / unknown — all publishable.
     return applyCheckTreatment(
       {
-        label: t("thread.cmsActions.reviewAndPublish"),
+        label: reviewChangesLabel(t, publishableChangeCount),
         action: "publish",
         variant: "brand",
         menu: withGetLatest([viewChangeRequestItem(t)], branch, t),
@@ -426,7 +438,7 @@ export function selectCmsHeaderButton(
 
   if (hasUnpublishedWork(branch, publishableChangeCount)) {
     return {
-      label: t("thread.cmsActions.reviewAndPublish"),
+      label: reviewChangesLabel(t, publishableChangeCount),
       action: "publish",
       variant: "brand",
       menu: withGetLatest(

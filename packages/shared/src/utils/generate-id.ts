@@ -33,9 +33,13 @@ type IdPrefixes =
   | "goal"
   | "alert"
   | "chc"
+  | "ctc"
   | "chan"
   | "chlk"
   | "chlv"
+  | "chs"
+  | "chfu"
+  | "cred"
   | "prq";
 
 export function generatePrefixedId(prefix: IdPrefixes) {

@@ -32,8 +32,8 @@ const isReservedKey = (key: string) =>
 
 /** Shared auth + org-id + reserved-key gate for every kv handler below.
  *  Returns the resolved orgId/key, or a Response to short-circuit the request
- *  with. `resolveOrgFromPath` resolves the org for anonymous callers too (so
- *  OAuth discovery can 401 downstream), so the principal check lives here. */
+ *  with. `resolveOrgFromPath` already rejects anonymous callers; the principal
+ *  check is repeated here so the handler never relies on mount order. */
 function resolveKvRequest(
   c: Context<{ Variables: Variables }, "/kv/:key">,
 ): { orgId: string; key: string } | Response {

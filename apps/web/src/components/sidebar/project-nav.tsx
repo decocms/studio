@@ -60,7 +60,11 @@ import { useOptimisticProjectSidebarViews } from "@/layouts/main-panel-tabs/opti
 import { getDeterministicIcon } from "@/components/agent-icon";
 import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
-import { editorAppRoute, isEditorAppRowActive } from "./editor-app-routes";
+import {
+  EDITOR_SIDEBAR_ROW_LABEL_KEY,
+  editorAppRoute,
+  isEditorAppRowActive,
+} from "./editor-app-routes";
 import { WithEditorConnection } from "./editor-connection";
 
 interface ProjectView {
@@ -149,7 +153,7 @@ function ProjectNavRows({
      *  already has instead of pinning a mode the thread cannot change later. */
     views.push({
       key: "site-editor",
-      label: t("sidebar.projectNav.siteEditor"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY["site-editor"]),
       icon: <Monitor01 size={16} />,
       panel: "site-editor",
       /** Preview, Content and Code are three views of this one surface, so the
@@ -162,7 +166,7 @@ function ProjectNavRows({
     if (editorConnectionId) {
       views.push({
         key: "content",
-        label: t("common.mainPanelTabs.content"),
+        label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.content),
         icon: <File06 size={16} />,
         panel: "content",
         isActive: (tabId) => tabId === "content",
@@ -174,22 +178,22 @@ function ProjectNavRows({
     Pick<ProjectView, "label" | "icon"> & Partial<Pick<ProjectView, "isActive">>
   > = {
     blog: {
-      label: t("sidebar.projectNav.blog"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.blog),
       icon: <BookOpen01 size={16} />,
       /** The browser and one post's editor (`blog-post:<id>`) are one row. */
       isActive: (tabId) =>
         tabId === "blog" || parseBlogPostTabId(tabId) !== null,
     },
     assets: {
-      label: t("common.mainPanelTabs.assets"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.assets),
       icon: <Image01 size={16} />,
     },
     releases: {
-      label: t("common.mainPanelTabs.releases"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.releases),
       icon: <ClockRewind size={16} />,
     },
     hosting: {
-      label: t("common.mainPanelTabs.hosting"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.hosting),
       icon: <Server01 size={16} />,
     },
     e2e: {
@@ -197,11 +201,11 @@ function ProjectNavRows({
       icon: <CheckDone01 size={16} />,
     },
     calendar: {
-      label: t("common.mainPanelTabs.calendar"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.calendar),
       icon: <Calendar size={16} />,
     },
     experiments: {
-      label: t("common.mainPanelTabs.experiments"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.experiments),
       icon: <Beaker02 size={16} />,
     },
   };

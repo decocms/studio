@@ -38,8 +38,6 @@ export const thread = {
   "thread.branchPicker.localTurnOff": "Turn off",
   "thread.branchPicker.moreActions": "More actions",
   "thread.branchPicker.newVersion": "New draft",
-  "thread.branchPicker.capReached":
-    "Version limit reached ({max}). Delete a version to create a new one.",
   "thread.branchPicker.rename": "Rename",
   "thread.branchPicker.save": "Save",
   "thread.branchPicker.saveError": "Couldn't update your draft. Try again.",
@@ -51,11 +49,13 @@ export const thread = {
   "thread.branchPicker.last7Days": "Last 7 days",
   "thread.branchPicker.loadMoreBranches": "Load more branches",
   "thread.branchPicker.loadingMore": "Loading more…",
+  "thread.branchPicker.loadError": "Couldn't load your drafts. Try again.",
   "thread.branchPicker.loadingPullRequests": "Loading pull requests…",
   "thread.branchPicker.moreMatches":
     "{count} more match(es) — refine your search",
   "thread.branchPicker.new": "New",
   "thread.branchPicker.noBranchesFound": "No branches found.",
+  "thread.branchPicker.noDraftsFound": "No drafts found.",
   "thread.branchPicker.noPullRequestsFound":
     "No pull requests match your search.",
   "thread.branchPicker.noOpenPullRequests": "No open pull requests.",
@@ -63,6 +63,7 @@ export const thread = {
   "thread.branchPicker.otherBranchesInRepo": "Other branches in repo",
   "thread.branchPicker.prsTab": "PRs",
   "thread.branchPicker.searchBranches": "Search branches…",
+  "thread.branchPicker.searchDrafts": "Search by name or person",
   "thread.branchPicker.searchingBranches": "Searching branches…",
   "thread.branchPicker.searchPullRequests": "Search pull requests…",
   "thread.branchPicker.selectBranch": "Select branch…",
@@ -77,7 +78,9 @@ export const thread = {
   "thread.cmsActions.gettingLatest": "Getting latest…",
   "thread.cmsActions.retry": "Retry",
   "thread.cmsActions.resolveOnProvider": "Resolve on provider",
-  "thread.cmsActions.reviewAndPublish": "Review & Publish",
+  "thread.cmsActions.reviewChanges": "Review changes",
+  "thread.cmsActions.reviewChangesCount": "Review {count} changes",
+  "thread.cmsActions.reviewChangesOne": "Review 1 change",
   "thread.cmsActions.viewOnProvider": "View on provider",
   "thread.cmsActions.waitingForReview": "Waiting for review",
   "thread.headerActions.addressFeedback": "Address feedback",
@@ -115,7 +118,7 @@ export const thread = {
   "thread.headerActions.pushFailing":
     "Changes since {since} are not saved to GitHub yet. Last attempt: {error}",
   "thread.headerActions.reconnectGithub": "Reconnect GitHub",
-  "thread.headerActions.review": "Review",
+  "thread.headerActions.review": "Ask the agent to review",
   "thread.headerActions.saving": "Saving…",
   "thread.deletedBlocks.title": "Blocks deleted on {base}",
   "thread.deletedBlocks.description":

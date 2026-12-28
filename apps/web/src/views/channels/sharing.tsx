@@ -61,7 +61,7 @@ export function useSharingAccess() {
     /** Label conversations, set visibility, make and revoke share keys. */
     canShare: useCapability("channels:share").granted,
     /** Create and delete the org's label keys and values. */
-    canManageLabels: useCapability("connections:manage").granted,
+    canManageLabels: useCapability("channels:manage").granted,
   };
 }
 
@@ -80,24 +80,20 @@ export function useShareKeys(enabled: boolean) {
   const studio = useStudioTools();
   return useQuery({
     queryKey: KEYS.channelsShareKeys(org.id),
-    queryFn: () => studio.call("CHANNELS_SHARE_KEY_LIST", {}),
+    // The list is paged; the sharing views need every key.
+    queryFn: async () => {
+      const keys: ShareKey[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: StudioToolIO["CHANNELS_SHARE_KEY_LIST"]["output"] =
+          await studio.call("CHANNELS_SHARE_KEY_LIST", { limit: 200, cursor });
+        keys.push(...page.keys);
+        cursor = page.next_cursor;
+      } while (cursor);
+      return { keys };
+    },
     enabled,
   });
-}
-
-/**
- * Whether the channels hub keeps this connection: a deployment admin linked
- * it, and the forwarder then writes every conversation's visibility and
- * `account` labels on each pass, over whatever a person set here.
- */
-export function useHubLinked(connectionId: string): boolean {
-  const { org } = useProjectContext();
-  const studio = useStudioTools();
-  const detail = useQuery({
-    queryKey: KEYS.channelsConnection(org.id, connectionId),
-    queryFn: () => studio.call("CHANNELS_CONNECTION_GET", { id: connectionId }),
-  });
-  return !!detail.data?.sync.linked_at;
 }
 
 export interface LabelChange {

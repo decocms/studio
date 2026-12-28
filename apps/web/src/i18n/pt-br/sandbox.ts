@@ -950,6 +950,19 @@ export const sandbox = {
   "sandbox.postBoard.importEmpty":
     "Nada para importar — o conteúdo estava vazio.",
   "sandbox.postBoard.imported": "Importado — revise e publique.",
+  "sandbox.postBoard.importAdjusted":
+    "Importado — parte do conteúdo não tinha bloco correspondente neste site.",
+  "sandbox.postBoard.importConverted": "{kind} ({count}) entrou como {as}.",
+  "sandbox.postBoard.importDropped": "{kind} ({count}) ficou de fora.",
+  "sandbox.postBoard.importAs.List": "lista",
+  "sandbox.postBoard.importAs.Paragraph": "parágrafos",
+  "sandbox.postBoard.importKind.heading": "Título",
+  "sandbox.postBoard.importKind.paragraph": "Parágrafo",
+  "sandbox.postBoard.importKind.list": "Lista",
+  "sandbox.postBoard.importKind.quote": "Citação",
+  "sandbox.postBoard.importKind.image": "Imagem",
+  "sandbox.postBoard.importKind.table": "Tabela",
+  "sandbox.postBoard.importKind.callout": "Destaque",
   "sandbox.postBoard.readyToSchedule": "Pronto para agendar",
   "sandbox.postBoard.selectPrompt": "Selecione um post para vê-lo aqui.",
   "sandbox.postBoard.untitled": "Post sem título",
@@ -980,7 +993,14 @@ export const sandbox = {
     "Descreve a imagem para leitores de tela e para quando ela não carrega. Vazio: o título do post é usado.",
   "sandbox.postEditor.coverAltLabel": "Texto alternativo da capa",
   "sandbox.postEditor.coverImageLabel": "Imagem de capa",
-  "sandbox.postEditor.dateLabel": "Data",
+  "sandbox.postEditor.dateLabel": "Data de publicação",
+  "sandbox.postEditor.dateModifiedLabel": "Data de atualização",
+  "sandbox.postEditor.markUpdatedToday": "Marcar como atualizado hoje",
+  "sandbox.postEditor.dateModifiedBeforeDate":
+    "A data de atualização é anterior à de publicação. Corrija para salvar o post.",
+  "sandbox.postEditor.notSavedDates": "Não salvo: confira as datas",
+  "sandbox.postEditor.dateInvalid": "Data inválida. Use DD/MM/AAAA.",
+  "sandbox.postEditor.datePlaceholder": "DD/MM/AAAA",
   "sandbox.postEditor.deletePost": "Excluir post",
   "sandbox.postEditor.deletePostCancel": "Cancelar",
   "sandbox.postEditor.deletePostConfirmBody":
@@ -1129,6 +1149,8 @@ export const sandbox = {
   "sandbox.preview.noPagesFound": "Nenhuma página encontrada neste site.",
   "sandbox.preview.noSearchResults":
     "Nenhum resultado corresponde à sua pesquisa.",
+  "sandbox.preview.moreResultsHint":
+    "Mais {count}. Digite para filtrar a lista.",
   "sandbox.preview.siteRoutes": "Rotas do site",
   "sandbox.preview.noServerRunning": "Nenhum servidor em execução",
   "sandbox.preview.openInNewTab": "Abrir em nova aba",
@@ -1277,6 +1299,9 @@ export const sandbox = {
     "Novos chats começam como sessões de CMS, pré-visualizadas no seu servidor de preview em vez de um sandbox. Chats existentes mantêm o modo com que foram criados.",
   "sandbox.cmsSettings.fastPreview.needsPreviewServerUrl":
     "Defina um servidor de preview acima para ativar o Preview Rápido.",
+  "sandbox.cmsSettings.editorV8.previewInEditor":
+    "O servidor de preview e o preview instantâneo são definidos no deco Editor.",
+  "sandbox.cmsSettings.editorV8.editInEditor": "Editar no deco Editor",
   "sandbox.cmsSettings.blocksV8.needsPreviewServerUrl":
     "Adicione o endereço do seu site acima para visualizar rascunhos. Até lá, novos chats começam uma sessão de código.",
   "sandbox.cmsSettings.fastPreviewInPlace.label":
@@ -1285,9 +1310,6 @@ export const sandbox = {
     "Mostrar o salvamento antes do commit",
   "sandbox.cmsSettings.backgroundCommit.description":
     "O preview mostra cada edição assim que o Studio a recebe, e ela chega à branch alguns segundos depois. Vale para todos os projetos desta organização.",
-  "sandbox.cmsSettings.pullRequestDrafts.label": "Drafts de pull request",
-  "sandbox.cmsSettings.pullRequestDrafts.description":
-    "Abrir um pull request pelo seletor de versões edita o conteúdo dele no preview do próprio pull request, sem iniciar um sandbox.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Atualiza as edições no lugar, sem esperar o salvamento — bem mais rápido, mas só funciona em sites que têm a rota /live/previews.",
   "sandbox.cmsSettings.mobileApp.label": "App mobile (Eitri)",
@@ -1321,6 +1343,9 @@ export const sandbox = {
   "sandbox.fieldDescriptionTooltipsField.label": "Descrições compactas",
   "sandbox.fieldDescriptionTooltipsField.description":
     "No formulário de blocos, exibe a descrição do campo como um tooltip ao passar o mouse sobre o título, em vez de texto abaixo do título.",
+  "sandbox.vtexMediaUploadField.label": "Mídia na VTEX da loja",
+  "sandbox.vtexMediaUploadField.description":
+    "Imagens de até 4 MB e vídeos MP4 de até 30 MB vão para o File Manager da VTEX da loja, pela única conexão VTEX do projeto. O resto, ou qualquer falha, fica no armazenamento do projeto.",
   "sandbox.legacyBlogPostFormatField.label": "Editor de blogpost legado",
   "sandbox.legacyBlogPostFormatField.description":
     "Edita o corpo do post via HTML, num único editor de texto rico salvo no campo content, o formato que templates de blog mais antigos leem, em vez de em blocos.",
@@ -1383,6 +1408,15 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Caminho do pacote",
   "sandbox.runtimeFields.packagePathDescription":
     "Caminho (relativo à raiz do repositório) do diretório que contém package.json. Deixe em branco para a raiz do repositório.",
+  "sandbox.runtimeCommands.advanced": "Avançado",
+  "sandbox.runtimeCommands.packageManagerDefault":
+    "Padrão do gerenciador de pacotes",
+  "sandbox.runtimeCommands.installCommand": "Comando de instalação",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Substitui a instalação do gerenciador de pacotes, por exemplo para instalar só o workspace que o preview usa. Roda no caminho do pacote. Deixe em branco para usar o padrão.",
+  "sandbox.runtimeCommands.devCommand": "Comando de dev",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Substitui o script dev ou start. Roda no caminho do pacote e precisa escutar em $PORT. Deixe em branco para usar o padrão.",
   "sandbox.runtimeApps.title": "Outros apps",
   "sandbox.runtimeApps.description":
     "Outros apps deste repositório para ver ao lado do principal, até {max}. Cada um roda o próprio servidor de desenvolvimento.",

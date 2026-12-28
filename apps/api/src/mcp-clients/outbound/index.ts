@@ -6,9 +6,10 @@
  */
 
 import { getSettings } from "../../settings";
+import { AccessControl } from "@/core/access-control";
 import { getBaseUrl, getPublicUrl } from "@/core/server-constants";
 import type { StudioContext } from "@/core/studio-context";
-import { shopifyIngestUrl } from "@/monitoring/order-platforms";
+import { platformIngestUrl } from "@/monitoring/order-platforms";
 import { resolveReportsMcpUrl } from "@/tools/reports/auth-client";
 import {
   type ConnectionEntity,
@@ -20,6 +21,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { buildRequestHeaders, sanitizeCustomHeaders } from "./headers";
 import { createClientPool } from "./client-pool";
+import { outboundFetchLimiter } from "./concurrency";
+import { withFetchDeadlines } from "./fetch-deadlines";
 import { internalizeMcpUrl } from "./internalize-url";
 import { createStdioTransport } from "./transport-stdio";
 import {
@@ -70,7 +73,8 @@ function isTrustedMcpTarget(url: string): boolean {
       resolveReportsMcpUrl(),
       settings.planDiagnosisMcpUrl,
       ingestUrl,
-      ingestUrl && shopifyIngestUrl(ingestUrl),
+      ingestUrl && platformIngestUrl(ingestUrl, "shopify"),
+      ingestUrl && platformIngestUrl(ingestUrl, "wake"),
     ].some((operator) => sameUrl(operator, "href", target))
   );
 }
@@ -221,10 +225,20 @@ export async function createOutboundClient(
           if (blocked) throw new Error(blocked);
           vettedOrigin = storedUrl.origin;
         }
-        const fetch = createGuardedRedirectFetch((url) =>
-          new URL(url).origin === vettedOrigin
-            ? Promise.resolve(null)
-            : guardRedirectTarget(url),
+        // Deadlines wrap the whole redirect chain; see fetch-deadlines.ts.
+        // Inside them, every fetch of the transport (tool calls, pings, SSE
+        // streams) takes a slot per connection, org and process (concurrency.ts).
+        // The limiter sees the deadline/cancel signal, so an aborted request
+        // frees its slot, and its deadline also bounds the time spent queued.
+        const fetch = withFetchDeadlines(
+          outboundFetchLimiter.wrap(
+            createGuardedRedirectFetch((url) =>
+              new URL(url).origin === vettedOrigin
+                ? Promise.resolve(null)
+                : guardRedirectTarget(url),
+            ),
+            { connectionId, organizationId: connection.organization_id },
+          ),
         );
 
         const headers = await buildRequestHeaders(connection, ctx, superUser);
@@ -251,4 +265,69 @@ export async function createOutboundClient(
     default:
       throw new Error(`Unknown connection type: ${connection.connection_type}`);
   }
+}
+
+/**
+ * A plain HTTP request to an HTTP connection's own server, for the few calls a
+ * tool's JSON arguments fit badly (a raw file upload). `path` replaces the MCP
+ * path on the same origin. It gets what a tools/call to `tool` gets: the
+ * editor must be allowed to call that tool on this connection, the target
+ * passes the private-network guard, and the request carries the same
+ * configuration token and custom headers. Redirects are refused.
+ */
+export async function connectionRequest(
+  connection: ConnectionEntity,
+  ctx: StudioContext,
+  tool: string,
+  path: string,
+  init: {
+    method: string;
+    body: Uint8Array;
+    headers: Record<string, string>;
+    signal: AbortSignal;
+  },
+): Promise<Response> {
+  if (connection.status === "inactive") {
+    throw new Error(`Connection inactive: ${connection.id}`);
+  }
+  if (connection.connection_type !== "HTTP" || !connection.connection_url) {
+    throw new Error(`Not an HTTP connection: ${connection.id}`);
+  }
+  if (!ctx.auth.user?.id) throw new Error("Authentication required.");
+  await new AccessControl(
+    ctx.auth.user.id,
+    tool,
+    ctx.boundAuth,
+    ctx.organization?.role ?? ctx.auth.user.role,
+    connection.id,
+    async () => undefined,
+    ctx.organization?.id,
+    false,
+  ).check(tool);
+
+  const storedUrl = new URL(connection.connection_url);
+  const targetUrl = internalizeMcpUrl(
+    storedUrl,
+    getSettings().mcpInternalHostMap,
+  );
+  const url = new URL(path, targetUrl);
+  if (
+    targetUrl === storedUrl &&
+    !isTrustedMcpTarget(connection.connection_url)
+  ) {
+    const blocked = await guardAgainstPrivateUrl(url.href);
+    if (blocked) throw new Error(blocked);
+  }
+  const headers = await buildRequestHeaders(connection, ctx, false);
+  const httpParams = connection.connection_headers;
+  if (httpParams && "headers" in httpParams) {
+    Object.assign(headers, sanitizeCustomHeaders(httpParams.headers));
+  }
+  return fetch(url, {
+    method: init.method,
+    headers: { ...headers, ...init.headers },
+    body: init.body as BodyInit,
+    signal: init.signal,
+    redirect: "error",
+  });
 }

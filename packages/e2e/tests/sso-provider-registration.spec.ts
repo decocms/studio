@@ -21,7 +21,7 @@ test("a signed-in user cannot register an SSO provider", async ({
         tokenEndpoint: `${issuer}/token`,
         jwksEndpoint: `${issuer}/jwks`,
         scopes: ["openid", "email"],
-        mapping: { id: "sub", email: "email", name: "name" },
+        mapping: { email: "email", name: "name" },
       },
     },
   });

@@ -1,8 +1,15 @@
 import { Hono, type Context, type Next } from "hono";
 import { z } from "zod";
+import type { AuthOrganizationApi } from "@/auth/ensure-user-organization";
 import { CHANNELS_TOKEN_AUDIENCE, issueStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_CLAIM_TTL_SECONDS } from "@/storage/channel-accounts";
+import type { ShareKeyIssuer } from "@/tools/channel-accounts/dm-channel";
+import {
+  ChannelAccountEmailTakenError,
+  DexUserMissingError,
+  provisionChannelAccount,
+} from "@/tools/channel-accounts/provision";
 import { bearerToken, safeEqual } from "./credential-vault";
 
 type Variables = {
@@ -59,6 +66,18 @@ export const channelAccountClaimBodySchema = z
   })
   .strict();
 
+export const channelAccountProvisionBodySchema = z
+  .object({
+    channel: account.channel,
+    // Part of the provisional user's email, so it must fit there as it is.
+    account_id: z
+      .string()
+      .trim()
+      .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+    account_name: z.string().trim().max(200).default(""),
+  })
+  .strict();
+
 export const channelAccountDisconnectBodySchema = z.union([
   z.object(account).strict(),
   z
@@ -87,8 +106,10 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T | null> {
 
 /**
  * Service-to-service routes for the channels service (bots in Slack,
- * Discord…). It can open a link for a channel account to be connected, ask
- * for a token that acts as the person behind a connected account, and
+ * Discord…). It can open a link for a channel account to be connected (or
+ * pass the claim `id` as `?claim=` on a connect-app or connect-repo link), ask
+ * for a token that acts as the person behind a connected account, mint the
+ * ingestion token of a connection of this organization linked in the hub, and
  * disconnect accounts of this organization. It can never connect an account
  * to a user: only that user does, signed in (CHANNEL_ACCOUNT_CONNECT).
  */
@@ -120,6 +141,7 @@ export const createChannelAccountServiceRoutes = () => {
       returnUrl: new URL(input.return_url).href,
     });
     return c.json({
+      id: claim.id,
       url: `${ctx.baseUrl}/connect-channel/${org.slug}/${claim.id}`,
       expires_in: CHANNEL_CLAIM_TTL_SECONDS,
     });
@@ -168,6 +190,25 @@ export const createChannelAccountServiceRoutes = () => {
     });
   });
 
+  // Here `account_id` is the channel's own account (a WhatsApp number), not a
+  // person's. The token it had stops working at once.
+  app.post("/internal/channel-accounts/ingestion-token", async (c) => {
+    const ctx = c.get("studioContext");
+    const org = ctx.organization;
+    if (!org?.id) {
+      return c.json({ error: "Organization context required" }, 403);
+    }
+    const input = await body(c, channelAccountTokenBodySchema);
+    if (!input) return c.json({ error: "Invalid request" }, 400);
+    const token = await ctx.storage.channels.rotateLinkedToken(
+      org.id,
+      input.channel,
+      input.account_id,
+    );
+    // The same answer for an unknown, unlinked, virtual or native connection.
+    return token ? c.json({ token }) : c.json({ error: "not_found" }, 404);
+  });
+
   app.delete("/internal/channel-accounts", async (c) => {
     const ctx = c.get("studioContext");
     const org = ctx.organization;
@@ -184,6 +225,51 @@ export const createChannelAccountServiceRoutes = () => {
         : { accountPrefix: input.account_prefix },
     );
     return c.json({ disconnected });
+  });
+
+  return app;
+};
+
+/**
+ * `POST /api/internal/channel-accounts/provision`: a user and an org for a
+ * channel account that has none (`provisionChannelAccount`). Instance-level,
+ * since there is no org yet. Only the HTTP shape lives here, so the route can
+ * go while the function stays.
+ */
+export const createChannelAccountProvisionRoutes = (
+  authApi: AuthOrganizationApi,
+  issuer: ShareKeyIssuer,
+) => {
+  const app = new Hono<{ Variables: Variables }>();
+
+  app.post("/provision", requireChannelsServiceToken, async (c) => {
+    const input = await body(c, channelAccountProvisionBodySchema);
+    if (!input) return c.json({ error: "Invalid request" }, 400);
+    const ctx = c.get("studioContext");
+    try {
+      const provisioned = await provisionChannelAccount(
+        { db: ctx.db, authApi, dm: { vault: ctx.vault, issuer } },
+        {
+          channel: input.channel,
+          accountId: input.account_id,
+          accountName: input.account_name,
+        },
+      );
+      return c.json({
+        user_id: provisioned.userId,
+        org_id: provisioned.organizationId,
+        org_slug: provisioned.organizationSlug,
+        created: provisioned.created,
+      });
+    } catch (err) {
+      if (err instanceof DexUserMissingError) {
+        return c.json({ error: "dex_unavailable" }, 503);
+      }
+      if (err instanceof ChannelAccountEmailTakenError) {
+        return c.json({ error: "account_email_taken" }, 409);
+      }
+      throw err;
+    }
   });
 
   return app;

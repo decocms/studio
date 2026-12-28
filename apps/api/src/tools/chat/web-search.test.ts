@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import type {
   ResearchJob,
@@ -39,7 +39,28 @@ function jobOf(
   };
 }
 
+/**
+ * A job that takes each step only when the test releases it. `pulls[i]`
+ * resolves, with the release for step i, once the job is blocked on that step,
+ * which is after driveResearch has armed the stall timer for it.
+ */
+function gatedJob(steps: string[]) {
+  const pulls = steps.map(() => Promise.withResolvers<() => void>());
+  const job: ResearchJob = async function* () {
+    for (const [i, step] of steps.entries()) {
+      await new Promise<void>((resolve) => pulls[i]?.resolve(resolve));
+      yield { progress: step };
+    }
+    return RESULT;
+  };
+  return { job, pulls: pulls.map((pull) => pull.promise) };
+}
+
 describe("driveResearch", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("relays every step as progress and returns the result", async () => {
     const sent: string[] = [];
     const result = await driveResearch(
@@ -64,24 +85,33 @@ describe("driveResearch", () => {
     expect(seen[0]?.abortSignal?.aborted).toBe(true);
   });
 
-  // Bounded on silence, not on wall-clock.
+  // Bounded on silence, not on wall-clock. Fake timers: each step arrives 1ms
+  // inside the stall window, and the whole job runs for ~10 windows.
   it("does not stop a job that keeps reporting, however long it runs", async () => {
+    vi.useFakeTimers();
+    const stallMs = 1_000;
     const steps = Array.from({ length: 10 }, (_, i) => `step ${i}`);
-    const slow: ResearchJob = async function* () {
-      for (const step of steps) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        yield { progress: step };
-      }
-      return RESULT;
-    };
-    await expect(
-      driveResearch(
-        slow,
-        { query: "q", taskId: "t", toolCallId: "c" },
-        undefined,
-        40,
-      ),
-    ).resolves.toEqual(RESULT);
+    const { job, pulls } = gatedJob(steps);
+    const sent: string[] = [];
+    const running = driveResearch(
+      job,
+      { query: "q", taskId: "t", toolCallId: "c" },
+      { progress: async (message) => void sent.push(message) },
+      stallMs,
+    );
+    // Settles as soon as `running` does, so a stall or an early return fails
+    // the test instead of leaving it waiting on a step that is never pulled.
+    const failed = running.then(() => {
+      throw new Error("driveResearch returned before the last step");
+    });
+    failed.catch(() => {});
+    for (const pull of pulls) {
+      const release = await Promise.race([pull, failed]);
+      vi.advanceTimersByTime(stallMs - 1);
+      release();
+    }
+    await expect(running).resolves.toEqual(RESULT);
+    expect(sent).toEqual(steps);
   });
 
   it("passes the client's cancellation to the job", async () => {

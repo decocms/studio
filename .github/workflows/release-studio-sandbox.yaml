@@ -125,6 +125,37 @@ jobs:
         if: steps.tag-check.outputs.exists != 'true'
         uses: docker/setup-buildx-action@v3
 
+      # The smoke build below loads a multi-GB image into the local daemon on
+      # top of the builder's cache, and the multi-arch push follows on the same
+      # runner; the preinstalled toolchains are what stand in the way.
+      - name: Free disk space
+        if: steps.tag-check.outputs.exists != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # Smoke-test the amd64 image before anything is pushed. Loaded into the
+      # local daemon only; the push below reuses these amd64 layers from the
+      # same builder, so it adds just the arm64 build.
+      - name: Build the amd64 image for the smoke test
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./packages/sandbox
+          file: ./packages/sandbox/image/Dockerfile
+          load: true
+          tags: studio-sandbox-go:smoke
+          build-args: |
+            STUDIO_SANDBOX_IMAGE_VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          platforms: linux/amd64
+
+      - name: Smoke-test the image
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: ./.github/actions/sandbox-smoke
+        with:
+          image: studio-sandbox-go:smoke
+
       - name: Build and push Docker image
         id: build
         if: steps.tag-check.outputs.exists != 'true'

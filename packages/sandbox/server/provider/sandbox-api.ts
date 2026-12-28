@@ -8,6 +8,10 @@
 
 import { z } from "zod";
 import { SandboxImageSchema } from "@decocms/shared/git-providers";
+import {
+  RUNTIME_COMMAND_MAX,
+  VM_SIZES,
+} from "@decocms/shared/runtime-defaults";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import {
   SANDBOX_PLACEMENT_REASONS,
@@ -89,11 +93,18 @@ export const ensureOptionsSchema: z.ZodType<Omit<EnsureOptions, "image">> =
         packageManager: z.enum(["npm", "pnpm", "yarn", "bun", "deno"]),
         devPort: z.number().int().optional(),
         packageManagerPath: z.string().optional(),
+        installCommand: z.string().max(RUNTIME_COMMAND_MAX).optional(),
+        devCommand: z.string().max(RUNTIME_COMMAND_MAX).optional(),
         apps: z.array(z.string().min(1).max(256)).max(8).optional(),
       })
       .optional(),
     cloneOnly: z.boolean().optional(),
     repoSnapshot: z.boolean().optional(),
+    repoSnapshotFallback: z.boolean().optional(),
+    vmSize: z.enum(VM_SIZES).optional(),
+    recover: z
+      .object({ step: z.enum(["restart", "replace"]), silentSince: z.number() })
+      .optional(),
     env: z.record(z.string(), z.string()).optional(),
     tenant: tenantSchema.optional(),
     orgFsConfigJson: z.string().max(ORG_FS_CONFIG_MAX).optional(),
@@ -132,6 +143,7 @@ export const ensureOutputSchema = z.object({
     })
     .optional()
     .catch(undefined),
+  recovered: z.enum(["restarted", "replaced"]).optional(),
   daemon: daemonSchema,
 }) satisfies z.ZodType<Sandbox & { daemon: Daemon }>;
 
@@ -141,6 +153,8 @@ export const statusInputSchema = z.object({
   handle: z.string().min(1),
   /** Re-provision an evicted claim before answering. */
   resurrect: z.boolean().optional(),
+  /** Also answer `stale`; it costs the provider a lookup. */
+  stale: z.boolean().optional(),
 });
 
 const podTerminationSchema: z.ZodType<PodTermination> = z.object({
@@ -157,6 +171,8 @@ export const statusOutputSchema = z.object({
   daemon: daemonSchema.nullable(),
   lastTermination: podTerminationSchema.nullable(),
   provider: providerKindSchema.default("kubernetes"),
+  /** Only when asked; a host that predates it answers nothing. */
+  stale: z.boolean().default(false),
 });
 
 /** `graceMs` releases the sandbox after it; without it, the idle TTL is renewed. */

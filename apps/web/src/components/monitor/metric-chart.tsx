@@ -11,9 +11,9 @@
  *     hour;
  *   - a latency sits under its target, the area above it tinted.
  *
- * Deploys are hairlines under a marker above the plot, tinted by what they
- * did; pointing at one lights its line and shades the hour its verdict is
- * measured on.
+ * Deploys are hairlines under a marker above the plot; pointing at one lights
+ * its line. They say what shipped and when, never what it did: an hour of
+ * orders can't tell a deploy's effect from the day's own swings.
  */
 
 import { type ReactNode, useState } from "react";
@@ -54,14 +54,12 @@ import type {
   ChangeKind,
   Comparison,
   Deploy,
-  DeployVerdict,
-  ImpactMetric,
   Kpi,
   KpiId,
   MetricPoint,
 } from "./board";
 import { fmtInt } from "./analytics/panels";
-import { Trend, verdictName } from "./parts";
+import { Trend } from "./parts";
 
 const COLOR_TODAY = "var(--chart-1)";
 const COLOR_REFERENCE = "var(--muted-foreground)";
@@ -170,21 +168,6 @@ const COMPARISON_SHORT: Record<Comparison, string> = {
   w1: "W-1",
   y1: "Y-1",
 };
-
-function impactLabel(metric: ImpactMetric, t: TFunction): string {
-  switch (metric) {
-    case "orders":
-      return t("monitor.metric.orders");
-    case "errors":
-      return t("monitor.metric.errors");
-    case "latency":
-      return t("monitor.metric.latency");
-    default: {
-      const unhandled: never = metric;
-      return unhandled;
-    }
-  }
-}
 
 /** The headline figure: a day's total, or a rate (a share) or a latency. */
 function formatValue(id: KpiId, value: number): string {
@@ -300,30 +283,6 @@ function ReferenceTick(props: { cx?: number; cy?: number }) {
   );
 }
 
-const VERDICT_RANK: Record<DeployVerdict, number> = {
-  regression: 3,
-  improvement: 2,
-  settling: 1,
-  neutral: 0,
-  unmeasured: 0,
-};
-
-const VERDICT_TINT: Record<DeployVerdict, string> = {
-  regression: "var(--destructive)",
-  improvement: "var(--success)",
-  settling: "var(--muted-foreground)",
-  neutral: "var(--muted-foreground)",
-  unmeasured: "var(--muted-foreground)",
-};
-
-const VERDICT_BADGE: Record<DeployVerdict, string> = {
-  regression: "bg-destructive/10 text-destructive",
-  improvement: "bg-success/10 text-success",
-  settling: "bg-muted text-muted-foreground",
-  neutral: "bg-muted text-muted-foreground",
-  unmeasured: "bg-muted text-muted-foreground",
-};
-
 interface ChangeGroup {
   hour: number;
   changes: Deploy[];
@@ -353,13 +312,6 @@ function groupChanges(
   return groups;
 }
 
-const worstVerdict = (changes: readonly Deploy[]): DeployVerdict =>
-  changes.reduce<DeployVerdict>(
-    (worst, c) =>
-      VERDICT_RANK[c.verdict] > VERDICT_RANK[worst] ? c.verdict : worst,
-    "neutral",
-  );
-
 function KindIcon({ kind, size }: { kind: ChangeKind; size: number }) {
   return kind === "rollout" ? (
     <Flag01 size={size} />
@@ -380,14 +332,6 @@ function ChangeCard({ change, time }: { change: Deploy; time: string }) {
             : t("monitor.chart.deploy")}{" "}
           · {time}
         </span>
-        <span
-          className={cn(
-            "ml-auto rounded-full px-1.5 py-px text-[11px] font-medium",
-            VERDICT_BADGE[change.verdict],
-          )}
-        >
-          {verdictName(change.verdict, t)}
-        </span>
       </div>
       <p className="text-sm leading-snug font-medium text-foreground">
         {change.message}
@@ -395,21 +339,6 @@ function ChangeCard({ change, time }: { change: Deploy; time: string }) {
       <p className="text-meta">
         {change.author} · {change.projectTitle}
       </p>
-      {change.impact.length > 0 && (
-        <div className="mt-1 flex flex-col gap-1 border-t border-border/50 pt-2">
-          <span className="text-meta">{t("monitor.chart.hourAfter")}</span>
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            {change.impact.map((i) => (
-              <Trend
-                key={i.metric}
-                change={i.change}
-                better={BETTER[i.metric]}
-                reference={impactLabel(i.metric, t)}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -453,7 +382,7 @@ function ChangeMarker({
 
 /**
  * The markers above the plot, aligned with its x axis: a commit for a deploy,
- * a flag for a rollout, tinted by the verdict; a count where several meet.
+ * a flag for a rollout; a count where several meet.
  */
 function ChangeLane({
   changes,
@@ -474,7 +403,6 @@ function ChangeLane({
       {groupChanges(changes, dayStart, end).map((group) => {
         const ids = group.changes.map((c) => c.id);
         const first = group.changes[0] as Deploy;
-        const verdict = worstVerdict(group.changes);
         const rollout = group.changes.some((c) => c.kind === "rollout");
         const lit = ids.some((id) => focused.includes(id));
         return (
@@ -494,13 +422,9 @@ function ChangeLane({
                 }
                 className={cn(
                   "focus-ring absolute top-0 flex h-5 min-w-5 -translate-x-1/2 items-center justify-center gap-0.5 rounded-full border px-1 text-[10px] leading-none font-medium shadow-xs transition-transform",
-                  verdict === "regression"
-                    ? "border-destructive/30 bg-destructive/10 text-destructive"
-                    : verdict === "improvement"
-                      ? "border-success/30 bg-success/10 text-success"
-                      : rollout
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-background text-muted-foreground",
+                  rollout
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border bg-background text-muted-foreground",
                   lit && "z-10 scale-110",
                 )}
                 style={{
@@ -643,10 +567,7 @@ function PointTooltip({
               key={change.id}
               className="flex items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <span
-                className="shrink-0"
-                style={{ color: VERDICT_TINT[change.verdict] }}
-              >
+              <span className="shrink-0">
                 <KindIcon kind={change.kind} size={12} />
               </span>
               <span className="tnum">
@@ -888,29 +809,13 @@ function Plot({
               strokeDasharray="4 4"
             />
           )}
-          {changes
-            .filter((change) => focused.includes(change.id))
-            .map((change) => (
-              <ReferenceArea
-                key={`after-${change.id}`}
-                x1={changeHour(change, dayStart)}
-                x2={Math.min(end, changeHour(change, dayStart) + 1)}
-                fill={VERDICT_TINT[change.verdict]}
-                fillOpacity={0.07}
-                ifOverflow="hidden"
-              />
-            ))}
           {changes.map((change) => {
             const lit = focused.includes(change.id);
             return (
               <ReferenceLine
                 key={change.id}
                 x={changeHour(change, dayStart)}
-                stroke={
-                  lit && change.verdict === "regression"
-                    ? "var(--destructive)"
-                    : "var(--foreground)"
-                }
+                stroke="var(--foreground)"
                 strokeOpacity={
                   lit
                     ? 0.6

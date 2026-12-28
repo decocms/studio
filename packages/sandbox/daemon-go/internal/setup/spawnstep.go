@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,8 +20,19 @@ func SpawnStep(cmd string, onChunk func(data string), extraEnv map[string]string
 // stdout+stderr to onChunk and returning the exit code. Extra env is merged over
 // the daemon's, plus corepack strict-off and download-prompt-off.
 func SpawnStepArgv(argv []string, onChunk func(data string), extraEnv map[string]string) int {
+	return SpawnStepArgvContext(context.Background(), argv, onChunk, extraEnv)
+}
+
+// SpawnStepArgvContext is SpawnStepArgv that SIGKILLs the step's process group
+// when ctx is done, and does not start it if ctx is already done. Only for
+// steps that are safe to cut off: a git network step (ls-remote, fetch, the
+// clone of a tree that is not the user's yet), never one writing their tree.
+func SpawnStepArgvContext(ctx context.Context, argv []string, onChunk func(data string), extraEnv map[string]string) int {
 	if len(argv) == 0 {
 		onChunk("spawn error: empty argv\r\n")
+		return -1
+	}
+	if err := ctx.Err(); err != nil {
 		return -1
 	}
 	c := exec.Command(argv[0], argv[1:]...)
@@ -48,6 +60,19 @@ func SpawnStepArgv(argv []string, onChunk func(data string), extraEnv map[string
 		onChunk("spawn error: " + err.Error() + "\r\n")
 		return -1
 	}
+	// The whole group: git hands the transfer to git-remote-https, which
+	// holds the pipes too.
+	exited := make(chan struct{})
+	if ctx.Done() != nil {
+		pid := c.Process.Pid
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			case <-exited:
+			}
+		}()
+	}
 	var wg sync.WaitGroup
 	read := func(r interface{ Read([]byte) (int, error) }) {
 		defer wg.Done()
@@ -67,6 +92,7 @@ func SpawnStepArgv(argv []string, onChunk func(data string), extraEnv map[string
 	go read(stderr)
 	wg.Wait()
 	err := c.Wait()
+	close(exited)
 	if err == nil {
 		return 0
 	}

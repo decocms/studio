@@ -72,8 +72,7 @@ describe("makeAvatarFetcher", () => {
     over: Partial<Parameters<typeof makeAvatarFetcher>[0]> = {},
   ) =>
     makeAvatarFetcher({
-      token: "t",
-      workerUrls: { whatsapp: "https://wa.example" },
+      whatsapp: { url: "https://wa.example", token: "t" },
       guard: async () => null,
       fetchFn: (async (url: string | URL, init?: RequestInit) => {
         seen.push({
@@ -91,7 +90,7 @@ describe("makeAvatarFetcher", () => {
       headers: { "content-type": type },
     });
 
-  test("asks the WhatsApp worker with the hub token, for its people and for wa: pictures", async () => {
+  test("asks the WhatsApp worker with its token, for its people and for wa: pictures", async () => {
     seen.length = 0;
     const get = fetcher(() => image(JPEG));
     expect(await get("whatsapp", "p/1", null)).toEqual({
@@ -164,11 +163,13 @@ describe("makeAvatarFetcher", () => {
     await expect(
       fetcher(() => image(JPEG, "image/jpeg", 503))("whatsapp", "p1", null),
     ).rejects.toThrow("avatar 503");
-    for (const over of [{ token: undefined }, { workerUrls: {} }]) {
-      await expect(
-        fetcher(() => image(JPEG), over)("whatsapp", "p1", null),
-      ).rejects.toThrow("no WhatsApp worker");
-    }
+    await expect(
+      fetcher(() => image(JPEG), { whatsapp: undefined })(
+        "whatsapp",
+        "p1",
+        null,
+      ),
+    ).rejects.toThrow("no WhatsApp worker");
   });
 });
 

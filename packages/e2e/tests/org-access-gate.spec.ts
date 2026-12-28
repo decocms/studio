@@ -1,4 +1,5 @@
 import { signUp } from "../fixtures/auth";
+import { connectDevDb } from "../fixtures/db";
 import { SettingsMembersPage } from "../pages/settings-members";
 import {
   expect,
@@ -86,6 +87,17 @@ test.describe("Org access gate", () => {
     await context.clearCookies();
     await signUp(page, { email: bEmail });
     await waitForPostSignupRedirect(page);
+    // Better Auth lists invitations only to a verified address (1.7); an
+    // email/password signup is unverified until the link is followed.
+    const db = await connectDevDb();
+    try {
+      await db.query(
+        `UPDATE "user" SET "emailVerified" = true WHERE email = $1`,
+        [bEmail],
+      );
+    } finally {
+      await db.end();
+    }
 
     // B navigates to org A — should see the pending-invite screen, not hang.
     await page.goto(`/${orgASlug}/`);

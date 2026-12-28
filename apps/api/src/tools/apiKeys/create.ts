@@ -5,15 +5,24 @@
  * IMPORTANT: The key value is only returned here and cannot be retrieved later.
  */
 
+import { API_KEY_DEFAULT_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
 import { ApiKeyCreateInputSchema, ApiKeyCreateOutputSchema } from "./schema";
 
+/** Omitted gets the default lifetime; null asks for a key that never expires. */
+function resolveExpiresIn(
+  expiresIn: number | null | undefined,
+): number | undefined {
+  if (expiresIn === undefined) return API_KEY_DEFAULT_EXPIRES_IN_SECONDS;
+  return expiresIn ?? undefined;
+}
+
 export const API_KEY_CREATE = defineTool({
   name: "API_KEY_CREATE",
   description:
-    "Create an API key with scoped permissions. The key value is returned only once — store it immediately.",
+    "Create an API key with scoped permissions. The key expires in 90 days unless `expiresIn` sets another lifetime (up to 365 days) or is null for a key that never expires. The key value is returned only once — store it immediately.",
   annotations: {
     title: "Create API Key",
     readOnlyHint: false,
@@ -44,7 +53,7 @@ export const API_KEY_CREATE = defineTool({
     const result = await ctx.boundAuth.apiKey.create({
       name: input.name,
       permissions: input.permissions,
-      expiresIn: input.expiresIn,
+      expiresIn: resolveExpiresIn(input.expiresIn),
       metadata: {
         ...input.metadata,
         organization: ctx.organization, // Embed org context for multi-tenancy

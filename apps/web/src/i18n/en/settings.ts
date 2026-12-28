@@ -28,93 +28,6 @@ export const settings = {
   "settings.subnav.ariaLabel": "Settings sections",
   "settings.subnav.infrastructure": "Infrastructure",
   "settings.nav.tasks": "Board",
-  "settings.jira.sectionTitle": "Jira",
-  "settings.jira.connectTitle": "Connect Jira",
-  "settings.jira.connectDescription":
-    "Use a Jira Cloud site and an API token, ideally from a service account with access to the project.",
-  "settings.jira.siteLabel": "Jira site",
-  "settings.jira.sitePlaceholder": "yourcompany.atlassian.net",
-  "settings.jira.emailLabel": "Atlassian account email",
-  "settings.jira.emailPlaceholder": "you@company.com",
-  "settings.jira.tokenLabel": "API token",
-  "settings.jira.tokenPlaceholder": "Paste your token",
-  "settings.jira.connect": "Connect",
-  "settings.jira.connecting": "Connecting…",
-  "settings.jira.connected": "Jira connected",
-  "settings.jira.connectFailed": "Could not connect to Jira",
-  "settings.jira.disconnect": "Disconnect",
-  "settings.jira.disconnected": "Jira disconnected",
-  "settings.jira.disconnectTitle": "Disconnect Jira?",
-  "settings.jira.disconnectDescription":
-    "The sync stops and the credentials are deleted. Cards already on the board stay, but stop updating.",
-  "settings.jira.cancel": "Cancel",
-  "settings.jira.boardLabel": "Jira board",
-  "settings.jira.boardDescription":
-    "Studio acts when a card enters one of this board's columns.",
-  "settings.jira.boardPlaceholder": "Select a board",
-  "settings.jira.boardSearchPlaceholder": "Search boards…",
-  "settings.jira.noBoardsMatch": "No board matches that search",
-  "settings.jira.loadingBoards": "Loading boards…",
-  "settings.jira.enabledLabel": "Integration enabled",
-  "settings.jira.enabledDescription":
-    "While off, cards moving on the board are ignored.",
-  "settings.jira.enableRequirements":
-    "Pick a board before enabling the integration",
-  "settings.jira.saveFailed": "Could not save the Jira settings",
-  "settings.jira.createTokenLink": "Create an API token",
-  "settings.jira.webhookTitle": "Instant updates (webhook)",
-  "settings.jira.webhookDescription":
-    "Optional. Without it, an issue entering an automated status is picked up on the next 5-minute check; with it, the run starts once the card has stayed put for 20 seconds.",
-  "settings.jira.webhookCopy": "Copy",
-  "settings.jira.webhookCopied": "Webhook URL copied",
-  "settings.jira.webhookStep1":
-    "In Jira, open Settings (gear icon) → System → Webhooks. This requires a Jira admin.",
-  "settings.jira.webhookStep2":
-    "Click “Create a webhook” and paste the URL above.",
-  "settings.jira.webhookStep3":
-    "Under Events, check Issue: created and Issue: updated.",
-  "settings.jira.webhookStep4":
-    "Optionally scope it with a JQL filter, e.g. project = <your project key>.",
-  "settings.jira.webhookStep5":
-    "Save. An issue entering an automated status now starts its run once it has stayed there for 20 seconds.",
-  "settings.jira.automationsLabel": "Run the agent when an issue enters…",
-  "settings.jira.automationsDescription":
-    "The automations that run when an issue enters one of these statuses and stays there for 20 seconds. Open one to change its prompt, or give any automation a “When a Jira issue enters a status” starter. A card dragged through a status, or into the wrong one and straight back, starts nothing. An issue that links an open pull request has it continued. The agent reads the issue and updates it in Jira; nothing is copied to the board.",
-  "settings.jira.toggleAutomation": "Turn {name} on or off",
-  "settings.jira.addAutomation": "Add automation",
-  "settings.jira.fromAny": "From any column",
-  "settings.jira.fromEarlier": "From an earlier column",
-  "settings.jira.fromLater": "From a later column (sent back)",
-  "settings.jira.fromStatuses": "From {statuses}",
-  "settings.jira.originLabel": "When the card comes from",
-  "settings.jira.originStatusesPlaceholder": "Pick statuses",
-  "settings.jira.originHelp":
-    "A move starts one rule: the one naming where the card came from, else the one for its direction on the board, else the one for any column. Where it came from is the status it last stayed in, not one it was dragged through.",
-  "settings.jira.createRule": "Create automation",
-  "settings.jira.cancelRule": "Cancel",
-  "settings.jira.noColumnsYet": "No columns on this board yet",
-  "settings.jira.columnsFailed": "Could not load this board's columns",
-  "settings.jira.testRunLabel": "Run it by hand",
-  "settings.jira.testRunDescription":
-    "Run an automation on one issue or a batch now, without enabling the integration, to see what its prompt does.",
-  "settings.jira.issueKeysPlaceholder":
-    "ABC-123 or a link, one per line or comma-separated",
-  "settings.jira.issueKeysCount": "{count} issue(s)",
-  "settings.jira.issueKeysUnreadable": "could not read: {items}",
-  "settings.jira.testRunIssueAriaLabel": "Jira issue key or link",
-  "settings.jira.testRun": "Run agent {count}",
-  "settings.jira.testRunRunning": "Starting\u2026",
-  "settings.jira.testRunStarted": "Started on",
-  "settings.jira.testRunFailed": "Could not start the run",
-  "settings.jira.testRunHelp":
-    "This is a real run: the agent reads the actual issue, comments on it, and may move it. Running it again stops whatever run is still working that issue, and an issue that links an open pull request has it continued.",
-  "settings.jira.testRunAutomation": "Automation to run",
-  "settings.jira.testRunNoAutomations":
-    "Add an automation above first: running by hand fires one of them.",
-  "settings.jira.together":
-    "One run for all of them, so the agent works the issues as a batch",
-  "settings.jira.togetherStarted": "Started one run on",
-  "settings.jira.testRunWatch": "Watch runs in Monitor",
   "settings.syncedRepos.addRepo": "Add repo",
   "settings.syncedRepos.cancel": "Cancel",
   "settings.syncedRepos.create": "Create",
@@ -161,6 +74,8 @@ export const settings = {
   "settings.repositories.githubFilterRepos": "Search repositories",
   "settings.repositories.githubNoRepos":
     "No repositories available to authorize.",
+  "settings.repositories.githubNoAdminRepos":
+    "You can see repositories in {account}, but you are not an admin of any of them, and GitHub only lets repository admins share access. Ask an owner of {account} or an admin of the repository to connect it, or to make you an admin of the repository.",
   "settings.repositories.githubSearchNoMatches":
     "No repositories match your search.",
   "settings.repositories.githubAccessChanged":
@@ -637,7 +552,7 @@ export const settings = {
   "settings.agentTools.chatHarnessCodexTitle":
     "Use Codex for new sandbox chats",
   "settings.agentTools.chatHarnessCodexDescription":
-    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. Other chats use Claude Code. Existing chats keep their runtime.",
+    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. With this off, members who link ChatGPT and no Claude or Copilot plan still get Codex. Other chats use Claude Code. Existing chats keep their runtime.",
   "settings.codexSubscription.connect": "Link",
   "settings.codexSubscription.connected": "ChatGPT subscription linked",
   "settings.codexSubscription.disconnect": "Disconnect",
@@ -929,6 +844,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancel",
   "settings.orgRoleDetail.createRole": "Create role",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} enabled",
+  "settings.orgRoleDetail.excluded": "Excluded",
+  "settings.orgRoleDetail.excludedTools": "Excluded tools",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Denied to this role even where a grant covers them: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Failed to save role",
   "settings.orgRoleDetail.general": "General",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":
@@ -958,6 +877,8 @@ export const settings = {
   "settings.orgRoleDetail.roleCreatedSuccessfully":
     "Role created successfully!",
   "settings.orgRoleDetail.roleName": "Role name",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Removed tools Studio no longer has: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired": "Role name is required",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":
     "Role updated successfully!",
@@ -1225,6 +1146,8 @@ export const settings = {
   "settings.secrets.sectionOrganization": "Organization",
   "settings.secrets.sectionPrivate": "Private to me",
   "settings.secrets.valueLabel": "Value",
+  "settings.secrets.showValue": "Show value",
+  "settings.secrets.hideValue": "Hide value",
   "settings.simpleModeSection.defaultBadge": "Default",
   "settings.simpleModeSection.defaultModels": "Default models",
   "settings.simpleModeSection.description":
@@ -1254,8 +1177,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Select at least one site.",
   "settings.infraBilling.tooManySites":
     "Showing the first {count} sites. Select specific sites to see the rest.",
-  "settings.infraBilling.multipleTeams":
-    "These sites are billed by {count} legacy teams. Each team's plan and invoices are listed under Invoices.",
   "settings.infraBilling.noTeam":
     "These sites aren't linked to a legacy billing team.",
   "settings.infraBilling.partialTeam":
@@ -1266,15 +1187,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Usage data couldn't be read, so the figures below are incomplete.",
   "settings.infraBilling.summaryTitle": "Summary",
+  "settings.infraBilling.billingTitle": "Billing",
+  "settings.infraBilling.openBalance": "Open balance",
+  "settings.infraBilling.nextDue": "Next due date",
+  "settings.infraBilling.nothingOpen": "Nothing due",
+  "settings.infraBilling.overdueCount": "{count} overdue",
+  "settings.infraBilling.showAllInvoices": "Show all {count} invoices",
+  "settings.infraBilling.showFewerInvoices": "Show fewer",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "CDN and shared infrastructure requests. {ratio} per pageview.",
   "settings.infraBilling.metricsTitle": "Metrics",
-  "settings.infraBilling.invoicesTitle": "Invoices",
-  "settings.infraBilling.detailsTitle": "Billing details",
   "settings.infraBilling.currentPlan": "Current plan",
   "settings.infraBilling.nextBilling": "Next billing",
   "settings.infraBilling.manageButton": "Manage",
   "settings.infraBilling.portalError":
     "Couldn't open billing portal: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requests per pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",

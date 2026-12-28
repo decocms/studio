@@ -9,6 +9,15 @@ export interface ClaudeSubscriptionInfo {
   expiresAt: string | null;
 }
 
+/** Whether a linked plan's token is still usable. A null `expiresAt` is live:
+ *  the lifetime is unknown, not zero. */
+export function isLiveSubscription(
+  info: Pick<ClaudeSubscriptionInfo, "expiresAt">,
+  now: Date = new Date(),
+): boolean {
+  return info.expiresAt == null || new Date(info.expiresAt) > now;
+}
+
 /** A Claude plan, or a GitHub token for a Copilot plan: same per-user shape. */
 type SubscriptionTable =
   | "claude_subscriptions"
@@ -85,6 +94,25 @@ export class ClaudeSubscriptionStorage {
       return null;
     }
     return this.vault.decrypt(row.encrypted_access_token);
+  }
+
+  /**
+   * Expire a token the provider rejected (a 401 on a run), so dispatch skips
+   * it and the settings UI shows it as expired. Studio never learns a PAT's
+   * real lifetime, so a rejection is the only expiry signal it gets.
+   *
+   * `linkedBefore` is when the failing run read the token: a row linked after
+   * that holds a newer token the run never used, and is left alone. Re-linking
+   * (`upsert`) clears the expiry. Returns whether a row was expired.
+   */
+  async markRejected(userId: string, linkedBefore: Date): Promise<boolean> {
+    const result = await this.db
+      .updateTable(this.table)
+      .set({ expires_at: new Date() })
+      .where("user_id", "=", userId)
+      .where("created_at", "<=", linkedBefore)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) > 0;
   }
 
   async delete(userId: string): Promise<void> {

@@ -29,6 +29,7 @@ import * as ExperimentTools from "./experiments";
 import * as ThreadTools from "./thread";
 import * as AutomationTools from "./automations";
 import * as UserTools from "./user";
+import * as ProjectDraftTools from "./project-drafts";
 import * as ProjectSidebarTools from "./project-sidebar";
 import * as AiProvidersTools from "./ai-providers";
 import * as ChannelAccountTools from "./channel-accounts";
@@ -74,6 +75,8 @@ export const CORE_TOOLS = [
   OrganizationTools.ORGANIZATION_BLOCKS_EDITOR_SET,
   OrganizationTools.ORGANIZATION_PLAN_OBJECTIVE_SET,
   OrganizationTools.ORGANIZATION_PLAN_OBJECTIVE_FIND,
+  OrganizationTools.ORGANIZATION_INGESTION_CONSENT_GET,
+  OrganizationTools.ORGANIZATION_INGESTION_CONSENT_SET,
   OrganizationTools.PLAN_CASE_NEXT_QUESTION,
   PlanGoalTools.PLAN_GOAL_LIST,
   PlanGoalTools.PLAN_GOAL_CREATE,
@@ -84,6 +87,7 @@ export const CORE_TOOLS = [
   PlanGoalTools.PLAN_GOAL_CASES,
   PlanGoalTools.PLAN_GOAL_SUGGEST,
   OrganizationTools.ORGANIZATION_HAS_SITE,
+  OrganizationTools.SITE_SLUG_CHECK,
   NotificationTools.NOTIFICATION_LIST,
   NotificationTools.NOTIFICATION_MARK_READ,
   NotificationTools.NOTIFICATION_SUBSCRIPTION_SET,
@@ -97,11 +101,15 @@ export const CORE_TOOLS = [
   PermissionRequestTools.PERMISSION_REQUEST_LIST,
   PermissionRequestTools.PERMISSION_REQUEST_DECIDE,
   PermissionRequestTools.PERMISSION_REQUEST_CLAIM_KEY,
+  PermissionRequestTools.PERMISSION_REQUEST_GRANT_CONNECTION,
+  PermissionRequestTools.PERMISSION_REQUEST_CONNECTION_GRANTEE,
+  PermissionRequestTools.PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
   ChannelAccountTools.CHANNEL_ACCOUNT_CLAIM_GET,
   ChannelAccountTools.CHANNEL_ACCOUNT_CONNECT,
   ChannelAccountTools.CHANNEL_ACCOUNT_LIST,
   ChannelAccountTools.CHANNEL_ACCOUNT_DISCONNECT,
   ChannelsTools.CHANNELS_CONNECTION_CREATE,
+  ChannelsTools.CHANNELS_CONNECTION_ADD,
   ChannelsTools.CHANNELS_CONNECTION_ROTATE_TOKEN,
   ChannelsTools.CHANNELS_CONNECTION_LIST,
   ChannelsTools.CHANNELS_CONNECTION_GET,
@@ -109,13 +117,19 @@ export const CORE_TOOLS = [
   ChannelsTools.CHANNELS_CONVERSATION_LIST,
   ChannelsTools.CHANNELS_MESSAGE_LIST,
   ChannelsTools.CHANNELS_MESSAGE_SEARCH,
+  ChannelsTools.CHANNELS_MESSAGE_FEED,
   ChannelsTools.CHANNELS_ACTION_LIST,
+  ChannelsTools.CHANNELS_EVENT_LIST,
   ChannelsTools.CHANNELS_ACTION_CALL,
   ChannelsTools.CHANNELS_ACTION_SEND,
+  ChannelsTools.CHANNELS_FOLLOW_UP_SCHEDULE,
   ChannelsTools.CHANNELS_LABEL_LIST,
   ChannelsTools.CHANNELS_LABEL_CREATE,
   ChannelsTools.CHANNELS_LABEL_DELETE,
   ChannelsTools.CHANNELS_CONVERSATION_LABEL,
+  ChannelsTools.CHANNELS_CONVERSATION_DISPATCHER_SET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_GET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_SET,
   ChannelsTools.CHANNELS_SHARE_KEY_CREATE,
   ChannelsTools.CHANNELS_SHARE_KEY_LIST,
   ChannelsTools.CHANNELS_SHARE_KEY_REVOKE,
@@ -197,6 +211,9 @@ export const CORE_TOOLS = [
   OrganizationTools.ORGANIZATION_MEMBER_REMOVE,
   OrganizationTools.ORGANIZATION_MEMBER_LIST,
   OrganizationTools.ORGANIZATION_MEMBER_UPDATE_ROLE,
+  OrganizationTools.ORGANIZATION_ROLE_GET,
+  OrganizationTools.ORGANIZATION_ROLE_CREATE,
+  OrganizationTools.ORGANIZATION_ROLE_UPDATE,
   OrganizationTools.ORGANIZATION_BILLING_CHECKOUT_START,
   OrganizationTools.ORGANIZATION_BILLING_GET,
   OrganizationTools.ORGANIZATION_BILLING_PLAN_PRICES,
@@ -268,6 +285,12 @@ export const CORE_TOOLS = [
   UserTools.USER_MODEL_PREFERENCES_GET,
   UserTools.USER_MODEL_PREFERENCES_UPDATE,
 
+  // Project drafts: the versions in a project's version switcher
+  ProjectDraftTools.PROJECT_DRAFT_LIST,
+  ProjectDraftTools.PROJECT_DRAFT_ADD,
+  ProjectDraftTools.PROJECT_DRAFT_UPDATE,
+  ProjectDraftTools.PROJECT_DRAFT_REMOVE,
+
   // Project sidebar: org-wide folders, per-member pins and hides
   ProjectSidebarTools.SIDEBAR_GET,
   ProjectSidebarTools.PROJECT_FOLDERS_SET,
@@ -313,6 +336,8 @@ export const CORE_TOOLS = [
   AutomationTools.AUTOMATION_TRIGGER_ROTATE_TOKEN,
   AutomationTools.AUTOMATION_RUN,
   AutomationTools.AUTOMATION_RUN_STATS,
+  AutomationTools.AUTOMATION_DEX_CHANNELS_GET,
+  AutomationTools.AUTOMATION_DEX_CHANNELS_SET,
 
   VirtualMCPTools.VIRTUAL_MCP_PINNED_VIEWS_UPDATE,
   VirtualMCPTools.VIRTUAL_MCP_LAST_USED_LIST,
@@ -336,6 +361,8 @@ export const CORE_TOOLS = [
   AiProvidersTools.AI_PLAN_LIST,
   AiProvidersTools.AI_PLAN_SET,
   AiProvidersTools.AI_PLAN_INVOICE_UPGRADE,
+  AiProvidersTools.AI_CREDITS_INVOICE_STATUS,
+  AiProvidersTools.AI_CREDITS_INVOICE_TOPUP,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_CONNECT,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_STATUS,
   SubscriptionUsageTools.SUBSCRIPTION_USAGE_GET,
@@ -361,6 +388,7 @@ export const CORE_TOOLS = [
   FileConfigTools.FILE_CONFIG_UPDATE,
   FileConfigTools.FILE_CONFIG_DELETE,
   FileConfigTools.FILE_OBJECTS_LIST,
+  FileConfigTools.FILE_VTEX_MEDIA_LIST,
   FileConfigTools.FILE_OBJECT_DELETE,
   FileConfigTools.FILE_OBJECT_UPLOAD,
 
@@ -374,16 +402,7 @@ export const CORE_TOOLS = [
   OrgRepoSyncTools.ORG_REPO_SYNC_DELETE,
   OrgRepoSyncTools.ORG_REPO_SYNC_RUN,
 
-  // Per-org Jira integration
-  JiraTools.JIRA_INTEGRATION_GET,
-  JiraTools.JIRA_INTEGRATION_UPSERT,
-  JiraTools.JIRA_INTEGRATION_DELETE,
-  JiraTools.JIRA_BOARDS_LIST,
-  JiraTools.JIRA_BOARD_COLUMNS_LIST,
-  JiraTools.JIRA_AUTOMATION_LIST,
-  JiraTools.JIRA_AUTOMATION_UPSERT,
-  JiraTools.JIRA_RUN_START,
-  // Served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
+  // Jira: served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
   JiraTools.JIRA_ISSUE_GET,
   JiraTools.JIRA_COMMENT_ADD,
   JiraTools.JIRA_ISSUE_TRANSITION,

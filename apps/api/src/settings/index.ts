@@ -23,4 +23,9 @@ export function agentSandboxEnabled(): boolean {
   return getSettings().agentSandboxEnabled;
 }
 
-export type { Settings } from "./types";
+export type {
+  ChannelWorker,
+  ChannelWorkerSource,
+  Settings,
+} from "./types";
+export { CHANNEL_WORKER_SOURCES } from "./types";

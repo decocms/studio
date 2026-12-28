@@ -21,6 +21,8 @@ export function resolveSurfaceTabs(input: {
   runtime: ThreadRuntime;
   /** The agent's CMS mode, already normalised by `resolveCmsMode`. */
   cmsMode: CmsMode;
+  /** The project's "Editor v8" setting: the deco Editor replaces Code. */
+  editorV8?: boolean;
 }): SurfaceTabId[] {
   if (!input.hasSource) return [];
   const tabs: SurfaceTabId[] = ["site-editor"];
@@ -28,7 +30,7 @@ export function resolveSurfaceTabs(input: {
    *  Content off the surface. */
   if (isContentEditingEnabled(input.cmsMode)) tabs.push("content");
   /** No sandbox, no working tree to browse. */
-  if (input.runtime === "sandbox") tabs.push("code");
+  if (input.runtime === "sandbox" && !input.editorV8) tabs.push("code");
   return tabs;
 }
 

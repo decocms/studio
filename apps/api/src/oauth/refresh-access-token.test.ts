@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterAll } from "bun:test";
+import { getBaseUrl } from "../core/server-constants";
 import { refreshAccessToken } from "./refresh-access-token";
 import type { DownstreamToken } from "../storage/types";
 
@@ -13,7 +14,8 @@ const baseToken: DownstreamToken = {
   updatedAt: new Date(),
   clientId: "cid",
   clientSecret: null,
-  tokenEndpoint: "https://example.com/token",
+  // An IP, so checking the address needs no DNS.
+  tokenEndpoint: "https://203.0.113.10/token",
 };
 
 const originalFetch = globalThis.fetch;
@@ -283,5 +285,37 @@ describe("refreshAccessToken", () => {
 
     expect(result.success).toBe(true);
     expect(result.refreshToken).toBe("rt");
+  });
+
+  it("does not call a private address, set or redirected to", async () => {
+    const called: string[] = [];
+    globalThis.fetch = (async (url: string | URL) => {
+      called.push(String(url));
+      return Response.redirect("http://169.254.169.254/token", 307);
+    }) as unknown as typeof globalThis.fetch;
+
+    const set = await refreshAccessToken({
+      ...baseToken,
+      tokenEndpoint: "http://10.0.0.5/token",
+    });
+    const redirectedTo = await refreshAccessToken(baseToken);
+
+    expect(set).toMatchObject({ success: false, permanent: false });
+    expect(redirectedTo).toMatchObject({ success: false, permanent: false });
+    expect(redirectedTo.error).toContain("Refusing to follow a redirect");
+    expect(called).toEqual(["https://203.0.113.10/token"]);
+  });
+
+  it("calls a private address the deployment set, and Studio itself", async () => {
+    installFetch(() => Response.json({ access_token: "fresh" }));
+    const set = await refreshAccessToken(
+      { ...baseToken, tokenEndpoint: "https://10.0.0.5/token" },
+      true,
+    );
+    const itself = await refreshAccessToken({
+      ...baseToken,
+      tokenEndpoint: `${getBaseUrl()}/oauth-proxy/conn_test/token`,
+    });
+    expect([set.accessToken, itself.accessToken]).toEqual(["fresh", "fresh"]);
   });
 });

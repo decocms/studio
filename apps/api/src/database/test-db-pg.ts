@@ -7,9 +7,13 @@
  * advisory locks, LISTEN/NOTIFY, and extension behavior all diverge from
  * real Postgres. A test that passes against PGlite can still fail in prod.
  *
- * Tests using this helper must run in the `Storage Integration` workflow
- * (.github/workflows/storage-integration.yml), which boots `postgres:16`
- * as a service and runs all migrations before tests start. Locally:
+ * Tests using this helper run in the storage-integration CI job, which boots
+ * `postgres:16`, runs all migrations, and then runs the files through
+ * scripts/run-integration-tests.ts: several files at once, each worker on its
+ * own clone of the migrated database. The worker's clone reaches this helper
+ * (and DBOS, and anything else that reads it) as `DATABASE_URL`, so a test
+ * stays worker-aware by connecting through `DATABASE_URL` and never naming a
+ * database itself. Locally:
  *
  *   docker run -d --name pg -p 5432:5432 \
  *     -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \

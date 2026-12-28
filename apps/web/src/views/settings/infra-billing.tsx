@@ -4,8 +4,8 @@
  * plan and issued invoices, grouped by legacy team.
  */
 
-import { useState } from "react";
-import { CreditCard01, LinkExternal01 } from "@untitledui/icons";
+import { type ReactNode, useState } from "react";
+import { LinkExternal01 } from "@untitledui/icons";
 import {
   Area,
   AreaChart,
@@ -43,6 +43,12 @@ import {
   useOwnedSites,
 } from "@/hooks/use-infra-billing";
 import { SettingsGroupPage } from "@/components/settings/settings-group-page";
+import {
+  collapsedInvoices,
+  hasFinalAmount,
+  invoiceState,
+  openBalance,
+} from "./infra-billing-invoices";
 
 type UsageRow = {
   date: string;
@@ -82,6 +88,9 @@ const MAX_SELECTED_SITES = 50;
 /** Bank-transfer instructions, for teams billed by transfer rather than boleto. */
 const BANK_TRANSFER_PDF_URL =
   "https://assets.decocache.com/decocms/45f9e905-046b-4aeb-8420-0377a7d0d041/deco_Transferencia.pdf";
+
+/** Newest invoices listed before "show all"; a team can have years of them. */
+const COLLAPSED_INVOICES = 6;
 
 /** Legacy invoices are issued in BRL. */
 const CURRENCY_FMT = new Intl.NumberFormat("pt-BR", {
@@ -135,12 +144,14 @@ function dayLabel(date: string): string {
 function UsageChart({
   usage,
   metric,
+  title,
   colorNum,
   formatValue,
   height,
 }: {
   usage: UsageRow[];
   metric: MetricKey;
+  title: string;
   colorNum: number;
   formatValue: (value: number) => string;
   height: number;
@@ -148,6 +159,7 @@ function UsageChart({
   const color = `var(--chart-${colorNum})`;
   const gradientId = `infra-billing-${metric}`;
   const data = usage.map((row) => ({ ...row, label: dayLabel(row.date) }));
+  const showAxes = height > 100;
 
   return (
     <ResponsiveContainer width="100%" height={height}>
@@ -158,31 +170,33 @@ function UsageChart({
             <stop offset="100%" stopColor={color} stopOpacity={0} />
           </linearGradient>
         </defs>
-        {height > 100 && (
-          <>
-            <CartesianGrid
-              strokeDasharray="4 4"
-              stroke="var(--border)"
-              strokeOpacity={0.5}
-              vertical={false}
-            />
-            <XAxis
-              dataKey="label"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-              interval="preserveStartEnd"
-              tickMargin={8}
-            />
-            <YAxis
-              orientation="right"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-              tickFormatter={formatValue}
-              width={68}
-            />
-          </>
+        {showAxes && (
+          <CartesianGrid
+            strokeDasharray="4 4"
+            stroke="var(--border)"
+            strokeOpacity={0.5}
+            vertical={false}
+          />
+        )}
+        {/* Always mounted: without it the tooltip names the day by its index. */}
+        <XAxis
+          dataKey="label"
+          hide={!showAxes}
+          axisLine={false}
+          tickLine={false}
+          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+          interval="preserveStartEnd"
+          tickMargin={8}
+        />
+        {showAxes && (
+          <YAxis
+            orientation="right"
+            axisLine={false}
+            tickLine={false}
+            tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+            tickFormatter={formatValue}
+            width={68}
+          />
         )}
         <Tooltip
           cursor={{ stroke: "var(--border)", strokeDasharray: "4 4" }}
@@ -197,10 +211,12 @@ function UsageChart({
         <Area
           type="linear"
           dataKey={metric}
+          name={title}
           stroke={color}
           strokeWidth={2}
           fill={`url(#${gradientId})`}
-          dot={false}
+          // A line needs two points; on the 1st of the month there is one.
+          dot={data.length === 1}
         />
       </AreaChart>
     </ResponsiveContainer>
@@ -222,8 +238,7 @@ function InfraBillingContent() {
   // Unnarrowed, a 51-site org would fail INFRA_BILLING_GET's schema every load.
   const selected = narrowedTo ?? sites.slice(0, MAX_SELECTED_SITES);
   const truncated = !narrowedTo && sites.length > MAX_SELECTED_SITES;
-  const { data, isLoading } = useInfraBilling(selected, period);
-  const portal = useInfraBillingPortal();
+  const { data, isLoading, isError } = useInfraBilling(selected, period);
 
   if (sitesLoading) {
     return <Skeleton className="h-64 w-full" />;
@@ -240,8 +255,19 @@ function InfraBillingContent() {
   const pageviewsAvailable = data?.pageviewsAvailable ?? false;
   /** Zeros from an unread warehouse are absence of data, not absence of traffic. */
   const usageReadable = !!data && !data.usageUnavailable;
+  /** Without a pageview source its days are zeros too, so it draws nothing. */
+  const chartUsage = (metric: MetricKey) =>
+    usageReadable && (metric !== "pageviews" || pageviewsAvailable)
+      ? usage
+      : [];
   const usageTotal = (metric: MetricKey, format: (n: number) => string) =>
     usageReadable ? format(sum(usage, metric)) : "—";
+
+  const totalPageviews = sum(usage, "pageviews");
+  const ratio =
+    pageviewsAvailable && usageReadable && totalPageviews > 0
+      ? sum(usage, "requests") / totalPageviews
+      : null;
 
   const metrics: {
     key: MetricKey;
@@ -257,13 +283,20 @@ function InfraBillingContent() {
       colorNum: 1,
       total:
         pageviewsAvailable && usageReadable
-          ? NUMBER_FMT.format(sum(usage, "pageviews"))
+          ? NUMBER_FMT.format(totalPageviews)
           : "—",
     },
     {
       key: "requests",
       title: t("settings.infraBilling.requests"),
-      description: t("settings.infraBilling.requestsDescription"),
+      description:
+        ratio === null
+          ? t("settings.infraBilling.requestsDescription")
+          : t("settings.infraBilling.requestsDescriptionWithRatio", {
+              ratio: ratio.toLocaleString(undefined, {
+                maximumFractionDigits: ratio < 10 ? 1 : 0,
+              }),
+            }),
       colorNum: 2,
       total: usageTotal("requests", (n) => NUMBER_FMT.format(n)),
     },
@@ -283,29 +316,8 @@ function InfraBillingContent() {
 
   const teams = data?.teams ?? [];
   const withoutTeam = data?.siteSlugsWithoutTeam ?? [];
-  /** The summary card has room for one team's plan; several are listed under Invoices. */
-  const soleTeam = teams.length === 1 ? teams[0] : undefined;
-  const billing = soleTeam?.billing ?? null;
-  /** Invoice cards name their sites only when there is more than one card. */
+  /** Billing cards name their sites only when there is more than one card. */
   const showGroupSites = teams.length + (withoutTeam.length > 0 ? 1 : 0) > 1;
-
-  const totalPageviews = sum(usage, "pageviews");
-  const ratio =
-    totalPageviews > 0 ? sum(usage, "requests") / totalPageviews : 0;
-  const requestRatio =
-    pageviewsAvailable && usageReadable && totalPageviews > 0
-      ? ratio.toFixed(ratio < 10 ? 1 : 0)
-      : "—";
-
-  const billingMessage = data?.billingUnavailable
-    ? t("settings.infraBilling.billingUnavailable")
-    : teams.length > 1
-      ? t("settings.infraBilling.multipleTeams", {
-          count: String(teams.length),
-        })
-      : soleTeam
-        ? teamUnavailableMessage(soleTeam, t)
-        : t("settings.infraBilling.noTeam");
 
   return (
     <div className="flex flex-col gap-8">
@@ -359,77 +371,6 @@ function InfraBillingContent() {
         <>
           <SettingsSection title={t("settings.infraBilling.summaryTitle")}>
             <div className="flex flex-col lg:flex-row gap-4 px-4">
-              <Card className="flex-1 flex flex-col gap-4 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CreditCard01 size={16} className="text-muted-foreground" />
-                    <span className="text-sm font-medium">
-                      {t("settings.infraBilling.detailsTitle")}
-                    </span>
-                  </div>
-                  {soleTeam && billing?.canManageSubscription && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={portal.isPending}
-                      onClick={() => portal.mutate(soleTeam.siteSlugs)}
-                    >
-                      {t("settings.infraBilling.manageButton")}
-                    </Button>
-                  )}
-                </div>
-                <div className="flex flex-col gap-2 text-sm">
-                  {billing ? (
-                    <>
-                      <div className="flex justify-between gap-3">
-                        <span className="text-muted-foreground">
-                          {t("settings.infraBilling.currentPlan")}
-                        </span>
-                        {isLoading ? (
-                          <Skeleton className="h-5 w-16" />
-                        ) : (
-                          <Badge
-                            variant={
-                              billing.planType === "free"
-                                ? "secondary"
-                                : "success"
-                            }
-                          >
-                            {t(
-                              `settings.infraBilling.plan.${billing.planType}`,
-                            )}
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="flex justify-between gap-3">
-                        <span className="text-muted-foreground">
-                          {t("settings.infraBilling.nextBilling")}
-                        </span>
-                        <span className="font-medium tabular-nums">
-                          {billing.nextBillingDate
-                            ? formatDay(billing.nextBillingDate)
-                            : "—"}
-                        </span>
-                      </div>
-                    </>
-                  ) : (
-                    !isLoading && (
-                      <p className="text-xs text-muted-foreground">
-                        {billingMessage}
-                      </p>
-                    )
-                  )}
-                  <div className="flex justify-between gap-3">
-                    <span className="text-muted-foreground">
-                      {t("settings.infraBilling.requestsPerPageview")}
-                    </span>
-                    <span className="font-medium tabular-nums">
-                      {requestRatio}
-                    </span>
-                  </div>
-                </div>
-              </Card>
-
               {metrics.map((metric) => (
                 <Card
                   key={metric.key}
@@ -450,8 +391,9 @@ function InfraBillingContent() {
                   )}
                   <div className="-mx-2">
                     <UsageChart
-                      usage={usage}
+                      usage={chartUsage(metric.key)}
                       metric={metric.key}
+                      title={metric.title}
                       colorNum={metric.colorNum}
                       formatValue={formatFor(metric.key)}
                       height={64}
@@ -476,8 +418,9 @@ function InfraBillingContent() {
                     </span>
                   </div>
                   <UsageChart
-                    usage={usage}
+                    usage={chartUsage(metric.key)}
                     metric={metric.key}
+                    title={metric.title}
                     colorNum={metric.colorNum}
                     formatValue={formatFor(metric.key)}
                     height={220}
@@ -487,20 +430,20 @@ function InfraBillingContent() {
             </div>
           </SettingsSection>
 
-          <SettingsSection title={t("settings.infraBilling.invoicesTitle")}>
+          <SettingsSection title={t("settings.infraBilling.billingTitle")}>
             <div className="flex flex-col gap-4 px-4">
-              {!data ? (
+              {!data && !isError ? (
                 <Card size="flush">
                   <Skeleton className="m-4 h-24" />
                 </Card>
-              ) : data.billingUnavailable ? (
+              ) : !data || data.billingUnavailable ? (
                 <Card className="p-4 text-sm text-muted-foreground">
                   {t("settings.infraBilling.billingUnavailable")}
                 </Card>
               ) : (
                 <>
                   {teams.map((team) => (
-                    <TeamInvoices
+                    <TeamBillingCard
                       key={team.siteSlugs.join(",")}
                       team={team}
                       showSites={showGroupSites}
@@ -537,8 +480,8 @@ function teamUnavailableMessage(
     : t("settings.infraBilling.billingUnavailable");
 }
 
-/** One legacy team's plan and invoices. */
-function TeamInvoices({
+/** One legacy team's plan, open balance and invoices. */
+function TeamBillingCard({
   team,
   showSites,
 }: {
@@ -546,59 +489,101 @@ function TeamInvoices({
   showSites: boolean;
 }) {
   const t = useT();
-  const portal = useInfraBillingPortal();
   const billing = team.billing;
 
   return (
     <Card size="flush" className="gap-0 overflow-x-auto">
       {showSites && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
-          <span className="text-sm font-medium">
-            {team.siteSlugs.join(", ")}
-          </span>
-          {billing && (
-            <div className="flex flex-wrap items-center gap-3 text-sm">
-              <Badge
-                variant={billing.planType === "free" ? "secondary" : "success"}
-              >
-                {t(`settings.infraBilling.plan.${billing.planType}`)}
-              </Badge>
-              {billing.nextBillingDate && (
-                <span className="flex gap-1.5">
-                  <span className="text-muted-foreground">
-                    {t("settings.infraBilling.nextBilling")}
-                  </span>
-                  <span className="font-medium tabular-nums">
-                    {formatDay(billing.nextBillingDate)}
-                  </span>
-                </span>
-              )}
-              {billing.canManageSubscription && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={portal.isPending}
-                  onClick={() => portal.mutate(team.siteSlugs)}
-                >
-                  {t("settings.infraBilling.manageButton")}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
+        <span className="border-b border-border px-4 py-3 text-sm font-medium">
+          {team.siteSlugs.join(", ")}
+        </span>
       )}
       {!billing ? (
         <p className="p-4 text-sm text-muted-foreground">
           {teamUnavailableMessage(team, t)}
         </p>
-      ) : billing.invoices.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("settings.infraBilling.noInvoices")}
-        </p>
       ) : (
-        <InvoiceTable invoices={billing.invoices} />
+        <>
+          <BillingFacts billing={billing} siteSlugs={team.siteSlugs} />
+          {billing.invoices.length === 0 ? (
+            <p className="p-4 text-sm text-muted-foreground">
+              {t("settings.infraBilling.noInvoices")}
+            </p>
+          ) : (
+            <InvoiceTable invoices={billing.invoices} />
+          )}
+        </>
       )}
     </Card>
+  );
+}
+
+function BillingFacts({
+  billing,
+  siteSlugs,
+}: {
+  billing: NonNullable<TeamBilling["billing"]>;
+  siteSlugs: string[];
+}) {
+  const t = useT();
+  const portal = useInfraBillingPortal();
+  // en-CA prints the local calendar day as YYYY-MM-DD.
+  const today = new Date().toLocaleDateString("en-CA");
+  const open = openBalance(billing.invoices, today);
+
+  return (
+    <div className="flex flex-wrap items-start gap-x-12 gap-y-4 border-b border-border p-4">
+      <Fact label={t("settings.infraBilling.currentPlan")}>
+        {t(`settings.infraBilling.plan.${billing.planType}`)}
+      </Fact>
+      <Fact label={t("settings.infraBilling.openBalance")}>
+        <span className="flex flex-wrap items-center gap-2">
+          {open.count > 0
+            ? CURRENCY_FMT.format(open.total)
+            : open.unsettledCount > 0
+              ? "—"
+              : t("settings.infraBilling.nothingOpen")}
+          {open.overdueCount > 0 && (
+            <Badge variant="destructive">
+              {t("settings.infraBilling.overdueCount", {
+                count: String(open.overdueCount),
+              })}
+            </Badge>
+          )}
+        </span>
+      </Fact>
+      {open.nextDueDate ? (
+        <Fact label={t("settings.infraBilling.nextDue")}>
+          {formatDay(open.nextDueDate)}
+        </Fact>
+      ) : (
+        billing.nextBillingDate && (
+          <Fact label={t("settings.infraBilling.nextBilling")}>
+            {formatDay(billing.nextBillingDate)}
+          </Fact>
+        )
+      )}
+      {billing.canManageSubscription && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto"
+          disabled={portal.isPending}
+          onClick={() => portal.mutate(siteSlugs)}
+        >
+          {t("settings.infraBilling.manageButton")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="text-sm font-medium tabular-nums">{children}</span>
+    </div>
   );
 }
 
@@ -606,64 +591,91 @@ function InvoiceTable({ invoices }: { invoices: Invoice[] }) {
   const t = useT();
   /** One boleto in the team's history means boleto is how they pay. */
   const teamUsesBankSlip = invoices.some((i) => !!i.bankSlipUrl);
+  const [showAll, setShowAll] = useState(false);
+  const collapsed = collapsedInvoices(invoices, COLLAPSED_INVOICES);
+  const visible = showAll ? invoices : collapsed;
 
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>{t("settings.infraBilling.invoiceReference")}</TableHead>
-          <TableHead>{t("settings.infraBilling.invoiceDue")}</TableHead>
-          <TableHead>{t("settings.infraBilling.invoiceAmount")}</TableHead>
-          <TableHead>{t("settings.infraBilling.invoiceStatus")}</TableHead>
-          <TableHead>{t("settings.infraBilling.invoiceDocuments")}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {invoices.map((invoice) => (
-          <TableRow key={invoice.id}>
-            <TableCell>
-              {invoice.referenceMonth
-                ? utcDay(invoice.referenceMonth).toLocaleDateString(undefined, {
-                    month: "long",
-                    year: "numeric",
-                    timeZone: "UTC",
-                  })
-                : "—"}
-            </TableCell>
-            <TableCell>
-              {invoice.dueDate ? formatDay(invoice.dueDate) : "—"}
-            </TableCell>
-            <TableCell className="tabular-nums">
-              {CURRENCY_FMT.format(invoice.value)}
-            </TableCell>
-            <TableCell>
-              <InvoiceStatus status={invoice.status} />
-            </TableCell>
-            <TableCell className="flex gap-2">
-              {invoice.nfUrl && (
-                <DocumentLink
-                  href={invoice.nfUrl}
-                  label={t("settings.infraBilling.invoiceNf")}
-                />
-              )}
-              {invoice.bankSlipUrl && (
-                <DocumentLink
-                  href={invoice.bankSlipUrl}
-                  label={t("settings.infraBilling.invoiceBankSlip")}
-                />
-              )}
-              {!invoice.bankSlipUrl && !teamUsesBankSlip && invoice.nfUrl && (
-                <DocumentLink
-                  href={BANK_TRANSFER_PDF_URL}
-                  label={t("settings.infraBilling.invoiceBankTransfer")}
-                />
-              )}
-              {!invoice.nfUrl && !invoice.bankSlipUrl && "—"}
-            </TableCell>
+    <>
+      <Table variant="flush">
+        <TableHeader>
+          <TableRow>
+            <TableHead className="pl-4">
+              {t("settings.infraBilling.invoiceReference")}
+            </TableHead>
+            <TableHead>{t("settings.infraBilling.invoiceDue")}</TableHead>
+            <TableHead>{t("settings.infraBilling.invoiceAmount")}</TableHead>
+            <TableHead>{t("settings.infraBilling.invoiceStatus")}</TableHead>
+            <TableHead>{t("settings.infraBilling.invoiceDocuments")}</TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {visible.map((invoice) => (
+            <TableRow key={invoice.id}>
+              <TableCell className="pl-4">
+                {invoice.referenceMonth
+                  ? utcDay(invoice.referenceMonth).toLocaleDateString(
+                      undefined,
+                      {
+                        month: "long",
+                        year: "numeric",
+                        timeZone: "UTC",
+                      },
+                    )
+                  : "—"}
+              </TableCell>
+              <TableCell>
+                {invoice.dueDate ? formatDay(invoice.dueDate) : "—"}
+              </TableCell>
+              <TableCell className="tabular-nums">
+                {hasFinalAmount(invoice)
+                  ? CURRENCY_FMT.format(invoice.value)
+                  : "—"}
+              </TableCell>
+              <TableCell>
+                <InvoiceStatus status={invoice.status} />
+              </TableCell>
+              <TableCell className="flex gap-2">
+                {invoice.nfUrl && (
+                  <DocumentLink
+                    href={invoice.nfUrl}
+                    label={t("settings.infraBilling.invoiceNf")}
+                  />
+                )}
+                {invoice.bankSlipUrl && (
+                  <DocumentLink
+                    href={invoice.bankSlipUrl}
+                    label={t("settings.infraBilling.invoiceBankSlip")}
+                  />
+                )}
+                {!invoice.bankSlipUrl && !teamUsesBankSlip && invoice.nfUrl && (
+                  <DocumentLink
+                    href={BANK_TRANSFER_PDF_URL}
+                    label={t("settings.infraBilling.invoiceBankTransfer")}
+                  />
+                )}
+                {!invoice.nfUrl && !invoice.bankSlipUrl && "—"}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {invoices.length > collapsed.length && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="m-2 self-start"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll
+            ? t("settings.infraBilling.showFewerInvoices")
+            : t("settings.infraBilling.showAllInvoices", {
+                count: String(invoices.length),
+              })}
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -680,30 +692,28 @@ function DocumentLink({ href, label }: { href: string; label: string }) {
   );
 }
 
-/** Status comes from the legacy mirror in mixed casing; normalize to compare. */
 function InvoiceStatus({ status }: { status: string }) {
   const t = useT();
-  const normalized = status.toLowerCase();
-  if (normalized === "paid") {
-    return (
-      <Badge variant="success">{t("settings.infraBilling.statusPaid")}</Badge>
-    );
+  switch (invoiceState(status)) {
+    case "paid":
+      return (
+        <Badge variant="success">{t("settings.infraBilling.statusPaid")}</Badge>
+      );
+    case "overdue":
+      return (
+        <Badge variant="destructive">
+          {t("settings.infraBilling.statusOverdue")}
+        </Badge>
+      );
+    case "pending":
+      return (
+        <Badge variant="warning">
+          {t("settings.infraBilling.statusPending")}
+        </Badge>
+      );
+    case "unknown":
+      return status.trim() ? <Badge variant="secondary">{status}</Badge> : "—";
   }
-  if (normalized === "overdue") {
-    return (
-      <Badge variant="destructive">
-        {t("settings.infraBilling.statusOverdue")}
-      </Badge>
-    );
-  }
-  if (normalized === "registered") {
-    return (
-      <Badge variant="warning">
-        {t("settings.infraBilling.statusPending")}
-      </Badge>
-    );
-  }
-  return <Badge variant="secondary">{status}</Badge>;
 }
 
 export function OrgInfraBillingPage() {

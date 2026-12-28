@@ -3,6 +3,7 @@ import { isServiceTokenPath } from "../middleware/resolve-org-from-path";
 import {
   channelAccountClaimBodySchema,
   channelAccountDisconnectBodySchema,
+  channelAccountProvisionBodySchema,
   channelAccountTokenBodySchema,
   isChannelsReturnUrl,
   isChannelsServiceToken,
@@ -102,6 +103,35 @@ describe("what the channels service may send", () => {
     ).toBe(false);
   });
 
+  test("a provision names an account that fits an email address, and no user", () => {
+    const founder = {
+      channel: "whatsapp",
+      account_id: "5511999999999",
+      account_name: "Ana",
+    };
+    expect(channelAccountProvisionBodySchema.parse(founder)).toEqual(founder);
+    expect(
+      channelAccountProvisionBodySchema.parse({
+        channel: "whatsapp",
+        account_id: "5511999999999",
+      }).account_name,
+    ).toBe("");
+    for (const bad of [
+      {},
+      { ...founder, account_id: "" },
+      { ...founder, account_id: "T1:U1" },
+      { ...founder, account_id: "a@b" },
+      { ...founder, account_id: "ABC" },
+      { ...founder, account_id: "1".repeat(65) },
+      { ...founder, account_name: "x".repeat(201) },
+      { ...founder, user_id: "u" },
+    ]) {
+      expect(channelAccountProvisionBodySchema.safeParse(bad).success).toBe(
+        false,
+      );
+    }
+  });
+
   test("a disconnect names one account or a prefix, never neither", () => {
     expect(
       channelAccountDisconnectBodySchema.safeParse({
@@ -123,8 +153,8 @@ describe("what the channels service may send", () => {
 });
 
 describe("the channels routes resolve the organization by id", () => {
-  test("exactly these three paths", () => {
-    for (const path of ["", "/token", "/claims"]) {
+  test("exactly these four paths", () => {
+    for (const path of ["", "/token", "/claims", "/ingestion-token"]) {
       expect(
         isServiceTokenPath(`/api/org_1/internal/channel-accounts${path}`),
       ).toBe(true);

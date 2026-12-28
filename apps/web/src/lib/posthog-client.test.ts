@@ -101,6 +101,34 @@ describe("posthog-client report URL privacy", () => {
     ).toBe("/api/_reports/link-token/redacted?email_run_id=run-42");
   });
 
+  test("removes connect-link claims, in the URL and in a login's next", () => {
+    expect(
+      sanitizeAnalyticsUrl(
+        "https://studio.decocms.com/connect-app/org_example/conn_1?claim=chc_secret&utm_source=bot",
+      ),
+    ).toBe(
+      "https://studio.decocms.com/connect-app/org_example/conn_1?utm_source=bot",
+    );
+    expect(
+      sanitizeAnalyticsUrl(
+        "/login?next=%2Fconnect-repo%2Forg_example%2Fgithub%3Fclaim%3Dchc_secret",
+      ),
+    ).toBe("/login?next=%2Fconnect-repo%2Forg_example%2Fgithub");
+    expect(
+      sanitizeAnalyticsUrl(
+        "https://studio.decocms.com/connect-channel/org_example/chc_secret",
+      ),
+    ).toBe("https://studio.decocms.com/connect-channel/org_example/redacted");
+    expect(
+      sanitizeAnalyticsUrl("/api/_me/channel-claims/chc_secret/accept"),
+    ).toBe("/api/_me/channel-claims/redacted/accept");
+    expect(
+      sanitizeAnalyticsUrl(
+        "/api/_me/channel-claims/chc_secret?org=org_example",
+      ),
+    ).toBe("/api/_me/channel-claims/redacted?org=org_example");
+  });
+
   test("leaves ordinary URLs and non-URL values unchanged", () => {
     expect(sanitizeAnalyticsUrl("https://studio.decocms.com/acme/tasks")).toBe(
       "https://studio.decocms.com/acme/tasks",

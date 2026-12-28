@@ -315,11 +315,12 @@ export const createGitProviderRoutes = () => {
       );
       if (!installation)
         return c.json({ error: "installation_forbidden" }, 403);
-      const choices = await appAuth.delegableRepositories(
-        flow.id,
-        userToken,
-        installation.installationId,
-      );
+      const { repositories: choices, nonAdminCount } =
+        await appAuth.repositoryAccess(
+          flow.id,
+          userToken,
+          installation.installationId,
+        );
       const account = await ctx.storage.gitProviderAccounts.findByExternalId({
         organizationId: owner.organizationId,
         host: "github.com",
@@ -339,6 +340,7 @@ export const createGitProviderRoutes = () => {
           linked,
         ),
         accountVersion: githubAccountVersion(account),
+        nonAdminCount,
       });
     } catch {
       return c.json({ error: "github_unavailable" }, 502);
@@ -389,7 +391,7 @@ export const createGitProviderRoutes = () => {
       );
       if (!installation)
         return c.json({ error: "installation_forbidden" }, 403);
-      const delegable = await appAuth.delegableRepositories(
+      const { repositories: delegable } = await appAuth.repositoryAccess(
         flow.id,
         userToken,
         installation.installationId,

@@ -22,14 +22,11 @@ export const channelsSharing = {
   "channelsSharing.manageLabels": "Gerenciar rótulos",
   "channelsSharing.keptBySource":
     "Mantido pela origem do canal. Remova lá: removido aqui, ele volta.",
-  "channelsSharing.hubTitle": "Sincronizado do hub de canais",
-  "channelsSharing.hubDescription":
-    "O hub define a visibilidade e os rótulos de conta deste canal, e os repõe a cada 10 minutos, mais ou menos. Altere no hub. Rótulos que você adiciona aqui ficam.",
-  "channelsSharing.hubVisibility": "Definida no hub de canais",
   "channelsSharing.needShare":
     'Você precisa da permissão "Share channels" para alterar isto.',
-  "channelsSharing.readBy": "Suas chaves que leem",
-  "channelsSharing.readByNone": "Nenhuma chave sua lê esta conversa.",
+  "channelsSharing.readBy": "Chaves que leem",
+  "channelsSharing.readByNone":
+    "Nenhuma chave de compartilhamento lê esta conversa.",
   "channelsSharing.panel": "Compartilhamento",
   "channelsSharing.closePanel": "Fechar",
   "channelsSharing.saved": "Salvo",
@@ -48,8 +45,6 @@ export const channelsSharing = {
   "channelsSharing.makeInternal": "Tornar internas",
   "channelsSharing.bulkLabels": "Rótulos",
   "channelsSharing.bulkApply": "Aplicar a {count}",
-  "channelsSharing.bulkHubVisibility":
-    "O hub de canais define a visibilidade deste canal; uma alteração aqui seria desfeita.",
   "channelsSharing.bulkDone": "{count} conversas atualizadas",
   "channelsSharing.bulkDoneOne": "1 conversa atualizada",
   "channelsSharing.bulkFailed":
@@ -63,7 +58,7 @@ export const channelsSharing = {
   "channelsSharing.labelsEmpty":
     "Nenhum rótulo ainda. Crie uma chave e depois os valores dela.",
   "channelsSharing.labelsReadOnly":
-    'Você precisa da permissão "Manage connections" para criar ou excluir rótulos.',
+    'Você precisa da permissão "Manage channels" para criar ou excluir rótulos.',
   "channelsSharing.newKey": "Nova chave",
   "channelsSharing.keyPlaceholder": "Chave, como account",
   "channelsSharing.valuePlaceholder": "Primeiro valor (opcional)",
@@ -78,7 +73,7 @@ export const channelsSharing = {
   "channelsSharing.deleteValueTitle": "Excluir o rótulo {label}?",
   "channelsSharing.deleteConsequence":
     "Todas as conversas perdem o rótulo, e as chaves de compartilhamento deixam de ler por ele. Não dá para desfazer: um rótulo criado de novo com o mesmo nome é um rótulo novo, e as chaves feitas para o antigo não leem por ele. Se a origem do canal ainda enviar o rótulo, ele volta desse jeito.",
-  "channelsSharing.deleteAffectsKeys": "Suas chaves que leem por ele: {names}.",
+  "channelsSharing.deleteAffectsKeys": "Chaves que leem por ele: {names}.",
   "channelsSharing.delete": "Excluir",
   "channelsSharing.cancel": "Cancelar",
   "channelsSharing.labelDeleted": "Rótulo excluído",
@@ -86,21 +81,23 @@ export const channelsSharing = {
   "channelsSharing.keysDescription":
     "Uma chave de compartilhamento permite que outra organização leia as conversas externas que têm um dos rótulos dela, e nada mais. Com envio ligado, ela também publica nessas conversas.",
   "channelsSharing.keysOwnOnly":
-    "Só as chaves que você criou aparecem. Chaves criadas por outros membros não são mostradas aqui.",
+    "Aqui aparecem todas as chaves de compartilhamento da organização, não importa quem criou. Quem tem permissão para compartilhar canais pode revogá-las.",
   "channelsSharing.keysEmpty":
-    "Você ainda não criou uma chave de compartilhamento.",
+    "Esta organização ainda não tem chaves de compartilhamento.",
   "channelsSharing.keysNeedShare":
     'Você precisa da permissão "Share channels" para ver e criar chaves de compartilhamento.',
   "channelsSharing.newShareKey": "Nova chave de compartilhamento",
   "channelsSharing.readOnly": "Somente leitura",
   "channelsSharing.readAndSend": "Leitura e envio",
+  "channelsSharing.events": "Dispara automações",
   "channelsSharing.readsNothing":
     "Não lê nada: os rótulos dela foram excluídos",
   "channelsSharing.deletedLabel": "Rótulo excluído",
   "channelsSharing.neverExpires": "Não expira",
   "channelsSharing.expires": "Expira {time}",
   "channelsSharing.expired": "Expirou {time}",
-  "channelsSharing.created": "Criada {time}",
+  "channelsSharing.createdBy": "Criada por {name}",
+  "channelsSharing.unknownMember": "um membro desconhecido",
   "channelsSharing.revoke": "Revogar",
   "channelsSharing.revokeTitle": "Revogar a chave {name}?",
   "channelsSharing.revokeDescription":
@@ -120,6 +117,9 @@ export const channelsSharing = {
   "channelsSharing.form.readOnlyHint": "Lê conversas e mensagens.",
   "channelsSharing.form.readAndSendHint":
     "Também publica mensagens nessas conversas. Elas saem como o bot do canal, registradas no seu nome.",
+  "channelsSharing.form.events": "Disparar as automações dela",
+  "channelsSharing.form.eventsHint":
+    "Mensagens novas nessas conversas também disparam as automações de mensagens de canal da organização que adicionar a chave.",
   "channelsSharing.form.expiry": "Expira",
   "channelsSharing.form.days": "Em {count} dias",
   "channelsSharing.form.year": "Em 1 ano",

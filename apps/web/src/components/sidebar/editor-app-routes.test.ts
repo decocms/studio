@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
   EDITOR_VIEW_BY_SIDEBAR_ROW,
+  editorAppTitleKey,
   editorAppRoute,
   editorDestinationRoute,
   findEditorConnection,
   isEditorAppRowActive,
+  siteEditorAppRoute,
   wellKnownEditorConnection,
 } from "./editor-app-routes";
 
@@ -88,13 +90,13 @@ describe("editorAppRoute", () => {
       "assets",
       "releases",
       "hosting",
-      "settings",
     ]) {
       expect(editorAppRoute(row, true, "conn_editor")).toEqual({
         panel,
         view: row,
       });
     }
+    expect(editorAppRoute("settings", true, "conn_editor")).toBeNull();
     expect(editorAppRoute("monitor", true, "conn_editor")).toEqual({
       panel,
       view: "monitoring",
@@ -154,15 +156,16 @@ describe("wellKnownEditorConnection", () => {
 
 describe("editorDestinationRoute", () => {
   const panel = "app:conn_editor:open_site_editor";
-  it("flag on: Monitor and Settings open the Editor", () => {
+  it("flag on: Monitor opens the Editor", () => {
     expect(editorDestinationRoute("monitor", "conn_editor")).toEqual({
       panel,
       view: "monitoring",
     });
-    expect(editorDestinationRoute("settings", "conn_editor")).toEqual({
-      panel,
-      view: "settings",
-    });
+  });
+
+  it("Settings always stays Studio's own settings page", () => {
+    expect(editorDestinationRoute("settings", "conn_editor")).toBeNull();
+    expect(editorDestinationRoute("settings", null)).toBeNull();
   });
 
   it("flag off (no Editor connection resolved): native pages", () => {
@@ -176,13 +179,52 @@ describe("editorDestinationRoute", () => {
     }
   });
 
-  it("lights the Settings row only on the Editor's settings view", () => {
-    const settings = editorDestinationRoute("settings", "c")!;
-    expect(isEditorAppRowActive(settings, settings.panel, "settings")).toBe(
+  it("lights the Monitor row only on the Editor's monitoring view", () => {
+    const monitor = editorDestinationRoute("monitor", "c")!;
+    expect(isEditorAppRowActive(monitor, monitor.panel, "monitoring")).toBe(
       true,
     );
-    expect(isEditorAppRowActive(settings, settings.panel, "monitoring")).toBe(
-      false,
+    expect(isEditorAppRowActive(monitor, monitor.panel, "editor")).toBe(false);
+  });
+});
+
+describe("siteEditorAppRoute", () => {
+  it("opens the Editor app on the matching section", () => {
+    expect(siteEditorAppRoute("preview", "conn_editor")).toEqual({
+      panel: "app:conn_editor:open_site_editor",
+      view: "editor",
+    });
+    expect(siteEditorAppRoute(undefined, "conn_editor")?.view).toBe("editor");
+    expect(siteEditorAppRoute("content", "conn_editor")?.view).toBe("content");
+  });
+
+  it("sends Code to the editor section: the Editor has no Code view", () => {
+    expect(siteEditorAppRoute("code", "conn_editor")?.view).toBe("editor");
+  });
+
+  it("keeps the built-in editor without a connection", () => {
+    expect(siteEditorAppRoute("preview", null)).toBeNull();
+    expect(siteEditorAppRoute("preview", undefined)).toBeNull();
+  });
+});
+
+describe("editorAppTitleKey", () => {
+  it("names the Editor app by the sidebar row that opened it", () => {
+    expect(editorAppTitleKey("open_site_editor", undefined)).toBe(
+      "sidebar.projectNav.siteEditor",
     );
+    expect(editorAppTitleKey("open_site_editor", "editor")).toBe(
+      "sidebar.projectNav.siteEditor",
+    );
+    expect(editorAppTitleKey("open_site_editor", "blog")).toBe(
+      "sidebar.projectNav.blog",
+    );
+    expect(editorAppTitleKey("open_site_editor", "monitoring")).toBe(
+      "sidebar.navDestinations.monitor",
+    );
+  });
+
+  it("leaves other apps alone", () => {
+    expect(editorAppTitleKey("some_tool", "editor")).toBeNull();
   });
 });

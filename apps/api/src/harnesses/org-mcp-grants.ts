@@ -111,6 +111,32 @@ export function selfToolGrantsFor(args: {
 }
 
 /**
+ * The hosted CMS resource keys (`CMS_PERMISSIONS`) a run's key carries, of
+ * the ones its surface asks for (`resolveRunCmsKeys`), cut down by
+ * {@link selfToolGrantsFor} to what the dispatcher holds.
+ *
+ * None for a dispatcher scoped to some projects: the CMS gates read no
+ * project scope for an API key (`resolveCallerProjectScope`), so the run
+ * would reach the sites of projects its dispatcher cannot. Pure, so the unit
+ * test owns it.
+ */
+export function cmsKeyGrantsFor(args: {
+  role: string | null | undefined;
+  roleStatements: readonly Permission[];
+  /** The dispatcher's project scope; null is unrestricted. */
+  projectScope: string[] | null;
+  keys: readonly string[];
+}): string[] {
+  const { keys, projectScope, ...authority } = args;
+  if (keys.length === 0 || projectScope !== null) return [];
+  return selfToolGrantsFor({
+    ...authority,
+    toolNames: keys,
+    runScoped: new Set(),
+  });
+}
+
+/**
  * The tools one role statement grants on a connection: its own entry, or every
  * tool when the `connections` scope covers the connection — less the entry's
  * denials either way. A connection the scope denies gets nothing.

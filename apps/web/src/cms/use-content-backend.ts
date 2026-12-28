@@ -25,6 +25,7 @@ import { KEYS } from "@/lib/query-keys";
 import {
   type ContentBackend,
   contentBackendDestination,
+  contentBackendMode,
   contentMode,
   contentProbesEnabled,
   type ProbeAnswer,
@@ -203,7 +204,13 @@ export function useContentBackend(
   const v8 = useBlocksV8Project(virtualMcpId);
   // The hosted CMS keys its drafts on the project's site.
   const site = cmsSiteOf(useVirtualMCP(virtualMcpId)?.metadata);
-  const mode = contentMode({ hasServeConnection: !!connection, runtime });
+  // A v8 project with a hosted site edits its hosted draft in a coding
+  // session too: the working tree holds no copy of that content.
+  const mode = contentBackendMode({
+    mode: contentMode({ hasServeConnection: !!connection, runtime }),
+    v8,
+    hostedSite: !!site,
+  });
   const destination = contentBackendDestination(
     mode,
     connection?.endpoint ?? "",
@@ -334,6 +341,7 @@ export function useContentBackend(
     hasServeConnection: !!connection,
     runtime,
     v8,
+    hostedSite: !!site,
     githubSite:
       github.data === GITHUB_SITE_NOT_OWNED
         ? "not-owned"

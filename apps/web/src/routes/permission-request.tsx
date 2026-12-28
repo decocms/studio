@@ -2,6 +2,11 @@
  * A bot (or any member) asked for permissions it lacks and sent this link.
  * The person sees who asks, for what, why and for how long, and approves or
  * denies, signed in. Opening the page decides nothing.
+ *
+ * A link the WhatsApp number sent a founder has a channel claim (`?claim=`):
+ * as on a connect link, one tap signs the browser in as the number's user,
+ * or the person takes the org over (`ConnectOrgGate`). That comes before
+ * the request, which still needs its own tap.
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
@@ -15,13 +20,16 @@ import {
   Shield01,
 } from "@untitledui/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { AccessScreenLayout } from "@/components/access-screen-layout";
 import { useT } from "@/i18n/use-t.ts";
 import { authClient } from "@/lib/auth-client";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
+import { ConnectOrgGate } from "./connect/connect-link";
+
+const ROUTE = "/permission-request/$org/$id";
 
 function CenteredSpinner() {
   const t = useT();
@@ -82,13 +90,28 @@ function useDuration() {
 }
 
 export default function PermissionRequestRoute() {
+  const { org, id } = useParams({ from: ROUTE });
+  const { claim } = useSearch({ from: ROUTE });
+  if (!claim) return <PermissionRequest />;
+  return (
+    <ConnectOrgGate
+      org={org}
+      claim={claim}
+      next={`/permission-request/${encodeURIComponent(org)}/${encodeURIComponent(id)}?claim=${encodeURIComponent(claim)}`}
+    >
+      <PermissionRequest />
+    </ConnectOrgGate>
+  );
+}
+
+function PermissionRequest() {
   const t = useT();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const duration = useDuration();
   // When the page opened: "until about HH:MM" if approved now.
   const [openedAt] = useState(() => Date.now());
-  const { org, id } = useParams({ from: "/permission-request/$org/$id" });
+  const { org, id } = useParams({ from: ROUTE });
   const session = authClient.useSession();
   const user = session.data?.user ?? null;
   const key = KEYS.permissionRequest(org, id, user?.id ?? null);
@@ -193,6 +216,15 @@ export default function PermissionRequestRoute() {
     hour: "2-digit",
     minute: "2-digit",
   });
+  // A whole connection is stored as `*`: say what it grants, as a sentence.
+  const wholeConnection = (resource: string, tool: string) =>
+    tool === "*" && resource.startsWith("conn_");
+  const toolLabel = (resource: string, tool: string) =>
+    wholeConnection(resource, tool)
+      ? t("common.permissionRequestScreen.allTools")
+      : tool;
+  const chipFont = (resource: string, tool: string) =>
+    wholeConnection(resource, tool) ? "font-sans" : "font-mono break-all";
   const already = new Set(
     Object.entries(target_role_permissions ?? {}).flatMap(([res, tools]) =>
       tools.map((tool) => `${res}\u0000${tool}`),
@@ -275,13 +307,14 @@ export default function PermissionRequestRoute() {
                     <code
                       key={tool}
                       className={cn(
-                        "rounded px-1.5 py-0.5 font-mono text-xs break-all",
+                        "rounded px-1.5 py-0.5 text-xs",
+                        chipFont(resource, tool),
                         temporary ? "bg-muted" : "bg-warning/15",
                       )}
                     >
                       {temporary || !already.has(`${resource}\u0000${tool}`)
-                        ? `${temporary ? "" : "+ "}${tool}`
-                        : tool}
+                        ? `${temporary ? "" : "+ "}${toolLabel(resource, tool)}`
+                        : toolLabel(resource, tool)}
                     </code>
                   ))}
                 </div>
@@ -305,9 +338,12 @@ export default function PermissionRequestRoute() {
                     tools.map((tool) => (
                       <code
                         key={`${resource}:${tool}`}
-                        className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs break-all text-muted-foreground"
+                        className={cn(
+                          "rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground",
+                          chipFont(resource, tool),
+                        )}
                       >
-                        {tool}
+                        {toolLabel(resource, tool)}
                       </code>
                     )),
                 )
@@ -343,7 +379,9 @@ export default function PermissionRequestRoute() {
       {r.status === "pending" && !can_decide && (
         <p className="flex items-start gap-2 text-left text-sm text-muted-foreground">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          {t("common.permissionRequestScreen.cannotDecide")}
+          {r.requester.id === user.id
+            ? t("common.permissionRequestScreen.cannotDecideOwn")
+            : t("common.permissionRequestScreen.cannotDecide")}
         </p>
       )}
       {r.status === "approved" && (

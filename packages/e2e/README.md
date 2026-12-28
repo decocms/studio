@@ -136,4 +136,4 @@ that this suite owns.
 
 - [Testing policy](../../TESTING.md)
 - [Repository guidelines](../../AGENTS.md)
-- [E2E workflow](../../.github/workflows/e2e.yml)
+- [CI workflow](../../.github/workflows/test.yml) (the `e2e` jobs run in the merge queue)

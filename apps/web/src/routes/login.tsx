@@ -36,7 +36,7 @@ function buildOAuthAuthorizeUrl(params: {
   if (params.code_challenge_method)
     searchParams.set("code_challenge_method", params.code_challenge_method);
 
-  return `/api/auth/mcp/authorize?${searchParams.toString()}`;
+  return `/api/auth/oauth2/authorize?${searchParams.toString()}`;
 }
 
 export default function LoginRoute() {

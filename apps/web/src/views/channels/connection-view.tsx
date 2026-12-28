@@ -13,6 +13,7 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AlertTriangle,
   CheckSquare,
   ChevronLeft,
   MessageChatSquare,
@@ -37,19 +38,17 @@ import { ChatText } from "@/components/channel-skins/text.tsx";
 import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import { Page } from "@/components/page";
 import { useDebouncedValue } from "@/hooks/use-debounced-value.ts";
+import { useCapability } from "@/hooks/use-capability.ts";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
-import { channelName } from "@/lib/channel-accounts";
+import { channelConnectionLabel, channelName } from "@/lib/channel-accounts";
 import { formatRelativeTime } from "@/lib/format-time";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
-import {
-  type Connection,
-  connectionLabel,
-  studioAddress,
-} from "./connection-dialogs.tsx";
+import { ChatPanel } from "./chat-panel.tsx";
+import { type Connection, studioAddress } from "./connection-dialogs.tsx";
 import {
   ActiveFilters,
   BulkBar,
@@ -58,6 +57,7 @@ import {
   filterCount,
   NO_FILTER,
 } from "./conversation-list-tools.tsx";
+import { conversationPhoto, conversationTitle } from "./conversation-face.ts";
 import {
   ConversationSharing,
   SharingSummary,
@@ -69,6 +69,11 @@ import {
   LabelChip,
   useSharingAccess,
 } from "./sharing.tsx";
+import { IngestPanel } from "./ingest-panel.tsx";
+import { PICKER_SOURCES } from "./ingest-picker.ts";
+import { JiraPanel } from "./jira-panel.tsx";
+import { ThreadPanel } from "./thread-panel.tsx";
+import { threadedChat } from "./threads.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
 
 /** How many labels a list row names before it counts the rest. */
@@ -96,7 +101,9 @@ export function ConnectionView({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
-  const { canShare } = useSharingAccess();
+  // A connection added with a key has nothing to share on: its conversations
+  // take no labels or visibility, so none of those controls are offered.
+  const canShare = useSharingAccess().canShare && !connection.virtual;
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim(), 300);
   const [filter, setFilter] = useState<ConversationFilter>(NO_FILTER);
@@ -154,7 +161,7 @@ export function ConnectionView({
             ? [
                 {
                   key: "channels-conversation",
-                  label: current?.title ?? conversationId,
+                  label: conversationTitle(current, conversationId),
                 },
               ]
             : []
@@ -217,7 +224,12 @@ export function ConnectionView({
                 }
                 className="min-w-0 flex-1"
               />
-              <ConversationFilterButton filter={filter} onChange={setFilter} />
+              {!connection.virtual && (
+                <ConversationFilterButton
+                  filter={filter}
+                  onChange={setFilter}
+                />
+              )}
               {canShare && (
                 <Button
                   variant="outline"
@@ -274,7 +286,7 @@ export function ConnectionView({
                     <Checkbox
                       checked={!!picked[c.id]}
                       aria-label={t("channelsSharing.selectRow", {
-                        name: c.title ?? c.id,
+                        name: conversationTitle(c, c.id),
                       })}
                       onCheckedChange={() => pick(c)}
                     />
@@ -290,7 +302,8 @@ export function ConnectionView({
                     className="focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 text-left"
                   >
                     <Avatar
-                      fallback={c.title ?? c.id}
+                      url={conversationPhoto(c, org.slug)}
+                      fallback={conversationTitle(c, c.id)}
                       shape={
                         squareFaces(connection.source) ? "square" : "circle"
                       }
@@ -299,8 +312,18 @@ export function ConnectionView({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                          {c.title ?? c.id}
+                          {conversationTitle(c, c.id)}
                         </span>
+                        {c.not_receiving_since && (
+                          <span
+                            role="img"
+                            aria-label={t("channels.notReceiving")}
+                            title={t("channels.notReceiving")}
+                            className="shrink-0 self-center text-warning"
+                          >
+                            <AlertTriangle size={14} />
+                          </span>
+                        )}
                         {c.last_message_at && (
                           <span className="text-meta shrink-0">
                             {formatRelativeTime(
@@ -389,6 +412,7 @@ function Overview({ connection }: { connection: Connection }) {
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
+  const canManage = useCapability("channels:manage").granted;
   const detail = useQuery({
     queryKey: KEYS.channelsConnection(org.id, connection.id),
     queryFn: () =>
@@ -420,10 +444,12 @@ function Overview({ connection }: { connection: Connection }) {
         <ChannelMark source={connection.source} className="size-12" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-lg font-semibold text-foreground">
-            {connectionLabel(connection)}
+            {channelConnectionLabel(connection)}
           </h2>
           <p className="truncate text-sm text-muted-foreground">
-            {channelName(connection.source)} · {connection.external_id}
+            {connection.virtual
+              ? channelName(connection.source)
+              : `${channelName(connection.source)} · ${connection.external_id}`}
           </p>
         </div>
       </header>
@@ -487,11 +513,15 @@ function Overview({ connection }: { connection: Connection }) {
             t("channels.neverEvent")
           )}
         </Fact>
-        <Fact label={t("channels.fact.sync")}>
-          {data?.sync.source_cursor_at
-            ? t("channels.sync.upTo", { time: ago(data.sync.source_cursor_at) })
-            : t("channels.sync.none")}
-        </Fact>
+        {!connection.virtual && (
+          <Fact label={t("channels.fact.sync")}>
+            {data?.sync.source_cursor_at
+              ? t("channels.sync.upTo", {
+                  time: ago(data.sync.source_cursor_at),
+                })
+              : t("channels.sync.none")}
+          </Fact>
+        )}
         <Fact label={t("channels.fact.created")}>
           {new Date(connection.created_at).toLocaleDateString(language, {
             dateStyle: "medium",
@@ -502,20 +532,40 @@ function Overview({ connection }: { connection: Connection }) {
         )}
       </dl>
 
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium text-foreground">
-          {t("channels.ingest.title")}
-        </h3>
-        <p className="text-sm text-muted-foreground">
-          {t("channels.ingest.description")}
-        </p>
-        <div className="rounded-lg border">
-          <CopySnippet
-            label={t("channels.token.studioAddress")}
-            code={studioAddress()}
-          />
-        </div>
-      </section>
+      {/* Only a connection linked to the hub runs actions on its account. */}
+      {!connection.virtual &&
+        canManage &&
+        !!data?.sync.linked_at &&
+        PICKER_SOURCES.has(connection.source) && (
+          <IngestPanel connection={connection} />
+        )}
+
+      {connection.source === "jira" && !connection.virtual && canManage && (
+        <JiraPanel connection={connection} />
+      )}
+
+      {connection.source === "chat" && !connection.virtual && canManage && (
+        <ChatPanel connection={connection} />
+      )}
+
+      {/* Where a worker posts with the connection's token; a source read
+          with the organization's own integration has none. */}
+      {!connection.virtual && connection.credential === "connection-token" && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium text-foreground">
+            {t("channels.ingest.title")}
+          </h3>
+          <p className="text-sm text-muted-foreground">
+            {t("channels.ingest.description")}
+          </p>
+          <div className="rounded-lg border">
+            <CopySnippet
+              label={t("channels.token.studioAddress")}
+              code={studioAddress()}
+            />
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -537,10 +587,23 @@ function Fact({
   );
 }
 
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <Alert variant="warning" className="m-3 w-auto shrink-0">
+      <AlertTriangle />
+      <AlertDescription className="break-words">{children}</AlertDescription>
+    </Alert>
+  );
+}
+
+/** The skins that draw threads: a thread's replies fold under its first message. */
+const THREADED = new Set(["gchat", "slack", "discord", "jira", "chat"]);
+
 /**
  * The open conversation in its channel's skin, newest at the bottom. The
  * scroller runs bottom-up (`flex-col-reverse`), so it opens on the newest
  * message and loading older ones above keeps what was on screen in place.
+ * Where the channel has threads, their replies open in a panel beside it.
  */
 function Reader({
   connection,
@@ -559,10 +622,14 @@ function Reader({
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
+  const [{ language }] = usePreferences();
   const conversation =
     useConversation(connection.id, conversationId, fromList).data ?? fromList;
+  const notReceivingSince = conversation?.not_receiving_since;
   // Until asked for, the panel shows where there is room beside the messages.
   const [panel, setPanel] = useState<boolean | null>(null);
+  // The thread open beside the messages, by its id; it takes the panel's place.
+  const [openThread, setOpenThread] = useState<string | null>(null);
 
   const messages = useInfiniteQuery({
     queryKey: KEYS.channelsMessages(org.id, connection.id, conversationId),
@@ -577,9 +644,17 @@ function Reader({
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
   const rows = messages.data?.pages.flatMap((p) => p.messages) ?? [];
+  // Why the source couldn't be read live (a deco.chat room its reader isn't
+  // in): what is shown is only what Studio stored.
+  const notice = messages.data?.pages[0]?.notice;
   const skin = skinOf(connection.source);
-  const title = conversation?.title ?? conversationId;
+  const title = conversationTitle(conversation, conversationId);
   const openLink = (url: string) => window.open(url, "_blank", "noopener");
+  const fileUrl = (path: string) => homeFileUrl(org.slug, path);
+  const chat = THREADED.has(skin)
+    ? threadedChat(rows, t, fileUrl)
+    : { messages: toChat(rows, t, fileUrl), threads: null };
+  const thread = openThread ? chat.threads?.get(openThread) : undefined;
 
   return (
     <>
@@ -594,6 +669,7 @@ function Reader({
           <ChevronLeft size={16} />
         </Button>
         <Avatar
+          url={conversationPhoto(conversation, org.slug)}
           fallback={title}
           shape={squareFaces(connection.source) ? "square" : "circle"}
           size="md"
@@ -611,13 +687,21 @@ function Reader({
               .join(" · ")}
           </div>
         </div>
-        {conversation && (
+        {conversation && !connection.virtual && (
           <SharingSummary
             conversation={conversation}
             onOpen={() => setPanel(panel === null ? true : !panel)}
           />
         )}
       </header>
+      {notReceivingSince && (
+        <Notice>
+          {t("channels.notReceivingSince", {
+            time: formatRelativeTime(new Date(notReceivingSince), language),
+          })}
+        </Notice>
+      )}
+      {notice && <Notice>{notice}</Notice>}
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col-reverse overflow-y-auto">
           <div className="flex flex-1 flex-col *:flex-1">
@@ -651,14 +735,26 @@ function Reader({
             ) : (
               <ChatView
                 skin={skin}
-                messages={toChat(rows, t, (path) =>
-                  homeFileUrl(org.slug, path),
-                )}
+                messages={chat.messages}
+                onThread={
+                  chat.threads
+                    ? (m) => setOpenThread(m.thread?.id ?? null)
+                    : undefined
+                }
                 onOpen={openLink}
                 renderText={
                   skin === "transcript"
                     ? undefined
-                    : (m) => <ChatText text={m.text ?? ""} open={openLink} />
+                    : (m) => (
+                        <ChatText
+                          text={m.text ?? ""}
+                          open={openLink}
+                          markdown={
+                            skin === "jira" || skin === "chat" || undefined
+                          }
+                          handles={skin === "chat" || undefined}
+                        />
+                      )
                 }
                 header={
                   messages.hasNextPage ? (
@@ -678,18 +774,41 @@ function Reader({
             )}
           </div>
         </div>
-        {conversation && panel !== false && (
-          <ConversationSharing
+        {openThread ? (
+          <ThreadPanel
+            key={openThread}
             connectionId={connection.id}
-            conversation={conversation}
-            onClose={() => setPanel(false)}
-            onManageLabels={onManageLabels}
-            className={cn(
+            conversationId={conversationId}
+            threadId={openThread}
+            skin={skin}
+            loaded={
+              thread
+                ? [...(thread.root ? [thread.root] : []), ...thread.replies]
+                : []
+            }
+            onClose={() => setOpenThread(null)}
+            onOpenLink={openLink}
+            className={
               // Narrow, it lies over the messages; wide, beside them.
-              "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
-              panel === null && "hidden @5xl:flex",
-            )}
+              "absolute inset-y-0 right-0 z-10 w-full max-w-md @4xl:static @4xl:w-96 @4xl:shrink-0"
+            }
           />
+        ) : (
+          conversation &&
+          !connection.virtual &&
+          panel !== false && (
+            <ConversationSharing
+              connectionId={connection.id}
+              conversation={conversation}
+              onClose={() => setPanel(false)}
+              onManageLabels={onManageLabels}
+              className={cn(
+                // Narrow, it lies over the messages; wide, beside them.
+                "absolute inset-y-0 right-0 z-10 w-full max-w-xs @5xl:static @5xl:w-72 @5xl:shrink-0",
+                panel === null && "hidden @5xl:flex",
+              )}
+            />
+          )
         )}
       </div>
     </>

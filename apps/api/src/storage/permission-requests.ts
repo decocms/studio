@@ -1,6 +1,9 @@
+import { BOT_EXTRAS_ROLE } from "@decocms/shared/auth/roles";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
 import { z } from "zod";
+import { MCP_OAUTH_TABLES } from "../auth/mcp-oauth";
+import { hashOAuthToken } from "../auth/mcp-session";
 import type {
   Database,
   Permission,
@@ -45,6 +48,12 @@ export function mergePermissions(a: Permission, b: Permission): Permission {
   }
   return out;
 }
+
+/**
+ * In a connection's metadata: when `bot-extras` last got tools of it. With
+ * the role no longer holding it, someone took it away.
+ */
+const BOT_GRANTED_AT = "botExtrasGrantedAt";
 
 const iso = (d: Date | string) => new Date(d).toISOString();
 
@@ -202,6 +211,67 @@ export class PermissionRequestStorage {
     return Number(res.numUpdatedRows) > 0;
   }
 
+  /**
+   * What granting a connection's creator on connect checks: who made it and
+   * their role in the org, its type and status, and whether `bot-extras` was
+   * ever given it (false for grants made before that was recorded).
+   */
+  async connectionForGrant(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<{
+    createdBy: string;
+    creatorName: string | null;
+    creatorRole: string | null;
+    type: string;
+    status: string;
+    grantedToBotBefore: boolean;
+  } | null> {
+    const row = await this.db
+      .selectFrom("connections as c")
+      .leftJoin("member as m", (join) =>
+        join
+          .onRef("m.userId", "=", "c.created_by")
+          .on("m.organizationId", "=", organizationId),
+      )
+      .leftJoin("user as u", "u.id", "c.created_by")
+      .select([
+        "c.created_by",
+        "c.connection_type",
+        "c.status",
+        "m.role",
+        "u.name",
+        sql<boolean>`coalesce(c.metadata::jsonb ->> ${BOT_GRANTED_AT}, '') <> ''`.as(
+          "granted_before",
+        ),
+      ])
+      .where("c.organization_id", "=", organizationId)
+      .where("c.id", "=", connectionId)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      createdBy: row.created_by,
+      creatorName: row.name ?? null,
+      creatorRole: row.role ?? null,
+      type: row.connection_type,
+      status: row.status,
+      grantedToBotBefore: row.granted_before,
+    };
+  }
+
+  /**
+   * Whether this Studio issued the OAuth access token: a connection to
+   * Studio itself would carry the person's own Studio access.
+   */
+  async isStudioAccessToken(accessToken: string): Promise<boolean> {
+    // The OAuth provider stores a hash of each token (auth/mcp-session.ts).
+    const { rows } = await sql`
+      SELECT 1 FROM ${sql.table(MCP_OAUTH_TABLES.accessToken)}
+        WHERE "token" = ${hashOAuthToken(accessToken)}
+    `.execute(this.db);
+    return rows.length > 0;
+  }
+
   /** Undo an approval whose grant failed, so it can be decided again. */
   async reopen(organizationId: string, id: string): Promise<void> {
     await this.db
@@ -337,7 +407,9 @@ export class PermissionRequestStorage {
 
   /**
    * Add permissions to a custom role, keeping what it has. Locked, so two
-   * approvals for the same role can't drop each other's additions.
+   * approvals for the same role can't drop each other's additions. For
+   * `bot-extras`, each connection also records that it was given
+   * (`BOT_GRANTED_AT`).
    */
   async addToRole(
     organizationId: string,
@@ -372,6 +444,21 @@ export class PermissionRequestStorage {
         })
         .where("id", "=", row.id)
         .execute();
+      const connections = Object.keys(permissions).filter((r) => r !== "self");
+      if (role === BOT_EXTRAS_ROLE && connections.length > 0) {
+        const mark = JSON.stringify({
+          [BOT_GRANTED_AT]: new Date().toISOString(),
+        });
+        await sql`
+          UPDATE connections SET metadata = (
+            CASE WHEN jsonb_typeof(metadata::jsonb) = 'object'
+              THEN metadata::jsonb ELSE '{}'::jsonb END || ${mark}::jsonb
+          )::text
+          WHERE organization_id = ${organizationId}
+            AND connection_type <> 'VIRTUAL'
+            AND id IN (${sql.join(connections)})
+        `.execute(trx);
+      }
       return true;
     });
   }

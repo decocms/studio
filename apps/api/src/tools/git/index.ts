@@ -9,6 +9,7 @@
  */
 
 import { listOrgRepoChoices } from "@/git-providers/repo-choices";
+import { parsePreviewHost } from "@/git-providers/preview-url";
 
 import { z } from "zod";
 import {
@@ -38,6 +39,7 @@ import {
   providerCapabilities,
 } from "@/git-providers";
 import type { GitProviderAccountRecord } from "@/storage/git-provider-accounts";
+import { announceConnected } from "@/tools/channels/provider";
 import { listRecentPushes } from "@/monitoring/order-pushes";
 import type { RepositoryRecord } from "@/storage/repositories";
 
@@ -410,7 +412,7 @@ export const REPOSITORY_LINK = defineTool({
         ref,
         createdBy: userId,
       });
-      return { repository: toRepositoryOutput(repository) };
+      return linked(repository);
     }
 
     const account = await requireAccount(ctx, organization.id, input.accountId);
@@ -440,9 +442,26 @@ export const REPOSITORY_LINK = defineTool({
       visibility: summary.visibility,
       createdBy: userId,
     });
-    return { repository: toRepositoryOutput(repository) };
+    return linked(repository);
   },
 });
+
+/**
+ * A linked repository is what a bot's connect-repo link waits for: the
+ * conversation that sent it goes on (`announceConnected`, never throws). The
+ * wait belongs to the org, not to the link or the person who opened it: any
+ * successful link in the org, by any member and also of a repository already
+ * linked, continues it, and a call with no wait left does nothing.
+ */
+function linked(repository: RepositoryRecord) {
+  void announceConnected(
+    repository.organizationId,
+    repository.id,
+    "repository",
+    `${repository.host}/${repository.path}`,
+  );
+  return { repository: toRepositoryOutput(repository) };
+}
 
 export const REPOSITORY_CREATE_FROM_TEMPLATE = defineTool({
   name: "REPOSITORY_CREATE_FROM_TEMPLATE",
@@ -504,7 +523,7 @@ export const REPOSITORY_CREATE_FROM_TEMPLATE = defineTool({
 export const REPOSITORY_UPDATE = defineTool({
   name: "REPOSITORY_UPDATE",
   description:
-    "Change a linked repository's settings: whether its pushes show on the Monitor's Deploys tab, and the sandbox image its sandboxes boot from: `default`, or the name of a variant the cluster renders (e.g. `android`, for mobile apps an agent should run on an Android emulator). A variant the cluster lacks degrades to `default`.",
+    "Change a linked repository's settings: whether its pushes show on the Monitor's Deploys tab, the host an agent may record as a card's preview URL, and the sandbox image its sandboxes boot from: `default`, or the name of a variant the cluster renders (e.g. `android`, for mobile apps an agent should run on an Android emulator). A variant the cluster lacks degrades to `default`.",
   annotations: {
     title: "Update repository",
     readOnlyHint: false,
@@ -520,6 +539,13 @@ export const REPOSITORY_UPDATE = defineTool({
       .boolean()
       .optional()
       .describe("Show this repository's pushes on the Monitor's Deploys tab."),
+    previewHost: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        "The one host (e.g. `www.example.com`) an agent may record as a card's preview URL when this repository's CI names no preview; null clears it.",
+      ),
   }),
   outputSchema: z.object({ repository: RepositorySchema }),
   handler: async (input, ctx) => {
@@ -542,6 +568,20 @@ export const REPOSITORY_UPDATE = defineTool({
         input.id,
         organization.id,
         input.monitorDeploys,
+      );
+    }
+    if (repository && input.previewHost !== undefined) {
+      const previewHost =
+        input.previewHost === null ? null : parsePreviewHost(input.previewHost);
+      if (input.previewHost !== null && !previewHost) {
+        throw new Error(
+          "previewHost must be a bare public hostname, e.g. www.example.com",
+        );
+      }
+      repository = await ctx.storage.repositories.setPreviewHost(
+        input.id,
+        organization.id,
+        previewHost,
       );
     }
     if (!repository) throw new Error("Repository not found");

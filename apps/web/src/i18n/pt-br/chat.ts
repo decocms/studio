@@ -34,8 +34,6 @@ export const chat = {
   "chat.input.startTask": "Iniciar tarefa",
   "chat.input.taskPlaceholder":
     "O que precisa ser corrigido? Cole um relato ou anexe uma captura de tela…",
-  "chat.input.taskHint":
-    "Vamos iniciar um agente e enviar um e-mail quando o PR estiver pronto para revisão.",
 
   "chat.agentCreate.agentCreated": "Projeto criado: {name}",
   "chat.agentCreate.cancelled": "Criação de projeto cancelada",
@@ -83,6 +81,8 @@ export const chat = {
   "chat.chatContext.failedToQueueMessage": "Falha ao enfileirar mensagem",
   "chat.chatContext.failedToSendEditedMessage":
     "Falha ao enviar mensagem editada",
+  "chat.chatContext.messageTooLarge":
+    "Esta mensagem é grande demais para enviar. Os anexos de uma mensagem podem somar cerca de {limit} MB — remova um arquivo e tente de novo.",
   "chat.chatContext.stillSendingPreviousMessage":
     "Ainda enviando sua mensagem anterior — tente novamente em alguns momentos",
   "chat.chatContext.useChatPrefsMissingContext":
@@ -218,6 +218,8 @@ export const chat = {
     "Encontrei este erro: {error}. Você pode me ajudar a corrigi-lo?",
   "chat.highlight.hideTechnicalDetails": "Ocultar detalhes técnicos",
   "chat.highlight.implementPlanMessage": "Implemente este plano:\n\n{plan}",
+  "chat.highlight.planAuthRejected":
+    "O plano do GitHub Copilot ou do Claude vinculado que este chat usou foi recusado: o token expirou ou foi revogado. O Studio parou de usá-lo até que ele seja vinculado de novo em Configurações. Envie a mensagem de novo para continuar sem ele.",
   "chat.highlight.pleaseContinue": "Por favor, continue.",
   "chat.highlight.responseIncomplete": "Resposta incompleta",
   "chat.highlight.responseStoppedUnexpectedly":

@@ -39,8 +39,9 @@ export function countTools(toolSet: Record<string, string[]>): number {
   return Object.values(toolSet).reduce((sum, tools) => sum + tools.length, 0);
 }
 
-export function expiresInSeconds(expiry: ApiKeyExpiry): number | undefined {
-  return expiry === "never" ? undefined : Number(expiry) * SECONDS_PER_DAY;
+/** `null` asks for a key that never expires; API_KEY_CREATE gives an omitted expiry 90 days. */
+export function expiresInSeconds(expiry: ApiKeyExpiry): number | null {
+  return expiry === "never" ? null : Number(expiry) * SECONDS_PER_DAY;
 }
 
 export type KeyAccessSummary =

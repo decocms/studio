@@ -1,3 +1,9 @@
+/** The open test, when the view around the tab lists the tests itself. */
+export interface OpenStudioTest {
+  key: string;
+  set: (key: string | null) => void;
+}
+
 /** v7's choice, as main shipped it: the org flag, `?ui=legacy` backward only. */
 function v7ExperimentsTab(
   flagEnabled: boolean,

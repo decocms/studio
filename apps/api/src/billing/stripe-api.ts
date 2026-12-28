@@ -419,6 +419,11 @@ export async function createTopUpCheckoutSession(input: {
     kind: "topup",
     orgId: input.organizationId,
     creditCents,
+    // The price before Studio's fee, in the payment currency, and the fee
+    // rate: the webhook tells the gateway what the buyer paid and the fee in
+    // it, so the admin can show both.
+    amountCents: input.amountCents,
+    feePercent: input.feePercent,
   };
   const label =
     input.currency === "brl"

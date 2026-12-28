@@ -2,12 +2,13 @@
  * A stand-in Jira Cloud, in memory.
  *
  * Enough of the REST surface for the run trigger to work end to end: the
- * credential check, the board and its columns, one issue with a comment, an
+ * credential check, the board (picked as a channel conversation) and its
+ * columns, one issue with a comment, an
  * attachment and a status history, the transitions that issue can take, and
  * the writes the run's tools make. State lives per process and is reset by `/__reset`, so a spec can
  * assert on what the server actually received.
  *
- * Studio reaches it because the integration's `siteUrl` points here and the
+ * Studio reaches it because the Jira channel's site URL points here and the
  * API runs with `JIRA_ALLOW_LOCAL_SITE_URL=1`; nothing else about the code path
  * differs from a real site.
  */
@@ -51,6 +52,8 @@ interface StubState {
   transitions: string[];
   /** The issue's status history, oldest first — what the trigger settles on. */
   changes: StatusChange[];
+  /** Board listings that asked Jira to filter by `name`. */
+  boardNameSearches: number;
 }
 
 function freshState(): StubState {
@@ -65,8 +68,34 @@ function freshState(): StubState {
       },
     ],
     transitions: [],
+    boardNameSearches: 0,
   };
 }
+
+/** Every board on the site, in the order Jira lists them. Fillers first, so
+ *  the board people look for sits past Jira's first pages; its name is the
+ *  generated kind a team-managed project gets, and only its project name is
+ *  what people know it by. */
+const BOARDS = [
+  {
+    id: Number(BOARD_ID),
+    name: "DECO",
+    type: "scrum",
+    location: { projectKey: "EX", projectName: "Example" },
+  },
+  ...Array.from({ length: 120 }, (_, i) => ({
+    id: 3000 + i,
+    name: `F${i} board`,
+    type: "simple",
+    location: { projectKey: `F${i}`, projectName: `Filler ${i}` },
+  })),
+  {
+    id: 4000,
+    name: "quadro TXA",
+    type: "simple",
+    location: { projectKey: "TXA", projectName: "TEAM X | ALPHA" },
+  },
+];
 
 const statusIdOf = (name: string) =>
   COLUMNS.find((c) => c.status === name)?.statusId ?? name;
@@ -123,6 +152,7 @@ export function createJiraStubServer(): Server {
       return json({
         status: state.status,
         transitions: state.transitions,
+        boardNameSearches: state.boardNameSearches,
         comments: state.comments.length,
         lastComment: state.comments.at(-1)?.body ?? null,
       });
@@ -132,17 +162,26 @@ export function createJiraStubServer(): Server {
       return json({ accountId: "bot", displayName: "Studio Bot" });
     }
     if (path === "/rest/agile/1.0/board") {
+      if (url.searchParams.has("name")) state.boardNameSearches++;
+      const startAt = Number(url.searchParams.get("startAt") ?? 0);
+      const maxResults = Math.min(
+        50,
+        Number(url.searchParams.get("maxResults") ?? 50),
+      );
+      const values = BOARDS.slice(startAt, startAt + maxResults);
       return json({
-        values: [
-          {
-            id: Number(BOARD_ID),
-            name: "DECO",
-            type: "scrum",
-            location: { projectKey: "EX", projectName: "Example" },
-          },
-        ],
-        isLast: true,
+        startAt,
+        maxResults,
+        values,
+        isLast: startAt + values.length >= BOARDS.length,
       });
+    }
+    // What picking the board as a channel conversation reads.
+    if (path === `/rest/agile/1.0/board/${BOARD_ID}`) {
+      return json({ ...BOARDS[0], location: { projectKey: "EX" } });
+    }
+    if (path === `/rest/agile/1.0/board/${BOARD_ID}/project`) {
+      return json({ values: [{ key: "EX" }], isLast: true });
     }
     if (path === `/rest/agile/1.0/board/${BOARD_ID}/configuration`) {
       return json({

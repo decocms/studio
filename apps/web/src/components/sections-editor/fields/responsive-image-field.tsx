@@ -147,12 +147,13 @@ export function ResponsiveImageField({
     setOnMobile(mobile);
   };
 
-  const { isDragging, isPending, lockedConfigId, dropProps } = useImageUpload({
-    siteSlug: sandbox?.siteSlug,
-    virtualMcpId: sandbox?.virtualMcpId,
-    onUploaded: setActive,
-    onNeedsPicker: () => setPickerOpen(true),
-  });
+  const { isDragging, isPending, lockedConfigId, fallbackConfigId, dropProps } =
+    useImageUpload({
+      siteSlug: sandbox?.siteSlug,
+      virtualMcpId: sandbox?.virtualMcpId,
+      onUploaded: setActive,
+      onNeedsPicker: () => setPickerOpen(true),
+    });
 
   return (
     <div {...dropProps} className="group/image relative space-y-2">
@@ -279,6 +280,8 @@ export function ResponsiveImageField({
         mode="image"
         onSelect={setActive}
         lockedConfigId={lockedConfigId}
+        virtualMcpId={sandbox?.virtualMcpId}
+        fallbackConfigId={fallbackConfigId}
       />
     </div>
   );

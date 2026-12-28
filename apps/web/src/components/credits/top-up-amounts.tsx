@@ -12,6 +12,7 @@ import { track } from "@/lib/posthog-client";
 import { useStudioTools } from "@/lib/studio-tools";
 import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { InvoiceTopUp } from "./invoice-top-up";
 
 /**
  * The amount picker every credits dialog shows — currency, three presets, and
@@ -171,6 +172,7 @@ export function TopUpAmounts({
           {t("credits.topUp.enterCustom")}
         </button>
       )}
+      <InvoiceTopUp onDone={onDone} />
     </div>
   );
 }

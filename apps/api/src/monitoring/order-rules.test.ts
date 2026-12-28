@@ -89,6 +89,63 @@ describe("evaluateStore", () => {
     expect(v.checkout_failures).toMatchObject({ status: "alert", expected: 0 });
   });
 
+  it("alerts when card customers stop getting through, over the 45 minutes settled before `done`", () => {
+    // A gateway outage: 12 customers paid by card, every order declined.
+    const v = evaluateStore(
+      store({}, {}, { cards: { tried: 12, approved: 0 } }),
+    );
+    expect(v.card_failures).toMatchObject({
+      status: "alert",
+      observed: 0,
+      expected: 12,
+      from: 44,
+      to: 47,
+    });
+    // A store-wide verdict on cards says nothing of the order flow's.
+    expect(v.orders_drop.status).toBe("ok");
+  });
+
+  it("warns while a card wave lets few through, and is ok on a normal window", () => {
+    const at = (approved: number) =>
+      evaluateStore(store({}, {}, { cards: { tried: 20, approved } }))
+        .card_failures.status;
+    expect(at(17)).toBe("ok");
+    expect(at(6)).toBe("ok");
+    expect(at(5)).toBe("warning");
+    expect(at(1)).toBe("warning");
+    expect(at(0)).toBe("alert");
+  });
+
+  it("doesn't judge card payments below the minimum of customers, unread, without events or across DST", () => {
+    const status = (o: Partial<StoreDay>) =>
+      evaluateStore(store({}, {}, o)).card_failures.status;
+    expect(status({ cards: { tried: 7, approved: 0 } })).toBe("low-volume");
+    expect(status({})).toBe("low-volume");
+    expect(
+      status({ cards: { tried: 12, approved: 0 }, firstEventDaysAgo: null }),
+    ).toBe("low-volume");
+    expect(
+      status({ cards: { tried: 12, approved: 0 }, dstBuckets: [45] }),
+    ).toBe("low-volume");
+    // The window ending at 47 leaves the last settled bucket out.
+    expect(
+      status({ cards: { tried: 12, approved: 0 }, dstBuckets: [47] }),
+    ).toBe("alert");
+  });
+
+  it("alerts on card payments at the org's own share and minimum", () => {
+    const thresholds = {
+      ...ORDER_MONITOR_DEFAULT_THRESHOLDS,
+      card_failures: { threshold: 30, minVolume: 20 },
+    };
+    const v = (tried: number, approved: number) =>
+      evaluateStore(store({}, {}, { cards: { tried, approved } }), thresholds)
+        .card_failures.status;
+    expect(v(20, 5)).toBe("alert");
+    expect(v(20, 6)).toBe("ok");
+    expect(v(19, 0)).toBe("low-volume");
+  });
+
   it("judges the first hour against the evening before", () => {
     const s = store({});
     // Yesterday's last hour went dark; the reference days' eves did not.

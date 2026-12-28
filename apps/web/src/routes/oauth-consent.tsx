@@ -13,13 +13,6 @@ interface ConsentRequest {
 
 const CONSENT_API = "/api/auth/custom/mcp-consent";
 
-/** The original authorize request, minus `prompt` so approval doesn't loop back here. */
-function authorizeParams(): URLSearchParams {
-  const params = new URLSearchParams(window.location.search);
-  params.delete("prompt");
-  return params;
-}
-
 async function fetchConsentRequest(
   params: URLSearchParams,
 ): Promise<ConsentRequest> {
@@ -35,47 +28,48 @@ async function fetchConsentRequest(
   return (await res.json()) as ConsentRequest;
 }
 
+/**
+ * Records the answer; the provider replies with where the browser goes next.
+ * The provider sent the browser here with the authorization request and its
+ * signature in the query; it goes back untouched, so the provider can tell it
+ * issued it.
+ */
+async function answer(accept: boolean, signedQuery: string): Promise<string> {
+  const res = await fetch("/api/auth/oauth2/consent", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accept, oauth_query: signedQuery }),
+  });
+  if (!res.ok) throw new Error(`consent failed (${res.status})`);
+  const body = (await res.json()) as { url?: unknown };
+  if (typeof body.url !== "string") throw new Error("consent: no redirect");
+  return body.url;
+}
+
 export default function OAuthConsentRoute() {
   const t = useT();
-  const params = authorizeParams();
+  const signedQuery = window.location.search.replace(/^\?/, "");
+  const params = new URLSearchParams(signedQuery);
   const request = useQuery({
-    queryKey: KEYS.mcpOAuthConsent(params.toString()),
+    queryKey: KEYS.mcpOAuthConsent(signedQuery),
     queryFn: () => fetchConsentRequest(params),
     retry: false,
   });
 
-  const allow = useMutation({
-    mutationFn: async () => {
-      const res = await fetch(CONSENT_API, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          client_id: params.get("client_id"),
-          scope: params.get("scope") ?? undefined,
-        }),
-      });
-      if (!res.ok) throw new Error(`consent failed (${res.status})`);
-    },
-    onSuccess: () => {
-      window.location.href = `/api/auth/mcp/authorize?${params}`;
+  const decide = useMutation({
+    mutationFn: (accept: boolean) => answer(accept, signedQuery),
+    onSuccess: (url) => {
+      window.location.href = url;
     },
   });
-
-  const deny = () => {
-    const target = new URL(params.get("redirect_uri") ?? "/");
-    target.searchParams.set("error", "access_denied");
-    const state = params.get("state");
-    if (state) target.searchParams.set("state", state);
-    window.location.href = target.toString();
-  };
 
   if (request.isPending) return <AuthWait />;
 
   return (
     <AuthSplitLayout>
       <div className="flex w-full max-w-sm flex-col gap-5">
-        {request.isError || allow.isError || !request.data ? (
+        {request.isError || decide.isError || !request.data ? (
           <p className="text-sm text-muted-foreground">
             {t("routes.oauthConsent.unavailable")}
           </p>
@@ -109,15 +103,15 @@ export default function OAuthConsentRoute() {
               <Button
                 variant="outline"
                 className="flex-1"
-                onClick={deny}
-                disabled={allow.isPending}
+                onClick={() => decide.mutate(false)}
+                disabled={decide.isPending}
               >
                 {t("routes.oauthConsent.deny")}
               </Button>
               <Button
                 className="flex-1"
-                onClick={() => allow.mutate()}
-                disabled={allow.isPending}
+                onClick={() => decide.mutate(true)}
+                disabled={decide.isPending}
               >
                 {t("routes.oauthConsent.allow")}
               </Button>

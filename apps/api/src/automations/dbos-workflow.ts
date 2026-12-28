@@ -72,8 +72,12 @@ import {
   contextMessageId,
   type ResolvedAutomationModel,
 } from "./build-stream-request";
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
+import { DEX_ALERTS_SYSTEM_KEY, DEX_SYSTEM_KEY } from "./builtin";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
+import { parseToolCall } from "@/tools/automations/trigger-schema";
+import { runAutomationToolCall } from "./tool-call-run";
 
 /**
  * Automation fires run on ONE partitioned queue, partitioned by orgId.
@@ -162,12 +166,33 @@ export function automationSystemDatabaseUrl(): string | undefined {
   return runtime?.systemDatabaseUrl;
 }
 
-/** The context a fire runs with: the creator's, or the org's for a built-in. */
+/** `automation` with the member its run acts as in `created_by`: Dex for
+ *  Dex: alerts, null where Dex isn't a member. The steps after prepare read
+ *  the journaled result, so the lookup runs once per fire. */
+async function withRunner(
+  rt: AutomationRuntime,
+  automation: Automation,
+): Promise<Automation | null> {
+  if (automation.system_key !== DEX_ALERTS_SYSTEM_KEY) return automation;
+  const dex = await rt.storage.memberIdByEmail(
+    automation.organization_id,
+    DEX_EMAIL,
+  );
+  return dex ? { ...automation, created_by: dex } : null;
+}
+
+/** The context a fire runs with: the creator's, or the org's for a built-in
+ *  (Dex: alerts runs as Dex, put in `created_by` by `withRunner`; Dex is
+ *  made by Dex). */
 async function fireContext(
   rt: AutomationRuntime,
   automation: Automation,
 ): Promise<StudioContext | null> {
-  if (automation.system_key) {
+  if (
+    automation.system_key &&
+    automation.system_key !== DEX_ALERTS_SYSTEM_KEY &&
+    automation.system_key !== DEX_SYSTEM_KEY
+  ) {
     return (await rt.orgContextFactory?.(automation.organization_id)) ?? null;
   }
   return await rt.studioContextFactory(
@@ -228,6 +253,8 @@ export type FireAutomationOutcome =
         | "creator_invalid"
         | "org_unavailable"
         | "agent_not_found"
+        | "connection_not_found"
+        | "dex_not_member"
         | CardRunSkip
         | JiraRunSkip;
       /** Why a card or Jira run was refused. */
@@ -251,9 +278,13 @@ type PrepareOutcome =
         | "inactive"
         | "creator_invalid"
         | "org_unavailable"
-        | "agent_not_found";
+        | "agent_not_found"
+        | "connection_not_found"
+        | "dex_not_member";
     }
   /** A card run resolves its own model (`enqueueAgentRunForTask`). */
+  /** Calls its tool itself: no agent, no model. */
+  | { automation: Automation; toolCall: true }
   | { automation: Automation; onCard: CardTarget }
   | { automation: Automation; onJira: JiraTarget }
   | {
@@ -261,44 +292,15 @@ type PrepareOutcome =
       resolvedModel: ResolvedAutomationModel;
     };
 
-async function prepareFireStep(
-  ctx: FireAutomationContext,
-): Promise<PrepareOutcome> {
-  const rt = requireRuntime();
-
-  const automation = await rt.storage.findById(
-    ctx.automationId,
-    ctx.organizationId,
-  );
-  if (!automation) return { skip: "not_found" };
-  // A run someone asked for runs whether or not the automation fires on its
-  // own: off means its starters don't fire.
-  if (!automation.active && !ctx.target?.manual) return { skip: "inactive" };
-
-  const studioCtx = await fireContext(rt, automation);
-  if (!studioCtx && automation.system_key) return { skip: "org_unavailable" };
-  if (!studioCtx) {
-    console.warn(
-      `[fireAutomationWorkflow] deactivating "${automation.name}" — creator ${automation.created_by} no longer in org ${automation.organization_id}`,
-    );
-    await rt.storage.deactivateAutomation(automation.id);
-    return { skip: "creator_invalid" };
-  }
-  // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
-  const agent = await studioCtx.storage.virtualMcps.findById(
-    automation.virtual_mcp_id,
-    automation.organization_id,
-  );
-  if (!agent || agent.organization_id !== automation.organization_id) {
-    console.warn(
-      `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — agent ${automation.virtual_mcp_id} no longer exists`,
-    );
-    await rt.storage.deactivateAutomation(automation.id);
-    return { skip: "agent_not_found" };
-  }
-  if (ctx.target?.kind === "jira") return { automation, onJira: ctx.target };
-  if (ctx.target) return { automation, onCard: ctx.target };
-
+/**
+ * The models an automation's run uses: its pinned model, or its tier, plus
+ * the image and web research models the org has, as the chat POST resolves
+ * them. Shared by the fire workflow and the channel segment pump.
+ */
+export async function resolveAutomationModel(
+  studioCtx: StudioContext,
+  automation: Automation,
+): Promise<ResolvedAutomationModel> {
   const parsedModels = JSON.parse(automation.models) as {
     tier?: SimpleModeTier;
     modelId?: string;
@@ -386,6 +388,67 @@ async function prepareFireStep(
       : {}),
   };
 
+  return resolvedModel;
+}
+
+export async function prepareFireStep(
+  ctx: FireAutomationContext,
+): Promise<PrepareOutcome> {
+  const rt = requireRuntime();
+
+  const found = await rt.storage.findById(ctx.automationId, ctx.organizationId);
+  if (!found) return { skip: "not_found" };
+  // A run someone asked for runs whether or not the automation fires on its
+  // own: off means its starters don't fire.
+  if (!found.active && !ctx.target?.manual) return { skip: "inactive" };
+  const automation = await withRunner(rt, found);
+  if (!automation) return { skip: "dex_not_member" };
+
+  const studioCtx = await fireContext(rt, automation);
+  if (!studioCtx && automation.system_key) return { skip: "org_unavailable" };
+  if (!studioCtx) {
+    console.warn(
+      `[fireAutomationWorkflow] deactivating "${automation.name}" — creator ${automation.created_by} no longer in org ${automation.organization_id}`,
+    );
+    await rt.storage.deactivateAutomation(automation.id);
+    return { skip: "creator_invalid" };
+  }
+  // A tool call needs no agent, so a deleted one doesn't retire it.
+  if (automation.tool_call) {
+    // Like a deleted agent, a deleted connection never comes back: retire the
+    // automation rather than record a failed run on every fire.
+    const connectionId = parseToolCall(automation.tool_call)?.connection_id;
+    const connection = connectionId
+      ? await studioCtx.storage.connections.findById(
+          connectionId,
+          automation.organization_id,
+        )
+      : null;
+    if (!connection) {
+      console.warn(
+        `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — connection ${connectionId} no longer exists`,
+      );
+      await rt.storage.deactivateAutomation(automation.id);
+      return { skip: "connection_not_found" };
+    }
+    return { automation, toolCall: true };
+  }
+  // Hosted runs report a missing agent as a stream error, not a PermanentRunError.
+  const agent = await studioCtx.storage.virtualMcps.findById(
+    automation.virtual_mcp_id,
+    automation.organization_id,
+  );
+  if (!agent || agent.organization_id !== automation.organization_id) {
+    console.warn(
+      `[fireAutomationWorkflow] deactivating "${automation.name}" (${automation.id}) — agent ${automation.virtual_mcp_id} no longer exists`,
+    );
+    await rt.storage.deactivateAutomation(automation.id);
+    return { skip: "agent_not_found" };
+  }
+  if (ctx.target?.kind === "jira") return { automation, onJira: ctx.target };
+  if (ctx.target) return { automation, onCard: ctx.target };
+
+  const resolvedModel = await resolveAutomationModel(studioCtx, automation);
   return { automation, resolvedModel };
 }
 
@@ -399,6 +462,28 @@ async function createRunThreadStep(
     triggerId,
     agentSandboxEnabled() ? "claude-code" : "decopilot",
   );
+}
+
+export async function runToolCallStep(
+  automation: Automation,
+  taskId: string,
+  openClient?: Parameters<typeof runAutomationToolCall>[2],
+): Promise<string | null> {
+  const rt = requireRuntime();
+  const studioCtx = await fireContext(rt, automation);
+  const outcome = studioCtx
+    ? await runAutomationToolCall(studioCtx, automation, openClient)
+    : { ok: false as const, error: "creator membership lost mid-fire" };
+  if (outcome.ok) {
+    await rt.storage.markRunCompleted(taskId);
+    return null;
+  }
+  console.error(
+    `[fireAutomationWorkflow] ERROR "${automation.name}" taskId=${taskId}:`,
+    outcome.error,
+  );
+  await rt.storage.markRunFailed(taskId, outcome.error, "tool_call");
+  return outcome.error;
 }
 
 async function updateTriggerTimingStep(triggerId: string): Promise<void> {
@@ -611,6 +696,33 @@ export async function fireAutomationWorkflowFn(
     return "threadId" in outcome
       ? { taskId: outcome.threadId }
       : { skipped: outcome.skipped, error: outcome.error };
+  }
+
+  // The run is a thread with no messages, so the run history and stats
+  // count it like any other; the tool's outcome is its status.
+  if ("toolCall" in prep) {
+    const toolName = parseToolCall(prep.automation.tool_call)?.tool;
+    const taskId = await DBOS.runStep(
+      () =>
+        requireRuntime().storage.createAutomationRunThread(
+          prep.automation,
+          ctx.triggerId,
+          "decopilot",
+          { title: `Tool call: ${toolName}` },
+        ),
+      { name: "createRunThread" },
+    );
+    if (ctx.triggerId) {
+      const triggerId = ctx.triggerId;
+      await DBOS.runStep(() => updateTriggerTimingStep(triggerId), {
+        name: "updateTriggerTiming",
+      });
+    }
+    const error = await DBOS.runStep(
+      () => runToolCallStep(prep.automation, taskId),
+      { name: "runToolCall" },
+    );
+    return error ? { taskId, error } : { taskId };
   }
 
   const taskId = await DBOS.runStep(

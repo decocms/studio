@@ -932,6 +932,19 @@ export const sandbox = {
   "sandbox.postBoard.importRun": "Import",
   "sandbox.postBoard.importEmpty": "Nothing to import — the content was empty.",
   "sandbox.postBoard.imported": "Imported — review and publish.",
+  "sandbox.postBoard.importAdjusted":
+    "Imported — some content had no matching block on this site.",
+  "sandbox.postBoard.importConverted": "{kind} ({count}) came in as {as}.",
+  "sandbox.postBoard.importDropped": "{kind} ({count}) was left out.",
+  "sandbox.postBoard.importAs.List": "a list",
+  "sandbox.postBoard.importAs.Paragraph": "paragraphs",
+  "sandbox.postBoard.importKind.heading": "Heading",
+  "sandbox.postBoard.importKind.paragraph": "Paragraph",
+  "sandbox.postBoard.importKind.list": "List",
+  "sandbox.postBoard.importKind.quote": "Quote",
+  "sandbox.postBoard.importKind.image": "Image",
+  "sandbox.postBoard.importKind.table": "Table",
+  "sandbox.postBoard.importKind.callout": "Callout",
   "sandbox.postBoard.readyToSchedule": "Ready to schedule",
   "sandbox.postBoard.selectPrompt": "Select a post to view it here.",
   "sandbox.postBoard.untitled": "Untitled post",
@@ -962,7 +975,14 @@ export const sandbox = {
     "Describes the image for screen readers and when it fails to load. Empty: the post title is used.",
   "sandbox.postEditor.coverAltLabel": "Cover image alt text",
   "sandbox.postEditor.coverImageLabel": "Cover image",
-  "sandbox.postEditor.dateLabel": "Date",
+  "sandbox.postEditor.dateLabel": "Publication date",
+  "sandbox.postEditor.dateModifiedLabel": "Update date",
+  "sandbox.postEditor.markUpdatedToday": "Mark as updated today",
+  "sandbox.postEditor.dateModifiedBeforeDate":
+    "The update date is before the publication date. Fix it to save the post.",
+  "sandbox.postEditor.notSavedDates": "Not saved: check the dates",
+  "sandbox.postEditor.dateInvalid": "Not a valid date. Use DD/MM/YYYY.",
+  "sandbox.postEditor.datePlaceholder": "DD/MM/YYYY",
   "sandbox.postEditor.deletePost": "Delete post",
   "sandbox.postEditor.deletePostCancel": "Cancel",
   "sandbox.postEditor.deletePostConfirmBody":
@@ -1102,6 +1122,7 @@ export const sandbox = {
   "sandbox.preview.loaderNoLongerExists": "This loader no longer exists.",
   "sandbox.preview.noPagesFound": "No pages found in this site.",
   "sandbox.preview.noSearchResults": "No results match your search.",
+  "sandbox.preview.moreResultsHint": "{count} more. Type to narrow the list.",
   "sandbox.preview.siteRoutes": "Site routes",
   "sandbox.preview.noServerRunning": "No server running",
   "sandbox.preview.openInNewTab": "Open in new tab",
@@ -1247,6 +1268,9 @@ export const sandbox = {
     "New chats start as CMS sessions, previewed on your preview server instead of a sandbox. Existing chats keep the mode they were created with.",
   "sandbox.cmsSettings.fastPreview.needsPreviewServerUrl":
     "Set a preview server above to enable Fast Preview.",
+  "sandbox.cmsSettings.editorV8.previewInEditor":
+    "The preview server and instant preview are set in the deco Editor.",
+  "sandbox.cmsSettings.editorV8.editInEditor": "Edit in deco Editor",
   "sandbox.cmsSettings.blocksV8.needsPreviewServerUrl":
     "Add your site's address above to preview drafts. Until then, new chats start a coding session.",
   "sandbox.cmsSettings.fastPreviewInPlace.label":
@@ -1255,9 +1279,6 @@ export const sandbox = {
     "Show saves before they are committed",
   "sandbox.cmsSettings.backgroundCommit.description":
     "The preview shows each edit as soon as Studio has it, and it reaches the branch a few seconds later. Applies to every project in this organization.",
-  "sandbox.cmsSettings.pullRequestDrafts.label": "Pull request drafts",
-  "sandbox.cmsSettings.pullRequestDrafts.description":
-    "Opening a pull request from the version switcher edits its content on the pull request's own preview, without starting a sandbox.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Refresh edits in place, without waiting for a save — much faster, but only works on websites that have /live/previews route.",
   "sandbox.cmsSettings.mobileApp.label": "Mobile app (Eitri)",
@@ -1291,6 +1312,9 @@ export const sandbox = {
   "sandbox.fieldDescriptionTooltipsField.label": "Compact descriptions",
   "sandbox.fieldDescriptionTooltipsField.description":
     "In the blocks form, show a field's description as a hover tooltip on its title instead of text below the title.",
+  "sandbox.vtexMediaUploadField.label": "Media on the store's VTEX",
+  "sandbox.vtexMediaUploadField.description":
+    "Images up to 4 MB and MP4 videos up to 30 MB go to the store's VTEX File Manager through the project's one VTEX connection. Anything else, or any failure, saves to the project's storage.",
   "sandbox.legacyBlogPostFormatField.label": "Legacy blog post editor",
   "sandbox.legacyBlogPostFormatField.description":
     "Edit a blog post's body via HTML, in one rich-text editor saved to its content field, the format older blog templates read, instead of as blocks.",
@@ -1351,6 +1375,14 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Package path",
   "sandbox.runtimeFields.packagePathDescription":
     "Path (relative to repo root) to the directory containing package.json. Leave blank for the repo root.",
+  "sandbox.runtimeCommands.advanced": "Advanced",
+  "sandbox.runtimeCommands.packageManagerDefault": "Package manager default",
+  "sandbox.runtimeCommands.installCommand": "Install command",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Replaces the package manager's install, e.g. to install only the workspace this preview needs. Runs in the package path. Leave blank for the default.",
+  "sandbox.runtimeCommands.devCommand": "Dev command",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Replaces the dev or start script. Runs in the package path and must listen on $PORT. Leave blank for the default.",
   "sandbox.runtimeApps.title": "Other apps",
   "sandbox.runtimeApps.description":
     "Other apps of this repository to preview beside the main one, up to {max}. Each runs its own dev server.",

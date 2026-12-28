@@ -60,7 +60,7 @@ describe("createStudioContextFactory", () => {
         key: {
           id: "key_1",
           name: "Test Key",
-          userId: "user_1",
+          referenceId: "user_1",
           permissions: { self: ["COLLECTION_CONNECTIONS_LIST"] },
           metadata: {
             organization: {
@@ -306,7 +306,7 @@ describe("createStudioContextFactory", () => {
             key: {
               id: "key_org_a",
               name: "Org A Key",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {
                 organization: {
@@ -358,7 +358,7 @@ describe("createStudioContextFactory", () => {
                 key: {
                   id: "key_run",
                   name: "Run Key",
-                  userId: "user_1",
+                  referenceId: "user_1",
                   permissions: { self: ["*"] },
                   metadata,
                 },
@@ -412,7 +412,7 @@ describe("createStudioContextFactory", () => {
             key: {
               id: "key_no_org",
               name: "No Org Key",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {}, // No organization
             },
@@ -451,7 +451,7 @@ describe("createStudioContextFactory", () => {
             valid: true,
             key: {
               id: "key_org_a",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {
                 organization: { id: "org_a", slug: "org-a", name: "Org A" },
@@ -489,7 +489,7 @@ describe("createStudioContextFactory", () => {
             valid: true,
             key: {
               id: "key_org_b",
-              userId: "user_1", // Same user, different org
+              referenceId: "user_1", // Same user, different org
               permissions: { self: ["*"] },
               metadata: {
                 organization: { id: "org_b", slug: "org-b", name: "Org B" },

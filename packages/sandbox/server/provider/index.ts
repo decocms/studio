@@ -26,6 +26,11 @@ export type {
   RunnerStateStore,
   RunnerStateStoreOps,
 } from "./state-store";
+export type {
+  RepoSnapshotPointer,
+  RepoSnapshotRef,
+  RepoSnapshotStore,
+} from "./repo-snapshot-store";
 export { composeSandboxRef } from "./sandbox-ref";
 export { sandboxProviderOfError } from "./shared/provider-tag";
 export { RUNNER_KIND } from "./shared/proxy-metrics";

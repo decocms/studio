@@ -19,6 +19,16 @@ import { useSuspenseInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useDeferredValue, useRef, useState } from "react";
 import { CollectionSearch } from "@/components/collections/collection-search.tsx";
 import { useT } from "@/i18n/use-t.ts";
+import {
+  deniedName,
+  listsAllow,
+  toggleListEntry,
+} from "@decocms/shared/auth/permission-list";
+
+/** `list` with its grants dropped; `!tool` denials stay. */
+function denialsOf(list: readonly string[]): string[] {
+  return list.filter((entry) => deniedName(entry) !== null);
+}
 
 export interface ToolSetSelectorProps {
   toolSet: Record<string, string[]>;
@@ -273,11 +283,10 @@ export function ToolSetSelector({
 
   const sortedConnections = [...selected, ...notSelected];
 
-  // Check if connection has any tools enabled
-  const isConnectionSelected = (connectionId: string): boolean => {
-    const enabledTools = toolSet[connectionId];
-    return enabledTools !== undefined && enabledTools.length > 0;
-  };
+  // Lists follow the permission-list rules: `*` grants every tool and a
+  // `!tool` denial wins over it.
+  const isConnectionSelected = (connectionId: string): boolean =>
+    (toolSet[connectionId] ?? []).some((entry) => deniedName(entry) === null);
 
   // Apply filter
   const filteredConnections = sortedConnections.filter((connection) => {
@@ -312,44 +321,27 @@ export function ToolSetSelector({
 
   const connectionTools = selectedConnectionData?.item?.tools ?? [];
 
-  // Check if specific tool is enabled
-  const isToolSelected = (connectionId: string, toolName: string): boolean => {
-    return toolSet[connectionId]?.includes(toolName) ?? false;
-  };
+  const isToolSelected = (connectionId: string, toolName: string): boolean =>
+    listsAllow([toolSet[connectionId]], toolName);
 
-  // Toggle a single tool
-  const toggleTool = (connectionId: string, toolName: string) => {
-    const currentTools = toolSet[connectionId] ?? [];
-    const isSelected = currentTools.includes(toolName);
-
+  const setList = (connectionId: string, list: string[]) => {
     const newToolSet = { ...toolSet };
-
-    if (isSelected) {
-      // Remove tool
-      const updatedTools = currentTools.filter((t) => t !== toolName);
-      if (updatedTools.length === 0) {
-        // Remove connection entry if no tools left
-        delete newToolSet[connectionId];
-      } else {
-        newToolSet[connectionId] = updatedTools;
-      }
-    } else {
-      // Add tool
-      newToolSet[connectionId] = [...currentTools, toolName];
-    }
-
+    if (list.length === 0) delete newToolSet[connectionId];
+    else newToolSet[connectionId] = list;
     onToolSetChange(newToolSet);
   };
 
+  const toggleTool = (connectionId: string, toolName: string) =>
+    setList(
+      connectionId,
+      toggleListEntry(toolSet[connectionId] ?? [], toolName),
+    );
+
   // Toggle all tools for a connection
   const toggleConnection = (connectionId: string) => {
-    const currentTools = toolSet[connectionId] ?? [];
-
     // Deselect needs no live tool list, so it works for a closed row too.
-    if (currentTools.length > 0) {
-      const newToolSet = { ...toolSet };
-      delete newToolSet[connectionId];
-      onToolSetChange(newToolSet);
+    if (isConnectionSelected(connectionId)) {
+      setList(connectionId, denialsOf(toolSet[connectionId] ?? []));
       return;
     }
 
@@ -449,7 +441,11 @@ export function ToolSetSelector({
               {filteredConnections.map((connection) => {
                 const isSelected = selectedConnectionId === connection.id;
                 const totalTools = isSelected ? connectionTools.length : 0;
-                const activeTools = toolSet[connection.id]?.length ?? 0;
+                const activeTools = isSelected
+                  ? connectionTools.filter((tool) =>
+                      isToolSelected(connection.id, tool.name),
+                    ).length
+                  : (toolSet[connection.id]?.length ?? 0);
 
                 return (
                   <ConnectionItem

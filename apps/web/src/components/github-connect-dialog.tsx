@@ -44,6 +44,8 @@ const repositoryPageSchema = z.object({
   selectedRepositoryIds: z
     .array(z.number().int().positive().safe())
     .default([]),
+  /** Repositories the user sees in the installation but does not administer. */
+  nonAdminCount: z.number().int().nonnegative().default(0),
 });
 
 type RepositoryGrant = {
@@ -103,15 +105,19 @@ export function GithubConnectDialog({
   flowId,
   initialInstallationId,
   returning,
+  returnPath,
   onClose,
 }: {
   flowId: string;
   initialInstallationId?: number;
   returning: boolean;
+  /** Where GitHub sends the person back to; Settings → Repositories by default. */
+  returnPath?: string;
   onClose: () => void;
 }) {
   const t = useT();
   const { org } = useProjectContext();
+  const backTo = returnPath ?? `/${org.slug}/settings/repositories`;
   const queryClient = useQueryClient();
   const [chosenInstallation, setSelectedInstallation] = useState<
     number | null | undefined
@@ -203,14 +209,14 @@ export function GithubConnectDialog({
     onSuccess: onClose,
     onError: () => toast.error(t("settings.repositories.failed")),
   });
-  const returnTo = `/${org.slug}/settings/repositories?git_flow=${flowId}&git_return=true`;
+  const returnTo = `${backTo}?git_flow=${flowId}&git_return=true`;
   const installPath = capabilities.data?.github.installPath;
   const installUrl = installPath
     ? `${installPath}?returnTo=${encodeURIComponent(returnTo)}`
     : undefined;
   const connectPath = capabilities.data?.github.connectPath;
   const restartUrl = connectPath
-    ? `${connectPath}?returnTo=${encodeURIComponent(`/${org.slug}/settings/repositories${initialInstallationId ? `?git_installation=${initialInstallationId}` : ""}`)}`
+    ? `${connectPath}?returnTo=${encodeURIComponent(`${backTo}${initialInstallationId ? `?git_installation=${initialInstallationId}` : ""}`)}`
     : undefined;
   const expired = flow.error instanceof FlowError && flow.error.status === 410;
   const busy = connect.isPending || cancel.isPending;
@@ -249,6 +255,12 @@ export function GithubConnectDialog({
             orgId={org.id}
             flowId={flowId}
             installationId={selectedInstallation}
+            account={
+              flow.data?.installations.find(
+                (installation) =>
+                  installation.installationId === selectedInstallation,
+              )?.login ?? ""
+            }
             busy={busy}
             changed={
               connect.error instanceof FlowError && connect.error.status === 409
@@ -356,6 +368,7 @@ function RepositoryGrantPicker({
   orgId,
   flowId,
   installationId,
+  account,
   busy,
   changed,
   onConnect,
@@ -365,6 +378,8 @@ function RepositoryGrantPicker({
   orgId: string;
   flowId: string;
   installationId: number;
+  /** The GitHub account or organization login of the installation. */
+  account: string;
   busy: boolean;
   changed: boolean;
   onConnect: (grant: RepositoryGrant) => void;
@@ -468,11 +483,11 @@ function RepositoryGrantPicker({
           ))}
           {choices.length === 0 && (
             <p className="text-sm text-muted-foreground">
-              {t(
-                debouncedQuery
-                  ? "settings.repositories.githubSearchNoMatches"
-                  : "settings.repositories.githubNoRepos",
-              )}
+              {debouncedQuery
+                ? t("settings.repositories.githubSearchNoMatches")
+                : first?.nonAdminCount
+                  ? t("settings.repositories.githubNoAdminRepos", { account })
+                  : t("settings.repositories.githubNoRepos")}
             </p>
           )}
         </div>

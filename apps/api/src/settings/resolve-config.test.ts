@@ -679,22 +679,45 @@ describe("resolveConfig plan diagnosis engine URL", () => {
     ).toBeUndefined();
   });
 
-  it("reads CHANNELS_WORKER_URLS only as a JSON object of https URLs", () => {
-    const urls = { whatsapp: "https://wa.example.com" };
+  it("reads each channel worker from its own URL and token", () => {
     expect(
-      resolveConfig({ CHANNELS_WORKER_URLS: JSON.stringify(urls) })
-        .channelsWorkerUrls,
-    ).toEqual(urls);
-    expect(resolveConfig({}).channelsWorkerUrls).toBeUndefined();
+      resolveConfig({
+        CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+        CHANNELS_WORKER_GRAIN_URL: "https://grain.example.com",
+        CHANNELS_WORKER_GRAIN_TOKEN: "grain-token",
+      }).channelsWorkers,
+    ).toEqual({
+      whatsapp: { url: "https://wa.example.com", token: "wa-token" },
+      grain: { url: "https://grain.example.com", token: "grain-token" },
+    });
+    expect(resolveConfig({}).channelsWorkers).toEqual({});
+  });
+
+  it("leaves a channel worker off without both values or an https URL", () => {
+    const ok = {
+      CHANNELS_WORKER_DISCORD_URL: "https://discord.example.com",
+      CHANNELS_WORKER_DISCORD_TOKEN: "discord-token",
+    };
     for (const bad of [
-      "not json",
-      '["https://wa.example.com"]',
-      '{"whatsapp":"http://wa.example.com"}',
-      '{"whatsapp":"https://wa.example.com","discord":42}',
+      { CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com" },
+      { CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token" },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "http://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+      },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "not a url",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+      },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "",
+      },
     ]) {
-      expect(
-        resolveConfig({ CHANNELS_WORKER_URLS: bad }).channelsWorkerUrls,
-      ).toBeUndefined();
+      expect(resolveConfig({ ...ok, ...bad }).channelsWorkers).toEqual({
+        discord: { url: "https://discord.example.com", token: "discord-token" },
+      });
     }
   });
 });

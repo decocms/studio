@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { role } from "@decocms/better-auth/plugins/access";
+import { role } from "better-auth/plugins/access";
 import { buildWildcardPermission } from "../core/permission-wildcard";
 import type { Permission } from "../storage/types";
 import {

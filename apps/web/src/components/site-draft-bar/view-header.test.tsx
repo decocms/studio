@@ -40,7 +40,7 @@ describe("SiteDraftViewHeader", () => {
 });
 
 /**
- * The draft bar (environment, Review & Publish) is the same on the site
+ * The draft bar (environment, Review changes) is the same on the site
  * editor, Experiments and Calendar. A view's own actions sit in its header
  * row, never portaled into the bar, so Publish never moves.
  */

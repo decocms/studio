@@ -17,6 +17,9 @@ export const RESERVED_ORGANIZATION_SLUGS: ReadonlySet<string> = new Set([
   // `/api/cms/:site` (the hosted CMS) shadows `/api/cms/...` of an org `cms`.
   "cms",
   "commerce-onboarding",
+  "connect-app",
+  "connect-repo",
+  "connect-wp",
   "dbos-queue-depth",
   "health",
   "hosted-run-pending",

@@ -65,6 +65,19 @@ and `codex`, driven by `codex app-server`. Other identifiers get an
   a `{"liveMessageAck":…}` stdout
   line, `accepted: false` once the turn has decided to finish, so the daemon
   answers Studio only with what is true.
+- Finish a Claude Code run only on its own turn's result. The CLI also runs turns
+  nobody sent, such as the empty one that reports a background task left by a
+  resumed session. Every message is sent with a `uuid`, and a result that names
+  another message or a non-human `origin` before this one was read is passed
+  over. When the CLI then starts nothing for two minutes, the run fails and the
+  session ends.
+- Finish a Claude Code run that used background tasks only when the CLI goes
+  idle. A task that settles while the model writes its last message is reported
+  in one more turn, which nothing announces, so after such a run's result the
+  runner reads on until the CLI's `session_state_changed: idle`
+  (`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS`), for at most two minutes. A CLI that
+  never sends that event is not waited on. A session that ran a background task
+  is not kept for the next turn.
 - Reach Studio through the `decocms` CLI when the input sets `studioCli`:
   the run's minted key becomes a CLI session (`session.<host>.json`, mode
   0600) in a private directory named by `DECOCMS_HOME`, rewritten every turn
@@ -130,8 +143,11 @@ by Studio and reaching this process as its spawn environment:
 | `STUDIO_SANDBOX_IMAGE_VERSION` | The sandbox image's release version, baked in at build time and recorded in the run context; empty on a local build |
 
 The default-off `chat_harness_codex` organization flag selects Codex for new
-sandbox chats of members with a Codex credential; everyone else, including
-chats on the deco AI gateway, stays on Claude Code. Existing chats keep their
+sandbox chats of members with a Codex credential. With the flag off, a member
+who links their ChatGPT subscription still gets Codex unless they also have a
+Claude or Copilot plan (their own or one shared with the org), which keeps
+them on Claude Code. Everyone else, including chats on the deco AI gateway,
+stays on Claude Code. Existing chats keep their
 pinned runtime. Link a ChatGPT login
 in Settings → AI Providers using the cache from `codex login`, or configure a
 Responses API provider. The API encrypts the cache per user and accepts token

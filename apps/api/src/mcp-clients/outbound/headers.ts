@@ -5,6 +5,7 @@
  * Handles configuration token issuance and OAuth token refresh.
  */
 
+import { serviceTokenFor } from "./service-tokens";
 import { extractConnectionPermissions } from "@/auth/configuration-scopes";
 import { createHash } from "node:crypto";
 import { issueStudioToken, stateProof } from "@/auth/jwt";
@@ -22,6 +23,21 @@ import {
   STUDIO_HEADERS,
   writeStudioHeader,
 } from "@/core/studio-headers";
+import {
+  editorConnectionOrigin,
+  isWellKnownEditorConnection,
+  parseEditorConnectionId,
+} from "@decocms/shared/sdk";
+import {
+  type AppManifest,
+  appManifest,
+  EDITOR_APP,
+} from "@decocms/shared/app-catalog";
+import { allowedMcpAppUrl } from "@decocms/shared/mcp-apps/app-url";
+import { issueAppToken } from "@/hosted/app-token";
+import { betterAuthSigner } from "@/hosted/app-token-key";
+import { getSettings } from "@/settings";
+import { APP_TOKEN_HEADER } from "@/mcp-clients/url-security";
 
 /**
  * Strip `__binding` from configuration state values before embedding in JWTs.
@@ -101,6 +117,7 @@ const RESERVED_HEADER_NAMES = new Set(
     "authorization",
     "x-caller-id",
     "x-request-id",
+    APP_TOKEN_HEADER,
     ...Object.values(STUDIO_HEADERS),
     ...Object.values(LEGACY_HEADERS),
   ].map((name) => name.toLowerCase()),
@@ -352,6 +369,10 @@ async function _buildRequestHeaders(
     accessToken = connection.connection_token;
     accessTokenIsRawConnectionToken = true;
   }
+  const serviceToken = accessToken
+    ? null
+    : serviceTokenFor(connection.connection_url);
+  if (serviceToken) accessToken = serviceToken;
 
   // Add authorization header if we have a token
   if (accessToken) {
@@ -365,5 +386,191 @@ async function _buildRequestHeaders(
     writeStudioHeader(headers, "token", configurationToken);
   }
 
+  const appToken = await connectionAppToken(connection, ctx);
+  if (appToken) headers[APP_TOKEN_HEADER] = appToken;
+
   return headers;
+}
+
+/**
+ * The proxy mints one app token per (app, person, credential, organization) a
+ * minute at most, instead of a few database reads on every tool call. The
+ * key names the credential (an API key's id, an OAuth client and its tool
+ * scopes, a session) and its expiry, so a token is never reused by another
+ * credential.
+ */
+const APP_TOKEN_REUSE_MS = 60_000;
+const APP_TOKEN_CACHE_MAX = 5_000;
+const appTokens = new Map<string, { token: string; until: number }>();
+
+export function appTokenCacheKey(
+  ctx: StudioContext,
+  appId: string,
+  organizationId: string,
+): string | null {
+  const a = ctx.auth;
+  if (!a.user?.id || !a.method) return null;
+  const scopes = ctx.boundAuth?.oauthToolScopes
+    ? [...ctx.boundAuth.oauthToolScopes].sort().join(",")
+    : "";
+  return JSON.stringify([
+    appId,
+    a.user.id,
+    a.method,
+    a.apiKey?.id ?? null,
+    a.oauthClientId ?? null,
+    scopes,
+    a.credentialExpiresAt?.getTime() ?? null,
+    a.impersonatedBy ?? null,
+    a.onBehalfOf ?? false,
+    organizationId,
+  ]);
+}
+
+/**
+ * Is `connection` the org's built-in deco Editor connection, for the org this
+ * request acts in, pointing at the allowlisted editor origin? Only then does
+ * it get the viewer's app token: the in-memory entity (branded, never a
+ * stored row; reserved ids cannot be stored), whose id, organization and the
+ * request's organization agree, and whose URL is `<editor origin>/mcp`.
+ */
+export function isEditorConnectionFor(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  organizationId: string | undefined,
+  allowedOrigins: readonly string[] | undefined,
+): boolean {
+  const idOrg = parseEditorConnectionId(connection.id);
+  if (!idOrg || !organizationId) return false;
+  if (connection.organization_id !== idOrg || idOrg !== organizationId) {
+    return false;
+  }
+  if (!isWellKnownEditorConnection(connection)) return false;
+  const origin = editorConnectionOrigin(allowedOrigins);
+  return !!origin && connection.connection_url === `${origin}/mcp`;
+}
+
+/**
+ * The first-party app whose allowlisted origin (`appConnectionOrigins`)
+ * `connection` points at, when the connection belongs to the org this request
+ * acts in; null otherwise. Only https origins count (http for localhost dev).
+ * The app itself must still check the token's organization: any member who
+ * may add connections can point one at an allowlisted origin.
+ */
+export function allowlistedAppFor(
+  connection: Pick<ConnectionEntity, "organization_id" | "connection_url">,
+  organizationId: string | undefined,
+  appOrigins: Readonly<Record<string, readonly string[]>>,
+): AppManifest | null {
+  if (!organizationId || connection.organization_id !== organizationId) {
+    return null;
+  }
+  for (const [id, origins] of Object.entries(appOrigins)) {
+    const safe = origins.filter((o) => editorConnectionOrigin([o]) === o);
+    if (allowedMcpAppUrl(connection.connection_url, safe)) {
+      return appManifest(id);
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether `connection` would receive a per-caller app token: either the org's
+ * built-in editor connection or a connection at a first-party app's allowlisted
+ * origin. Used by the lazy client to skip org-scoped read caching (the results
+ * depend on the caller's credential and permissions).
+ */
+export function receivesAppToken(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  organizationId: string | undefined,
+  mcpAppUrlOrigins?: readonly string[],
+  appConnectionOrigins?: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  const settings = getSettings();
+  const editorOrigins = mcpAppUrlOrigins ?? settings.mcpAppUrlOrigins;
+  const appOrigins = appConnectionOrigins ?? settings.appConnectionOrigins;
+  return (
+    isEditorConnectionFor(connection, organizationId, editorOrigins) ||
+    allowlistedAppFor(connection, organizationId, appOrigins) !== null
+  );
+}
+
+/**
+ * The viewing person's app token for `connection`: the editor's on the org's
+ * built-in deco Editor connection (`isEditorConnectionFor`), another app's on
+ * a connection at that app's allowlisted origin (`allowlistedAppFor`); null
+ * otherwise, and when the credential may not hold one (a Studio JWT, an
+ * impersonated session, a background run): the app then refuses the call.
+ * The token names site settings only when it names one site. Never throws.
+ */
+export async function connectionAppToken(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  ctx: StudioContext,
+): Promise<string | null> {
+  const connectionId = connection.id;
+  const settings = getSettings();
+  const app = isEditorConnectionFor(
+    connection,
+    ctx.organization?.id,
+    settings.mcpAppUrlOrigins,
+  )
+    ? EDITOR_APP
+    : allowlistedAppFor(
+        connection,
+        ctx.organization?.id,
+        settings.appConnectionOrigins,
+      );
+  if (!app) return null;
+  const organizationId = connection.organization_id;
+  const key = appTokenCacheKey(ctx, app.id, organizationId);
+  const now = Date.now();
+  const cached = key ? appTokens.get(key) : undefined;
+  if (cached && cached.until > now) return cached.token;
+  try {
+    const result = await issueAppToken(ctx, app, {
+      org: organizationId,
+      by: "id",
+      allowSession: true,
+      truncate: true,
+      settings: "single-site",
+      signer: betterAuthSigner(ctx.authInstance),
+    });
+    if ("token" in result) {
+      if (key) {
+        if (appTokens.size >= APP_TOKEN_CACHE_MAX) appTokens.clear();
+        // Reused for a minute: it still has four or more minutes left then.
+        appTokens.set(key, {
+          token: result.token,
+          until: Math.min(
+            now + APP_TOKEN_REUSE_MS,
+            (result.claims.exp - 240) * 1000,
+          ),
+        });
+      }
+      return result.token;
+    }
+    if (result.status !== 403 && result.status !== 401) {
+      console.warn("[Proxy] no app token", {
+        app: app.id,
+        connectionId,
+        code: result.code,
+      });
+    }
+    return null;
+  } catch (error) {
+    console.error("[Proxy] app token failed", {
+      app: app.id,
+      connectionId,
+      error: (error as Error).message,
+    });
+    return null;
+  }
 }

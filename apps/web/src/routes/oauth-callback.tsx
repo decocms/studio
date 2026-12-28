@@ -16,6 +16,12 @@ export default function OAuthCallback() {
         // The parent window handles the token exchange (it has the provider in memory)
         const result = await handleOAuthCallback();
 
+        // Same-tab flow: the page that started it finishes it.
+        if (result.returnTo) {
+          window.location.replace(result.returnTo);
+          return;
+        }
+
         if (!result.success) {
           setError(
             result.error || t("routes.oauthCallback.authenticationFailed"),

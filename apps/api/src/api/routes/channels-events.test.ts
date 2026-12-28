@@ -1,8 +1,15 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { Hono } from "hono";
+import {
+  type ChannelEventInput,
+  setChannelEventStarter,
+} from "@/automations/channel-event-workflow";
 import type { StudioContext } from "@/core/studio-context";
 import type { TokenConnection } from "@/storage/channels";
-import { createChannelIngestRoutes } from "./channels-events";
+import {
+  createChannelEventsRoutes,
+  createChannelIngestRoutes,
+} from "./channels-events";
 
 const TOKEN = `chit_${"a".repeat(64)}`;
 
@@ -89,5 +96,131 @@ describe("channel ingestion by the token alone", () => {
       }
       expect(lookups).toEqual([TOKEN, TOKEN, TOKEN]);
     }
+  });
+});
+
+/** The org path's events route over a context that only knows how to look
+ *  a token up: nothing but the workflow's start can store anything. */
+function eventsRoute(found: TokenConnection) {
+  const ctx = {
+    organization: { id: found.organizationId },
+    storage: {
+      channels: { connectionForToken: async () => found },
+    },
+  } as unknown as StudioContext;
+  const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
+  app.use("*", async (c, next) => {
+    c.set("studioContext", ctx);
+    await next();
+  });
+  app.route("/api/example", createChannelEventsRoutes());
+  return (body: string, token = TOKEN) =>
+    app.request(`/api/example/channels/connections/${found.id}/events`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body,
+    });
+}
+
+const batch = (text: string) =>
+  JSON.stringify({
+    events: [
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-1",
+          conversation_id: "chat-1",
+          ts: "2026-12-14T12:00:00.000Z",
+          text,
+        },
+      },
+    ],
+  });
+
+describe("a worker's batch once DBOS is up", () => {
+  const started: ChannelEventInput[] = [];
+  afterEach(() => {
+    started.length = 0;
+    setChannelEventStarter(null);
+  });
+  const recording = () =>
+    setChannelEventStarter(async (input) => {
+      started.push(input);
+      return `run-${started.length}`;
+    });
+
+  it("starts the workflow with the body as posted, and answers 200", async () => {
+    recording();
+    const post = eventsRoute(connection(null));
+    const body = batch("hello");
+    const before = Date.now();
+    const res = await post(body);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ accepted: 1 });
+    expect(started).toEqual([
+      {
+        connectionId: "chan_example",
+        body,
+        receivedAt: expect.any(Number),
+      },
+    ]);
+    // When the request came, not when the batch is stored.
+    expect(started[0]!.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(started[0]!.receivedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("starts nothing for a request whose token doesn't hold", async () => {
+    recording();
+    const post = eventsRoute(connection(null));
+    const res = await post(batch("hello"), `chit_${"b".repeat(64)}0`);
+    expect(res.status).toBe(401);
+    expect(started).toEqual([]);
+  });
+
+  it("answers 400 and starts nothing for a body that isn't a batch, as before", async () => {
+    recording();
+    const post = eventsRoute(connection(null));
+    for (const body of [
+      "not json",
+      JSON.stringify({}),
+      JSON.stringify({ events: [] }),
+      JSON.stringify({ events: [{ type: "message.upsert" }] }),
+    ]) {
+      expect((await post(body)).status).toBe(400);
+    }
+    expect(started).toEqual([]);
+  });
+
+  it("answers 400 and starts nothing for a file path that isn't Studio's own", async () => {
+    recording();
+    const post = eventsRoute(connection(null));
+    const res = await post(
+      JSON.stringify({
+        events: [
+          {
+            type: "person.upsert",
+            // Another channel's picture path, not this connection's.
+            person: { id: "p-1", avatar_path: "channels/avatars/slack/p-1" },
+          },
+        ],
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(
+      ((await res.json()) as { details: { path: unknown[] }[] }).details[0]
+        ?.path,
+    ).toEqual(["events", 0, "person", "avatar_path"]);
+    expect(started).toEqual([]);
+  });
+
+  it("that can't be recorded answers 500, for the worker to send again", async () => {
+    setChannelEventStarter(async () => {
+      throw new Error("system database down");
+    });
+    const post = eventsRoute(connection(null));
+    expect((await post(batch("hello"))).status).toBe(500);
   });
 });

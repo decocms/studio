@@ -29,8 +29,10 @@ import {
   assertCircuitClosed,
   recordFailure,
   recordSuccess,
+  releaseProbe,
 } from "./circuit-breaker";
 import { clientFromConnection } from "./client";
+import { classifyConnectionFailure } from "./connection-failure";
 import { invalidateConnectionCaches } from "./mcp-cache-invalidation";
 import {
   fetchWithCache,
@@ -38,6 +40,7 @@ import {
   REVALIDATE_MIN_INTERVAL_MS,
 } from "./mcp-list-cache";
 import { getMcpReadCache, type ReadCacheScope } from "./mcp-read-cache";
+import { receivesAppToken } from "./outbound/headers";
 import {
   appendHintToResult,
   buildValidationHint,
@@ -161,7 +164,13 @@ export function createLazyClient(
           // Clear cached promise so transient failures don't permanently
           // break the client — next call will retry the connection.
           realClientPromise = null;
-          recordFailure(connection.id);
+          // Local outbound backpressure says nothing about the downstream
+          // server: it must not count toward opening the circuit.
+          if (classifyConnectionFailure(err) === "backpressure") {
+            releaseProbe(connection.id);
+          } else {
+            recordFailure(connection.id);
+          }
           throw err;
         });
       realClientPromise = pending;
@@ -256,7 +265,9 @@ export function createLazyClient(
   // null when MCP caching is disabled (settings-gated).
   const readCache = getMcpReadCache();
   const cacheReads =
-    connection.connection_type !== "VIRTUAL" && !isDevConnection;
+    connection.connection_type !== "VIRTUAL" &&
+    !isDevConnection &&
+    !receivesAppToken(connection, ctx.organization?.id);
 
   const callToolInner: Client["callTool"] = async (
     params,

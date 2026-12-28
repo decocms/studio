@@ -7,7 +7,7 @@
  */
 
 import { z } from "zod";
-import { canAssignRole } from "@decocms/shared/auth/roles";
+import { canAssignRole, rolesOf } from "@decocms/shared/auth/roles";
 import { defineTool } from "../../core/define-tool";
 import {
   getUserId,
@@ -85,7 +85,10 @@ export const ORGANIZATION_INVITE_LINK_CREATE = defineTool({
       .where("userId", "=", userId ?? "")
       .where("organizationId", "=", org.id)
       .executeTakeFirst();
-    if (input.role === "owner" || !canAssignRole(caller?.role, input.role)) {
+    if (
+      !canAssignRole(caller?.role, input.role) ||
+      rolesOf(input.role).includes("owner")
+    ) {
       throw new Error(`Insufficient privileges to grant role "${input.role}"`);
     }
 

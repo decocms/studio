@@ -26,8 +26,11 @@ export interface FileAttrs {
   mimeType: string;
   /** File size in bytes */
   size: number;
-  /** Base64 encoded file data */
+  /** Base64 encoded file data. Absent on a sent message's chip: the bytes
+   *  travel once, in the message's file part (see message-size.ts). */
   data: string;
+  /** Where a sent image chip's preview loads from, resolved from its part. */
+  url?: string;
 }
 
 // ============================================================================
@@ -73,7 +76,8 @@ export function isImageMimeType(mimeType: string | null | undefined): boolean {
 
 function FileNodeView(props: NodeViewProps) {
   const { node, selected, view } = props;
-  const { name, mimeType, data } = node.attrs as FileAttrs;
+  const { name, mimeType, data, url } = node.attrs as FileAttrs;
+  const previewSrc = data ? `data:${mimeType};base64,${data}` : url;
 
   const isSelected = selected && view.editable;
   const isImage = isImageMimeType(mimeType);
@@ -94,9 +98,9 @@ function FileNodeView(props: NodeViewProps) {
           <span>{name}</span>
         </TooltipTrigger>
         <TooltipContent side="top" className="max-w-sm p-1.5">
-          {isImage ? (
+          {isImage && previewSrc ? (
             <img
-              src={`data:${mimeType};base64,${data}`}
+              src={previewSrc}
               alt={name}
               className="max-w-full max-h-64 object-contain rounded"
             />
@@ -168,6 +172,8 @@ export const FileNode = Node.create({
           return { "data-data": attributes.data };
         },
       },
+      // Display-only: never rendered to HTML, so a copied chip carries no URL.
+      url: { default: null, rendered: false },
     };
   },
 

@@ -16,11 +16,38 @@
 import type { Context } from "@opentelemetry/api";
 import { SeverityNumber } from "@opentelemetry/api-logs";
 import { getMonitoringLogger } from "./logger";
-import { RegexRedactor } from "./redactor";
+import { base64Replacer, RegexRedactor } from "./redactor";
 import { MONITORING_LOG_ATTR, MONITORING_LOG_TYPE_VALUE } from "./schema";
-import { truncateString } from "./truncate-string";
+import { stringifyTruncated, truncateString } from "./truncate-string";
 
 const redactor = new RegexRedactor();
+
+/**
+ * Arguments that are a credential by themselves, by tool. The patterns in
+ * the redactor look for `token=…` in prose and miss a JSON field, so these
+ * are blanked by name before the arguments are written anywhere.
+ */
+const SECRET_ARGUMENTS: Record<string, readonly string[]> = {
+  CHANNELS_CONNECTION_ADD: ["key"],
+  // A Jira site's API token, inside `credentials`.
+  CHANNELS_CONNECTION_CREATE: ["credentials"],
+};
+
+/** A gateway may prefix a tool's name; the tool is its last part. */
+export function withoutSecretArguments(
+  toolName: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const tool = Object.keys(SECRET_ARGUMENTS).find(
+    (name) => toolName === name || toolName.endsWith(`_${name}`),
+  );
+  if (!tool) return args;
+  const blanked = { ...args };
+  for (const field of SECRET_ARGUMENTS[tool] ?? []) {
+    if (field in blanked) blanked[field] = "[REDACTED:api_key]";
+  }
+  return blanked;
+}
 
 export interface EmitMonitoringLogParams {
   organizationId: string;
@@ -53,17 +80,17 @@ export function emitMonitoringLog(
   try {
     if (!params.organizationId) return;
 
-    // Truncate BEFORE redacting so redaction cost is bounded by the storage
-    // cap (~64 KB) instead of the full object-graph size. Redacting the
-    // serialized + truncated string still covers both keys and values, since
-    // they all appear in the JSON text. Redacting the raw object first walked
-    // the entire (potentially multi-MB) result through 5 regexes synchronously,
-    // stalling the event loop before truncation threw most of it away.
+    // Serialize only up to the storage cap (~64 KB), then redact: the JSON
+    // text holds keys and values alike, and neither step scales with the
+    // size of the result.
     const redactedInput = redactor.redactString(
-      truncateString(JSON.stringify(params.toolArguments ?? {})),
+      stringifyTruncated(
+        withoutSecretArguments(params.toolName, params.toolArguments ?? {}),
+        base64Replacer,
+      ),
     );
     const redactedOutput = redactor.redactString(
-      truncateString(JSON.stringify(params.result ?? {})),
+      stringifyTruncated(params.result ?? {}, base64Replacer),
     );
     const redactedErrorMessage = params.errorMessage
       ? redactor.redactString(truncateString(params.errorMessage))

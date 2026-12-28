@@ -47,4 +47,16 @@ export const filePicker = {
   "filePicker.filePickerDialog.uploadSizeLimit": "Até 100 MB.",
   "filePicker.filePickerDialog.uploading": "Enviando…",
   "filePicker.filePickerDialog.useThis": "Usar este",
+  "filePicker.upload.vtexUploaded": "Salvo na VTEX da loja",
+  "filePicker.upload.savedToStudio": "Salvo no armazenamento do Studio",
+  "filePicker.upload.bucketRefused": "Seu bucket recusou o arquivo.",
+  "filePicker.upload.vtexMissingPermission": "A loja recusou a chave VTEX.",
+  "filePicker.upload.vtexTooLarge":
+    "A VTEX aceita imagens de até 4 MB e vídeos MP4 de até 30 MB.",
+  "filePicker.upload.vtexUnsupportedType":
+    "A VTEX não aceita esse formato de arquivo.",
+  "filePicker.upload.vtexFailed": "A VTEX não aceitou o arquivo.",
+  "filePicker.upload.optimizingVideo": "Comprimindo vídeo… {percent}%",
+  "filePicker.upload.tooLarge":
+    "Passa de 100 MB mesmo comprimido. Encurte ou comprima e envie de novo.",
 } satisfies Record<keyof typeof filePickerEn, string>;

@@ -235,10 +235,8 @@ async function ensureUserOrganizationInTransaction(options: {
     return { status: "skipped", reason: "auto-create-disabled", domain };
   }
 
-  const orgName = `${defaultOrgNameForUser(user)} ${getRandomSuffix()}`;
-  const created = await createOrganizationWithRetries(authApi, {
-    name: orgName,
-    baseSlug: slugify(orgName),
+  const created = await createNamedOrganization(authApi, {
+    baseName: defaultOrgNameForUser(user),
     userId: user.id,
   });
   const organization = await getOrganization(db, created.id);
@@ -455,7 +453,7 @@ async function acceptPendingInvitations(
   return joined;
 }
 
-async function addMemberIdempotent(
+export async function addMemberIdempotent(
   authApi: AuthOrganizationApi,
   userId: string,
   organizationId: string,
@@ -470,6 +468,22 @@ async function addMemberIdempotent(
       throw error;
     }
   }
+}
+
+/**
+ * A new org owned by `userId`, named "<baseName> <suffix>" as at signup. Better
+ * Auth's create hooks seed it (`seedOrgDb`).
+ */
+export function createNamedOrganization(
+  authApi: AuthOrganizationApi,
+  input: { baseName: string; userId: string },
+): Promise<{ id: string }> {
+  const name = `${input.baseName} ${getRandomSuffix()}`;
+  return createOrganizationWithRetries(authApi, {
+    name,
+    baseSlug: slugify(name),
+    userId: input.userId,
+  });
 }
 
 async function createOrganizationWithRetries(

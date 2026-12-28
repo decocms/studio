@@ -10,6 +10,11 @@ export type SimpleModeTier =
 
 export type ToolApprovalLevel = "auto" | "readonly";
 
+/** Byte cap on `POST /:org/decopilot/threads/:threadId/messages`. A turn can
+ *  carry inline base64 `data:` attachments, so the composer checks a draft
+ *  against this same number before sending instead of meeting a 413. */
+export const MAX_CHAT_MESSAGE_BODY_BYTES = 25 * 1024 * 1024;
+
 export type ChatMode =
   | "default"
   | "plan"
@@ -68,6 +73,12 @@ export interface Metadata {
    *  queued behind it: the daemon run it went to. The run's
    *  `data-live-message` part marks where the model read it. */
   liveRunId?: string;
+  /** The version of the automation's instruction files this user message
+   *  carries (`turn-instructions.ts`). */
+  instructionsHash?: string;
+  /** A run that answered this message ended well, so its model has those
+   *  instruction files. */
+  instructionsRead?: boolean;
   /** Tool approval level at send time. */
   toolApprovalLevel?: ToolApprovalLevel;
   /** Decopilot mode, matching the stream schema's `mode` field. */

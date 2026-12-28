@@ -103,6 +103,7 @@ Don't do any of these:
 - **`test.afterAll` SQL cleanup as the default.** Rely on per-test unique orgs/users so cleanup isn't needed.
 - **`mock.module` without a way back.** Bun keeps module mocks alive for the whole shard, and a top-level `afterAll` runs at the end of the PROCESS, not the end of the file — so a module mock at file scope leaks into every later file, and there is no hook that can undo it. Three separate failures came from this: a settings stub left two unrelated files failing on `"http://localhost:undefined"`, and it also made the two flags the plan feature gate reads `undefined`, which the gate treats as "no answer" and OPENS — so a test written for those gates would have passed whether or not the gate worked. `apps/api/src/settings/settings-not-mocked.test.ts` is a canary for exactly that. Install real state through the real accessor (`setGlobalSettings(resolveConfig(...).settings)`), or expose a narrow named test hook on the module that owns the state (`__armRefreshBackoffForTesting`), rather than replacing the module.
 - **Flags `bun test` does not have.** It silently swallows unknown ones — `bun test --definitely-not-a-flag <file>` exits 0 — so a flag that does nothing looks like a flag that works. Check `bun test --help` **of the pinned CI Bun** (`.github/actions/setup-bun`), not whatever is on your machine: `--parallel` reads as a no-op on an older local Bun and is load-bearing on the pinned one, where it runs each file in its own worker process and implies `--isolate`. Dropping it from the root `test` script cost 168 cross-file failures — leaked happy-dom globals, a readonly `window.localStorage`, leaked `mock.module` stubs — none of which reproduce locally.
+- **Leaning on the runner's timeout.** The root `test` script sets `--timeout=30000`. CI workers sometimes stall for 5–17s in the middle of a test that normally takes a millisecond, and bun's 5s default turned each stall into a red test in whichever file was running. The timeout is there to end a hung test, not to check speed. A test that checks something finishes within a bound should state that bound itself, with a fake clock where it can.
 
 ## When developing a feature
 
@@ -112,13 +113,6 @@ Decision tree:
 2. Is the unit under test **a storage adapter**, and does its correctness live in the SQL it emits? → Co-located **`*.integration.test.ts`**, real Postgres, no mocks.
 3. Does the feature **cross auth, an HTTP route, the MCP boundary, NATS or the UI** — or would testing it otherwise force you to mock your own code? → **Playwright** spec.
 4. Did you just reach for a mock of something you own to make a test compile? → You're in the bad zone. Go back to 2 or 3.
-
-## Specialized suites (don't write these casually)
-
-- **Resilience tests** — `tests/resilience/scenarios/`. Docker Compose + Toxiproxy chaos. For testing behavior under infrastructure failure (DB outage, NATS disconnect, MCP latency).
-- **Multi-pod tests** — `tests/multi-pod/scenarios/`. 3-pod Studio cluster, shared Postgres + NATS. For testing cross-pod behavior (session rehoming, API key sharing, DBOS replay).
-
-These are not part of the default test loop. They run on dedicated CI workflows. Only add a scenario here if the behavior cannot be expressed in a single-pod Playwright spec.
 
 ## Running tests
 
@@ -135,25 +129,21 @@ bun test apps/api/src/storage/threads.integration.test.ts
 bun run --cwd=packages/e2e test:e2e              # all e2e
 bun run --cwd=packages/e2e test:e2e:ui           # interactive UI
 bun run --cwd=packages/e2e test:e2e some-spec    # filter by name
-
-# Resilience / multi-pod (requires Docker)
-./tests/resilience/run.sh
 ```
 
 CI splits the three tiers by filename convention:
 
 - `*.test.ts` → unit job (`.github/workflows/test.yml`), must stay fast.
-- `*.integration.test.ts` → storage-integration job (`.github/workflows/storage-integration.yml`), real Postgres.
-- `*.e2e.test.ts` → reserved for the sandbox-daemon workflow.
+- `*.integration.test.ts` → storage-integration job (`.github/workflows/test.yml`, merge queue only), real Postgres.
+- `*.e2e.test.ts` → reserved for the daemon-e2e job (`.github/workflows/test.yml`).
 
 Adding a test is just choosing the right filename — it auto-routes.
 
 ## CI expectations
 
-- **`unit` job** must stay fast (target < 2 min). If a "unit" test starts needing infra, it's the wrong tier — move it.
+- **`unit` job** must stay fast (target < 2 min). It runs in shards, because one runner can't hold the whole suite in memory; add a shard when it grows. If a "unit" test starts needing infra, it's the wrong tier — move it.
 - **`storage-integration` job** runs each `*.integration.test.ts` against real `postgres:16`. No HTTP/auth/browser here; those belong in e2e.
 - **`e2e` job** runs parallel against real services. Target < 10 min wall time; shard if it grows.
-- **Resilience / multi-pod** run on dedicated workflows (`resilience.yml`, multi-pod equivalent). Not required on every PR.
 
 ## Examples
 

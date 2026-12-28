@@ -57,7 +57,7 @@ type Props = {
  * set with variants shows read-only with the way to the block's form.
  */
 export function CmsSettingsPage(props: Props) {
-  // A discard of the block (Review & Publish) drops what was changed here,
+  // A discard of the block (Review changes) drops what was changed here,
   // typed text included: the page shows the draft's values again.
   const [discards, setDiscards] = useState(0);
   useContentDiscardListener(props.orgSlug, props.virtualMcpId, (keys) => {

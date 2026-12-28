@@ -1,4 +1,5 @@
 import type { SandboxImage } from "@decocms/shared/git-providers";
+import type { VmSize } from "@decocms/shared/runtime-defaults";
 
 /** Shared inputs and outputs for the hosted AgentSandboxProvider. */
 
@@ -33,6 +34,8 @@ export interface Sandbox {
   provider: SandboxProviderKind;
   /** Why it runs there, when `SandboxProviderRouter` had a choice to make. */
   placement?: SandboxPlacement;
+  /** What an ensure with `recover` did. Absent on a provider that ignores it. */
+  recovered?: "restarted" | "replaced";
 }
 
 export const SANDBOX_PLACEMENT_REASONS = [
@@ -66,6 +69,16 @@ export interface Workload {
   devPort?: number;
   /** Subdirectory inside the repo where the package manager manifest lives (e.g. `apps/web`). */
   packageManagerPath?: string;
+  /**
+   * Replaces the package manager's install command. Runs in
+   * `packageManagerPath` (repo root when unset). Absent = the default install.
+   */
+  installCommand?: string;
+  /**
+   * Replaces the dev-script lookup for the main app. Runs in
+   * `packageManagerPath` (repo root when unset). Absent = `dev`/`start`.
+   */
+  devCommand?: string;
   /** Other monorepo apps to serve beside it, by path. Absent keeps what the sandbox has. */
   apps?: string[];
 }
@@ -159,6 +172,12 @@ export interface EnsureOptions {
    */
   onStuckClaim?: "recreate" | "fail";
   /**
+   * The sandbox's daemon has sent nothing since `silentSince` (epoch ms), so it
+   * may be frozen: `restart` it from outside, keeping disk and memory, or
+   * `replace` it with a new one cloned from the last push. Freestyle only.
+   */
+  recover?: { step: "restart" | "replace"; silentSince: number };
+  /**
    * Defaults to `interactive` when absent. AgentSandboxProvider uses this to
    * decide the SandboxTemplate (memory ceiling) and the warm pool, so it has
    * to survive into the persisted opts a resurrected claim is rebuilt from.
@@ -217,6 +236,18 @@ export interface EnsureOptions {
    * elsewhere and without `repo`.
    */
   repoSnapshot?: boolean;
+  /**
+   * With `repoSnapshot`, while the default branch's current head has no
+   * snapshot yet, start from the repo's last built one and bring it to the
+   * head before the claim, so the daemon's install only adds what changed.
+   * Without it, only a sandbox whose branch checkout fetches does that.
+   */
+  repoSnapshotFallback?: boolean;
+  /**
+   * The size of a new sandbox's VM; absent is `medium`. Freestyle only. An
+   * existing VM keeps the size it was created with.
+   */
+  vmSize?: VmSize;
   /** Frozen for the sandbox's lifetime — changing requires recreate. */
   env?: Record<string, string>;
   /**

@@ -262,13 +262,45 @@ export function editorConnectionOrigin(
   return url.origin;
 }
 
+/**
+ * Marks the entity `getWellKnownEditorConnection` built (a symbol: no database
+ * row or JSON body can carry it; object spread keeps it). The proxy sends the
+ * viewer's editor app token only to a branded entity.
+ */
+const EDITOR_CONNECTION_BRAND: unique symbol = Symbol("deco-editor-connection");
+
+/** Is `entity` the in-memory deco Editor connection (not a stored row)? */
+export function isWellKnownEditorConnection(entity: object): boolean {
+  return (entity as Record<symbol, unknown>)[EDITOR_CONNECTION_BRAND] === true;
+}
+
+/**
+ * Connection ids a stored connection of `organizationId` may not take, so
+ * nothing can pose as a built-in: the ids Studio mints in memory
+ * (`editor_<org>`, `decopilot_<org>`, `dev_<agent>`) and any `*_self` except
+ * the org's own `<org>_self`, the management connection `seedOrgDb` stores
+ * for every org (the proxy serves it in memory and checks its org).
+ */
+export function isReservedConnectionId(
+  id: string,
+  organizationId?: string | null,
+): boolean {
+  return (
+    id.startsWith("editor_") ||
+    id.startsWith("decopilot_") ||
+    id.startsWith("dev_") ||
+    (id.endsWith("_self") &&
+      (!organizationId || id !== WellKnownOrgMCPId.SELF(organizationId)))
+  );
+}
+
 /** The in-memory deco Editor connection of an org, served from `origin`. */
 export function getWellKnownEditorConnection(
   organizationId: string,
   origin: string,
 ): ConnectionEntity {
   const now = new Date().toISOString();
-  return {
+  const entity: ConnectionEntity = {
     id: getEditorConnectionId(organizationId),
     organization_id: organizationId,
     title: "deco Editor",
@@ -294,6 +326,11 @@ export function getWellKnownEditorConnection(
     updated_at: now,
     created_by: "system",
   };
+  Object.defineProperty(entity, EDITOR_CONNECTION_BRAND, {
+    value: true,
+    enumerable: true,
+  });
+  return entity;
 }
 
 /** The Super Agent (Decopilot) brand glyph — the capybara. */

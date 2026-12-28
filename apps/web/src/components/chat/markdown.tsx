@@ -17,6 +17,7 @@ import { ImageLightbox } from "./image-lightbox.tsx";
 import { groupImageRuns } from "./markdown-image-runs.ts";
 import { resolveOrgFileBrowsePath } from "./org-file-ref.ts";
 import { OrgFileOpenContext } from "./org-file-open-context.tsx";
+import { fsUrl } from "@/hooks/use-org-fs.ts";
 import { useT } from "@/i18n/use-t.ts";
 import {
   MENTION_HREF_PREFIX,
@@ -133,7 +134,19 @@ function Table(props: React.HTMLAttributes<HTMLTableElement>) {
 
 function MarkdownImage(props: React.ImgHTMLAttributes<HTMLImageElement>) {
   const t = useT();
-  const { src, alt, ...rest } = props;
+  const ctx = useContext(OrgFileOpenContext);
+  const { alt, ...rest } = props;
+  // An agent's image in its sandbox (`/app/org/output/x.png`) is read from
+  // the org filesystem; the browser can't load the sandbox path.
+  const browsePath =
+    ctx?.orgSlug && typeof props.src === "string"
+      ? resolveOrgFileBrowsePath(props.src, ctx.orgSlug, ctx.threadId)
+      : null;
+  const [volume, ...path] = browsePath?.split("/") ?? [];
+  const src =
+    ctx?.orgSlug && volume
+      ? fsUrl(ctx.orgSlug, volume, "read", { path: path.join("/") })
+      : props.src;
   if (!src) return <img {...props} />;
   const resolvedAlt = alt || t("chat.markdown.image");
   return (

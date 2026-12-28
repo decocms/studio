@@ -57,18 +57,46 @@ export type UpdateMemberRoleResult = Awaited<
 export type CreateApiKeyResult = Awaited<
   ReturnType<BetterAuthApi["createApiKey"]>
 >;
+/** The keys of one `/api-key/list` response (it also carries paging fields). */
 export type ListApiKeysResult = Awaited<
   ReturnType<BetterAuthApi["listApiKeys"]>
->;
+>["apiKeys"];
 export type UpdateApiKeyResult = Awaited<
   ReturnType<BetterAuthApi["updateApiKey"]>
 >;
+
+/** Which of the user's keys to list, one page at a time. */
+export interface ListApiKeysOptions {
+  /** Only keys whose metadata names this organization. */
+  organizationId?: string;
+  /** Only keys this accepts; the page still fills up to `limit`. */
+  match?: (key: ListApiKeysResult[number]) => boolean;
+  /** Keys per page: 50 by default, at most 200. */
+  limit?: number;
+  /** The `nextCursor` of the previous page; the first page without it. */
+  cursor?: string | null;
+}
+
+/** One page of keys, ordered by id. */
+export interface ApiKeyPage {
+  keys: ListApiKeysResult;
+  /** Pass as `cursor` for the next page; null on the last one. */
+  nextCursor: string | null;
+}
 
 /**
  * Bound auth client for Better Auth operations
  * Encapsulates HTTP context internally, keeping StudioContext HTTP-agnostic
  * Return types are derived from BetterAuthInstance.api using Awaited<ReturnType<>>
  */
+/** A key that verified: who made it, what it may do, what it carries. */
+export interface VerifiedApiKey {
+  id: string;
+  userId: string;
+  permissions: Permission;
+  metadata: Record<string, unknown>;
+}
+
 export interface BoundAuthClient {
   /**
    * Check if the authenticated user has the specified permission
@@ -165,10 +193,19 @@ export interface BoundAuthClient {
     }): Promise<CreateApiKeyResult>;
 
     /**
-     * List all API keys for the authenticated user
-     * @returns Array of API keys (WITHOUT key values)
+     * One page of the authenticated user's API keys, ordered by id,
+     * optionally only those of one organization. Follow `nextCursor` for the
+     * rest.
+     * @returns API keys (WITHOUT key values) and the next page's cursor
      */
-    list(): Promise<ListApiKeysResult>;
+    list(options?: ListApiKeysOptions): Promise<ApiKeyPage>;
+
+    /**
+     * One of the authenticated user's own API keys by id, or null when it
+     * doesn't exist or belongs to someone else.
+     * @returns The API key (WITHOUT key value)
+     */
+    get(keyId: string): Promise<ListApiKeysResult[number] | null>;
 
     /**
      * Update an existing API key
@@ -185,6 +222,13 @@ export interface BoundAuthClient {
      * Delete an API key (instant revocation)
      */
     delete(keyId: string): Promise<void>;
+
+    /**
+     * What a key presented as plaintext is right now, or null when it is
+     * unknown, revoked, expired, disabled or its organization is archived.
+     * Never throws and never logs the key.
+     */
+    verify(key: string): Promise<VerifiedApiKey | null>;
   };
 }
 
@@ -243,6 +287,21 @@ export interface StudioAuth {
    * `user` is that user, not the key's creator.
    */
   onBehalfOf?: boolean;
+
+  /**
+   * A browser session an admin opened as this user (Better Auth's admin
+   * plugin): the admin's user id. Absent for every other credential.
+   */
+  impersonatedBy?: string;
+
+  /**
+   * When the bearer credential stops working: an MCP OAuth access token's
+   * expiry, or an API key's. Absent when unknown or never.
+   */
+  credentialExpiresAt?: Date;
+
+  /** The OAuth client of an MCP OAuth access token (`oauthAccessToken.clientId`). */
+  oauthClientId?: string;
 
   /**
    * The thread the caller's API key was minted for (a sandbox run's key), from
@@ -338,6 +397,7 @@ import { SecretStorage } from "@/storage/secrets";
 import { OrgFileConfigStorage } from "@/storage/org-file-configs";
 import { OrgSiteStorage } from "@/storage/org-sites";
 import type { DraftStorage } from "@/storage/cms-drafts";
+import type { ProjectDraftStorage } from "@/storage/project-drafts";
 import type { DecofilePendingBlockStorage } from "@/storage/decofile-pending-blocks";
 import { OrgRepoSyncStorage } from "@/storage/org-repo-syncs";
 import type { GitProviderAccountStorage } from "@/storage/git-provider-accounts";
@@ -354,8 +414,11 @@ import type { DemoBoardStorage } from "@/storage/demo-board";
 import type { NotificationStorage } from "@/storage/notifications";
 import type { AlertStorage } from "@/storage/alerts";
 import type { ChannelAccountStorage } from "@/storage/channel-accounts";
+import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import type { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { PermissionRequestStorage } from "@/storage/permission-requests";
+import type { OrganizationRoleStorage } from "@/storage/organization-roles";
 import type { OrgFsEntryStorage } from "@/storage/org-fs";
 import type { OrgFs } from "@/file-storage/org-fs";
 import type { KVStorage } from "@/storage/kv";
@@ -405,6 +468,8 @@ export interface StudioStorage {
   orgSites: OrgSiteStorage;
   /** The hosted CMS's named drafts (`drafts` table). */
   cmsDrafts: DraftStorage;
+  /** The projects' named drafts (`project_drafts` table). */
+  projectDrafts: ProjectDraftStorage;
   /** Fast Preview saves held in Studio (`decofile_pending_blocks` table). */
   decofilePendingBlocks: DecofilePendingBlockStorage;
   orgRepoSyncs: OrgRepoSyncStorage;
@@ -423,7 +488,12 @@ export interface StudioStorage {
   alerts: AlertStorage;
   channelAccounts: ChannelAccountStorage;
   channels: ChannelsStorage;
+  /** A native connection's own credential, never shown by a tool. */
+  channelCredentials: ChannelCredentialStorage;
+  /** The native webhook route's connections and delivery ids. */
+  channelWebhooks: ChannelWebhookStorage;
   permissionRequests: PermissionRequestStorage;
+  organizationRoles: OrganizationRoleStorage;
   orgFsEntries: OrgFsEntryStorage;
   oauthPkceStates: OAuthPkceStateStorage;
   codexSubscriptions: CodexSubscriptionStorage;
@@ -504,7 +574,7 @@ export interface StudioContext {
     conn: Parameters<typeof createMCPProxy>[0],
   ) => ReturnType<typeof createMCPProxy>;
 
-  // Client pool for STDIO connection reuse (LRU cache); createTransport runs only on a cache miss
+  // Per-request pool of outbound HTTP/SSE clients, closed once idle; createTransport runs only on a cache miss
   getOrCreateClient: <T extends Transport>(
     createTransport: () => T | Promise<T>,
     key: string,

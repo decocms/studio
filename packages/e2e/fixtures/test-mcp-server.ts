@@ -8,7 +8,7 @@
  * wrapper around the same Web-Standard transport studio uses internally),
  * so the wire protocol matches production exactly.
  *
- * Why not Docker (like tests/resilience/everything-server)? Per-test
+ * Why not Docker? Per-test
  * lifecycle, parallel workers, zero startup overhead. Each test stands
  * up its own server, configures it, and tears it down inline.
  */

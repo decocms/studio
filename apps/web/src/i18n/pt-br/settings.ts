@@ -30,96 +30,6 @@ export const settings = {
   "settings.subnav.ariaLabel": "Seções de configurações",
   "settings.subnav.infrastructure": "Infraestrutura",
   "settings.nav.tasks": "Quadro",
-  "settings.jira.sectionTitle": "Jira",
-  "settings.jira.connectTitle": "Conectar Jira",
-  "settings.jira.connectDescription":
-    "Use um site do Jira Cloud e um API token, de preferência de uma conta de serviço com acesso ao projeto.",
-  "settings.jira.siteLabel": "Site do Jira",
-  "settings.jira.sitePlaceholder": "suaempresa.atlassian.net",
-  "settings.jira.emailLabel": "E-mail da conta Atlassian",
-  "settings.jira.emailPlaceholder": "voce@empresa.com",
-  "settings.jira.tokenLabel": "API token",
-  "settings.jira.tokenPlaceholder": "Cole seu token",
-  "settings.jira.connect": "Conectar",
-  "settings.jira.connecting": "Conectando…",
-  "settings.jira.connected": "Jira conectado",
-  "settings.jira.connectFailed": "Não foi possível conectar ao Jira",
-  "settings.jira.disconnect": "Desconectar",
-  "settings.jira.disconnected": "Jira desconectado",
-  "settings.jira.disconnectTitle": "Desconectar o Jira?",
-  "settings.jira.disconnectDescription":
-    "A sincronização para e as credenciais são apagadas. Os cards que já estão no quadro ficam, mas deixam de atualizar.",
-  "settings.jira.cancel": "Cancelar",
-  "settings.jira.boardLabel": "Board do Jira",
-  "settings.jira.boardDescription":
-    "O Studio age quando um card entra numa coluna deste board.",
-  "settings.jira.boardPlaceholder": "Selecione um board",
-  "settings.jira.boardSearchPlaceholder": "Buscar boards…",
-  "settings.jira.noBoardsMatch": "Nenhum board corresponde à busca",
-  "settings.jira.loadingBoards": "Carregando boards…",
-  "settings.jira.enabledLabel": "Integração ativa",
-  "settings.jira.enabledDescription":
-    "Enquanto desativada, os cards que se movem no board são ignorados.",
-  "settings.jira.enableRequirements":
-    "Escolha um board antes de ativar a integração",
-  "settings.jira.saveFailed":
-    "Não foi possível salvar as configurações do Jira",
-  "settings.jira.createTokenLink": "Criar um API token",
-  "settings.jira.webhookTitle": "Atualizações instantâneas (webhook)",
-  "settings.jira.webhookDescription":
-    "Opcional. Sem ele, uma issue que entra num status automatizado é detectada na próxima verificação de 5 minutos; com ele, a run começa quando o card fica 20 segundos parado.",
-  "settings.jira.webhookCopy": "Copiar",
-  "settings.jira.webhookCopied": "URL do webhook copiada",
-  "settings.jira.webhookStep1":
-    "No Jira, abra Settings (ícone de engrenagem) → System → Webhooks. Requer um admin do Jira.",
-  "settings.jira.webhookStep2":
-    "Clique em “Create a webhook” e cole a URL acima.",
-  "settings.jira.webhookStep3":
-    "Em Events, marque Issue: created e Issue: updated.",
-  "settings.jira.webhookStep4":
-    "Opcionalmente restrinja com um filtro JQL, ex.: project = <chave do projeto>.",
-  "settings.jira.webhookStep5":
-    "Salve. Uma issue que entra num status automatizado passa a iniciar sua run depois de ficar 20 segundos nele.",
-  "settings.jira.automationsLabel":
-    "Rodar o agente quando uma issue entrar em…",
-  "settings.jira.automationsDescription":
-    "As automações que rodam quando uma issue entra num destes status e fica nele por 20 segundos. Abra uma para mudar o prompt, ou dê a qualquer automação um gatilho “Quando uma issue do Jira entra num status”. Um card arrastado por um status, ou para o errado e de volta, não inicia nada. Uma issue que tem um pull request aberto linkado continua nele. O agente lê a issue e a atualiza no Jira; nada é copiado para o quadro.",
-  "settings.jira.toggleAutomation": "Ligar ou desligar {name}",
-  "settings.jira.addAutomation": "Adicionar automação",
-  "settings.jira.fromAny": "Vindo de qualquer coluna",
-  "settings.jira.fromEarlier": "Vindo de uma coluna anterior",
-  "settings.jira.fromLater": "Vindo de uma coluna posterior (devolvido)",
-  "settings.jira.fromStatuses": "Vindo de {statuses}",
-  "settings.jira.originLabel": "Quando o card vem de",
-  "settings.jira.originStatusesPlaceholder": "Escolha os status",
-  "settings.jira.originHelp":
-    "Um movimento inicia uma regra só: a que nomeia de onde o card veio, senão a da direção dele no board, senão a de qualquer coluna. De onde ele veio é o último status em que ficou parado, não um pelo qual foi arrastado.",
-  "settings.jira.createRule": "Criar automação",
-  "settings.jira.cancelRule": "Cancelar",
-  "settings.jira.noColumnsYet": "Este board ainda não tem colunas",
-  "settings.jira.columnsFailed":
-    "Não foi possível carregar as colunas do board",
-  "settings.jira.testRunLabel": "Rodar na mão",
-  "settings.jira.testRunDescription":
-    "Rode uma automação numa issue ou num lote agora, sem ativar a integração, para ver o que o prompt faz.",
-  "settings.jira.issueKeysPlaceholder":
-    "ABC-123 ou um link, um por linha ou separados por vírgula",
-  "settings.jira.issueKeysCount": "{count} issue(s)",
-  "settings.jira.issueKeysUnreadable": "não consegui ler: {items}",
-  "settings.jira.testRunIssueAriaLabel": "Chave ou link da issue do Jira",
-  "settings.jira.testRun": "Rodar agente {count}",
-  "settings.jira.testRunRunning": "Iniciando\u2026",
-  "settings.jira.testRunStarted": "Iniciado em",
-  "settings.jira.testRunFailed": "Não foi possível iniciar o run",
-  "settings.jira.testRunHelp":
-    "Este é um run de verdade: o agente lê a issue real, comenta nela e pode movê-la. Rodar de novo interrompe o run que ainda estiver trabalhando nessa issue, e uma issue com um pull request aberto linkado continua nele.",
-  "settings.jira.testRunAutomation": "Automação a rodar",
-  "settings.jira.testRunNoAutomations":
-    "Adicione uma automação acima primeiro: rodar à mão dispara uma delas.",
-  "settings.jira.together":
-    "Um run só para todas, e o agente trabalha nas issues como um lote",
-  "settings.jira.togetherStarted": "Iniciado um run em",
-  "settings.jira.testRunWatch": "Ver os runs no Monitor",
   "settings.syncedRepos.addRepo": "Adicionar repo",
   "settings.syncedRepos.cancel": "Cancelar",
   "settings.syncedRepos.create": "Criar",
@@ -166,6 +76,8 @@ export const settings = {
   "settings.repositories.githubFilterRepos": "Buscar repositórios",
   "settings.repositories.githubNoRepos":
     "Nenhum repositório disponível para autorizar.",
+  "settings.repositories.githubNoAdminRepos":
+    "Você vê repositórios em {account}, mas não é admin de nenhum deles, e o GitHub só deixa admins do repositório compartilharem acesso. Peça a um owner de {account} ou a um admin do repositório para conectá-lo, ou para tornar você admin do repositório.",
   "settings.repositories.githubSearchNoMatches":
     "Nenhum repositório corresponde à sua busca.",
   "settings.repositories.githubAccessChanged":
@@ -652,7 +564,7 @@ export const settings = {
   "settings.agentTools.chatHarnessCodexTitle":
     "Usar Codex em novos chats no sandbox",
   "settings.agentTools.chatHarnessCodexDescription":
-    "Novos chats rodam com Codex para membros que vinculam a assinatura do ChatGPT em Provedores de IA, ou para todos quando um provedor da API Responses está conectado. Os outros chats usam o Claude Code. Os chats existentes mantêm seu runtime.",
+    "Novos chats rodam com Codex para membros que vinculam a assinatura do ChatGPT em Provedores de IA, ou para todos quando um provedor da API Responses está conectado. Com isto desligado, quem vincula o ChatGPT e nenhum plano Claude ou Copilot também usa Codex. Os outros chats usam o Claude Code. Os chats existentes mantêm seu runtime.",
   "settings.codexSubscription.connect": "Vincular",
   "settings.codexSubscription.connected": "Assinatura do ChatGPT vinculada",
   "settings.codexSubscription.disconnect": "Desconectar",
@@ -959,6 +871,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancelar",
   "settings.orgRoleDetail.createRole": "Criar função",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} ativados",
+  "settings.orgRoleDetail.excluded": "Excluída",
+  "settings.orgRoleDetail.excludedTools": "Ferramentas excluídas",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Negadas a este papel mesmo onde uma permissão as cobre: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Falha ao salvar papel",
   "settings.orgRoleDetail.general": "Geral",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":
@@ -991,6 +907,8 @@ export const settings = {
   "settings.orgRoleDetail.removeMember": "Remover {name} do papel",
   "settings.orgRoleDetail.roleCreatedSuccessfully": "Papel criado com sucesso!",
   "settings.orgRoleDetail.roleName": "Nome do papel",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Ferramentas que o Studio n\u00e3o tem mais foram removidas: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired":
     "Nome do papel \u00e9 obrigat\u00f3rio",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":
@@ -1275,6 +1193,8 @@ export const settings = {
   "settings.secrets.sectionOrganization": "Organiza\u00e7\u00e3o",
   "settings.secrets.sectionPrivate": "Privado para mim",
   "settings.secrets.valueLabel": "Valor",
+  "settings.secrets.showValue": "Mostrar valor",
+  "settings.secrets.hideValue": "Ocultar valor",
   "settings.simpleModeSection.defaultBadge": "Padr\u00e3o",
   "settings.simpleModeSection.defaultModels": "Modelos padr\u00e3o",
   "settings.simpleModeSection.description":
@@ -1305,8 +1225,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Selecione ao menos um site.",
   "settings.infraBilling.tooManySites":
     "Mostrando os primeiros {count} sites. Selecione sites específicos para ver os demais.",
-  "settings.infraBilling.multipleTeams":
-    "Estes sites são cobrados por {count} times legados. O plano e as faturas de cada time estão em Faturas.",
   "settings.infraBilling.noTeam":
     "Estes sites não estão vinculados a um time de cobrança legado.",
   "settings.infraBilling.partialTeam":
@@ -1317,15 +1235,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Não foi possível ler os dados de uso, então os números abaixo estão incompletos.",
   "settings.infraBilling.summaryTitle": "Resumo",
+  "settings.infraBilling.billingTitle": "Cobrança",
+  "settings.infraBilling.openBalance": "Em aberto",
+  "settings.infraBilling.nextDue": "Próximo vencimento",
+  "settings.infraBilling.nothingOpen": "Nada em aberto",
+  "settings.infraBilling.overdueCount": "{count} em atraso",
+  "settings.infraBilling.showAllInvoices": "Ver todas as {count} faturas",
+  "settings.infraBilling.showFewerInvoices": "Ver menos",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "Requisições de CDN e da infraestrutura compartilhada. {ratio} por pageview.",
   "settings.infraBilling.metricsTitle": "Métricas",
-  "settings.infraBilling.invoicesTitle": "Faturas",
-  "settings.infraBilling.detailsTitle": "Detalhes de cobrança",
   "settings.infraBilling.currentPlan": "Plano atual",
   "settings.infraBilling.nextBilling": "Próxima cobrança",
   "settings.infraBilling.manageButton": "Gerenciar",
   "settings.infraBilling.portalError":
     "Não foi possível abrir o portal de cobrança: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requisições por pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",

@@ -25,6 +25,24 @@ describe("resolveRuntimeConfig", () => {
     expect(resolveRuntimeConfig({ runtime: { apps: "x" } }).apps).toEqual([]);
   });
 
+  it("reads install/dev overrides, trimmed, and drops blank or malformed ones", () => {
+    const set = resolveRuntimeConfig({
+      runtime: {
+        selected: "yarn",
+        installCommand: " bun install --filter web ",
+        devCommand: "bun run dev",
+      },
+    });
+    expect(set.installCommand).toBe("bun install --filter web");
+    expect(set.devCommand).toBe("bun run dev");
+
+    const unset = resolveRuntimeConfig({
+      runtime: { selected: "yarn", installCommand: "   ", devCommand: 7 },
+    });
+    expect(unset.installCommand).toBeNull();
+    expect(unset.devCommand).toBeNull();
+  });
+
   it("returns null packageManager when no runtime config is set", () => {
     const metadata: VmMetadata = {};
     const result = resolveRuntimeConfig(metadata);
