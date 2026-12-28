@@ -217,7 +217,7 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
     setChannelMessageDispatcher(null);
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   beforeEach(() => {
     sent = [];

@@ -340,7 +340,8 @@ export interface Settings {
   mcpAppUrlOrigins: string[];
   /** Per first-party app id (`@decocms/shared/app-catalog`), the origins whose
    *  connections get the caller's app token from the proxy. `plp` comes from
-   *  env `PLP_APP_ORIGINS` (comma separated; default none). The editor is not
+   *  env `PLP_APP_ORIGINS`, `product-match` from `PRODUCT_MATCH_APP_ORIGINS`
+   *  (comma separated; default none). The editor is not
    *  here: only its built-in connection gets its token. */
   appConnectionOrigins: Readonly<Record<string, readonly string[]>>;
   /** Deco Analytics READ surface base URL (e.g.

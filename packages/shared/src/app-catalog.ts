@@ -117,9 +117,40 @@ export const PLP_APP: AppManifest = {
   ],
 };
 
+export const PRODUCT_MATCH_PERMISSIONS = {
+  read: "product-match:read",
+  operate: "product-match:operate",
+} as const;
+
+/**
+ * Product Match (decocms/product-match): similar-products shelves for a
+ * store's product pages. One instance serves many stores (tenants); the
+ * token's organization picks which ones the caller sees.
+ */
+export const PRODUCT_MATCH_APP: AppManifest = {
+  id: "product-match",
+  audience: "deco:product-match",
+  permissions: [
+    {
+      id: PRODUCT_MATCH_PERMISSIONS.read,
+      memberDefault: true,
+      description: "See the stores' shelves, similars, runs and rules.",
+      cms: "read",
+    },
+    {
+      id: PRODUCT_MATCH_PERMISSIONS.operate,
+      memberDefault: false,
+      description:
+        "Change the live shelves: publish rules, run the pipeline, change a store's settings.",
+      cms: "write",
+    },
+  ],
+};
+
 const CATALOG: ReadonlyMap<string, AppManifest> = new Map([
   [EDITOR_APP.id, EDITOR_APP],
   [PLP_APP.id, PLP_APP],
+  [PRODUCT_MATCH_APP.id, PRODUCT_MATCH_APP],
 ]);
 
 /** The manifest of a first-party app, or null for any other id. */
