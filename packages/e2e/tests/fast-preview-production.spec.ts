@@ -170,6 +170,58 @@ test.describe("Fast Preview production", () => {
     }
   });
 
+  test("a draft's content is read while the production check is pending", async ({
+    authedPage: { page, orgSlug },
+  }) => {
+    page.setDefaultTimeout(15_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const site = await startPreviewSite();
+    try {
+      const { project } = await createProject(page.request, orgSlug, site.url);
+      const { item: thread } = await callSelfMcpTool<{ item: { id: string } }>(
+        page.request,
+        orgSlug,
+        "COLLECTION_THREADS_CREATE",
+        { data: { virtual_mcp_id: project.vmcpId, branch: "draft" } },
+      );
+      // The check opens on either of these answers.
+      const check = Promise.withResolvers<void>();
+      await page.route(
+        (url) =>
+          url.pathname.endsWith("/git/status") ||
+          url.pathname.endsWith("/tools/PROJECT_DRAFT_LIST"),
+        async (route) => {
+          await check.promise;
+          await route.continue();
+        },
+      );
+      const content = `/api/${orgSlug}/decofile/${project.vmcpId}/draft`;
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith(content)) reads.push(pathname);
+      });
+      await page.goto(
+        `/${orgSlug}/projects/${project.vmcpId}/site-editor?thread=${thread.id}&sidepanel=false`,
+      );
+
+      await expect
+        .poll(() => [...reads].sort(), { timeout: 60_000 })
+        .toEqual([content, `${content}/meta`]);
+      await expect(page.getByTestId("blocks-panel")).toHaveCount(0);
+
+      // The editor opens with what was read, asking for nothing again.
+      check.resolve();
+      await expect(page.getByTestId("blocks-panel")).toBeVisible({
+        timeout: 60_000,
+      });
+      await expect(page.getByTestId("preview-page-picker")).toBeVisible();
+      expect(reads).toHaveLength(2);
+    } finally {
+      await site.close();
+    }
+  });
+
   test("the site editor on production shows only a way to start a draft", async ({
     authedPage: { page, orgSlug },
   }) => {
