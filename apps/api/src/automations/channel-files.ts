@@ -136,7 +136,7 @@ export interface MessageFiles {
   id: string;
   /** What its source read from them, when its author typed nothing. */
   derivedText: string | null;
-  /** A voice note's words didn't come. */
+  /** A voice note's words didn't come, or there are none. */
   error?: string;
   attachments: TurnFile[];
 }
@@ -271,7 +271,12 @@ export async function messageFiles(
         id: m.id,
         derivedText: typed(m) ? null : m.derivedText || null,
         ...(wordless
-          ? { error: `The transcript of message ${m.id} did not arrive.` }
+          ? {
+              error:
+                m.derivedText === null
+                  ? `The transcript of message ${m.id} did not arrive.`
+                  : `There is no transcript of message ${m.id}.`,
+            }
           : {}),
         attachments,
       },

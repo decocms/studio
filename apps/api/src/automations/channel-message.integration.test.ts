@@ -2531,9 +2531,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           .where("path", "like", "channels/shared/%")
           .where("kind", "=", "file")
           .where("deleted_at", "is", null)
-          .orderBy("path")
           .execute()
-      ).map((e) => ({ path: e.path, seq: String(e.seq) }));
+      )
+        .map((e) => ({ path: e.path, seq: String(e.seq) }))
+        // Not `ORDER BY`: where `~` goes depends on the database's collation.
+        .sort((a, b) => (a.path < b.path ? -1 : 1));
 
     /** `group-1` shared with SHARED_ORG, and what its turns are told. */
     const sharedGroup = async () => {
@@ -2557,24 +2559,36 @@ describe("message triggers through a shared channel (real Postgres)", () => {
             [ChannelEventSchema.parse(event)],
           ),
         ).toMatchObject({ ok: true });
+      const say = (id: string, message: Record<string, unknown>) =>
+        send({
+          type: "message.upsert",
+          message: {
+            id,
+            conversation_id: "group-1",
+            ts: new Date().toISOString(),
+            ...message,
+          },
+        });
       return {
         connection,
         labelValueId,
         plain,
         at,
         send,
+        say,
+        /** A message with a photo, both in the source organization; the
+         *  photo's path there. */
+        sayPhoto: async (id: string, conversation = "group-1") => {
+          const path = `channels/media/whatsapp/${conversation}/${id}/photo.jpg`;
+          await push(path);
+          await say(id, {
+            conversation_id: conversation,
+            attachments: [{ name: "photo.jpg", path }],
+          });
+          return path;
+        },
         /** Where SHARED_ORG keeps the copies, and its agents open them. */
         copies: `channels/shared/${connectionId}/group-1`,
-        say: (id: string, message: Record<string, unknown>) =>
-          send({
-            type: "message.upsert",
-            message: {
-              id,
-              conversation_id: "group-1",
-              ts: new Date().toISOString(),
-              ...message,
-            },
-          }),
         /** What a turn that answers these messages is told of files, or null
          *  when its organization reads nothing. */
         told: async (...messages: { id: string; replyTo?: string }[]) => {
@@ -2591,6 +2605,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
         },
       };
     };
+
     it("two files of a message are copied once, whatever their names, and the turn is told where", async () => {
       const { say, told, copies } = await sharedGroup();
       const id = "../m 1";
@@ -2652,11 +2667,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("two turns that copy a file at once both find it", async () => {
-      const { say, told, copies } = await sharedGroup();
-      await push(`${MEDIA}/m-1/photo.jpg`);
-      await say("m-1", {
-        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
-      });
+      const { sayPhoto, told, copies } = await sharedGroup();
+      await sayPhoto("m-1");
       const path = `/app/org/home/${copies}/m-1/photo.jpg`;
       for (const files of await Promise.all([
         told({ id: "m-1" }),
@@ -2668,11 +2680,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("the files of a message it replies to are told apart from its own", async () => {
-      const { say, told, copies } = await sharedGroup();
-      await push(`${MEDIA}/m-1/photo.jpg`);
-      await say("m-1", {
-        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
-      });
+      const { say, sayPhoto, told, copies } = await sharedGroup();
+      await sayPhoto("m-1");
       await say("m-2", { text: "What is it?", reply_to: "m-1" });
       expect(await told({ id: "m-2", replyTo: "m-1" })).toMatchObject([
         {
@@ -2683,19 +2692,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("an organization that can't read the conversation gets nothing", async () => {
-      const { connection, labelValueId, plain, at, say, told } =
+      const { connection, labelValueId, plain, at, sayPhoto, told } =
         await sharedGroup();
-      await push(`${MEDIA}/m-1/photo.jpg`);
-      await say("m-1", {
-        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
-      });
+      await sayPhoto("m-1");
       // A message of a conversation the key doesn't read, asked for by id.
-      const elsewhere = "channels/media/whatsapp/group-2/m-9/secret.jpg";
-      await push(elsewhere);
-      await say("m-9", {
-        conversation_id: "group-2",
-        attachments: [{ name: "secret.jpg", path: elsewhere }],
-      });
+      await sayPhoto("m-9", "group-2");
       expect(await told({ id: "m-9" })).toEqual([]);
 
       // The conversation is taken out of what the key reads, then put back.
@@ -2744,16 +2745,9 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("a message deleted or withheld at the source leaves no copy, and a turn is told nothing of it", async () => {
-      const { send, say, told } = await sharedGroup();
+      const { send, say, sayPhoto, told } = await sharedGroup();
       const both = [{ id: "m-1" }, { id: "m-2" }];
-      for (const { id } of both) {
-        await push(`${MEDIA}/${id}/photo.jpg`);
-        await say(id, {
-          attachments: [
-            { name: "photo.jpg", path: `${MEDIA}/${id}/photo.jpg` },
-          ],
-        });
-      }
+      for (const { id } of both) await sayPhoto(id);
       expect(await told(...both)).toHaveLength(2);
       expect(await kept()).toHaveLength(2);
 
@@ -2768,10 +2762,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("a message deleted while its file is copied keeps no copy", async () => {
-      const { say, at } = await sharedGroup();
-      const path = `${MEDIA}/m-1/photo.jpg`;
-      await push(path);
-      await say("m-1", { attachments: [{ path }] });
+      const { sayPhoto, at } = await sharedGroup();
+      const path = await sayPhoto("m-1");
       const { gone } = await copySharedMedia(
         database.db,
         { from: SOURCE_ORG, organizationId: SHARED_ORG, ...at },
@@ -2823,12 +2815,10 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("an organization with no space left gets no copy, and the turn is told", async () => {
-      const { say, told } = await sharedGroup();
+      const { sayPhoto, told } = await sharedGroup();
       await home(SHARED_ORG).write("home", "big.bin", "x", { actor: "user_1" });
       await resize(SHARED_ORG, "big.bin", 10 * 1024 * MB);
-      const path = `${MEDIA}/m-1/photo.jpg`;
-      await push(path);
-      await say("m-1", { attachments: [{ path }] });
+      await sayPhoto("m-1");
       expect(await told({ id: "m-1" })).toMatchObject([
         {
           attachments: [
@@ -2862,6 +2852,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           ],
         },
       ]);
+      // Its source found no words in it.
+      await say("m-1", { derived_text: "" });
+      expect(await told({ id: "m-1" })).toMatchObject([
+        { error: "There is no transcript of message m-1." },
+      ]);
       // Its words came, and its sound didn't.
       await say("m-1", { derived_text: "See you at three." });
       expect(await told({ id: "m-1" })).toEqual([
@@ -2880,10 +2875,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("a message whose text names its file, put there by its source, is told once", async () => {
-      const { say, at } = await sharedGroup();
-      const path = `${MEDIA}/m-1/photo.jpg`;
-      await push(path);
-      await say("m-1", { attachments: [{ path }] });
+      const { sayPhoto, at } = await sharedGroup();
+      await sayPhoto("m-1");
       const derivedText =
         "[Photo saved at /app/org/home/inbox/m-1.jpg. Open it.]";
       const from = await eventReadSource(ctx(), SHARED_ORG, at);
@@ -2898,10 +2891,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("the organization that holds a file is told where it is, and nothing is copied", async () => {
-      const { connection, say } = await sharedGroup();
-      const path = `${MEDIA}/m-1/photo.jpg`;
-      await push(path);
-      await say("m-1", { attachments: [{ path }] });
+      const { connection, sayPhoto } = await sharedGroup();
+      const path = await sayPhoto("m-1");
       const at = { connectionId: connection.id, conversationId: "group-1" };
       const from = await eventReadSource(ctx(), SOURCE_ORG, at);
       expect(
