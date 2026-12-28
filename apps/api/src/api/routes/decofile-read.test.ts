@@ -5,7 +5,7 @@
  * `decofile-too-large`.
  */
 
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,11 @@ import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { resetDecofileDiskCacheForTests } from "@/decofile/disk-cache";
 import { signDraftToken } from "@/decofile/draft-token";
-import type { RepoContentClient, TreeEntry } from "@/git-providers";
+import {
+  type RepoContentClient,
+  RepoWriteConflict,
+  type TreeEntry,
+} from "@/git-providers";
 import type { DecofilePendingBlock } from "@/storage/types";
 import type { Env } from "../hono-env";
 import { createDecofileRoutes } from "./decofile";
@@ -254,7 +258,9 @@ describe("decofile GET of a branch that does not exist yet", () => {
     const decoder = new TextDecoder();
     let text = "";
     const readChunk = async () => {
-      text += decoder.decode((await reader.read()).value);
+      const { done, value } = await reader.read();
+      if (done) throw new Error("the body ended");
+      text += decoder.decode(value);
     };
     while (!text.endsWith(`${BLOCK}}`)) await readChunk();
 
@@ -274,16 +280,27 @@ describe("decofile GET of a branch that does not exist yet", () => {
     expect(calls.created).toEqual([{ branch: "draft", sha: "a".repeat(40) }]);
   });
 
-  it("opens the content when the branch can't be created", async () => {
+  it("opens the content and logs why when the branch can't be created", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
     const { read } = setup({ home: BLOCK }, true, undefined, {
       draftExists: false,
       create: async () => {
-        throw new Error("refused by a repository rule");
+        throw new RepoWriteConflict("draft already exists", {
+          cause: new Error("refused by a repository rule"),
+        });
       },
     });
     expect(await (await read()).json()).toMatchObject({
       decofile: { home: JSON.parse(BLOCK) },
     });
+    const logged = [...warn.mock.calls];
+    warn.mockRestore();
+    expect(logged).toEqual([
+      [
+        "decofile: could not create the draft branch",
+        { error: "refused by a repository rule" },
+      ],
+    ]);
   });
 
   it("keeps an anonymous draft pull on the published site", async () => {

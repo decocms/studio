@@ -73,7 +73,6 @@ import {
   repoGitRebase,
 } from "@/decofile/git-compat";
 import {
-  createBranchAt,
   DecofileTooLargeError,
   readDecofileSnapshot,
   streamDocument,
@@ -379,12 +378,17 @@ async function createDraftBranch(
   client: RepoContentClient,
   { sha }: { sha: string },
 ): Promise<void> {
+  const { branch } = c.get("decofileScope");
   try {
     if (!(await c.get("planHasCms"))) return;
-    await createBranchAt(client, c.get("decofileScope").branch, sha);
+    await client.createBranch(branch, sha);
   } catch (err) {
+    // Any refusal reads as "already exists", so ask before believing it.
+    const conflict = err instanceof RepoWriteConflict;
+    if (conflict && (await client.getBranch(branch).catch(() => null))) return;
+    const reason = conflict ? (err.cause ?? err) : err;
     console.warn("decofile: could not create the draft branch", {
-      error: err instanceof Error ? err.message : String(err),
+      error: reason instanceof Error ? reason.message : String(reason),
     });
   }
 }

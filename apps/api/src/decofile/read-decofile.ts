@@ -49,22 +49,13 @@ export async function resolveOrCreateHead(
 ): Promise<string> {
   const existing = await client.getBranch(branch);
   if (existing) return existing.sha;
-  return createBranchAt(
+  const baseSha = await requireBranchHead(
     client,
-    branch,
-    await requireBranchHead(client, await client.getDefaultBranch()),
+    await client.getDefaultBranch(),
   );
-}
-
-/** Create `branch` at `sha`, or take the head a concurrent first touch gave it. */
-export async function createBranchAt(
-  client: RepoContentClient,
-  branch: string,
-  sha: string,
-): Promise<string> {
   try {
-    await client.createBranch(branch, sha);
-    return sha;
+    await client.createBranch(branch, baseSha);
+    return baseSha;
   } catch (err) {
     if (err instanceof RepoWriteConflict) {
       return requireBranchHead(client, branch);
