@@ -1,9 +1,11 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
+import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
 import { decoRepoPath } from "./deco-repo-path";
 import {
+  type CommittedRead,
   readCommittedJson,
   readCommittedMetaViaGit,
 } from "./read-committed-file";
@@ -100,6 +102,29 @@ export async function firstMeta(
     if (meta) return meta;
   }
   return null;
+}
+
+function lastSeenCommitted(virtualMcpId: string): boolean {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** A read that couldn't tell (`unavailable`) leaves what was known. */
+function rememberCommitted(
+  virtualMcpId: string,
+  kind: CommittedRead<LiveMeta>["kind"],
+): void {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    if (kind === "data") localStorage.setItem(key, "1");
+    if (kind === "absent") localStorage.removeItem(key);
+  } catch {
+    // Quota exceeded or privacy mode: both sources are asked again next time.
+  }
 }
 
 /**
@@ -296,6 +321,9 @@ export function useLiveMeta(
       const read = async (source: MetaSource) => {
         if (source.kind === "committed") {
           const committed = await readCommitted();
+          if (fastPreviewActive) {
+            rememberCommitted(params!.virtualMcpId, committed.kind);
+          }
           return committed.kind === "data" ? committed.data : null;
         }
         // Revalidate what we hold whenever the runtime gave us an etag to
@@ -314,8 +342,14 @@ export function useLiveMeta(
         );
       };
       // Fast Preview's sites often commit no schema, and that "not found" takes
-      // as long as reading the deployed one: ask for both at once.
-      const meta = await firstMeta(sources, read, fastPreviewActive);
+      // as long as reading the deployed one: ask for both at once. Not when the
+      // project was last seen committing it: the deployed site loads its whole
+      // schema to answer, and the answer would be dropped.
+      const together =
+        fastPreviewActive &&
+        sources[0]?.kind === "committed" &&
+        !lastSeenCommitted(params!.virtualMcpId);
+      const meta = await firstMeta(sources, read, together);
       if (meta) return meta;
       const err = new Error(
         "live meta unavailable (dev server down, no committed snapshot, no production fallback)",

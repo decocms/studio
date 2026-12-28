@@ -170,6 +170,16 @@ describe("firstMeta", () => {
     await expect(found).rejects.toThrow("rate limited");
   });
 
+  it("together: a later source that fails unused is dropped", async () => {
+    const { answers, read } = heldReads();
+    const found = firstMeta([COMMITTED, DEPLOYED], read, true);
+    answers.committed.resolve(schema("Committed"));
+    expect(await found).toEqual(schema("Committed"));
+    // Bun fails the run on a rejection nobody handles.
+    answers.production.reject(new Error("site down"));
+    await Bun.sleep(0);
+  });
+
   it("in turn: leaves the next source alone while the first may answer", async () => {
     const { started, answers, read } = heldReads();
     const found = firstMeta([COMMITTED, DEPLOYED], read, false);
