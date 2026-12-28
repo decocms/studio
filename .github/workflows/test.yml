@@ -216,15 +216,24 @@ jobs:
           test -f apps/api/dist/server/migrate.js
           test -f apps/api/dist/server/cli.js
 
-  test:
+  # Two halves, because one runner can't hold the whole suite: the workers of
+  # `bun test --parallel` grow until the run ends. In one piece it left a 16 GB
+  # runner with 600 MB free, and the runner died in 1 of every 15 runs ("The
+  # runner has received a shutdown signal"). A half peaks at 12 GB.
+  test-shard:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-latest
-    # The suite normally finishes in ~1 min. A single hung file under the
+    # A half normally finishes in ~1.5 min. A single hung file under the
     # parallel runner stalls the whole job silently (per-file output is
     # buffered, so the culprit prints nothing) — without this bound that's
     # GitHub's 6h default; it already cost one 50-minute zombie job.
     timeout-minutes: 10
+    strategy:
+      # One failing half shouldn't hide the other's result.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -236,7 +245,26 @@ jobs:
         # The root command discovers the same filename-based unit tier and runs
         # each file with Bun's per-file isolation. Integration, daemon E2E,
         # and Playwright suites have their own jobs below.
-        run: bun run test
+        run: bun run test --shard=${{ matrix.shard }}/2
+
+  # Aggregator carrying the required-check name, like `e2e` below.
+  test:
+    needs: [changes, test-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify shard results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "changes: $CHANGES, shards: $SHARDS"
+          # A failed changes job skips the shards, which must not read as a pass.
+          [ "$CHANGES" = "success" ] || exit 1
+          case "$SHARDS" in
+            success|skipped) exit 0 ;;
+            *) exit 1 ;;
+          esac
 
   # Playwright component tests for the sections-editor field widgets
   # (apps/web/ct). Self-contained — real chromium, no server/DB — gated to web
