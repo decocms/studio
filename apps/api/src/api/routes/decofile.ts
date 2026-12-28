@@ -33,6 +33,7 @@ import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-ur
 import type { RepositoryBinding } from "@decocms/shared/sdk/types";
 import {
   assertSafeDecoBlockKey,
+  DRAFT_TOKEN_HEADER,
   isReservedResolverBlockKey,
   PlaintextSecretError,
   sanitizeSecretsForPersistence,
@@ -74,6 +75,7 @@ import {
 } from "@/decofile/git-compat";
 import {
   DecofileTooLargeError,
+  mergedDocSha,
   readDecofileSnapshot,
   streamDocument,
 } from "@/decofile/read-decofile";
@@ -528,13 +530,28 @@ export function createDecofileRoutes(
         });
       }
 
+      const token = signScopeDraftToken(scope);
       const headers: Record<string, string> = {
         ETag: `"${version}"`,
         "Cache-Control": "no-store",
         "Access-Control-Allow-Origin": "*",
       };
       if (site !== undefined) headers["x-deco-draft-site"] = site;
-      if (c.req.header("if-none-match") === `"${version}"`) {
+      if (scope.userId) {
+        // The editor's browser keeps the document and asks if it changed. Its
+        // tag covers what the version doesn't, such as the project's path. When
+        // the fields around the decofile change, bump MERGED_DOC_FORMAT.
+        const tag = mergedDocSha(version, scope.packagePath, "doc");
+        headers.ETag = `"${tag}"`;
+        headers["Cache-Control"] = "private, no-cache";
+        headers[DRAFT_TOKEN_HEADER] = token;
+      }
+      // The edge weakens the tag of a response it compresses (`W/"…"`).
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      // An open editor asks with the version: has the draft moved?
+      if (known === headers.ETag || known === `"${version}"`) {
+        // The site may pull with this answer's token: see the body's end below.
+        await branchReady;
         return c.body(null, 304, headers);
       }
       headers["content-type"] = "application/json";
@@ -559,7 +576,6 @@ export function createDecofileRoutes(
         });
         return c.body(body, 200, headers);
       }
-      const token = signScopeDraftToken(scope);
       const doc = await snapshot.open({ version, pending });
       const body = streamDocument(doc, {
         prefix: `{"version":${JSON.stringify(version)},"token":${JSON.stringify(token)},"apiHost":${JSON.stringify(requestApiHost(c))},"decofile":`,

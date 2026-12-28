@@ -17,7 +17,7 @@
  *     apiHost: <authority serving this API>, decofile: {...} }
  *     where decofile keys are the percent-DECODED (until stable) stems of
  *     `.deco/blocks/*.json` files at the branch head.
- *   - ETag = `"<head sha>"`; If-None-Match on it -> 304.
+ *   - If-None-Match on `"<head sha>"` or on a session read's ETag -> 304.
  *   - PATCH writes land as ONE commit per request batch, blocks serialized as
  *     pretty-printed JSON + trailing newline; deleting a key removes EVERY
  *     alias file whose stem decodes to that key.
@@ -284,7 +284,6 @@ test.describe("decofile API", () => {
         "Compre%20Junto",
         "Hero",
       ]);
-      expect(res.headers()["etag"]).toBe(`"${body.version}"`);
 
       // Conditional re-read on the same head: 304, no body.
       const cached = await ctx.get(url, {
@@ -292,6 +291,20 @@ test.describe("decofile API", () => {
       });
       expect(cached.status()).toBe(304);
       expect((await cached.body()).length).toBe(0);
+
+      // The tag as a browser holds it once the edge compressed the response,
+      // answered with a grant of its own: the kept body's may have expired.
+      expect(res.headers()["cache-control"]).toBe("private, no-cache");
+      const kept = await ctx.get(url, {
+        headers: { "if-none-match": `W/${res.headers()["etag"]}` },
+      });
+      expect(kept.status()).toBe(304);
+      const freshToken = kept.headers()["x-deco-draft-token"]!;
+      const pulled = await anon.get(
+        `${url}?token=${encodeURIComponent(freshToken)}`,
+      );
+      expect(pulled.status()).toBe(200);
+      expect(pulled.headers()["cache-control"]).toBe("no-store");
 
       // Anonymous without token: 401.
       const noToken = await anon.get(url);
