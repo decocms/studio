@@ -250,7 +250,9 @@ export function createGuardedRedirectFetch(
         throw new Error("Too many redirects from the remote server");
       }
       const next = new URL(location, url);
-      const blocked = await guard(next.href);
+      const blocked = /^https?:$/.test(next.protocol)
+        ? await guard(next.href)
+        : "it leaves http(s)";
       if (blocked) {
         throw new Error(`Refusing to follow a redirect: ${blocked}`);
       }

@@ -7,7 +7,9 @@ import {
   it,
   setSystemTime,
 } from "bun:test";
+import { Hono } from "hono";
 import { sql } from "kysely";
+import { createDownstreamTokenRoutes } from "../../api/routes/downstream-token";
 import { hashOAuthToken } from "../../auth/mcp-session";
 import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import {
@@ -929,6 +931,216 @@ describe("permission requests", () => {
         expect(notices).toEqual([]);
         // None of these took the connection's turn.
         expect(await announce(id)).toEqual({ announced: true });
+      });
+    });
+
+    describe("saving its token gives it to the bot before the bot hears of it", () => {
+      const original = getSettings();
+      /** Each notice, and what the role had of the connection by then. */
+      const notices: { connection: string; role: string[] | undefined }[] = [];
+      const worker = Bun.serve({
+        port: 0,
+        fetch: async (req) => {
+          const { connection_id } = (await req.json()) as {
+            connection_id: string;
+          };
+          notices.push({
+            connection: connection_id,
+            role: (await rolePermissions())[connection_id],
+          });
+          return new Response(null, { status: 202 });
+        },
+      });
+      beforeAll(() =>
+        setGlobalSettings({
+          ...original,
+          channelsWorkers: {
+            whatsapp: { url: worker.url.origin, token: "wa-token" },
+          },
+        }),
+      );
+      afterEach(() => {
+        notices.length = 0;
+      });
+      afterAll(() => {
+        setGlobalSettings(original);
+        worker.stop(true);
+      });
+
+      /** The answer to saving a token, once the worker was told. */
+      async function save(
+        connectionId: string,
+        caller: Caller = owner,
+        change: (ctx: StudioContext) => void = () => {},
+      ) {
+        const told = notices.length;
+        const ctx = makeCtx("", caller);
+        change(ctx);
+        const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
+        app.use("*", async (c, next) => {
+          c.set("studioContext", ctx);
+          await next();
+        });
+        app.route("/", createDownstreamTokenRoutes());
+        const res = await app.request(
+          `/connections/${connectionId}/oauth-token`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ accessToken: `saved_${connectionId}` }),
+          },
+        );
+        expect(res.status).toBe(200);
+        for (let i = 0; i < 250 && notices.length === told; i++) {
+          await Bun.sleep(20);
+        }
+        const token = await new DownstreamTokenStorage(database.db, vault).get(
+          connectionId,
+        );
+        expect(token?.accessToken).toBe(`saved_${connectionId}`);
+        return (await res.json()) as {
+          success: boolean;
+          grant: { granted: boolean; grantee: unknown };
+        };
+      }
+      const removeFromRole = async (connectionId: string) => {
+        const { [connectionId]: _, ...rest } = await rolePermissions();
+        await database.db
+          .updateTable("organizationRole")
+          .set({ permission: JSON.stringify(rest) })
+          .where("organizationId", "=", ORG_ID)
+          .where("role", "=", BOT_EXTRAS_ROLE)
+          .execute();
+      };
+
+      it("for an owner or admin, and says so", async () => {
+        for (const [id, who] of [
+          ["conn_save_owner", owner],
+          ["conn_save_admin", admin],
+        ] as const) {
+          await connection(id, { oauth: false });
+          const before = await rolePermissions();
+          expect(await save(id, who)).toMatchObject({
+            success: true,
+            grant: { granted: true, grantee: { id: BOT, name: BOT } },
+          });
+          expect(await rolePermissions()).toEqual(
+            mergePermissions(before, { [id]: ["*"] }),
+          );
+          expect(notices).toEqual([{ connection: id, role: ["*"] }]);
+          notices.length = 0;
+        }
+      });
+
+      it("also when the OAuth proxy stored the token first", async () => {
+        const id = await connection("conn_save_proxied");
+        expect((await save(id)).grant.granted).toBe(true);
+        expect(notices).toEqual([{ connection: id, role: ["*"] }]);
+      });
+
+      it("the page's announcement right after it isn't a second one", async () => {
+        const id = await connection("conn_save_once", { oauth: false });
+        await save(id);
+        expect(
+          await PERMISSION_REQUEST_ANNOUNCE_CONNECTION.handler(
+            { connection_id: id },
+            makeCtx("PERMISSION_REQUEST_ANNOUNCE_CONNECTION", owner),
+          ),
+        ).toEqual({ announced: false });
+        expect(notices).toHaveLength(1);
+      });
+
+      it("saves and announces, granting nothing, for anyone the tool refuses", async () => {
+        const id = await connection("conn_save_refused", { oauth: false });
+        const before = await rolePermissions();
+        for (const who of [
+          member,
+          // The bot itself, with its key or in a session.
+          bot,
+          { ...bot, method: "session" },
+          // An owner's key or a token Studio issued isn't the person.
+          { ...owner, method: "apiKey" },
+        ] satisfies Caller[]) {
+          expect((await save(id, who)).grant).toEqual(notGranted);
+        }
+        for (const method of ["studioJwt", "mcpOAuth"] as const) {
+          const saved = await save(id, owner, (ctx) => {
+            ctx.auth.method = method;
+          });
+          expect(saved.grant).toEqual(notGranted);
+        }
+        expect(notices).toEqual(
+          Array(6).fill({ connection: id, role: undefined }),
+        );
+        // A person's connection, and one to this Studio.
+        for (const other of [
+          await connection("conn_save_person", {
+            createdBy: MEMBER,
+            oauth: false,
+          }),
+          await connection("conn_save_studio", {
+            url: "https://studio.example.com/mcp/self",
+            oauth: false,
+          }),
+        ]) {
+          expect((await save(other)).grant).toEqual(notGranted);
+        }
+        expect(await rolePermissions()).toEqual(before);
+      });
+
+      it("saves and announces when the grant fails", async () => {
+        const id = await connection("conn_save_failed", { oauth: false });
+        const saved = await save(id, owner, (ctx) => {
+          ctx.storage.permissionRequests = {
+            connectionForGrant: async () => {
+              throw new Error("database is down");
+            },
+          } as unknown as PermissionRequestStorage;
+        });
+        expect(saved).toMatchObject({ success: true, grant: notGranted });
+        expect(notices).toEqual([{ connection: id, role: undefined }]);
+      });
+
+      it("authorizing again keeps the access, and never gives back what an admin took", async () => {
+        const id = await connection("conn_save_again", { oauth: false });
+        await database.db
+          .updateTable("connections")
+          .set({ metadata: JSON.stringify({ kept: true }) })
+          .where("id", "=", id)
+          .execute();
+        await save(id);
+        expect((await save(id, admin)).grant.granted).toBe(true);
+        const stored = await new ConnectionStorage(database.db, vault).findById(
+          id,
+          ORG_ID,
+        );
+        expect(stored?.metadata).toMatchObject({ kept: true });
+
+        await removeFromRole(id);
+        // As after a failed refresh, which drops the token.
+        await new DownstreamTokenStorage(database.db, vault).delete(id);
+        notices.length = 0;
+        expect((await save(id)).grant).toEqual(notGranted);
+        expect(notices).toEqual([{ connection: id, role: undefined }]);
+        // Asked for by hand, it is given.
+        expect((await grant(id)).granted).toBe(true);
+        expect((await rolePermissions())[id]).toEqual(["*"]);
+      });
+
+      it("one approved by request and then removed isn't given back either", async () => {
+        const id = await connection("conn_save_approved", { oauth: false });
+        const request = await create({
+          kind: "role_grant",
+          permissions: { [id]: ["LIST_ORDERS"] },
+          reason: "Orders",
+        });
+        await decide(request.id, "approve", owner);
+        // Some of its tools is what the admin chose: not widened.
+        expect((await save(id)).grant).toEqual(notGranted);
+        expect((await rolePermissions())[id]).toEqual(["LIST_ORDERS"]);
+        await removeFromRole(id);
+        expect((await save(id)).grant).toEqual(notGranted);
+        expect((await rolePermissions())[id]).toBeUndefined();
       });
     });
   });

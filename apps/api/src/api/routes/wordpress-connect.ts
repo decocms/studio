@@ -378,7 +378,13 @@ async function grantToDex(
 ): Promise<boolean> {
   const dexId = await dexUserId(ctx.db);
   if (!dexId) return false;
-  return grantConnectionToBot(ctx, organizationId, dexId, connectionId);
+  return grantConnectionToBot(
+    ctx,
+    organizationId,
+    dexId,
+    connectionId,
+    "connect-wp",
+  );
 }
 
 /** A browser session of a member who may create connections, or why not. */

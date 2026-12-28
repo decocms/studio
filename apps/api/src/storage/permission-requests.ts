@@ -1,3 +1,4 @@
+import { BOT_EXTRAS_ROLE } from "@decocms/shared/auth/roles";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
 import { z } from "zod";
@@ -47,6 +48,12 @@ export function mergePermissions(a: Permission, b: Permission): Permission {
   }
   return out;
 }
+
+/**
+ * In a connection's metadata: when `bot-extras` last got tools of it. With
+ * the role no longer holding it, someone took it away.
+ */
+const BOT_GRANTED_AT = "botExtrasGrantedAt";
 
 const iso = (d: Date | string) => new Date(d).toISOString();
 
@@ -206,7 +213,8 @@ export class PermissionRequestStorage {
 
   /**
    * What granting a connection's creator on connect checks: who made it and
-   * their role in the org, and its type and status.
+   * their role in the org, its type and status, and whether `bot-extras` was
+   * ever given it (false for grants made before that was recorded).
    */
   async connectionForGrant(
     organizationId: string,
@@ -217,6 +225,7 @@ export class PermissionRequestStorage {
     creatorRole: string | null;
     type: string;
     status: string;
+    grantedToBotBefore: boolean;
   } | null> {
     const row = await this.db
       .selectFrom("connections as c")
@@ -232,6 +241,9 @@ export class PermissionRequestStorage {
         "c.status",
         "m.role",
         "u.name",
+        sql<boolean>`coalesce(c.metadata::jsonb ->> ${BOT_GRANTED_AT}, '') <> ''`.as(
+          "granted_before",
+        ),
       ])
       .where("c.organization_id", "=", organizationId)
       .where("c.id", "=", connectionId)
@@ -243,6 +255,7 @@ export class PermissionRequestStorage {
       creatorRole: row.role ?? null,
       type: row.connection_type,
       status: row.status,
+      grantedToBotBefore: row.granted_before,
     };
   }
 
@@ -394,7 +407,9 @@ export class PermissionRequestStorage {
 
   /**
    * Add permissions to a custom role, keeping what it has. Locked, so two
-   * approvals for the same role can't drop each other's additions.
+   * approvals for the same role can't drop each other's additions. For
+   * `bot-extras`, each connection also records that it was given
+   * (`BOT_GRANTED_AT`).
    */
   async addToRole(
     organizationId: string,
@@ -429,6 +444,21 @@ export class PermissionRequestStorage {
         })
         .where("id", "=", row.id)
         .execute();
+      const connections = Object.keys(permissions).filter((r) => r !== "self");
+      if (role === BOT_EXTRAS_ROLE && connections.length > 0) {
+        const mark = JSON.stringify({
+          [BOT_GRANTED_AT]: new Date().toISOString(),
+        });
+        await sql`
+          UPDATE connections SET metadata = (
+            CASE WHEN jsonb_typeof(metadata::jsonb) = 'object'
+              THEN metadata::jsonb ELSE '{}'::jsonb END || ${mark}::jsonb
+          )::text
+          WHERE organization_id = ${organizationId}
+            AND connection_type <> 'VIRTUAL'
+            AND id IN (${sql.join(connections)})
+        `.execute(trx);
+      }
       return true;
     });
   }
