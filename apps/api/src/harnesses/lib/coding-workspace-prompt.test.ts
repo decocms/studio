@@ -149,7 +149,12 @@ describe("buildCodingWorkspacePrompt", () => {
         blocksV8: true,
       });
       expect(prompt).toContain("This is a Blocks v8 site");
-      expect(prompt).toContain("`content_rpc` `blocks.apply`");
+      expect(prompt).toContain("`edit_open_draft`");
+      expect(prompt).toContain("JSON Pointer");
+      expect(prompt).toContain(
+        "Do not write the draft yourself with `content_rpc`",
+      );
+      expect(prompt).not.toContain("blocks.apply");
       expect(prompt).toContain("App Context");
       expect(prompt).toContain("Never call `publish` or `rollback`");
       expect(prompt).toContain("do not fall back to editing repository files");

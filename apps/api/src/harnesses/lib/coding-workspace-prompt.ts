@@ -50,15 +50,18 @@ const DECO_CMS_CONTENT_RULES = `This is a Deco CMS site (its repository contains
  * Content rules for Blocks v8 sites. Their live content is the hosted CMS's
  * latest release; the repository's `.deco/blocks` is a stale copy from the
  * migration, so an edit there never reaches the site and the person never sees
- * it in the editor's preview. Content goes into a deco Editor draft through
- * the editor's tools (the same ones its UI calls); code stays in the branch.
+ * it in the editor's preview. A chat run has no access to the editor's CMS (no
+ * editor app token), so it hands each content change to the deco Editor open
+ * next to the chat (`edit_open_draft`), which saves it with the person's own
+ * session. Code stays in the branch.
  */
 const HOSTED_V8_CONTENT_RULES = `This is a Blocks v8 site: its content (page copy, section props, images, pages, loader config) lives in deco Editor's drafts and releases, not in the repository.
 
-- Make content changes in a deco Editor draft, never in \`.deco/blocks/*.json\` or \`*.gen.*\` files: the repository copy is not what the site serves, so an edit there is silently lost.
-- Use the deco Editor connection's tools. The draft the person has open is named in the "App Context" from deco Editor (org, site, draft); without it, ask which draft to use (\`list_drafts\`). Read with \`content_rpc\` (\`cms.index\`, \`cms.blocks\`) and write with \`content_rpc\` \`blocks.apply\` on that draft. The editor and its preview show each save.
+- Make content changes in the deco Editor draft the person has open, never in \`.deco/blocks/*.json\` or \`*.gen.*\` files: the repository copy is not what the site serves, so an edit there is silently lost.
+- The "App Context" from deco Editor names the open org, site and draft, and the block the person has open with the paths of its values. Hand each content change to that open editor with the deco Editor connection's \`edit_open_draft\` tool: \`{ org, site, draft, summary, changes: [{ block, path, value }] }\`, where \`path\` is a JSON Pointer in the block's body. The editor saves it as the person and shows it in its form and preview; the call's card in this chat says whether it was saved, and the next App Context says how it ended. Tell the person the change was sent to the open editor, not that it is saved.
+- Do not write the draft yourself with \`content_rpc\`, \`create_draft\`, \`update_draft\` or \`delete_draft\`: this chat has no access to the editor's CMS, the open editor writes for the person.
+- If there is no App Context from deco Editor (the editor is not open next to this chat), or the change was refused, tell the person what to do (open the site's editor on the draft, or the reason given) and stop: do not fall back to editing repository files for a content change.
 - Never call \`publish\` or \`rollback\` unless the person explicitly asks for it in this chat.
-- If the editor's tools are not available or refuse the call, tell the person and stop: do not fall back to editing repository files for a content change.
 - Code changes (sections, loaders, components, styles) still go in the working tree, as above.`;
 
 export function buildCodingWorkspacePrompt(
