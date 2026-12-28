@@ -264,10 +264,34 @@ export function providerOf(source: string): ChannelProvider {
   return nativeProviderOf(source) ?? workerProvider(source);
 }
 
+/** What was just authorized, as `announceConnected` is told it. */
+export interface Connected {
+  organizationId: string;
+  connectionId: string;
+  app?: string;
+  name?: string;
+}
+
+/** Resumes Studio's own conversations that wait for a connection. Returns
+ *  whether there was any, those already resumed included. */
+type ConnectWaitsResumer = (connected: Connected) => Promise<boolean>;
+
+let resumeWaits: ConnectWaitsResumer | null = null;
+
+/** Set at boot (app.ts). Unset, only the sources hear. */
+export function setConnectWaitsResumer(
+  resume: ConnectWaitsResumer | null,
+): void {
+  resumeWaits = resume;
+}
+
 /**
- * Tells every source that waits for it that an org's MCP connection was just
- * authorized. Never throws (some callers don't await it): a source that fails is
- * logged, and the others still hear.
+ * An org's MCP connection was just authorized: resumes Studio's own
+ * conversations that sent its link. When there was none, tells every source
+ * that waits for it. Never both: until decocms/channels#517 the WhatsApp
+ * worker also keeps a wait for the links Studio sends through it, and would
+ * start a second run. Never throws (some callers don't await it): a source
+ * that fails is logged, and the others still hear.
  */
 export async function announceConnected(
   organizationId: string,
@@ -275,6 +299,15 @@ export async function announceConnected(
   app?: string,
   name?: string,
 ): Promise<void> {
+  try {
+    if (await resumeWaits?.({ organizationId, connectionId, app, name })) {
+      return;
+    }
+  } catch (error) {
+    console.warn(
+      `[channels] conversations waiting for a connection not read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   await Promise.all(
     CHANNEL_SOURCES.map(async (source) => {
       try {

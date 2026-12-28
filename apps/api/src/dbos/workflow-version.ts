@@ -188,5 +188,12 @@
  * its user and org there. A v25 run replayed on v26 would find `offer`
  * recorded where `provision` now runs. v25 runs are started again under v26
  * by the segment sweep, as for v22.
+ *
+ * Version 27 adds `channelConnectedWorkflow`, the notice that a connect link
+ * was authorized. It runs on the segment turns' queue
+ * (`channel-segment-turns`), which v26 pods take from too: one that dequeued
+ * it would find no such workflow and leave it PENDING, holding its segment's
+ * partition. The turns' own steps don't change; a v26 turn left behind is
+ * debounced again by the segment sweep.
  */
-export const DBOS_WORKFLOW_VERSION = "26";
+export const DBOS_WORKFLOW_VERSION = "27";

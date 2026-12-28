@@ -291,6 +291,10 @@ import {
   sweepChannelSegments,
 } from "@/automations/channel-segment-turn";
 import {
+  registerChannelConnectedWorkflow,
+  resumeConnectWaits,
+} from "@/automations/channel-connect-waits";
+import {
   registerChannelEventWorkflow,
   setChannelEventRuntime,
   setChannelEventStarter,
@@ -301,6 +305,7 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { allowedMessages } from "@/tools/channels/policy-gate";
+import { setConnectWaitsResumer } from "@/tools/channels/provider";
 import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
@@ -2304,6 +2309,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
+  registerChannelConnectedWorkflow();
   registerChannelEventWorkflow();
   registerDmTurnRetryWorkflow();
   registerNotificationDigestWorkflow();
@@ -2381,6 +2387,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     studioContextFactory: automationContextFactory,
     dexId: () => dexUserId(database.db),
   });
+  // A connection someone just authorized: the conversations that sent its
+  // link go on.
+  setConnectWaitsResumer((connected) =>
+    resumeConnectWaits(new ChannelsStorage(database.db), connected),
+  );
   const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
     automations: automationsStorage,

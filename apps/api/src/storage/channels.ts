@@ -3831,7 +3831,100 @@ export class ChannelsStorage {
       .where("fired_at", "is", null)
       .execute();
   }
+
+  // -------------------------------------------------------------------------
+  // Connect links sent from a conversation (`tools/channels/connect-links.ts`)
+  // -------------------------------------------------------------------------
+
+  /** Store a wait for each connect link sent from the thread `threadId`, when
+   *  it is a segment's. A link sent again renews its wait. Deletes the waits
+   *  that expired. */
+  async keepConnectWaits(input: {
+    organizationId: string;
+    threadId: string;
+    targets: ConnectTarget[];
+    expiresAt: Date;
+  }): Promise<void> {
+    const segment = await this.db
+      .selectFrom("channel_segments")
+      .select("id")
+      .where("organization_id", "=", input.organizationId)
+      .where("thread_id", "=", input.threadId)
+      .orderBy("last_message_at", "desc")
+      .limit(1)
+      .executeTakeFirst();
+    if (!segment) return;
+    await this.db
+      .deleteFrom("channel_connect_waits")
+      .where("expires_at", "<=", new Date())
+      .execute();
+    await this.db
+      .insertInto("channel_connect_waits")
+      .values(
+        input.targets.map((target) => ({
+          id: generatePrefixedId("chcw"),
+          organization_id: input.organizationId,
+          segment_id: segment.id,
+          kind: target.kind,
+          connection_id: target.connectionId,
+          expires_at: input.expiresAt,
+        })),
+      )
+      .onConflict((oc) =>
+        oc
+          .expression(sql`segment_id, kind, (coalesce(connection_id, ''))`)
+          .doUpdateSet((eb) => ({
+            // A new one: the workflow that resumes a wait is named by its id.
+            id: eb.ref("excluded.id"),
+            created_at: eb.ref("excluded.created_at"),
+            expires_at: eb.ref("excluded.expires_at"),
+            resumed_at: null,
+          })),
+      )
+      .execute();
+  }
+
+  /** The organization's unexpired waits for this connection and, with
+   *  `next`, for its next WordPress or repository. Includes those already
+   *  resumed. */
+  async connectWaits(input: {
+    organizationId: string;
+    connectionId: string;
+    next: "wordpress" | "repository" | null;
+  }): Promise<{ id: string; segmentId: string; resumed: boolean }[]> {
+    const rows = await this.db
+      .selectFrom("channel_connect_waits")
+      .select(["id", "segment_id", "resumed_at"])
+      .where("organization_id", "=", input.organizationId)
+      .where("expires_at", ">", new Date())
+      .where((eb) =>
+        eb.or([
+          eb("connection_id", "=", input.connectionId),
+          ...(input.next ? [eb("kind", "=", input.next)] : []),
+        ]),
+      )
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      segmentId: r.segment_id,
+      resumed: r.resumed_at !== null,
+    }));
+  }
+
+  async markConnectWaitResumed(id: string): Promise<void> {
+    await this.db
+      .updateTable("channel_connect_waits")
+      .set({ resumed_at: new Date() })
+      .where("id", "=", id)
+      .execute();
+  }
 }
+
+/** What a connect link waits for. A WordPress or a repository has no id
+ *  until it is connected, so its link waits for the organization's next one. */
+export type ConnectTarget =
+  | { kind: "connection"; connectionId: string }
+  | { kind: "wordpress" | "repository"; connectionId: null };
 
 type Db = Kysely<Database> | Transaction<Database>;
 
