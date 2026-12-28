@@ -8,11 +8,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { rm } from "node:fs/promises";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
 import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
-import { rm } from "node:fs/promises";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
