@@ -97,5 +97,5 @@ test.each([
   ["a Blocks v8 site", { blocksV8: true }],
   ["a plan without the CMS", { hasCms: false }],
 ])("reads nothing on %s", (_, change) => {
-  expect(readsFor(change)).toEqual({ content: null, schema: null });
+  expect(readsFor(change)).toEqual({ content: undefined, schema: undefined });
 });
