@@ -95,6 +95,24 @@ let treeListingsBytes = 0;
 const treeListingReads = createSingleFlight<GithubEntry[]>();
 const commitTreeReads = createSingleFlight<string>();
 
+/** What a listing of the decofile needs from a commit's `.deco/`. */
+interface DecoDirectory {
+  /** The merged artifact, only when this repo commits it (usually gitignored). */
+  gen: { sha: string; size?: number } | null;
+  /** The `blocks/` tree. */
+  blocksTreeSha: string | null;
+}
+/** Commit and `.deco/` path → its content. Same keys and expiry as above. */
+const decoDirectories = createTtlLruCache<DecoDirectory>({
+  ttlMs: TREE_CACHE_TTL_MS,
+  maxSize: 4096,
+  updateRecencyOnGet: true,
+});
+const decoDirectoryReads = createSingleFlight<DecoDirectory>();
+
+/** Where the contents API cuts a directory listing, without saying so. */
+const CONTENTS_LISTING_MAX_ENTRIES = 1000;
+
 function cachedTreeListing(key: string): GithubEntry[] | undefined {
   const hit = treeListings.get(key);
   if (!hit) return undefined;
@@ -297,6 +315,14 @@ interface GithubTreeEntry {
   type: "blob" | "tree" | "commit";
   sha: string;
   size?: number;
+}
+
+/** One child in the contents API's listing of a directory. */
+interface GithubContentsEntry {
+  name: string;
+  type: string;
+  sha: string;
+  size: number;
 }
 
 /** Tree write entry — `sha: null` deletes the path (Git Data API contract). */
@@ -840,31 +866,75 @@ export class GithubContentClient implements RepoContentClient {
     treeish: string,
     packagePath: string | null,
   ): Promise<TreeEntry[]> {
-    const rootTreeSha = await this.treeShaFor(treeish);
-    const decoSegments = [
-      ...(packagePath ? packagePath.split("/") : []),
-      ".deco",
-    ];
-    const decoTreeSha = await this.resolveSubtreeSha(rootTreeSha, decoSegments);
-    if (decoTreeSha === null) return []; // no `.deco/` in this project yet
     const decoDir = packagePath ? `${packagePath}/.deco` : ".deco";
-    const decoChildren = await this.treeShallow(decoTreeSha);
+    const { gen, blocksTreeSha } = await this.decoDirectory(treeish, decoDir);
     const out: TreeEntry[] = [];
-    // The merged artifact, only when this repo commits it (usually gitignored).
-    const gen = decoChildren.find(
-      (e) => e.type === "blob" && e.path === "blocks.gen.json",
-    );
-    if (gen) out.push({ ...gen, path: `${decoDir}/blocks.gen.json` });
-    const blocksDir = decoChildren.find(
-      (e) => e.type === "tree" && e.path === "blocks",
-    );
-    if (blocksDir) {
-      for (const child of await this.treeShallow(blocksDir.sha)) {
+    if (gen) {
+      out.push({ ...gen, type: "blob", path: `${decoDir}/blocks.gen.json` });
+    }
+    if (blocksTreeSha) {
+      for (const child of await this.treeShallow(blocksTreeSha)) {
         if (child.type !== "blob") continue;
         out.push({ ...child, path: `${decoDir}/blocks/${child.path}` });
       }
     }
     return out;
+  }
+
+  /** `.deco/` at a commit; both parts null when the project has none yet. */
+  private async decoDirectory(
+    treeish: string,
+    decoDir: string,
+  ): Promise<DecoDirectory> {
+    const key = `${await this.treeCacheKey(treeish)}:${decoDir}`;
+    const memo = decoDirectories.get(key);
+    if (memo) return memo;
+    return decoDirectoryReads.run(key, async () => {
+      const children = await this.directoryChildren(treeish, decoDir);
+      const gen = children.find(
+        (e) => e.type === "blob" && e.path === "blocks.gen.json",
+      );
+      const blocks = children.find(
+        (e) => e.type === "tree" && e.path === "blocks",
+      );
+      const directory: DecoDirectory = {
+        gen: gen ? { sha: gen.sha, size: gen.size } : null,
+        blocksTreeSha: blocks?.sha ?? null,
+      };
+      if (GIT_SHA.test(treeish)) decoDirectories.set(key, directory);
+      return directory;
+    });
+  }
+
+  /**
+   * A directory's direct children at a commit. The contents API answers in one
+   * call, where the trees take one per level of the path. The trees decide
+   * whatever it can't: a missing path, a path that isn't a directory, a listing
+   * that may be cut short, and a commit GitHub doesn't see yet, which must be
+   * an error and not an empty directory.
+   */
+  private async directoryChildren(
+    treeish: string,
+    path: string,
+  ): Promise<TreeEntry[]> {
+    const { json } = await this.call<unknown>(
+      "GET",
+      `${this.repoBase}/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(treeish)}`,
+      undefined,
+      { allow: [404] },
+    );
+    if (Array.isArray(json) && json.length < CONTENTS_LISTING_MAX_ENTRIES) {
+      return (json as GithubContentsEntry[]).flatMap((e) => {
+        if (e.type === "dir") return { path: e.name, type: "tree", sha: e.sha };
+        if (e.type !== "file") return [];
+        return { path: e.name, type: "blob", sha: e.sha, size: e.size };
+      });
+    }
+    const treeSha = await this.resolveSubtreeSha(
+      await this.treeShaFor(treeish),
+      path.split("/"),
+    );
+    return treeSha === null ? [] : this.treeShallow(treeSha);
   }
 
   getEntriesAtPaths(
