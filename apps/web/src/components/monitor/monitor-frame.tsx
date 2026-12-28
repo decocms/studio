@@ -1,3 +1,8 @@
+/** In the dark theme, good news is a bright green: the app's own is too close
+ *  to the background to read as a number or a dot. */
+export const MONITOR_FRAME =
+  "flex h-full min-h-0 flex-col overflow-auto dark:[--success:#32d74b] dark:[--success-foreground:var(--brand-foreground)]";
+
 /** The frame every Monitor view sits in, the one that scrolls. */
 
 import type { ReactNode } from "react";
@@ -17,7 +22,7 @@ export function MonitorFrame({
   children: ReactNode;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-auto">
+    <div className={MONITOR_FRAME}>
       {tabs}
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </div>

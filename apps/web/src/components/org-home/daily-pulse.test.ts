@@ -5,7 +5,6 @@ import {
   runningAgents,
   runsSeries,
   shippedSeries,
-  shippedSince,
   tasksNeedingMe,
 } from "./daily-pulse.ts";
 
@@ -214,61 +213,5 @@ describe("costSeriesMonthToDate", () => {
     expect(series).toHaveLength(20);
     expect(series[2]).toBe(7);
     expect(series.reduce((sum, day) => sum + day, 0)).toBe(7);
-  });
-});
-
-describe("shippedSince", () => {
-  const since = NOW - 86_400_000;
-
-  test("counts merged work at or after the window start", () => {
-    expect(
-      shippedSince(
-        [
-          task({ status: "done", updatedAt: daysAgo(0.5) }),
-          task({ status: "post_deploy_validation", updatedAt: daysAgo(0.5) }),
-          task({ status: "done", updatedAt: new Date(since).toISOString() }),
-        ],
-        since,
-      ),
-    ).toBe(3);
-  });
-
-  test("a card waiting on QA or its release has not shipped", () => {
-    expect(
-      shippedSince(
-        [
-          task({ status: "qa", updatedAt: daysAgo(0.5) }),
-          task({ status: "ready_for_deployment", updatedAt: daysAgo(0.5) }),
-        ],
-        since,
-      ),
-    ).toBe(0);
-  });
-
-  test("does not count what shipped before the window", () => {
-    expect(
-      shippedSince([task({ status: "done", updatedAt: daysAgo(2) })], since),
-    ).toBe(0);
-  });
-
-  test("an archived card did not ship", () => {
-    expect(
-      shippedSince(
-        [task({ status: "archived", updatedAt: daysAgo(0.5) })],
-        since,
-      ),
-    ).toBe(0);
-  });
-
-  test("an unparseable or missing timestamp never counts", () => {
-    expect(
-      shippedSince(
-        [
-          task({ status: "done", updatedAt: "not a date" }),
-          task({ status: "done", updatedAt: null }),
-        ],
-        since,
-      ),
-    ).toBe(0);
   });
 });

@@ -30,14 +30,6 @@ function shippedAt(task: TaskBoardItem): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-/** Cards that shipped at or after `since`. */
-export function shippedSince(
-  tasks: readonly TaskBoardItem[],
-  since: number,
-): number {
-  return tasks.filter((task) => (shippedAt(task) ?? -Infinity) >= since).length;
-}
-
 /** Cards stopped on a person, OLDEST first — a queue, not a feed. Blocked and
  *  handed-to-human cards are here because neither shows in an assignee
  *  filter. */

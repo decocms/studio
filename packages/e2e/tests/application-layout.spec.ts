@@ -49,7 +49,7 @@ test.describe("shared application layout", () => {
     await sidebar
       .getByRole("link", { name: "Back to home", exact: true })
       .click();
-    await expect(page).toHaveURL(new RegExp(`/${orgSlug}/home$`));
+    await expect(page).toHaveURL(new RegExp(`/${orgSlug}/monitoring$`));
     await expect(page.getByTestId("main-panel")).toBeVisible();
     expect(
       await originalSidebar!.evaluate((element) => element.isConnected),
@@ -119,11 +119,13 @@ test.describe("shared application layout", () => {
       .getByRole("link", { name: "Back to home", exact: true })
       .click();
     await expect(navigation).toBeHidden();
-    await expect(page).toHaveURL(new RegExp(`/${orgSlug}/home$`));
+    await expect(page).toHaveURL(new RegExp(`/${orgSlug}/monitoring$`));
+    // On a phone Monitor's header gives its row to the actions, so its own tabs
+    // name the page, not a title.
     await expect(
       page
-        .getByTestId("page-header")
-        .getByRole("heading", { name: "Home", exact: true }),
+        .locator('[data-slot="panel-toolbar"]')
+        .getByRole("button", { name: "Overview", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Expand sidebar", exact: true }),
