@@ -180,8 +180,7 @@ async function runFile(
     ok: code === 0,
     // glibc aborts on a corrupted heap ("malloc(): unsorted double linked list
     // corrupted") without Bun's banner, so a signal counts too.
-    crashed:
-      code !== 0 && (proc.signalCode !== null || BUN_CRASH.test(output)),
+    crashed: code !== 0 && (proc.signalCode !== null || BUN_CRASH.test(output)),
     output,
   };
 }
