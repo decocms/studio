@@ -80,10 +80,40 @@ export function toStudioProject(item: VirtualMcpItem): StudioProject | null {
   };
 }
 
-/** Which project is the store: the one matching the known domain, else the one in production, then the one with the org's slug. */
+/** A repository linked to the org in Settings → Repositories. */
+export interface LinkedRepo {
+  id: string;
+  /** `owner/name` (on GitLab, `group/sub/project`). */
+  path: string;
+}
+
+/** Whether the project's repository is one the org linked, so Plan can read it. */
+function repoIsLinked(
+  repo: NonNullable<StudioProject["repository"]>,
+  linked: readonly LinkedRepo[],
+): boolean {
+  if (repo.connection_id) return true;
+  const path = `${repo.owner}/${repo.name}`.toLowerCase();
+  return linked.some(
+    (l) =>
+      (repo.repository_id !== undefined && l.id === repo.repository_id) ||
+      l.path.toLowerCase() === path,
+  );
+}
+
+/**
+ * Which project is the store: the one matching the known domain, else the one
+ * in production, then the one with the org's slug, then the one with code
+ * (a repository the org linked first). Each criterion outweighs all the ones
+ * after it together, so a project with code only breaks ties.
+ */
 export function pickStudioProject(
   items: readonly VirtualMcpItem[],
-  opts: { orgSlug: string; domain?: string | null },
+  opts: {
+    orgSlug: string;
+    domain?: string | null;
+    linkedRepos?: readonly LinkedRepo[];
+  },
 ): StudioProject | null {
   const projects = items
     .map(toStudioProject)
@@ -91,11 +121,13 @@ export function pickStudioProject(
   if (projects.length === 0) return null;
   const bare = (d: string) => d.replace(/^www\./, "");
   const known = opts.domain ? bare(opts.domain) : null;
+  const linked = opts.linkedRepos ?? [];
   const score = (p: StudioProject) =>
-    (known && p.domain && bare(p.domain) === known ? 8 : 0) +
-    (p.domain ? 4 : 0) +
-    (p.site_slug === opts.orgSlug ? 2 : 0) +
-    (p.repository?.connection_id ? 1 : 0);
+    (known && p.domain && bare(p.domain) === known ? 16 : 0) +
+    (p.domain ? 8 : 0) +
+    (p.site_slug === opts.orgSlug ? 4 : 0) +
+    (p.repository ? 1 : 0) +
+    (p.repository && repoIsLinked(p.repository, linked) ? 2 : 0);
   return [...projects].sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 

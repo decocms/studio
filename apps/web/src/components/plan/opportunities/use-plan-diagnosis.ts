@@ -220,6 +220,21 @@ export function useUpdateStoreDomain() {
   });
 }
 
+/** Sets the site's repository (`owner/name`, or its URL off GitHub); null
+ *  goes back to the one detected in Studio. */
+export function useUpdateCodeRepo() {
+  const engine = useEngine();
+  return useMutation({
+    mutationFn: async (codeRepo: string | null) =>
+      (
+        await engine.call(SiteProfileSchema, "update_ux_site_profile", {
+          code_repo: codeRepo,
+        })
+      ).profile,
+    onSettled: () => invalidateSetup(engine),
+  });
+}
+
 /** The view's setup needs are read from the profile, so both refetch. */
 function invalidateSetup(engine: Engine) {
   return Promise.all([

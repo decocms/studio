@@ -404,9 +404,27 @@ export const SiteProfileSchema = z.object({
     .object({
       domain: z.string(),
       competitors: z.array(z.string()).optional(),
+      /** The repository a member picked; null = the one detected in Studio. */
+      code_repo: z.string().nullable().optional(),
+      sources: z
+        .object({
+          repository: z
+            .object({
+              owner: z.string(),
+              name: z.string(),
+              host: z.string().optional(),
+            })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
     })
     .nullable(),
 });
+export type SiteProfile = NonNullable<
+  z.infer<typeof SiteProfileSchema>["profile"]
+>;
 
 /** `update_ux_site_profile`: `warnings` are competitors kept but unchecked. */
 export const UpdateProfileSchema = SiteProfileSchema.extend({

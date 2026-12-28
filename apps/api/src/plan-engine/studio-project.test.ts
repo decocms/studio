@@ -147,6 +147,75 @@ describe("pickStudioProject", () => {
     ).toBe("loja");
   });
 
+  // A report agent and the real site, neither in production nor with the org's slug.
+  const report = {
+    id: "vir_report",
+    title: "Migration report",
+    metadata: { siteSlug: "loja-report" },
+  };
+  const site = (repository: Record<string, unknown>) => ({
+    id: "vir_site",
+    title: "Site",
+    metadata: {
+      siteSlug: "loja-site",
+      repository: { owner: "acme", name: "loja-site", ...repository },
+    },
+  });
+  const linkedRepos = [{ id: "repo_1", path: "acme/loja-site" }];
+
+  test("in a tie, the project with a repository wins, in any order", () => {
+    const withRepo = site({});
+    for (const items of [
+      [report, withRepo],
+      [withRepo, report],
+    ]) {
+      expect(pickStudioProject(items, { orgSlug: "org" })?.id).toBe("vir_site");
+    }
+  });
+
+  test("a repository the org linked beats one it did not", () => {
+    const other = {
+      id: "vir_other",
+      title: "Other",
+      metadata: {
+        siteSlug: "loja-other",
+        repository: { owner: "acme", name: "loja-other" },
+      },
+    };
+    const byId = site({ name: "renomeado", repositoryId: "repo_1" });
+    const byPath = site({});
+    for (const linked of [byId, byPath]) {
+      expect(
+        pickStudioProject([other, linked], { orgSlug: "org", linkedRepos })?.id,
+      ).toBe("vir_site");
+    }
+    expect(
+      pickStudioProject([other, byPath], {
+        orgSlug: "org",
+        linkedRepos: [{ id: "repo_1", path: "ACME/Loja-Site" }],
+      })?.id,
+    ).toBe("vir_site");
+  });
+
+  test("a repository does not beat the org's slug or production", () => {
+    const withRepo = site({ repositoryId: "repo_1" });
+    const bySlug = { ...report, metadata: { siteSlug: "org" } };
+    expect(
+      pickStudioProject([withRepo, bySlug], { orgSlug: "org", linkedRepos })
+        ?.id,
+    ).toBe("vir_report");
+    const inProduction = {
+      ...report,
+      metadata: { siteSlug: "x", productionUrl: "https://www.loja.example/" },
+    };
+    expect(
+      pickStudioProject([withRepo, inProduction], {
+        orgSlug: "loja-site",
+        linkedRepos,
+      })?.id,
+    ).toBe("vir_report");
+  });
+
   test("an org without a site returns null", () => {
     expect(pickStudioProject([agent], { orgSlug: "loja" })).toBeNull();
   });

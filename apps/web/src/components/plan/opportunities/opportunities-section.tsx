@@ -44,6 +44,7 @@ import {
 } from "./opportunity-view.ts";
 import { RunStatus } from "./run-status.tsx";
 import { SETUP_CARD_ID, SetupCard } from "./setup-card.tsx";
+import { SiteRepoRow, useRepoNeedDismissed } from "./site-repo.tsx";
 import { StoreDomainRow } from "./store-domain.tsx";
 import { usePlanDiagnosisStatus, useStoreView } from "./use-plan-diagnosis.ts";
 
@@ -319,9 +320,12 @@ function Gaps({ view, needs }: { view: StoreView; needs: CardNeeds }) {
 type CardNeeds = (SetupNeed & { key: SetupKey })[];
 
 /** The setup card shows once a need does not block a run, and then asks for
- *  every need; a blocking need alone is asked when a run is refused for it. */
-function cardNeeds(view: StoreView): CardNeeds {
-  const needs = setupNeeds(view);
+ *  every need; a blocking need alone is asked when a run is refused for it.
+ *  The repository is optional: once dismissed, the card stops asking. */
+function cardNeeds(view: StoreView, repoDismissed: boolean): CardNeeds {
+  const needs = setupNeeds(view).filter(
+    (n) => !(repoDismissed && n.key === "repository"),
+  );
   return needs.some((n) => !n.blocking) ? needs : [];
 }
 
@@ -337,6 +341,7 @@ function StoreSetup({ view, needs }: { view: StoreView; needs: CardNeeds }) {
         <SetupCard needs={needs} competitors={competitors} />
       )}
       {!asks("domain") && <StoreDomainRow known={current?.domain} />}
+      {!asks("domain") && !asks("repository") && <SiteRepoRow />}
       {!asks("competitors") && competitors.length > 0 && (
         <CompetitorsRow list={competitors} />
       )}
@@ -414,6 +419,7 @@ function StoreSection({
 }: OpportunitiesSectionProps) {
   const t = useT();
   const [{ language }] = usePreferences();
+  const [repoDismissed] = useRepoNeedDismissed();
   const query = useStoreView(goal);
   const view = query.data;
   const retry = () => void query.refetch();
@@ -436,7 +442,7 @@ function StoreSection({
   );
   const phase = sectionPhase(view);
   const eyebrow = scopeLine(view, t, language);
-  const needs = cardNeeds(view);
+  const needs = cardNeeds(view, repoDismissed);
   const setup = <StoreSetup view={view} needs={needs} />;
 
   if (phase.phase === "running") {
