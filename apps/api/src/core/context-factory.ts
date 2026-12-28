@@ -15,6 +15,7 @@ import type { Kysely } from "kysely";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
 import { CHANNELS_TOKEN_AUDIENCE, verifyStudioToken } from "../auth/jwt";
+import { isOrgHeldKey } from "../auth/org-held-keys";
 import { CredentialVault } from "../encryption/credential-vault";
 import { getSettings } from "../settings";
 import { getBaseUrl } from "./server-constants";
@@ -1352,6 +1353,17 @@ async function authenticateRequest(
             orgMetadata.id,
             memberRoleCache,
           );
+        }
+
+        // A person's key stops when they leave the organization, and works
+        // again if they come back. What the organization holds doesn't hang
+        // on who made it.
+        if (orgMetadata?.id && !role && !isOrgHeldKey(result.key)) {
+          console.warn("[Auth] API key refused: its owner left the org", {
+            apiKeyId: result.key.id,
+            organizationId: orgMetadata.id,
+          });
+          return { user: undefined };
         }
 
         // On-behalf-of: a self/loopback call authenticates with the

@@ -32,6 +32,22 @@ describe("createStudioContextFactory", () => {
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
+    // The mocked keys' owner, a member of the organizations they name.
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES ('user_1', 'user_1@test.com', true, 'User 1', ${now}, ${now})
+    `.execute(database.db);
+    for (const id of ["org_123", "org_a", "org_b"]) {
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES (${id}, ${id}, ${id}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt")
+        VALUES (${`mem_${id}`}, ${id}, 'user_1', 'member', ${now})
+      `.execute(database.db);
+    }
   });
 
   afterAll(async () => {

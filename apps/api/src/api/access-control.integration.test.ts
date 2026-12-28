@@ -248,6 +248,20 @@ describe("Access Control Integration Tests", () => {
       permissions,
     };
 
+    // A key opens nothing once its owner is out of the organization.
+    if (organizationId) {
+      await database.db
+        .insertInto("member")
+        .values({
+          id: `mem_${id}`,
+          userId,
+          organizationId,
+          role: "user",
+          createdAt: new Date().toISOString(),
+        })
+        .execute();
+    }
+
     // Store for verification
     testApiKeys.set(key, apiKey);
 

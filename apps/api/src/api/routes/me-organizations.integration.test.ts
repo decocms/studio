@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { sql } from "kysely";
 import { auth } from "../../auth";
 import { issueStudioToken } from "../../auth/jwt";
+import { ORG_CONNECTION_KEY_PURPOSE } from "../../auth/org-held-keys";
 import {
   closeTestPgDatabase,
   connectTestPgDatabase,
@@ -116,13 +117,16 @@ describe("GET /api/_me/organizations with a large membership", () => {
       permissions: {},
     });
 
-  const orgBoundApiKey = async (organizationId: string) =>
+  const orgBoundApiKey = async (
+    organizationId: string,
+    metadata: Record<string, unknown> = {},
+  ) =>
     (
       await auth.api.createApiKey({
         body: {
           userId: USER,
           name: `bound to ${organizationId}`,
-          metadata: { organization: { id: organizationId } },
+          metadata: { ...metadata, organization: { id: organizationId } },
         },
       })
     ).key;
@@ -169,6 +173,34 @@ describe("GET /api/_me/organizations with a large membership", () => {
       }),
     );
     expect(res.status).toBe(401);
+  });
+
+  it("refuses an API key while its owner is out of the organization", async () => {
+    const key = await orgBoundApiKey(LATE_ORG);
+    const status = async (token = key) =>
+      (
+        await app.fetch(
+          new Request("http://test/api/_me/organizations", {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        )
+      ).status;
+    const membership = await database.db
+      .deleteFrom("member")
+      .where("userId", "=", USER)
+      .where("organizationId", "=", LATE_ORG)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    expect(await status()).toBe(401);
+    // The key of the organization's own connection stays, whoever made it.
+    expect(
+      await status(
+        await orgBoundApiKey(LATE_ORG, { purpose: ORG_CONNECTION_KEY_PURPOSE }),
+      ),
+    ).toBe(200);
+
+    await database.db.insertInto("member").values(membership).execute();
+    expect(await status()).toBe(200);
   });
 
   it("lists every active membership for an unbound sessionless token", async () => {

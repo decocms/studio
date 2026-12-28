@@ -299,7 +299,11 @@ describe("org-scoped API coexistence", () => {
   });
 
   it("rejects an API key whose organization differs from the URL org", async () => {
-    mockApiKey("user_1", "org_2", "org_2");
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem_1_456', 'user_1', 'org_456', 'member', ${new Date().toISOString()})
+    `.execute(database.db);
+    mockApiKey("user_1", "org_456", "org_456");
 
     const res = await app.fetch(
       new Request("http://test/api/org_1/mcp/self", {
@@ -667,7 +671,11 @@ describe("org-scoped API coexistence", () => {
   it("legacy oauth-proxy mount blocks a non-member from another org's connection", async () => {
     await seedOAuthConnection();
     // Principal is authenticated but NOT a member of conn_oauth's org (org_1).
-    mockApiKey("user_outsider", "org_outsider", "org_outsider");
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem_outsider', 'user_outsider', 'org_456', 'member', ${new Date().toISOString()})
+    `.execute(database.db);
+    mockApiKey("user_outsider", "org_456", "org_456");
 
     const res = await app.fetch(
       new Request("http://studio.localhost/oauth-proxy/conn_oauth/register", {
