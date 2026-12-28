@@ -4,6 +4,7 @@ import { BUCKETS_PER_DAY, DAYS_AGO } from "./order-rules";
 const rowsBySql = new Map<string, Record<string, unknown>[]>();
 const failSql = new Set<string>();
 const paramsBySql = new Map<string, Record<string, string>>();
+let eventsSql = "";
 
 mock.module("../customer-lake/client", () => ({
   queryCustomerLake: async (
@@ -39,7 +40,10 @@ mock.module("../customer-lake/client", () => ({
       if (failSql.has("cards")) throw new Error("boom");
       return rowsBySql.get("cards") ?? [];
     }
-    if (sql.includes("uniqExactIf")) return rowsBySql.get("events") ?? [];
+    if (sql.includes("AS is_denial")) {
+      eventsSql = sql;
+      return rowsBySql.get("events") ?? [];
+    }
     return [];
   },
 }));
@@ -170,6 +174,17 @@ describe("loadStoreDay", () => {
     expect(day?.days[1].placed.every((n, b) => n === 1000 + b)).toBe(true);
     expect(day?.days[2].placed.every((n) => n === 0)).toBe(true);
     expect(day?.days[7].placed.every((n) => n === 0)).toBe(true);
+  });
+
+  // The mock can't run SQL: this only pins what makes an order count once, at
+  // the request a store may approve days later.
+  it("asks for each order's first cancellation event, the customer's request included", async () => {
+    await loadStoreDay("org", "conn", new Date());
+
+    expect(eventsSql).toContain("min(changed_at) AS first_at");
+    expect(eventsSql).toContain("'waiting-for-seller-decision'");
+    expect(eventsSql).toContain("GROUP BY order_id, is_denial");
+    expect(eventsSql).not.toMatch(/intDiv\(toHour\(changed_at/);
   });
 
   it("splits channels by day from one row per channel and day", async () => {

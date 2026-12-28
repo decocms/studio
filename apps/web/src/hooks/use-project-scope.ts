@@ -114,15 +114,14 @@ export function useProjectScope(): ProjectScope {
       });
       return;
     }
-    // The org has the same Context, Monitor and Plan, so leaving keeps them.
+    // The org has the same Context and Plan, so leaving keeps them; the rest
+    // lands on its home, Monitor.
     const sameDestination =
       currentView === "files"
         ? DESTINATION_ROUTE.library
-        : currentView === "monitoring"
-          ? DESTINATION_ROUTE.monitoring
-          : currentView === "plan"
-            ? DESTINATION_ROUTE.plan
-            : DESTINATION_ROUTE.home;
+        : currentView === "plan"
+          ? DESTINATION_ROUTE.plan
+          : DESTINATION_ROUTE.monitoring;
     navigate({ to: sameDestination, params: { org }, search });
   };
 

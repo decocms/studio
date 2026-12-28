@@ -59,7 +59,7 @@ export function FloatingReleaseCard() {
   const leafPath = useLeafRoutePath();
   const activeTab = useActivePanelTabId();
   const inProject = !!scopeId;
-  const onOrgHome = leafPath === DESTINATION_ROUTE.home && !scopeId;
+  const onOrgHome = leafPath === DESTINATION_ROUTE.monitoring && !scopeId;
   /** Preview, Content and Code are the one Site Editor surface, so the tab
    *  bar and branch selector are on screen for all three — the same predicate
    *  the sidebar row uses to stay lit. */

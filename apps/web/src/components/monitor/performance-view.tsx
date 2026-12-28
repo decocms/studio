@@ -64,7 +64,7 @@ import { KEYS } from "@/lib/query-keys";
 import {
   useProjectContext,
   useVirtualMCP,
-  useVirtualMCPsNonBlocking,
+  useVirtualMCPsNonBlockingRead,
 } from "@/sdk";
 import { weightedMean } from "./aggregate";
 import { RankedList } from "./analytics/panels";
@@ -1061,12 +1061,14 @@ function OrgPerformance({
   const { org } = useProjectContext();
   const [range, setRange] = useState<Range>("7d");
   const prev = previousWindow(range);
-  const entities = useVirtualMCPsNonBlocking();
+  const { items: entities, settled: known } = useVirtualMCPsNonBlockingRead();
   // A Blocks v8 site's traffic is its own telemetry, read in the project, not the CDN's.
   const v8 = projects.map((p) =>
     blocksV8Project(entities.find((e) => e.id === p.id)),
   );
-  const onCdn = projects.filter((_, i) => !v8[i]);
+  // Until the projects load, none reads as v8: reading the CDN then would show
+  // numbers that vanish once they do.
+  const onCdn = known ? projects.filter((_, i) => !v8[i]) : [];
   const base = (p: SiteProject) =>
     `/api/${org.slug}/monitor/${encodeURIComponent(p.analyticsSite)}`;
   const summaries = useQueries({
@@ -1089,7 +1091,7 @@ function OrgPerformance({
     ),
   });
   const action = <RangeAction value={range} onChange={setRange} />;
-  const loading = summaries.some((q) => q.isLoading);
+  const loading = !known || summaries.some((q) => q.isLoading);
 
   const all = projects
     .map((project, i) => {
@@ -1122,6 +1124,8 @@ function OrgPerformance({
     </p>
   );
 
+  // No CDN traffic is expected from them, so "no traffic" would read as missing data.
+  const allV8 = all.length > 0 && all.every((r) => r.v8);
   if (!loading && serving.length === 0) {
     const failed = unread.length === all.length ? unread[0]?.error : null;
     return (
@@ -1139,8 +1143,16 @@ function OrgPerformance({
             {unreadNote}
             <EmptyState
               icon={<Globe01 className="size-5" />}
-              title={t("monitor.performance.org.emptyTitle")}
-              description={t("monitor.performance.org.emptyDesc")}
+              title={
+                allV8
+                  ? t("monitor.performance.org.v8Title")
+                  : t("monitor.performance.org.emptyTitle")
+              }
+              description={
+                allV8
+                  ? t("monitor.performance.org.v8Desc")
+                  : t("monitor.performance.org.emptyDesc")
+              }
             />
           </>
         )}
@@ -1168,66 +1180,74 @@ function OrgPerformance({
       : [];
   });
 
-  return (
-    <>
-      {action}
-      {loading && serving.length === 0 ? (
+  // Nothing read yet: the project list would turn into the empty state once
+  // the reads come back without traffic, so it waits with the numbers.
+  if (loading && serving.length === 0) {
+    return (
+      <>
+        {action}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <Skeleton key={i} className="h-28" />
           ))}
         </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.requests")}
-              value={formatNumber(requests)}
-              caption={
-                comparable && (
-                  <Trend
-                    change={relativeChange(
-                      requests,
-                      sum((s) => s.total_requests, "previous"),
-                    )}
-                    better="none"
-                    reference=""
-                  />
-                )
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.cacheHit")}
-              value={formatRatio(weightedMean(cache) ?? 0)}
-              caption={
-                <Spread
-                  values={cache}
-                  format={formatRatio}
-                  lowerIsBetter={false}
+        <Skeleton className="h-64" />
+      </>
+    );
+  }
+
+  return (
+    <>
+      {action}
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.requests")}
+            value={formatNumber(requests)}
+            caption={
+              comparable && (
+                <Trend
+                  change={relativeChange(
+                    requests,
+                    sum((s) => s.total_requests, "previous"),
+                  )}
+                  better="none"
+                  reference=""
                 />
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.avgLatency")}
-              value={formatMs(weightedMean(latency))}
-              caption={
-                <Spread values={latency} format={formatMs} lowerIsBetter />
-              }
-            />
-            <MetricCard
-              title={t("mainPanelTabs.cdnTab.errors5xx")}
-              value={formatNumber(errors)}
-              caption={
-                <span className="text-meta">
-                  {t("monitor.performance.errorShare", {
-                    share: shareOf(errors, requests),
-                  })}
-                </span>
-              }
-            />
-          </div>
+              )
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.cacheHit")}
+            value={formatRatio(weightedMean(cache) ?? 0)}
+            caption={
+              <Spread
+                values={cache}
+                format={formatRatio}
+                lowerIsBetter={false}
+              />
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.avgLatency")}
+            value={formatMs(weightedMean(latency))}
+            caption={
+              <Spread values={latency} format={formatMs} lowerIsBetter />
+            }
+          />
+          <MetricCard
+            title={t("mainPanelTabs.cdnTab.errors5xx")}
+            value={formatNumber(errors)}
+            caption={
+              <span className="text-meta">
+                {t("monitor.performance.errorShare", {
+                  share: shareOf(errors, requests),
+                })}
+              </span>
+            }
+          />
         </div>
-      )}
+      </div>
       {unreadNote}
       {sites.length > 0 && <StackedRequests sites={sites} />}
       <section className="surface shrink-0 overflow-hidden">

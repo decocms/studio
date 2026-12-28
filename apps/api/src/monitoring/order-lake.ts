@@ -1,9 +1,10 @@
 /**
  * One store's day in the customer lake, as the order rules read it: orders by
- * creation time, cancellations and payment denials by when they happened, per
- * 15-minute bucket of the store's local day, for day 0 and the days the rules
- * compare it with. The sweep reads it at its scheduled time; the Monitor UI
- * reads the same function, so the chart shows what the sweep judged.
+ * creation time, cancellations by when they were first asked for or made, and
+ * payment denials by when they happened, per 15-minute bucket of the store's
+ * local day, for day 0 and the days the rules compare it with. The sweep reads
+ * it at its scheduled time; the Monitor UI reads the same function, so the
+ * chart shows what the sweep judged.
  *
  * Runs as the org's own lake user, so the row policy applies.
  */
@@ -77,14 +78,28 @@ const HOURLY_SQL = byDay(
   ["placed", "revenue"],
 );
 
-// uniqExact absorbs hook retries that wrote the same event twice.
+// An order counts as canceled once, at its first cancellation event. VTEX sends
+// several (`request-cancel`, `cancel`, `canceled`), and a store approves requests
+// in batches, days after customers made them: counted at each event, such a batch
+// reads as a spike. Reading 60 days back finds the first event behind one on the
+// oldest reference day: VTEX has repeated a `cancel` 30 days later. Denials count
+// at every event; uniqExact absorbs hook retries that wrote the same one twice.
 const EVENTS_SQL = byDay(
   `
-  SELECT ${daysAgo("changed_at")} AS days_ago, ${bucket("changed_at")} AS bucket,
-    uniqExactIf(order_id, status = 'canceled' AND source_status != 'payment-denied') AS canceled,
-    uniqExactIf(order_id, source_status = 'payment-denied') AS denied
-  FROM customer_lake.order_events
-  WHERE connection_id = {conn:String} AND ${inRange("changed_at")}
+  SELECT ${daysAgo("first_at")} AS days_ago, ${bucket("first_at")} AS bucket,
+    uniqExactIf(order_id, NOT is_denial) AS canceled,
+    uniqExactIf(order_id, is_denial) AS denied
+  FROM (
+    SELECT order_id, source_status = 'payment-denied' AS is_denial, min(changed_at) AS first_at
+    FROM customer_lake.order_events
+    WHERE connection_id = {conn:String}
+      AND (status = 'canceled' OR source_status IN ('payment-denied', 'waiting-for-seller-decision'))
+      AND changed_at < ${AT}
+      AND (changed_at >= ${AT} - INTERVAL 60 DAY
+           OR changed_at BETWEEN ${AT} - INTERVAL 395 DAY AND ${AT} - INTERVAL 363 DAY)
+    GROUP BY order_id, is_denial, if(is_denial, changed_at, NULL)
+  )
+  WHERE ${inRange("first_at")}
   GROUP BY days_ago, bucket`,
   ["canceled", "denied"],
 );
