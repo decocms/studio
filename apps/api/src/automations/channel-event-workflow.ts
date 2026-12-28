@@ -27,7 +27,12 @@
  *      stays silent too (`handOverAnswer`). Tried 3 times; a policy that
  *      can't be read leaves the batch unoffered, for the sweep, and a
  *      hand-over unsettled.
- *   3. `offer`: those to the org's message triggers, each claim and
+ *   3. `provision`, for a batch on the number's own connection
+ *      (`CHANNELS_PROVISION_DM_CONNECTION_ID`) with a recent DM from a
+ *      phone the policy lets through: one with no account gets its user and
+ *      org (`provisionDmFounders`), so the offer finds Dex's DM automation
+ *      there. Tried 5 times; then the batch is offered all the same.
+ *   4. `offer`: those to the org's message triggers, each claim and
  *      placement in one transaction (`offerIngestedMessages`): a
  *      conversation trigger places each in its segment, any other enqueues
  *      one plain run per message; marked offered once every trigger
@@ -36,9 +41,9 @@
  *      in a workflow of its own (`debounceSegmentTurn`). Failures are
  *      offered again after a durable sleep; a claimed message isn't placed
  *      twice.
- *   4. `tidy`: people's pictures and the folders of deleted messages, also
+ *   5. `tidy`: people's pictures and the folders of deleted messages, also
  *      after an offer that never settles.
- *   5. `afterStore`, for a native delivery only: what its provider fetches
+ *   6. `afterStore`, for a native delivery only: what its provider fetches
  *      once the events are stored (`afterWebhookStored`: Jira's attachment
  *      files and people's pictures).
  *
@@ -61,6 +66,16 @@ import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { isOrgBlocked } from "@/core/org-notice-gate";
+import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
+import {
+  dmFoundersOf,
+  provisionDmFounders,
+  provisionNeverPasses,
+} from "@/tools/channel-accounts/dm-provision";
+import type {
+  ProvisionChannelAccountInput,
+  ProvisionedChannelAccount,
+} from "@/tools/channel-accounts/provision";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { gateChannelMessages } from "@/tools/channels/policy-gate";
 import { webhookScope } from "@/tools/channels/native/webhook";
@@ -131,6 +146,12 @@ export interface ChannelEventRuntime {
   db: Kysely<Database>;
   /** The connections' credentials, for a native delivery's `parse`. */
   credentials?: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  /** Gives a phone with no account its user and org
+   *  (`provisionChannelAccount`), for the `provision` step. Unset, nothing
+   *  is provisioned. */
+  provisionAccount?: (
+    input: ProvisionChannelAccountInput,
+  ) => Promise<ProvisionedChannelAccount>;
 }
 
 let runtime: ChannelEventRuntime | null = null;
@@ -449,7 +470,9 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
     const messages = allowed.flatMap((i) => stored.messages[i] ?? []);
     const refused = refusedHandOvers(stored.messages, messages);
     if (messages.length > 0) {
-      await offer({ ...stored, messages }, input.receivedAt, refused);
+      const passed = { ...stored, messages };
+      await provision(input, passed);
+      await offer(passed, input.receivedAt, refused);
     } else if (stored.handsOver) {
       // Nothing of it left to offer: none of it is taken now.
       await DBOS.setEvent<HandedAnswer>(
@@ -609,6 +632,48 @@ export function neverStores(err: unknown): boolean {
     code.startsWith("42") ||
     (code.startsWith("23") && code !== "23505")
   );
+}
+
+/**
+ * `provision`: the founders whose DM to the number the policy let through
+ * get an org before the offer. Runs only for a batch on the number's
+ * connection with a recent DM from a phone (`dmFoundersOf`), which the input
+ * and the recorded outputs of `store` and `policy` decide, so a replay runs
+ * the same steps. Tried 5 times, or once on a failure no retry passes; then
+ * logged, and the offer goes on without it.
+ */
+async function provision(
+  input: ChannelEventInput,
+  passed: Extract<Stored, { ok: true }>,
+): Promise<void> {
+  const { db, provisionAccount } = requireRuntime();
+  if (input.connectionId !== dmSourceConnectionId() || !provisionAccount) {
+    return;
+  }
+  const founders = dmFoundersOf(
+    passed.source,
+    passed.messages,
+    input.receivedAt,
+  );
+  if (founders.length === 0) return;
+  try {
+    await DBOS.runStep(
+      () => provisionDmFounders({ db, provision: provisionAccount }, founders),
+      {
+        name: "provision",
+        retriesAllowed: true,
+        maxAttempts: 5,
+        intervalSeconds: 1,
+        backoffRate: 2,
+        shouldRetry: (err) => !provisionNeverPasses(err),
+      },
+    );
+  } catch (err) {
+    console.error(
+      `[channels] connection ${input.connectionId}: a founder's DM was not provisioned; it is offered without an org (workflow ${DBOS.workflowID})`,
+      err,
+    );
+  }
 }
 
 /** Rounds of an offer while some of it fails (1s + 2s of waits). An offer
