@@ -156,6 +156,11 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
       author_name: label.optional(),
       ts: stamp,
       text: text.optional(),
+      /**
+       * What the source read from its files, such as a voice note's words.
+       * Empty: there is nothing to read. An automation that answers a voice
+       * note waits for one or the other (`automations/channel-files.ts`).
+       */
       derived_text: text.optional(),
       kind: label.optional(),
       reply_to: id.optional(),
