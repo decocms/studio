@@ -12,12 +12,10 @@
  * on the `jira-channel` queue) is gone: the `channelEvent` run does its work.
  */
 
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { type ChannelEvent, ChannelsStorage } from "@/storage/channels";
 import { JiraIntegrationStorage } from "@/storage/jira-integrations";
-import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database, OrgJiraIntegration } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
@@ -123,9 +121,9 @@ export interface JiraChannelJob {
 }
 
 /**
- * The integration's channel job, or why there is none: an org without
- * `channels_enabled` ingests nothing, the same gate as the hub forwarder's.
- * `media: false` leaves files `pending` (a test without object storage).
+ * The integration's channel job, or why there is none: an integration with
+ * no channel connection ingests nothing. `media: false` leaves files
+ * `pending` (a test without object storage).
  */
 export async function jiraChannelJob(
   rt: JiraChannelRuntime,
@@ -152,12 +150,6 @@ async function jobOf(
   opts: { avatars?: boolean; media?: boolean },
 ): Promise<JiraChannelJob | { skipped: string }> {
   if (!integration.connectionId) return { skipped: "no channel connection" };
-  const settings = await new OrganizationSettingsStorage(rt.db).get(
-    integration.organizationId,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-    return { skipped: "channels not enabled" };
-  }
   const target = {
     organizationId: integration.organizationId,
     connectionId: integration.connectionId,
@@ -222,11 +214,10 @@ async function planEvent(
  * A verified webhook delivery to a Jira channel connection, as the events
  * that bring its boards in line: the Jira provider's `handleWebhook`, in
  * the `channelEvent` run's `parse` step. None for an event the channel
- * doesn't handle, a connection with no integration, or an org without
- * `channels_enabled`. Only ids are taken from the payload: the content is
- * read from Jira with the integration's credential. A read that fails is
- * logged and maps to nothing (the sweep reads the issue again), as is a
- * board skipped.
+ * doesn't handle or a connection with no integration. Only ids are taken
+ * from the payload: the content is read from Jira with the integration's
+ * credential. A read that fails is logged and maps to nothing (the sweep
+ * reads the issue again), as is a board skipped.
  */
 export async function jiraDeliveryEvents(
   rt: JiraChannelRuntime,

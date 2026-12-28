@@ -140,7 +140,6 @@ describe("AUTOMATION_TRIGGER_ADD github_pull_request", () => {
 function channelContext(
   opts: {
     canRead?: boolean;
-    channelsEnabled?: boolean;
     /** Connection id → its organization; missing means not found. */
     connections?: Record<string, string>;
     conversations?: string[];
@@ -200,11 +199,6 @@ function channelContext(
           opts.jiraConnection && opts.jiraConnection === connectionId
             ? { connectionId }
             : null,
-      },
-      organizationSettings: {
-        get: async () => ({
-          flags: { channels_enabled: opts.channelsEnabled ?? true },
-        }),
       },
       channels: {
         connectionById: async (id: string) =>
@@ -462,7 +456,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       ],
       [{ connections: {} }, /Channel connection chan_1 not found/],
       [{ canRead: false }, /can't read channel messages/],
-      [{ channelsEnabled: false }, /Channels are not enabled/],
     ] as const) {
       const { ctx, added } = eventContext("whatsapp", opts);
       await expect(add(ctx, { event_type: "message" })).rejects.toThrow(error);

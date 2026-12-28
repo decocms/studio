@@ -21,7 +21,6 @@ import {
   ChannelClaimNeedsCodeError,
 } from "../../storage/channel-accounts";
 import { ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { PermissionRequestStorage } from "../../storage/permission-requests";
 import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
@@ -375,9 +374,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     // Dex in it: where the provisioned org's DM channel comes from, and
     // what codes are sent through.
     await addMember(DEX_ID, SOURCE_ORG, BOT_MEMBER_ROLE);
-    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
-      flags: { channels_enabled: true },
-    });
     const channels = new ChannelsStorage(database.db);
     const created = await channels.createConnection({
       organizationId: SOURCE_ORG,

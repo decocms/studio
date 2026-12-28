@@ -6,9 +6,8 @@
  * step that never throws, so one broken connection doesn't stop the others.
  *
  * A no-op without CHANNELS_SOURCE_DATABASE_URL, and it only copies into
- * connections a deployment admin linked to the hub, in orgs with
- * `channels_enabled` on. Labels and visibility are Studio's: the copy brings
- * neither (see `hub-forwarder.ts`). The copy also
+ * connections a deployment admin linked to the hub. Labels and visibility are
+ * Studio's: the copy brings neither (see `hub-forwarder.ts`). The copy also
  * finds the files workers stored for its messages and removes those of
  * messages deleted or withheld (see `hub-forwarder.ts`). After each
  * connection's copy, a bounded pass keeps its people's pictures in the org's
