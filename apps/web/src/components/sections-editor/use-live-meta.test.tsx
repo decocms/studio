@@ -108,8 +108,10 @@ async function open(committed: LiveMeta | null) {
   await waitFor(() => expect(asked.length).toBeGreaterThan(0));
   const atOnce = [...asked];
   branch.resolve(committed);
-  await waitFor(() => expect(result.current.data).toBeDefined());
-  const { data } = result.current;
+  const data = await waitFor(() => {
+    expect(result.current.data).toBeDefined();
+    return result.current.data;
+  });
   unmount();
   queryClient.clear();
   return { atOnce, asked: [...asked], data };
