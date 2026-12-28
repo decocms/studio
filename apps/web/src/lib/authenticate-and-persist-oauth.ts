@@ -3,6 +3,19 @@ import {
   isConnectionAuthenticated,
   type OAuthTokenInfo,
 } from "@/lib/mcp-oauth";
+import { z } from "zod";
+
+const SavedTokenSchema = z.object({
+  grant: z.object({
+    granted: z.boolean(),
+    grantee: z
+      .object({ id: z.string(), name: z.string().nullable() })
+      .nullable(),
+  }),
+});
+
+/** Whether saving the token gave the connection to the bot that created it. */
+export type ConnectionGrant = z.infer<typeof SavedTokenSchema>["grant"];
 
 export interface AuthenticateAndPersistParams {
   connectionId: string;
@@ -59,7 +72,8 @@ export async function authenticateAndPersistOAuth({
 }
 
 /** Store an OAuth result on the connection; `persistFallback` keeps the raw
- * token when the full grant cannot be stored. */
+ * token when the full grant cannot be stored. Returns what the server did for
+ * the bot that created the connection, or null when it didn't say. */
 export async function persistOAuthToken({
   connectionId,
   orgSlug,
@@ -69,7 +83,10 @@ export async function persistOAuthToken({
 }: Pick<
   AuthenticateAndPersistParams,
   "connectionId" | "orgSlug" | "persistFallback"
-> & { token: string; tokenInfo: OAuthTokenInfo | null }): Promise<void> {
+> & {
+  token: string;
+  tokenInfo: OAuthTokenInfo | null;
+}): Promise<ConnectionGrant | null> {
   if (tokenInfo) {
     try {
       const response = await fetch(
@@ -89,11 +106,18 @@ export async function persistOAuthToken({
           }),
         },
       );
-      if (!response.ok) await persistFallback(token);
+      if (response.ok) {
+        const saved = SavedTokenSchema.safeParse(
+          await response.json().catch(() => null),
+        );
+        return saved.success ? saved.data.grant : null;
+      }
+      await persistFallback(token);
     } catch {
       await persistFallback(token);
     }
   } else {
     await persistFallback(token);
   }
+  return null;
 }
