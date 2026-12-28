@@ -30,8 +30,9 @@ import type { ConnectionEntity } from "./schema";
 
 const LIST_CONCURRENCY = 8;
 const DESCRIPTION_CHARS = 400;
+const BYTES_PER_MB = 1024 * 1024;
 // arguments is forwarded as-is to the connection's MCP server; bound its size.
-const MAX_ARGUMENTS_BYTES = 256 * 1024;
+const MAX_ARGUMENTS_MB = 2;
 
 /**
  * The connections the caller may reach. A run's key names them itself (one
@@ -158,6 +159,22 @@ export function unknownArgumentsMessage(
   return unknown.length > 0
     ? unknownKeysMessage(unknown, `arguments for ${toolName}`, accepted)
     : null;
+}
+
+/** The message for arguments over the size limit, or `null` when they fit. */
+export function oversizedArgumentsMessage(
+  args: Record<string, unknown>,
+): string | null {
+  const bytes = Buffer.byteLength(JSON.stringify(args));
+  if (bytes <= MAX_ARGUMENTS_MB * BYTES_PER_MB) return null;
+  // Rounded up, so a payload just over the limit does not read as equal to it.
+  const size = (Math.ceil((bytes / BYTES_PER_MB) * 10) / 10).toFixed(1);
+  return (
+    `The arguments are ${size} MB, over the ${MAX_ARGUMENTS_MB} MB limit, so ` +
+    "nothing was sent to the connection. Base64 makes a file about a third " +
+    "larger: keep an attached file under 1.4 MB, or pass a link if the tool " +
+    "accepts one."
+  );
 }
 
 /** Lowercased words of two or more characters; `_` and `-` split words. */
@@ -293,11 +310,8 @@ export const CONNECTION_TOOL_CALL = defineTool({
     arguments: z
       .record(z.string(), z.unknown())
       .default({})
-      .refine(
-        (args) =>
-          new TextEncoder().encode(JSON.stringify(args)).byteLength <=
-          MAX_ARGUMENTS_BYTES,
-        { message: `arguments exceeds ${MAX_ARGUMENTS_BYTES} bytes` },
+      .describe(
+        `The connection tool's own input, up to ${MAX_ARGUMENTS_MB} MB as JSON`,
       ),
   }),
   outputSchema: z.object({
@@ -309,6 +323,8 @@ export const CONNECTION_TOOL_CALL = defineTool({
   handler: async (input, ctx) => {
     const organization = requireOrganization(ctx);
     await ctx.access.check();
+    const oversized = oversizedArgumentsMessage(input.arguments);
+    if (oversized) throw new InvalidInputError(oversized);
     const connection = (await reachableConnections(ctx, organization.id)).find(
       (c) => c.id === input.connectionId,
     );
