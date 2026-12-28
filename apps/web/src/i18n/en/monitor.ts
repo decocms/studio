@@ -331,7 +331,11 @@ export const monitor = {
   "monitor.spread.range": "best {best} · worst {worst}",
   "monitor.performance.org.emptyTitle": "No CDN traffic for these projects",
   "monitor.performance.org.emptyDesc":
-    "Their sites haven't served requests through the deco CDN in this period. Blocks v8 sites show their telemetry in the project.",
+    "None of these sites served visitors through the deco CDN in this period. Sites on Blocks v8, deco's newer version, measure speed and errors themselves: open the project to see them.",
+  "monitor.performance.org.v8Title":
+    "These sites show their speed in the project",
+  "monitor.performance.org.v8Desc":
+    "They run on Blocks v8, deco's newer version, which measures speed and errors itself instead of the deco CDN. Open a project to see them.",
   "monitor.performance.org.noCdn": "No CDN traffic in this period",
   "monitor.projectFilter.label": "Project",
   "monitor.projectFilter.all": "All projects",
@@ -576,7 +580,7 @@ export const monitor = {
   "monitor.repos.button": "Repositories",
   "monitor.select.current": "{label}: {value}",
   "monitor.performance.org.blocks8":
-    "Blocks v8 site: open it to see its telemetry",
+    "Blocks v8 site: open it to see speed and errors",
   "monitor.org.blocks8ExperimentsTitle":
     "These sites manage their A/B tests in their own Experiments app",
   "monitor.org.openExperiments": "Open Experiments",

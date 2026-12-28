@@ -279,10 +279,12 @@ export function SignalsPanel({
 export function UnreadStores({ stores }: { stores: readonly UnreadStore[] }) {
   const t = useT();
   return (
-    <div role="status" className="surface flex items-start gap-4 px-5 py-4">
+    <div role="status" className="surface flex items-start gap-3 px-5 py-4">
+      {/* A phone has no room for the scene beside the text; the icon says the same. */}
+      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning sm:hidden" />
       <FeedbackIllustration
         kind="storesUnread"
-        className="w-28 shrink-0 rounded-lg"
+        className="hidden w-20 shrink-0 rounded-lg sm:block"
       />
       <span className="flex min-w-0 flex-col gap-1">
         <span className="text-sm font-medium text-foreground">
@@ -291,10 +293,11 @@ export function UnreadStores({ stores }: { stores: readonly UnreadStore[] }) {
         <span className="text-meta">
           {t("monitor.unreadStores.description")}
         </span>
-        <ul className="flex flex-col gap-0.5 text-meta">
+        <ul className="mt-1 flex flex-col gap-1.5 text-meta">
           {stores.map(({ store, message }) => (
-            <li key={store.connectionId} className="truncate">
-              <span className="text-foreground">{store.title}</span>: {message}
+            <li key={store.connectionId} className="break-words">
+              <span className="block text-foreground">{store.title}</span>
+              {message}
             </li>
           ))}
         </ul>

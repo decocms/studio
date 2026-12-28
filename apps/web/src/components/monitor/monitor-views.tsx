@@ -16,13 +16,14 @@ import { usePublicConfig } from "@/hooks/use-public-config";
 import { type TFunction, type TranslationKey, useT } from "@/i18n/use-t.ts";
 import { Plus } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
+import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { openNewProjectDialog } from "@/components/projects/new-project-store";
 import { fetchJson } from "@/layouts/main-panel-tabs/cdn-tab";
 import { KEYS } from "@/lib/query-keys";
 import {
   isStudioPackAgent,
   useProjectContext,
-  useVirtualMCPsNonBlocking,
+  useVirtualMCPsNonBlockingRead,
 } from "@/sdk";
 import { type AnalyticsTarget, AudienceScreen } from "./audience-view";
 import { HeatmapScreen } from "./deco-stack";
@@ -111,8 +112,17 @@ export function MonitorTabs({
  * read as a site whose every read is a 404.
  */
 export function useSiteProjects(): SiteProject[] {
+  return useSiteProjectsRead().projects;
+}
+
+/** The sites, plus whether both reads behind them settled. */
+function useSiteProjectsRead(): {
+  projects: SiteProject[];
+  settled: boolean;
+} {
   const { org } = useProjectContext();
-  const candidates = useVirtualMCPsNonBlocking().flatMap((p) => {
+  const agents = useVirtualMCPsNonBlockingRead();
+  const candidates = agents.items.flatMap((p) => {
     // The Deco Score Agent is built in, not a site, even when it's bound to the
     // store's repository.
     const builtIn =
@@ -148,7 +158,7 @@ export function useSiteProjects(): SiteProject[] {
   ]
     .sort()
     .join(",");
-  const { data: owned } = useQuery({
+  const { data: owned, isError: ownedFailed } = useQuery({
     queryKey: KEYS.monitorOwnedSites(org.slug, slugs),
     queryFn: async () => {
       const body = (await fetchJson(
@@ -159,11 +169,15 @@ export function useSiteProjects(): SiteProject[] {
     enabled: slugs.length > 0,
     staleTime: 5 * 60_000,
   });
-  return candidates.flatMap(({ project, external }) =>
+  const projects = candidates.flatMap(({ project, external }) =>
     external || (owned?.has(project.site) && owned.has(project.analyticsSite))
       ? [project]
       : [],
   );
+  const settled =
+    agents.settled &&
+    (slugs.length === 0 || owned !== undefined || ownedFailed);
+  return { projects, settled };
 }
 
 /** Why a Monitor screen is off: the org isn't let in, or this Studio has no warehouse. */
@@ -243,7 +257,7 @@ export function ProjectScreen({
 }) {
   const t = useT();
   const { org } = useProjectContext();
-  const projects = useSiteProjects();
+  const { projects, settled } = useSiteProjectsRead();
   // Off for this org or deployment: no install would turn it on, so no install card.
   if (off) {
     return (
@@ -263,6 +277,16 @@ export function ProjectScreen({
           }
           action={off === "org" ? <ContactDecoButton /> : undefined}
         />
+      </div>
+    );
+  }
+  // Before the projects load, "no site" would flash its sample numbers.
+  if (!scopeId && !settled) {
+    return (
+      <div className="flex flex-col gap-4 px-4 pt-6 pb-10 md:px-10">
+        <Skeleton className="h-8 w-40" />
+        <Skeleton className="h-28" />
+        <Skeleton className="h-64" />
       </div>
     );
   }
