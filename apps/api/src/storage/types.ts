@@ -537,6 +537,8 @@ export interface ChannelsConversationTable {
   dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   dispatched_through_ts: ChannelsOptionalStamp;
   dispatched_through_id: ChannelsOptional<string>;
+  /** Migration 331: when the connected account stopped receiving it; null while it does. */
+  not_receiving_since: ChannelsOptionalStamp;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -572,6 +574,13 @@ export interface ChannelsConnectionCredentialTable {
   encrypted_value: string;
   created_at: ChannelsStamp;
   updated_at: ChannelsStamp;
+}
+
+/** Which credential a connection uses for what (`api`, `webhook`, `reader`). */
+export interface ChannelsCredentialLinkTable {
+  connection_id: string;
+  purpose: string;
+  credential_id: string;
 }
 
 /** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
@@ -1215,6 +1224,27 @@ export interface ConnectionCredentialGrantTable {
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+export type CredentialType = "token" | "oauth" | "webhook";
+
+/** The shared table for credentials (`storage/credentials.ts`). */
+export interface CredentialTable {
+  id: string;
+  organization_id: string;
+  type: CredentialType;
+  /** Encrypted: an API token, an OAuth access token or a webhook signing secret. */
+  secret: string;
+  refresh_token: string | null; // Encrypted
+  client_id: string | null;
+  client_secret: string | null; // Encrypted
+  token_endpoint: string | null;
+  scope: string | null;
+  expires_at: Date | null;
+  /** Who saved the secret the row has now, and when. A refresh changes neither. */
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
 }
 
 // ============================================================================
@@ -3390,6 +3420,7 @@ export interface Database {
   oauth_authorization_codes: OAuthAuthorizationCodeTable;
   oauth_refresh_tokens: OAuthRefreshTokenTable;
   downstream_tokens: DownstreamTokenTable;
+  credentials: CredentialTable;
   connection_workload_tokens: ConnectionWorkloadTokenTable;
   connection_credential_grants: ConnectionCredentialGrantTable;
 
@@ -3464,6 +3495,7 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.credential_links": ChannelsCredentialLinkTable;
   "channels.connection_policies": ChannelsConnectionPolicyTable;
   "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;

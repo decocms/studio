@@ -383,6 +383,7 @@ describe("a channel added with a share key", () => {
         conversation: {
           id: "client@g.us",
           title: "Client group",
+          receiving: false,
           visibility: "external",
           labels: acme,
         },
@@ -684,16 +685,20 @@ describe("a channel added with a share key", () => {
     });
 
     it("lists the key's conversations under its own id, with no labels", async () => {
-      const { conversations, next_cursor } = await receive(
-        CHANNELS_CONVERSATION_LIST,
-        { connection_id: whatsapp, limit: 50 },
-      );
+      const { conversations, next_cursor } =
+        CHANNELS_CONVERSATION_LIST.outputSchema.parse(
+          await receive(CHANNELS_CONVERSATION_LIST, {
+            connection_id: whatsapp,
+            limit: 50,
+          }),
+        );
       expect(next_cursor).toBeNull();
       expect(conversations).toEqual([
         expect.objectContaining({
           connection_id: whatsapp,
           id: "client@g.us",
           title: "Client group",
+          not_receiving_since: expect.any(String),
           visibility: "internal",
           labels: [],
         }),

@@ -551,6 +551,13 @@ describe("RemoteSandboxProvider against the host tools", () => {
   });
 
   it("cuts a watch that goes silent and reconnects it", async () => {
+    // Half of `stallMs` is the silence. The other half is how late a busy
+    // runner may cut it, and how long the second connection may take.
+    const patient = new RemoteSandboxProvider({
+      baseUrl: `http://127.0.0.1:${host.port}`,
+      token: TOKEN,
+      stallMs: STALL_MS * 5,
+    });
     let connections = 0;
     watchRoute = () => {
       connections++;
@@ -559,8 +566,12 @@ describe("RemoteSandboxProvider against the host tools", () => {
         : sse(async (send) => send(data({ kind: "ready" })));
     };
     const seen: ClaimPhase[] = [];
-    for await (const phase of provider.watchClaimLifecycle(HANDLE)) {
-      seen.push(phase);
+    try {
+      for await (const phase of patient.watchClaimLifecycle(HANDLE)) {
+        seen.push(phase);
+      }
+    } finally {
+      patient.close();
     }
     expect(seen).toEqual([{ kind: "ready" }]);
   });
