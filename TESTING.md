@@ -141,7 +141,7 @@ Adding a test is just choosing the right filename — it auto-routes.
 
 ## CI expectations
 
-- **`unit` job** must stay fast (target < 2 min). If a "unit" test starts needing infra, it's the wrong tier — move it.
+- **`unit` job** must stay fast (target < 2 min). It runs in shards, because one runner can't hold the whole suite in memory; add a shard when it grows. If a "unit" test starts needing infra, it's the wrong tier — move it.
 - **`storage-integration` job** runs each `*.integration.test.ts` against real `postgres:16`. No HTTP/auth/browser here; those belong in e2e.
 - **`e2e` job** runs parallel against real services. Target < 10 min wall time; shard if it grows.
 
