@@ -87,6 +87,17 @@ describe("fsByteResponse", () => {
 
   describe("a Markdown file", () => {
     const TEXT = "# Plan\n\nFirst step.\n";
+    const PERSON: Record<string, string>[] = [
+      { "sec-fetch-dest": "document" },
+      // A browser that sends no Sec-Fetch-Dest.
+      { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    ];
+    const CODE: Record<string, string>[] = [
+      {},
+      // What Chrome sends for a click on `<a download>`, and for a fetch.
+      { "sec-fetch-dest": "empty", accept: "text/html" },
+      { accept: "text/markdown, text/html, */*" },
+    ];
 
     function open(
       headers: Record<string, string>,
@@ -106,11 +117,7 @@ describe("fsByteResponse", () => {
     }
 
     it("opens as a page that runs no script, outside our origin", async () => {
-      for (const headers of [
-        { "sec-fetch-dest": "document" },
-        // A browser that sends no Sec-Fetch-Dest.
-        { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
-      ]) {
+      for (const headers of PERSON) {
         const res = await open(headers);
         expect(res.headers.get("content-type")).toBe(
           "text/html; charset=utf-8",
@@ -123,26 +130,18 @@ describe("fsByteResponse", () => {
     });
 
     it("stays its own text for a download, our app and an agent", async () => {
-      for (const headers of [
-        {},
-        // What Chrome sends for a click on `<a download>`, and for a fetch.
-        { "sec-fetch-dest": "empty", accept: "text/html" },
-        { accept: "text/markdown, text/html, */*" },
-      ]) {
+      for (const headers of CODE) {
         const res = await open(headers);
         expect(res.headers.get("content-type")).toBe("text/markdown");
         expect(await res.text()).toBe(TEXT);
       }
-      const attached = await open(
-        { "sec-fetch-dest": "document" },
-        { downloadOnly: true },
-      );
+      const attached = await open(PERSON[0]!, { downloadOnly: true });
       expect(attached.headers.get("content-disposition")).toBe("attachment");
       expect(await attached.text()).toBe(TEXT);
     });
 
     it("tells a cache the two answers apart", async () => {
-      for (const headers of [{}, { "sec-fetch-dest": "document" }]) {
+      for (const headers of [...PERSON, ...CODE]) {
         const res = await open(headers);
         expect(res.headers.get("vary")).toBe("Accept, Sec-Fetch-Dest");
       }
