@@ -26,7 +26,7 @@ import { isBoardRunThread, taskRunContextStore } from "./task-run-context";
 import { emitTaskBoardUpdated } from "./run-reactions";
 import { shipOnArrivalIfAutoMerge } from "./merge-pr";
 import { findChangeRequestIn } from "./change-request-extract";
-import { normalizePreviewRoutes } from "./preview-routes";
+import { acceptPreviewUrl, normalizePreviewRoutes } from "./preview-routes";
 import { invalidatePrCards } from "./prs-get";
 
 /**
@@ -68,6 +68,7 @@ const UPDATABLE_FIELDS = [
   "dueDate",
   "sortOrder",
   "previewRoutes",
+  "previewUrl",
   "tagIds",
   "sprintId",
   "parentId",
@@ -227,6 +228,16 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
           "card joins each onto the pull request's deploy-preview origin so " +
           "a reviewer can open the pages directly. Replaces the previous set; " +
           "pass [] to clear.",
+      ),
+    previewUrl: z
+      .string()
+      .max(2000)
+      .nullable()
+      .optional()
+      .describe(
+        "The preview URL of this task's change, for a repository whose CI " +
+          "names none (its settings give a preview host). Must be https on " +
+          "exactly that host; the card's preview button opens it. null clears it.",
       ),
     parentId: z
       .string()
@@ -412,6 +423,16 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     // A pure link (no field edits) must not bump the task's updated_at — skip
     // the write and re-read the item, now carrying the newly linked thread.
     let item: TaskBoardItem;
+    const previewUrl =
+      input.previewUrl === undefined || input.previewUrl === null
+        ? input.previewUrl
+        : await acceptPreviewUrl(ctx, organizationId, input.previewUrl, {
+            repositoryId:
+              checkout.repositoryId !== undefined
+                ? checkout.repositoryId
+                : (previous?.repositoryId ?? null),
+            repo: checkout.repo !== undefined ? checkout.repo : previous?.repo,
+          });
     if (hasFieldUpdate) {
       item = await ctx.storage.taskBoard.update(
         input.id,
@@ -435,6 +456,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
           dueDate: input.dueDate,
           sortOrder: input.sortOrder,
           previewRoutes: normalizePreviewRoutes(input.previewRoutes),
+          previewUrl,
           sprintId: input.sprintId,
           parentId: input.parentId,
           isEpic: input.isEpic,

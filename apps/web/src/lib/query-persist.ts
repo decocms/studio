@@ -59,6 +59,7 @@ const PERSISTED_KEY_HEADS = new Set([
   "organization-settings",
   "home-next-actions",
   "order-monitor",
+  "project-draft",
 ]);
 
 // Collection reads are keyed by `[client, orgId, scopeKey, "collection",

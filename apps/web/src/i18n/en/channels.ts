@@ -180,6 +180,10 @@ export const channels = {
   "channels.loadMore": "Load more",
   "channels.loadOlder": "Load older messages",
   "channels.noMessages": "No messages yet",
+  "channels.notReceiving":
+    "The connected account isn't receiving this conversation",
+  "channels.notReceivingSince":
+    "The connected account stopped receiving this conversation {time}. It left or is disconnected, and new messages won't arrive until it's back.",
   "channels.status.receiving": "Receiving · last event {time}",
   "channels.status.waiting": "Waiting for the first event",
   "channels.status.failing": "Sync is failing",

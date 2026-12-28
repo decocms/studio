@@ -82,7 +82,7 @@ import {
 } from "./sandbox-git-api.ts";
 import { DeletedBlocksDialog } from "./deleted-blocks-dialog.tsx";
 import { useChecks, useLastPublishedPr, usePrByBranch } from "./use-pr-data.ts";
-import { useReleases } from "./use-releases";
+import { useProjectDraftActions } from "./use-project-drafts";
 import { usePrReviews } from "./use-pr-reviews.ts";
 import { authClient } from "@/lib/auth-client.ts";
 import { branchUserLabel } from "@decocms/shared/branch-name";
@@ -112,7 +112,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
   const vm = useVirtualMCP(virtualMcpId);
   const { data: session } = authClient.useSession();
   const blogView = useBlogView();
-  const { deleteRelease } = useReleases(virtualMcpId);
+  const { removeDraft } = useProjectDraftActions(virtualMcpId);
   const {
     currentBranch: branch,
     setCurrentTaskBranch,
@@ -294,7 +294,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
         nextBranch: () =>
           nextDraftBranch(branch, branchUserLabel(session?.user), blogView),
         setCurrentTaskBranch,
-        deleteRelease,
+        deleteRelease: removeDraft,
       }),
     /** The publish already succeeded and showed its one toast; this clean-up
      *  is nothing the user can act on, so it is logged, not toasted. */

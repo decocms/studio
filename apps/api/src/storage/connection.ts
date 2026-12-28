@@ -7,6 +7,7 @@ import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
  */
 
 import {
+  keepStoredReleases,
   readProjectRepositoryMetadata,
   resolveRepositoryLink,
   writeRepositoryMetadata,
@@ -717,7 +718,10 @@ export class ConnectionStorage implements ConnectionStoragePort {
           )
         : null;
     const storedMetadata = link
-      ? writeRepositoryMetadata(link.metadata)
+      ? keepStoredReleases(
+          writeRepositoryMetadata(link.metadata),
+          project.stored?.metadata,
+        )
       : data.metadata;
 
     for (const [key, value] of Object.entries(data)) {
@@ -750,9 +754,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
           result[key] = JSON.stringify(params);
         }
       } else if (JSON_FIELDS.includes(key as (typeof JSON_FIELDS)[number])) {
-        result[key] = value
-          ? JSON.stringify(key === "metadata" ? storedMetadata : value)
-          : null;
+        const json = key === "metadata" ? storedMetadata : value;
+        result[key] = json ? JSON.stringify(json) : null;
       } else {
         result[key] = value;
       }

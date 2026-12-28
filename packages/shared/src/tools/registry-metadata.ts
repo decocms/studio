@@ -170,6 +170,11 @@ const ALL_TOOL_NAMES = [
   "USER_GET",
   "USER_MODEL_PREFERENCES_GET",
   "USER_MODEL_PREFERENCES_UPDATE",
+  // Project draft tools
+  "PROJECT_DRAFT_LIST",
+  "PROJECT_DRAFT_ADD",
+  "PROJECT_DRAFT_UPDATE",
+  "PROJECT_DRAFT_REMOVE",
   // Project sidebar tools
   "SIDEBAR_GET",
   "PROJECT_FOLDERS_SET",
@@ -1040,6 +1045,27 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "USER_MODEL_PREFERENCES_UPDATE",
     description: "Set the calling user's chat tier → model overrides",
     category: "Users",
+  },
+  // Project draft tools
+  {
+    name: "PROJECT_DRAFT_LIST",
+    description: "List a project's drafts",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_ADD",
+    description: "List a branch as a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_UPDATE",
+    description: "Rename a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_REMOVE",
+    description: "Take a draft off a project's list",
+    category: "Virtual MCPs",
   },
   // Project sidebar tools
   {
@@ -2344,6 +2370,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_LIST",
       "COLLECTION_VIRTUAL_MCP_GET",
       "VIRTUAL_MCP_LAST_USED_LIST",
+      "PROJECT_DRAFT_LIST",
       // Project sidebar: org folders are readable, pins/hides are the caller's own.
       "SIDEBAR_GET",
       "SIDEBAR_PREFERENCES_SET",
@@ -2710,6 +2737,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_UPDATE",
       "COLLECTION_VIRTUAL_MCP_DELETE",
       "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
+      "PROJECT_DRAFT_ADD",
+      "PROJECT_DRAFT_UPDATE",
+      "PROJECT_DRAFT_REMOVE",
       // Folders are org-wide structure, so they sit with managing projects.
       "PROJECT_FOLDERS_SET",
     ],

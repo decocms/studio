@@ -23,7 +23,7 @@
 
 import { createHash } from "node:crypto";
 import type { DraftStoragePort } from "@/storage/ports";
-import type { CmsDraftRow, CmsVia } from "@/storage/types";
+import type { CmsDraftListRow, CmsDraftRow, CmsVia } from "@/storage/types";
 import { MalformedObjectError } from "./cms-release";
 import {
   bareEtag,
@@ -386,7 +386,7 @@ export function draftResource(
 }
 
 export interface CmsDrafts {
-  list(site: string): Promise<CmsDraftRow[]>;
+  list(site: string): Promise<CmsDraftListRow[]>;
   /** The row alone (no object read), or null. */
   row(site: string, name: string): Promise<CmsDraftRow | null>;
   /** The row, the draft index and every listed file, or null without a row. */

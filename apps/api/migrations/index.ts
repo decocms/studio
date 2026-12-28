@@ -63,6 +63,10 @@ import * as migration324jirachannelevents from "./324-jira-channel-events";
 import * as migration325retirelegacytriggers from "./325-retire-legacy-triggers";
 import * as migration326channelconnectionpolicy from "./326-channel-connection-policy";
 import * as migration327channelmessageobservedat from "./327-channel-message-observed-at";
+import * as migration328projectdrafts from "./328-project-drafts";
+import * as migration329taskboardpreviewurl from "./329-task-board-preview-url";
+import * as migration331channelconversationnotreceiving from "./331-channel-conversation-not-receiving";
+import * as migration332credentials from "./332-credentials";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -689,6 +693,11 @@ const migrations: Record<string, Migration> = {
   "325-retire-legacy-triggers": migration325retirelegacytriggers,
   "326-channel-connection-policy": migration326channelconnectionpolicy,
   "327-channel-message-observed-at": migration327channelmessageobservedat,
+  "328-project-drafts": migration328projectdrafts,
+  "329-task-board-preview-url": migration329taskboardpreviewurl,
+  "331-channel-conversation-not-receiving":
+    migration331channelconversationnotreceiving,
+  "332-credentials": migration332credentials,
 };
 
 export default migrations;

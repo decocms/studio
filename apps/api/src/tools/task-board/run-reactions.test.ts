@@ -280,6 +280,7 @@ function makeItem(overrides: Partial<TaskBoardItem> = {}): TaskBoardItem {
     keySeq: 1,
     externalUrl: null,
     previewRoutes: [],
+    previewUrl: null,
     source: null,
     retryAttempts: 0,
     reviewCycleStartedAt: null,

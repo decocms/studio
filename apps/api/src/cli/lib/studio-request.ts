@@ -153,7 +153,8 @@ export async function studioFetch(
 export async function writeResponse(
   res: Response,
   session: Session,
-  output: (chunk: Uint8Array) => Promise<void> = defaultOutput,
+  output: (chunk: Uint8Array) => Promise<void> = (chunk) =>
+    writeStdout(chunk, res.ok ? 0 : 1),
 ): Promise<number> {
   if (!res.ok) {
     console.error(`HTTP ${res.status} ${res.statusText}`.trim());
@@ -177,8 +178,15 @@ async function defaultReadStdin(): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await Bun.stdin.arrayBuffer());
 }
 
-function defaultOutput(chunk: Uint8Array): Promise<void> {
+/** Ends the process with `exitCode` when the reader has enough, as `| head`. */
+function writeStdout(chunk: Uint8Array, exitCode: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    process.stdout.write(chunk, (err) => (err ? reject(err) : resolve()));
+    process.stdout.write(chunk, (err) => {
+      // Thrown, this error would wait for the copy of the response that
+      // `tools call` reads only later, and the process would never end.
+      if (err && "code" in err && err.code === "EPIPE") process.exit(exitCode);
+      if (err) reject(err);
+      else resolve();
+    });
   });
 }

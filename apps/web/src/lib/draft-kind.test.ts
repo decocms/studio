@@ -5,7 +5,6 @@ import {
   draftAfterPublish,
   draftNameKey,
   nextDraftBranch,
-  draftsForView,
   siblingDraft,
   isEntryCandidate,
   viewAcceptsThread,
@@ -294,73 +293,37 @@ describe("viewForThreadSwitch", () => {
   });
 });
 
-describe("the draft select's list", () => {
-  const releases = [
-    { branch: "sacci-a", name: "Draft 1" },
-    { branch: "blog-draft-sacci-b", name: "Blog Draft 1" },
-    { branch: "sacci-c", name: "Draft 2" },
-  ];
-
-  test("each view lists its own drafts", () => {
-    expect(
-      draftsForView(releases, "blog", "blog-draft-sacci-b").map((r) => r.name),
-    ).toEqual(["Blog Draft 1"]);
-    expect(
-      draftsForView(releases, "site", "sacci-a").map((r) => r.name),
-    ).toEqual(["Draft 1", "Draft 2"]);
-  });
-
-  /** Filtering out the draft the user is on would make it "unlisted", and
-   *  naming an unlisted draft adds a release the list already has: a rename
-   *  that silently does nothing. */
-  test("the current draft is listed whatever its kind", () => {
-    expect(
-      draftsForView(releases, "blog", "sacci-a").map((r) => r.name),
-    ).toEqual(["Draft 1", "Blog Draft 1"]);
-  });
-
-  test("deleting the current draft moves to one of the same kind", () => {
-    expect(siblingDraft(releases, "sacci-a", "site", "cms")?.branch).toBe(
-      "sacci-c",
-    );
-    expect(
-      siblingDraft(releases, "blog-draft-sacci-b", "blog", "cms"),
-    ).toBeUndefined();
+describe("the draft to move to when the current one is deleted", () => {
+  test("another draft, or none when it was the last", () => {
+    const drafts = [
+      { branch: "sacci-a", runtime: null },
+      { branch: "sacci-c", runtime: null },
+    ];
+    expect(siblingDraft(drafts, "sacci-a", "cms")?.branch).toBe("sacci-c");
+    expect(siblingDraft(drafts.slice(0, 1), "sacci-a", "cms")).toBeUndefined();
   });
 
   test("a content draft first, so a CMS chat stays put", () => {
     const mixed = [
       { branch: "sacci-a", runtime: "cms" as const },
       { branch: "sacci-code", runtime: "sandbox" as const },
-      { branch: "blog-draft-sacci-b", runtime: "cms" as const },
-      { branch: "sacci-c" },
+      { branch: "sacci-c", runtime: null },
     ];
-    expect(siblingDraft(mixed, "sacci-a", "site", "cms")?.branch).toBe(
-      "sacci-c",
+    expect(siblingDraft(mixed, "sacci-a", "cms")?.branch).toBe("sacci-c");
+    expect(siblingDraft(mixed.slice(0, 2), "sacci-a", "cms")?.branch).toBe(
+      "sacci-code",
     );
-    expect(
-      siblingDraft(mixed.slice(0, 3), "sacci-a", "site", "cms")?.branch,
-    ).toBe("sacci-code");
   });
 
   test("an unstamped draft runs in the project's default runtime", () => {
     const mixed = [
       { branch: "sacci-a", runtime: "cms" as const },
       { branch: "sacci-code", runtime: "sandbox" as const },
-      { branch: "sacci-c" },
+      { branch: "sacci-c", runtime: null },
     ];
-    expect(siblingDraft(mixed, "sacci-a", "site", "sandbox")?.branch).toBe(
+    expect(siblingDraft(mixed, "sacci-a", "sandbox")?.branch).toBe(
       "sacci-code",
     );
-  });
-
-  test("without kinds (no Blog view), every draft is listed and a sibling", () => {
-    expect(draftsForView(releases, null, "sacci-a").map((r) => r.name)).toEqual(
-      ["Draft 1", "Blog Draft 1", "Draft 2"],
-    );
-    expect(
-      siblingDraft(releases, "blog-draft-sacci-b", null, "cms")?.branch,
-    ).toBe("sacci-a");
   });
 });
 

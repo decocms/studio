@@ -216,6 +216,23 @@ export const KEYS = {
 
   agentEntryThreads: (orgId: string, userId: string, virtualMcpId: string) =>
     ["agent-entry-threads", orgId, userId, virtualMcpId] as const,
+  // Which of those threads' branches hold a code draft.
+  codeDraftBranches: (orgId: string, projectId: string, branches: string[]) =>
+    ["code-draft-branches", orgId, projectId, branches] as const,
+
+  // The draft on one of a project's branches.
+  projectDraft: (orgId: string, projectId: string, branch: string) =>
+    ["project-draft", orgId, projectId, branch] as const,
+  // The version switcher's pages of drafts, all of them or a search's; `All` is
+  // the prefix of every kind and search.
+  projectDraftPages: (
+    orgId: string,
+    projectId: string,
+    kind: string | null,
+    search: string,
+  ) => ["project-draft-pages", orgId, projectId, kind, search] as const,
+  projectDraftPagesAll: (orgId: string, projectId: string) =>
+    ["project-draft-pages", orgId, projectId] as const,
 
   // Most recent thread per agent.
   virtualMcpLastUsed: (orgId: string, ids: string[]) =>
@@ -1134,9 +1151,6 @@ export const KEYS = {
   // Hosted Deco CMS (v8): a project's releases and site tokens.
   hostedReleases: (orgSlug: string, virtualMcpId: string) =>
     ["hosted-releases", orgSlug, virtualMcpId] as const,
-  // A hosted v8 site's drafts (`GET /api/cms/:site/drafts`), for the
-  // version switcher: the ones the CLI made too.
-  hostedDrafts: (site: string) => ["hosted-drafts", site] as const,
   hostedSiteTokens: (orgSlug: string, virtualMcpId: string) =>
     ["hosted-site-tokens", orgSlug, virtualMcpId] as const,
   sandboxInvoke: (sandboxKey: string, loaderKey: string) =>

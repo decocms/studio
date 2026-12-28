@@ -193,6 +193,20 @@ test.describe("project-scoped role", () => {
       false,
     );
 
+    // A project's drafts follow it. Naming one is managing the project, which
+    // this role can't do even on project A.
+    const drafts = async (tool: string, projectId: string, input = {}) =>
+      (
+        await memberCtx.post(`/api/${owner.orgSlug}/tools/${tool}`, {
+          data: { projectId, ...input },
+        })
+      ).ok();
+    expect(await drafts("PROJECT_DRAFT_LIST", projectAId)).toBe(true);
+    expect(await drafts("PROJECT_DRAFT_LIST", projectBId)).toBe(false);
+    expect(
+      await drafts("PROJECT_DRAFT_ADD", projectAId, { branch: "a", name: "A" }),
+    ).toBe(false);
+
     await ownerCtx.dispose();
     await memberCtx.dispose();
   });

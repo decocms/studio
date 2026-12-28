@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import {
-  isPullRequestDraftBranch,
+  pullRequestDraftsCapability,
   type ThreadRuntime,
 } from "@decocms/shared/thread/session-runtime";
 import {
@@ -14,6 +14,7 @@ import {
   useDeploymentPreview,
   usePrPreview,
 } from "@/components/thread/repository/use-pr-data.ts";
+import { useProjectDraft } from "@/components/thread/repository/use-project-drafts.ts";
 
 /** A pull request draft's preview: `pending` until the first read lands. */
 export interface PrDraftPreview {
@@ -25,9 +26,9 @@ export interface PrDraftPreview {
 }
 
 /**
- * What a pull request draft renders on, or `null` when the session is not
- * one. Its CI runs answer first; without a known preview run,
- * the head's deployments do.
+ * What a pull request draft renders on, or `null` when the session is not one
+ * (or its draft isn't read yet). Its CI runs answer first; without a known
+ * preview run, the head's deployments do.
  *
  * The URL is kept once found: a push (each CMS save is one) starts a new
  * deploy, and the read in between can name no preview at all. The last one
@@ -40,9 +41,11 @@ export function usePrDraftPreview(input: {
 }): PrDraftPreview | null {
   const { org } = useProjectContext();
   const { project, branch } = input;
+  const found = useProjectDraft(project?.id, branch);
   const active =
     input.runtime === "cms" &&
-    isPullRequestDraftBranch(project?.metadata, branch);
+    pullRequestDraftsCapability(project?.metadata) &&
+    found?.draft?.preview === "pull-request";
   const attachment = resolveRepositoryAttachment(project);
   const repository =
     active &&
