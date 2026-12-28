@@ -418,7 +418,7 @@ describe("conversation triggers (real Postgres)", () => {
     const dex = await dexBuiltin();
     const site = await channels.createNativeConnection(ORG, {
       source: "jira",
-      externalId: `site-${++n}`,
+      externalId: "acc-bot",
       name: "Jira",
       kind: "bot",
       createdBy: "user_1",
@@ -436,6 +436,18 @@ describe("conversation triggers (real Postgres)", () => {
         inserted(site.id, "issue:2", base + 1, {
           conversationId: "issue-2",
           kind: "issue",
+        }),
+        // Not mentioning the connection's account: addressed to nobody.
+        inserted(site.id, "comment:3", base + 2, {
+          conversationId: "issue-1",
+          kind: "comment",
+          addressedConnectionId: null,
+        }),
+        // The account's own: Dex's own reply never answers itself.
+        inserted(site.id, "comment:4", base + 3, {
+          conversationId: "issue-1",
+          kind: "comment",
+          authorId: "acc-bot",
         }),
       ],
       base + 10,
@@ -785,6 +797,68 @@ describe("conversation triggers (real Postgres)", () => {
       { trigger: created.id, message: "issue:1" },
     ]);
     expect(await placedFor(comments.id)).toEqual(["comment:2"]);
+  });
+
+  it("Jira: addressed any takes every comment but the connection's own account's; the default only one mentioning it", async () => {
+    const jira = await connect("jira");
+    const comment = { event_type: "comment_created", connection_id: jira.id };
+    const every = await starter("channel_trigger", comment, {
+      conversation: true,
+      addressed: "any",
+    });
+    const everyPlain = await starter("channel_trigger", comment, {
+      conversation: false,
+      addressed: "any",
+    });
+    const mentioned = await starter("channel_trigger", comment, {
+      conversation: true,
+    });
+    await starter("channel_trigger", {
+      connection_id: jira.id,
+      event_type: "issue_created",
+    });
+    const base = Date.now();
+    const onBoard = {
+      conversationId: "board:42",
+      threadId: "issue:1",
+      addressedConnectionId: null,
+    };
+    const own = { authorId: jira.external_id, authorName: "Studio" };
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "jira",
+      [
+        inserted(jira.id, "issue:1", base, {
+          ...onBoard,
+          ...own,
+          kind: "issue",
+        }),
+        inserted(jira.id, "comment:2", base + 1, {
+          ...onBoard,
+          ...own,
+          kind: "comment",
+        }),
+        inserted(jira.id, "comment:3", base + 2, {
+          ...onBoard,
+          kind: "comment",
+        }),
+        inserted(jira.id, "comment:4", base + 3, {
+          ...onBoard,
+          kind: "comment",
+          mentions: [jira.external_id],
+          addressedConnectionId: jira.id,
+        }),
+      ],
+      base + 10,
+    );
+    expect(await placedFor(every.id)).toEqual(["comment:3", "comment:4"]);
+    expect(await placedFor(mentioned.id)).toEqual(["comment:4"]);
+    // The account's own issue starts nothing either.
+    expect(firedMessages()).toEqual([
+      { trigger: everyPlain.id, message: "comment:3" },
+      { trigger: everyPlain.id, message: "comment:4" },
+    ]);
   });
 
   it("make the connection of a trigger with the conversation off one a message trigger listens on", async () => {

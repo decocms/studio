@@ -1098,6 +1098,7 @@ export interface StudioToolIO {
         description: string;
         conversational: boolean;
         conversation_optional: boolean;
+        addressed_any: boolean;
         params_schema: unknown;
       }[];
     };

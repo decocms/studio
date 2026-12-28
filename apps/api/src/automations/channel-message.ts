@@ -24,12 +24,15 @@
  * trigger's `per_conversation_per_minute` or the hourly caps of its
  * automation and organization (`storage/channel-segments.ts`).
  *
- * A trigger on a conversational event with `addressed: "any"` starts
- * nothing for now: it would take every message of a group, the bot's own
- * included, and the own-account check works from the connection's id and
- * name, not from an author kind the workers report. AUTOMATION_TRIGGER_ADD
- * refuses it. A new Jira issue (`issue_created`) is addressed to nobody: its
- * trigger takes any author's but the connection's own account.
+ * `addressed: "any"` takes every message but the connection's own
+ * account's, only on an event that declares it (`addressedAny`): a Jira
+ * comment, whose author is an accountId, as the connection's
+ * `external_id` is. On a chat message it starts nothing:
+ * it would take every message of a group, and there the own-account check
+ * works from the connection's id and name, not from an author kind the
+ * workers report. AUTOMATION_TRIGGER_ADD refuses it. A new Jira issue
+ * (`issue_created`) is addressed to nobody: its trigger takes any author's
+ * but the connection's own account.
  *
  * The built-in Dex's trigger has no connection: it is on every connection of
  * its org, virtual ones included, as a conversation. Its stored `event_type`
@@ -218,8 +221,8 @@ function parseStored(params: string | null): unknown {
  * How a trigger takes messages: a `channel_trigger` on a declared event
  * that is a message. Null when it is none, its params don't parse, or a
  * conversational event's `conversation` isn't stored either way (what
- * AUTOMATION_TRIGGER_ADD always writes); `"any"` for a conversational
- * event taking every message, which isn't supported yet.
+ * AUTOMATION_TRIGGER_ADD always writes); `"any"` for one taking every
+ * message on an event that doesn't declare it (`addressedAny`).
  */
 export function messageTrigger(
   trigger: StoredChannelTrigger,
@@ -253,7 +256,7 @@ export function messageTrigger(
     if (!parsed.success) return null;
     const { conversation: on, ...rest } = parsed.data;
     if (on === undefined || (!on && !event.conversationOptional)) return null;
-    if (rest.addressed === "any") return "any";
+    if (rest.addressed === "any" && !event.addressedAny) return "any";
     conversation = on;
     config = { ...rest, connection_ids: [trigger.connection_id] };
   } else {
@@ -714,7 +717,7 @@ async function offer(
     const taken = messageTrigger(trigger);
     if (taken === "any") {
       console.warn(
-        `[automations] channel trigger ${trigger.id} takes every message ("any"), which isn't supported yet; skipped`,
+        `[automations] channel trigger ${trigger.id} takes every message ("any"), which its event doesn't allow; skipped`,
       );
     } else if (
       taken &&
