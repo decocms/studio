@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Hono } from "hono";
 import { downloadsOnly, fsByteResponse } from "./fs-bytes";
-import { MARKDOWN_PAGE_MAX_BYTES } from "./markdown-page";
 
 const BYTES = new TextEncoder().encode("<svg><script>alert(1)</script></svg>");
 
@@ -148,7 +147,7 @@ describe("fsByteResponse", () => {
     });
 
     it("opens as text past the size a page may have", async () => {
-      const text = "a".repeat(MARKDOWN_PAGE_MAX_BYTES);
+      const text = "a".repeat(64 * 1024);
       const type = async (t: string) =>
         (await open(PERSON[0]!, { text: t })).headers.get("content-type");
       expect(await type(text)).toBe("text/html; charset=utf-8");
