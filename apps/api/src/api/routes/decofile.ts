@@ -81,6 +81,7 @@ import { readCommittedMeta } from "@/decofile/read-meta";
 import { projectPackagePath } from "@/hosted/blocks-major";
 import { orgHasFeature } from "@/core/plan-feature-gate";
 import { callerMayReachProject } from "@/core/project-scope";
+import type { StudioContext } from "@/core/studio-context";
 import type { Env } from "../hono-env";
 
 interface DecofileScope {
@@ -97,10 +98,16 @@ interface DecofileScope {
 /** Opens the project repository's content client (tests pass a fake). */
 export type RepoClientFor = typeof contentClientForProjectRepo;
 
+/** The `cms` plan gate (tests pass an answer). */
+type HasCms = (ctx: StudioContext, organizationId: string) => Promise<boolean>;
+
 type DecofileEnv = Env & {
   Variables: Env["Variables"] & {
     decofileScope: DecofileScope;
     repoClientFor: RepoClientFor;
+    hasCms: HasCms;
+    /** The `cms` plan gate's answer. A read runs while it is pending. */
+    planHasCms: Promise<boolean>;
   };
 };
 
@@ -187,11 +194,8 @@ export const patchBodySchema = z
     { message: "A block cannot be both set and deleted in the same patch" },
   );
 
-/**
- * Resolves the virtual MCP, enforces the Fast Preview gate and (for
- * anonymous callers) the draft token, and stashes the scope for handlers.
- */
-const resolveDecofileScope = createMiddleware<DecofileEnv>(async (c, next) => {
+/** Admits a member, or an anonymous caller holding the draft's token. */
+const admitCaller = createMiddleware<DecofileEnv>(async (c, next) => {
   const ctx = c.var.studioContext;
   const organization = ctx.organization;
   if (!organization) {
@@ -226,20 +230,52 @@ const resolveDecofileScope = createMiddleware<DecofileEnv>(async (c, next) => {
     }
   }
 
-  // The `cms` plan gate. These routes are the sandbox-less CMS data plane and
-  // are not builtin tools, so `requiresFeature` cannot reach them. Fails OPEN
-  // when the gateway has no answer; for an anonymous draft-token reader it can
-  // only be answered from cache (no user to mint a JWT for), which is the
-  // right bias — a shared preview link must not break on a cold instance.
-  if (!(await orgHasFeature(ctx, organization.id, "cms"))) {
-    return c.json(
+  return next();
+});
+
+/**
+ * The `cms` plan gate. These routes are the sandbox-less CMS data plane and
+ * are not builtin tools, so `requiresFeature` cannot reach them. Fails OPEN
+ * when the gateway has no answer; for an anonymous draft-token reader it can
+ * only be answered from cache (no user to mint a JWT for), which is the
+ * right bias — a shared preview link must not break on a cold instance.
+ *
+ * The answer is a call to the gateway whenever this process has none from the
+ * last minute, about as long as the read itself. So a GET runs meanwhile, and
+ * its response is dropped if the plan says no; what a GET writes awaits
+ * `planHasCms` itself.
+ */
+const requireCmsPlan = createMiddleware<DecofileEnv>(async (c, next) => {
+  const ctx = c.var.studioContext;
+  const refuse = () =>
+    c.json(
       {
         error: "This organization's plan does not include the CMS",
         code: "feature_not_in_plan",
       },
       403,
     );
-  }
+  const planHasCms = c.get("hasCms")(ctx, ctx.organization!.id);
+  c.set("planHasCms", planHasCms);
+  if (c.req.method !== "GET") return (await planHasCms) ? next() : refuse();
+
+  const [allowed] = await Promise.all([planHasCms, next()]);
+  if (allowed) return;
+  await c.res.body?.cancel();
+  c.res = undefined;
+  c.res = refuse();
+});
+
+/**
+ * Resolves the virtual MCP, enforces the Fast Preview gate, and stashes the
+ * scope for handlers.
+ */
+const resolveDecofileScope = createMiddleware<DecofileEnv>(async (c, next) => {
+  const ctx = c.var.studioContext;
+  const organization = ctx.organization!;
+  const virtualMcpId = c.req.param("virtualMcpId")!;
+  const branch = c.req.param("branch")!;
+  const userId = ctx.auth?.user?.id ?? null;
 
   const virtualMcp = await ctx.storage.virtualMcps.findById(virtualMcpId);
   if (!virtualMcp || virtualMcp.organization_id !== organization.id) {
@@ -333,6 +369,27 @@ async function contentClientForScope(
 }
 
 /**
+ * Create the branch an editor opened before it existed. The read doesn't wait:
+ * its content is the fork point's either way.
+ */
+async function createDraftBranch(
+  c: Context<DecofileEnv>,
+  client: RepoContentClient,
+  { sha }: { sha: string },
+): Promise<void> {
+  try {
+    if (!(await c.get("planHasCms"))) return;
+    await client.createBranch(c.get("decofileScope").branch, sha);
+  } catch (err) {
+    // A concurrent first touch (a save, the changes badge) created it.
+    if (err instanceof RepoWriteConflict) return;
+    console.warn("decofile: could not create the draft branch", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
  * Start the background commit of saves an earlier one left held, e.g. on a
  * replica that stopped mid-commit, when the org commits in the background.
  * Called from an editor's read, so a reopened editor finishes the job; the
@@ -342,6 +399,7 @@ async function resumeBackgroundCommit(
   c: Context<DecofileEnv>,
   client: RepoContentClient,
 ): Promise<void> {
+  if (!(await c.get("planHasCms"))) return;
   const scope = c.get("decofileScope");
   const ctx = c.var.studioContext;
   const flags = (
@@ -405,17 +463,25 @@ function errorResponse(c: Context<DecofileEnv>, err: unknown) {
 }
 
 export function createDecofileRoutes(
-  options: { repoClientFor?: RepoClientFor } = {},
+  options: { repoClientFor?: RepoClientFor; hasCms?: HasCms } = {},
 ) {
   const app = new Hono<DecofileEnv>();
   const repoClientFor = options.repoClientFor ?? contentClientForProjectRepo;
+  const hasCms: HasCms =
+    options.hasCms ?? ((ctx, orgId) => orgHasFeature(ctx, orgId, "cms"));
   app.use("*", async (c, next) => {
     c.set("repoClientFor", repoClientFor);
+    c.set("hasCms", hasCms);
     await next();
   });
 
-  app.use("/:virtualMcpId/:branch", resolveDecofileScope);
-  app.use("/:virtualMcpId/:branch/*", resolveDecofileScope);
+  // Matches the bare path too; registering that as well runs the gates twice.
+  app.use(
+    "/:virtualMcpId/:branch/*",
+    admitCaller,
+    requireCmsPlan,
+    resolveDecofileScope,
+  );
 
   app.get("/:virtualMcpId/:branch", async (c) => {
     const scope = c.get("decofileScope");
@@ -441,8 +507,9 @@ export function createDecofileRoutes(
         // on GitHub at first CMS touch (the sandbox flow forks locally at
         // clone time; this is the sandbox-less equivalent). Editor sessions
         // only — an anonymous draft pull of a missing branch keeps 404ing.
-        { createBranchIfMissing: !!scope.userId },
+        { missingReadsDefault: !!scope.userId },
       );
+      if (snapshot.branchMissing) void createDraftBranch(c, client, snapshot);
 
       const pending =
         await c.var.studioContext.storage.decofilePendingBlocks.list(scope);

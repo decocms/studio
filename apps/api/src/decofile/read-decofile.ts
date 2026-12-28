@@ -282,6 +282,8 @@ export interface DecofileDocument {
 export interface DecofileSnapshot {
   /** Branch head commit sha — the version everywhere (ETag, __draft, response). */
   sha: string;
+  /** The branch doesn't exist yet: `sha` is where it will fork from. */
+  branchMissing: boolean;
   /** Opens the merged document with the held saves laid over it (see
    * pending-blocks), as of `version` — `pendingVersion` of the head and those
    * rows. Once per response, right before streaming it. */
@@ -333,17 +335,22 @@ export async function readDecofileSnapshot(
   branch: string,
   packagePath: string | null,
   options?: {
-    /** Create the branch from the default head when it doesn't exist —
-     *  session-authenticated (editor) reads only; an anonymous draft pull of
-     *  a missing branch must keep 404ing to the published fallback. */
-    createBranchIfMissing?: boolean;
+    /** Read a branch that doesn't exist yet at the default branch's head, the
+     *  commit it will fork from — session-authenticated (editor) reads only;
+     *  an anonymous draft pull of a missing branch must keep 404ing to the
+     *  published fallback. */
+    missingReadsDefault?: boolean;
   },
 ): Promise<DecofileSnapshot> {
-  const sha = options?.createBranchIfMissing
-    ? await resolveOrCreateHead(client, branch)
-    : await requireBranchHead(client, branch);
+  const existing = options?.missingReadsDefault
+    ? await client.getBranch(branch)
+    : { sha: await requireBranchHead(client, branch) };
+  const sha =
+    existing?.sha ??
+    (await requireBranchHead(client, await client.getDefaultBranch()));
   return {
     sha,
+    branchMissing: !existing,
     open: (overlay) => openDocument(client, sha, packagePath, overlay),
   };
 }
