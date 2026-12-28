@@ -86,6 +86,7 @@ import { endTime, startTime, timing } from "hono/timing";
 import { auth, authOrganizationApi } from "../auth";
 import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
+import { isServedAuthRoute } from "../auth/served-routes";
 import {
   ContextFactory,
   createStudioContextFactory,
@@ -117,11 +118,7 @@ import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
-import {
-  ADMIN_API_PREFIX,
-  createAdminRoutes,
-  fenceRawAdminSurface,
-} from "./routes/admin";
+import { ADMIN_API_PREFIX, createAdminRoutes } from "./routes/admin";
 import {
   fenceListInvitations,
   serveFullOrganization,
@@ -302,6 +299,7 @@ import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
+import { provisionChannelAccount } from "@/tools/channel-accounts/provision";
 import {
   registerDmTurnRetryWorkflow,
   retryDmTurn,
@@ -1747,10 +1745,12 @@ export async function createApp(options: CreateAppOptions = {}) {
   );
   app.route("/api/auth/custom", authRoutes);
 
-  // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
-  // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
-  // why this must exist whenever deploymentAdminUserIds does.
-  app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  // Only the Better Auth routes Studio uses (auth/served-routes.ts) get past
+  // this. Keep it ahead of every handler that passes the request to the library.
+  app.use("/api/auth/*", async (c, next) => {
+    if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
+    return next();
+  });
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
     "/api/auth/organization/get-full-organization",
@@ -2349,6 +2349,19 @@ export async function createApp(options: CreateAppOptions = {}) {
     // A native webhook's `parse` step reads (and refreshes) the connection's
     // credential, and the `policy` step a provider's own policy lookups.
     credentials: channelCredentials,
+    // A founder's first DM to the number gets them an org (`provision`).
+    provisionAccount: (account) =>
+      provisionChannelAccount(
+        {
+          db: database.db,
+          authApi: authOrganizationApi,
+          dm: {
+            vault: new CredentialVault(getSettings().encryptionKey),
+            issuer: { createApiKey: (input) => auth.api.createApiKey(input) },
+          },
+        },
+        account,
+      ),
   });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
@@ -2759,7 +2772,8 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
-  // so it wins over an org whose slug is `internal`.
+  // so it wins over an org whose slug is `internal`. `channelEvent` also
+  // provisions, on a founder's first DM.
   app.route(
     "/api/internal/channel-accounts",
     createChannelAccountProvisionRoutes(authOrganizationApi, {

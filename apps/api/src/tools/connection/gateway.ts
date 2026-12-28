@@ -12,6 +12,8 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { isEditorV8Project } from "@decocms/shared/editor-v8";
+import { listsAllow } from "@decocms/shared/auth/permission-list";
+import { getEditorConnectionId } from "@decocms/shared/sdk";
 import { MCP_LIST_TOOLS_TIMEOUT_MS } from "../../core/constants";
 import { defineTool } from "../../core/define-tool";
 import { InvalidInputError } from "../../core/invalid-input-error";
@@ -48,11 +50,44 @@ export async function reachableConnections(
     ctx.auth.permissionsOrganizationId === organizationId
       ? ctx.auth.permissions
       : undefined;
-  return items.filter(
+  const reachable = items.filter(
     (connection) =>
       connection.status === "active" &&
       (!permissions || connection.id in permissions),
   );
+  // The deco Editor connection (`editor_<org>`) is built in memory, so `list`
+  // never returns it: a key that names it (a Blocks v8 run's
+  // `edit_open_draft`) reaches it too.
+  const editorId = getEditorConnectionId(organizationId);
+  if (permissions && editorId in permissions) {
+    const editor = await ctx.storage.connections
+      .findById(editorId, organizationId)
+      .catch(() => null);
+    if (editor?.status === "active") reachable.push(editor);
+  }
+  return reachable;
+}
+
+/**
+ * The editor connection's tools as the search offers them: only the ones the
+ * caller's key grants (a Blocks v8 run's key names `edit_open_draft` alone),
+ * so the search does not offer CMS tools every call would be refused on.
+ * Every other connection, and a session, keeps its whole list.
+ */
+export function grantedEditorTools(
+  ctx: Pick<StudioContext, "auth">,
+  organizationId: string,
+  connection: Pick<ConnectionEntity, "id">,
+  tools: Tool[],
+): Tool[] {
+  if (connection.id !== getEditorConnectionId(organizationId)) return tools;
+  const permissions =
+    ctx.auth.permissionsOrganizationId === organizationId
+      ? ctx.auth.permissions
+      : undefined;
+  const granted = permissions?.[connection.id];
+  if (!granted) return tools;
+  return tools.filter((tool) => listsAllow([granted], tool.name));
 }
 
 async function toolsOf(
@@ -267,7 +302,12 @@ export const CONNECTION_TOOLS_SEARCH = defineTool({
     await mapWithConcurrency(connections, LIST_CONCURRENCY, async (c) => {
       catalog.push({
         connection: { id: c.id, title: c.title },
-        tools: await toolsOf(ctx, c),
+        tools: grantedEditorTools(
+          ctx,
+          organization.id,
+          c,
+          await toolsOf(ctx, c),
+        ),
       });
     });
     const hits = rankTools(input.query, catalog, input.limit, input.withSchema);

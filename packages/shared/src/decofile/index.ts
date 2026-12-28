@@ -21,5 +21,6 @@ export {
   SECRET_ENCRYPT_ACTION_KEYS,
   SECRET_LOADER_RESOLVE_TYPE,
 } from "./secret";
+export { DRAFT_TOKEN_HEADER } from "./draft-token-header";
 export { canonicalBlockJson, decoBlockFingerprint } from "./fingerprint";
 export { mergeBlockJson, type BlockMergeOptions } from "./block-merge";

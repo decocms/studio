@@ -23,6 +23,7 @@ import {
   FilePreviewShimmer,
   formatSize,
 } from "@/components/file-preview";
+import { downloadHref } from "@/hooks/use-org-fs";
 import { useT } from "@/i18n/use-t.ts";
 import {
   useThreadOutputs,
@@ -60,7 +61,7 @@ function FileToolbar({
             aria-label={t("mainPanelTabs.fileTab.download")}
             asChild
           >
-            <a href={file.downloadUrl} download={file.filename}>
+            <a href={downloadHref(file.downloadUrl)} download={file.filename}>
               <Download01 size={14} />
             </a>
           </Button>

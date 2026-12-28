@@ -40,6 +40,7 @@ import {
   REVALIDATE_MIN_INTERVAL_MS,
 } from "./mcp-list-cache";
 import { getMcpReadCache, type ReadCacheScope } from "./mcp-read-cache";
+import { receivesAppToken } from "./outbound/headers";
 import {
   appendHintToResult,
   buildValidationHint,
@@ -264,7 +265,9 @@ export function createLazyClient(
   // null when MCP caching is disabled (settings-gated).
   const readCache = getMcpReadCache();
   const cacheReads =
-    connection.connection_type !== "VIRTUAL" && !isDevConnection;
+    connection.connection_type !== "VIRTUAL" &&
+    !isDevConnection &&
+    !receivesAppToken(connection, ctx.organization?.id);
 
   const callToolInner: Client["callTool"] = async (
     params,

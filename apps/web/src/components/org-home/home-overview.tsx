@@ -1,11 +1,10 @@
 /**
- * The org Overview, built only from what the page
- * already loads: the board, the inbox and the app history. Three bands —
- * where you were (recent apps), what wants you today (mentions and the
- * actionable queue), and how each project is moving (a few rhythms).
+ * The Overview's shared bands, built only from what the page already loads:
+ * what wants you today (mentions and the actionable queue), and how the work
+ * is moving (a few rhythms).
  */
 
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   Bar,
   BarChart as RechartsBarChart,
@@ -17,6 +16,7 @@ import {
 import { Link } from "@tanstack/react-router";
 import { AlertCircle, CheckCircle, Eye, HelpCircle } from "@untitledui/icons";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
+import { Button } from "@decocms/ui/components/button.tsx";
 import {
   ChartContainer,
   ChartTooltip,
@@ -24,24 +24,14 @@ import {
 } from "@decocms/ui/components/chart.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { AgentAvatar } from "@/components/agent-icon";
 import { ProjectIcon } from "@/components/project-icon";
-import {
-  AppsCard,
-  PROJECT_APPS,
-  TILE_FACE,
-} from "@/components/projects/project-apps";
-import {
-  DESTINATION_ROUTE,
-  PROJECT_ROUTE,
-} from "@/hooks/use-destination-route";
+import { DESTINATION_ROUTE } from "@/hooks/use-destination-route";
 import type { InboxTaskUpdate } from "@/hooks/use-inbox-feed";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import { agentRunState, type TaskBoardItem } from "@/layouts/task-board/config";
 import { taskRouteSegment } from "@/layouts/task-board/task-route";
 import { projectForTask, type ProjectIndex } from "@/lib/project-index";
-import type { RecentApp } from "@/lib/recent-apps";
 import {
   attentionReason,
   costSeriesMonthToDate,
@@ -50,81 +40,6 @@ import {
   runsSeries,
   shippedSeries,
 } from "./daily-pulse";
-
-/** The apps you last had open, as tiles. Hidden until you have opened one. */
-export function RecentApps({
-  recent,
-  orgSlug,
-}: {
-  recent: readonly RecentApp[];
-  orgSlug: string;
-}) {
-  const t = useT();
-  const tiles = recent.slice(0, 8).flatMap((entry) => {
-    const params = { org: orgSlug, agentId: entry.projectId };
-    if (entry.connection) {
-      const { label, icon, id, toolName } = entry.connection;
-      return [
-        {
-          key: `${id}:${toolName}:${entry.projectId}`,
-          label,
-          project: entry.projectTitle,
-          link: {
-            to: PROJECT_ROUTE.app,
-            params: { ...params, connectionId: id, toolName },
-          },
-          glyph: (
-            <AgentAvatar
-              icon={icon}
-              name={label}
-              size="md"
-              className={TILE_FACE}
-            />
-          ),
-        },
-      ];
-    }
-    const app = PROJECT_APPS[entry.app as keyof typeof PROJECT_APPS];
-    if (!app) return [];
-    return [
-      {
-        key: `${entry.app}:${entry.projectId}`,
-        label: t(app.labelKey),
-        project: entry.projectTitle,
-        link: { to: app.to, params },
-        glyph: (
-          <span className={cn(TILE_FACE, "flex items-center", app.tone)}>
-            <app.Icon size={24} />
-          </span>
-        ),
-      },
-    ];
-  });
-  if (tiles.length === 0) return null;
-
-  return (
-    <AppsCard title={t("home.overview.recentApps")}>
-      {tiles.map((tile) => (
-        <Link
-          key={tile.key}
-          to={tile.link.to}
-          params={tile.link.params}
-          className="group flex shrink-0 flex-col items-center gap-2.5 rounded-xl p-3 text-center transition-[background-color,transform] duration-150 ease-out hover:bg-accent active:scale-[0.97]"
-        >
-          {tile.glyph}
-          <span className="flex w-full min-w-0 flex-col">
-            <span className="line-clamp-2 text-xs font-medium break-words text-foreground">
-              {tile.label}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {tile.project}
-            </span>
-          </span>
-        </Link>
-      ))}
-    </AppsCard>
-  );
-}
 
 function taskLink(
   orgSlug: string,
@@ -238,6 +153,7 @@ export function forYouItems(
 }
 
 const ROWS = 7;
+const COMPACT_ROWS = 4;
 
 function MentionAvatar({ mention }: { mention: InboxTaskUpdate }) {
   const t = useT();
@@ -273,18 +189,23 @@ export function ForYou({
   mentions,
   index,
   orgSlug,
+  compact = false,
 }: {
   waiting: readonly TaskBoardItem[];
   tasks: readonly TaskBoardItem[];
   mentions: readonly InboxTaskUpdate[];
   index: ProjectIndex;
   orgSlug: string;
+  /** Fewer rows, with a button for the others. */
+  compact?: boolean;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   const items = forYouItems(queueRows(waiting, tasks), mentions);
+  const rows = compact ? (open ? items.length : COMPACT_ROWS) : ROWS;
 
   return (
-    <section className="flex flex-col gap-2 surface p-3">
+    <section className="@container flex flex-col gap-2 surface p-3">
       <h2 className="flex items-center gap-2 px-2 pt-1 pb-1 text-sm font-medium text-foreground">
         {t("home.overview.forYou")}
         {items.length > 0 && (
@@ -309,7 +230,7 @@ export function ForYou({
         </div>
       ) : (
         <div className="flex flex-col">
-          {items.slice(0, ROWS).map((item) => {
+          {items.slice(0, rows).map((item) => {
             const target =
               item.kind === "mention"
                 ? {
@@ -358,7 +279,7 @@ export function ForYou({
                   <span className="truncate">{reason}</span>
                 </span>
                 {project && (
-                  <span className="hidden max-w-48 shrink-0 items-center gap-1.5 text-xs text-muted-foreground md:flex">
+                  <span className="hidden max-w-48 shrink-0 items-center gap-1.5 text-xs text-muted-foreground @xl:flex">
                     <ProjectIcon icon={project.icon} name={project.title} />
                     <span className="truncate">{project.title}</span>
                   </span>
@@ -366,6 +287,28 @@ export function ForYou({
               </Link>
             );
           })}
+        </div>
+      )}
+      {compact && items.length > COMPACT_ROWS && (
+        // Open, the list can be long: closing it stays at hand.
+        <div
+          className={cn(
+            "mx-2 w-fit rounded-full bg-card",
+            open && "sticky bottom-3",
+          )}
+        >
+          <Button
+            variant="outline"
+            size="sm"
+            aria-expanded={open}
+            onClick={(e) => {
+              // The rows leave from above the reader: back to the list's top.
+              if (open) e.currentTarget.closest("section")?.scrollIntoView();
+              setOpen(!open);
+            }}
+          >
+            {t(open ? "home.overview.showLess" : "home.overview.showAll")}
+          </Button>
         </div>
       )}
     </section>
@@ -538,46 +481,48 @@ export function Metrics({ tasks }: { tasks: readonly TaskBoardItem[] }) {
   const averageLabel = (value: string) => t("home.overview.average", { value });
 
   return (
-    <div className="grid gap-4 md:grid-cols-3">
-      <MetricCard
-        label={t("home.overview.delivered")}
-        value={String(sum(shipped))}
-        chart={
-          <BarChart
-            label={t("home.overview.delivered")}
-            series={shipped}
-            start={windowStart}
-            format={count}
-            averageLabel={averageLabel}
-          />
-        }
-      />
-      <MetricCard
-        label={t("home.overview.agentRuns")}
-        value={String(sum(runs))}
-        chart={
-          <BarChart
-            label={t("home.overview.agentRuns")}
-            series={runs}
-            start={windowStart}
-            format={count}
-            averageLabel={averageLabel}
-          />
-        }
-      />
-      <MetricCard
-        label={t("home.overview.agentCost")}
-        value={formatUsd(sum(cost))}
-        chart={
-          <BarChart
-            label={t("home.overview.agentCost")}
-            series={cost}
-            start={monthStart}
-            format={formatUsd}
-            averageLabel={averageLabel}
-          />
-        }
-      />
+    <div className="@container">
+      <div className="grid gap-4 @2xl:grid-cols-3">
+        <MetricCard
+          label={t("home.overview.delivered")}
+          value={String(sum(shipped))}
+          chart={
+            <BarChart
+              label={t("home.overview.delivered")}
+              series={shipped}
+              start={windowStart}
+              format={count}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+        <MetricCard
+          label={t("home.overview.agentRuns")}
+          value={String(sum(runs))}
+          chart={
+            <BarChart
+              label={t("home.overview.agentRuns")}
+              series={runs}
+              start={windowStart}
+              format={count}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+        <MetricCard
+          label={t("home.overview.agentCost")}
+          value={formatUsd(sum(cost))}
+          chart={
+            <BarChart
+              label={t("home.overview.agentCost")}
+              series={cost}
+              start={monthStart}
+              format={formatUsd}
+              averageLabel={averageLabel}
+            />
+          }
+        />
+      </div>
     </div>
   );
 }

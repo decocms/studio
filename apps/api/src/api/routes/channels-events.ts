@@ -51,9 +51,16 @@
  * Both optional: omitted keeps what is stored, so the hub's later copy of the
  * message never clears them. Each connection speaks for its own account: its
  * `false` clears only its own `true`, never another connection's.
- * No route here is rate limited: a batch is bounded by its size, an upload by
- * the volume's quota. Under either address a blocked organization's writes
- * answer 403 `org_blocked`; an archived organization's token is refused.
+ *
+ * A `conversation.upsert` may say whether that account receives it now:
+ * `receiving: false` once it left or is disconnected, which Studio shows on the
+ * conversation, and `true` once it is back. Omitted keeps what is stored.
+ *
+ * A connection has an allowance of requests and bytes a minute, the same one
+ * under both addresses (`channel-ingest-rate-limit.ts`). Over it the answer is
+ * 429 with Retry-After: keep the batch and send it again. An upload is also
+ * bounded by the volume's quota. Under either address a blocked organization's
+ * writes answer 403 `org_blocked`; an archived organization's token is refused.
  */
 
 import { Hono } from "hono";
@@ -85,6 +92,7 @@ import {
   handsOver,
   ingestChannelEvents,
 } from "@/tools/channels/ingest-events";
+import { createChannelIngestRateLimit } from "../middleware/channel-ingest-rate-limit";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 import { bindOrganization } from "../middleware/resolve-org-from-path";
 import { bearerToken } from "./credential-vault";
@@ -161,6 +169,9 @@ const uploadsBodyLimit = bodyLimit({
   maxSize: MAX_UPLOAD_REQUEST_SIZE,
   onError: (c) => c.json({ error: "Payload too large" }, 413),
 });
+
+/** One for both addresses, so a connection has a single allowance. */
+const rateLimit = createChannelIngestRateLimit();
 
 function parseJson(body: string): unknown {
   try {
@@ -305,12 +316,14 @@ export function createChannelEventsRoutes() {
     `${base}/events`,
     eventsBodyLimit,
     pathAgreesWithToken,
+    rateLimit,
     ingestEvents,
   );
   app.post(
     `${base}/uploads`,
     uploadsBodyLimit,
     pathAgreesWithToken,
+    rateLimit,
     grantUpload,
   );
   return app;
@@ -335,7 +348,19 @@ export function createChannelIngestRoutes() {
       },
     });
   });
-  app.post("/events", eventsBodyLimit, organizationFromToken, ingestEvents);
-  app.post("/uploads", uploadsBodyLimit, organizationFromToken, grantUpload);
+  app.post(
+    "/events",
+    eventsBodyLimit,
+    organizationFromToken,
+    rateLimit,
+    ingestEvents,
+  );
+  app.post(
+    "/uploads",
+    uploadsBodyLimit,
+    organizationFromToken,
+    rateLimit,
+    grantUpload,
+  );
   return app;
 }

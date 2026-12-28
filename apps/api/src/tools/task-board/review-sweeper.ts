@@ -77,7 +77,10 @@ import {
   handTaskToHuman,
   reactToFailedTaskRun,
 } from "./run-reactions";
-import { ABANDONED_FAILURE_REASON } from "./stall-recovery";
+import {
+  ABANDONED_FAILURE_REASON,
+  continueFinishedRun,
+} from "./stall-recovery";
 import { STALL_FAILURE_REASON } from "@/api/routes/decopilot/run-reactor";
 import { THREAD_EXPIRY_MS } from "@/tools/thread/helpers";
 import { previewMatchesHead, prReadyForReview } from "./prs-get";
@@ -113,6 +116,11 @@ const REARM_DELAY_MS = 60 * 1000;
  *  just-pushed PR yet — this is the margin that stops a card being handed over
  *  a second before its PR arrives. */
 const NO_PR_HANDOFF_GRACE_MS = 15 * 60 * 1000;
+
+/** How long a card must sit unchanged before its last run counts as the one to
+ *  settle. A restarted card's new run is linked within seconds; continuing the
+ *  old one inside that gap puts two agents on the card. */
+const RESTART_SETTLE_MS = 2 * 60 * 1000;
 
 /** How long a failed run may sit unreacted-to before the sweeper steps in. Long
  *  enough that the in-band reaction (which runs within milliseconds of the
@@ -286,10 +294,11 @@ export class TaskBoardReviewSweeper {
   /**
    * Settle cards whose run finished In Progress with nothing linked
    * (`listItemsFinishedWithoutPr`): find the PR by the run's branch and send it
-   * to the reviewers, or, once the grace passes with none, hand the card to a
-   * person In Review — where a PR-less card already ends up via
-   * `handOffReviewWithoutPr`. Before this, both cases sat In Progress forever.
-   * Returns how many cards reached their reviewers.
+   * to the reviewers, or, once the grace passes with none, give the run one more
+   * turn to finish, and after that hand the card to a person In Review — where a
+   * PR-less card already ends up via `handOffReviewWithoutPr`. Before this, both
+   * cases sat In Progress forever.
+   * Returns how many cards reached their reviewers or got that turn.
    */
   private async settleFinishedRunsWithoutPr(
     limit: number,
@@ -299,8 +308,9 @@ export class TaskBoardReviewSweeper {
     const finished = await this.taskBoard.listItemsFinishedWithoutPr(
       limit,
       dueBefore,
+      new Date(Date.now() - RESTART_SETTLE_MS),
     );
-    for (const { id, organizationId, finishedAt } of finished) {
+    for (const { id, organizationId, threadId, finishedAt } of finished) {
       try {
         if (!(await this.taskBoard.claimSweep(id, organizationId, dueBefore))) {
           continue;
@@ -327,6 +337,21 @@ export class TaskBoardReviewSweeper {
           continue;
         }
         if (!noPrHandoffDue(finishedAt.getTime(), Date.now())) continue;
+        // A turn that cannot be given (no budget, no plan) goes to a person too.
+        const turn = await continueFinishedRun(
+          ctx,
+          item,
+          threadId,
+          NO_PR_HANDOFF_GRACE_MS,
+        ).catch((err) => {
+          console.error(
+            `[task-board-review-sweeper] continuing the run on ${id} failed`,
+            err,
+          );
+          return "spent" as const;
+        });
+        if (turn === "sent") count++;
+        if (turn !== "spent") continue;
         const reason =
           "the run finished without opening a pull request — there is " +
           "nothing for a reviewer to review";

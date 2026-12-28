@@ -20,7 +20,6 @@ import {
   admin as adminPlugin,
   jwt,
   magicLink,
-  openAPI,
   organization,
 } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
@@ -52,7 +51,6 @@ export function schemaPlugins(): BetterAuthPlugin[] {
     adminPlugin(),
     apiKey(API_KEY_SCHEMA_OPTIONS),
     jwt(),
-    openAPI(),
     oauthProvider(mcpOAuthProviderOptions()),
     sso(),
     magicLink({ sendMagicLink: async () => {} }),

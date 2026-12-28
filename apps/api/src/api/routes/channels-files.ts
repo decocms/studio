@@ -18,7 +18,6 @@
  * minutes.
  */
 
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -110,10 +109,6 @@ export const createChannelFilesRoutes = () => {
     }
     const denied = await readDenied(c, ctx);
     if (denied) return denied;
-    const settings = await ctx.storage.organizationSettings.get(
-      organization.id,
-    );
-    if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return notFound();
     // A share key of this org reads none of its virtual connections.
     if (ctx.auth.apiKey?.metadata?.channelsScope !== undefined) {
       return notFound();

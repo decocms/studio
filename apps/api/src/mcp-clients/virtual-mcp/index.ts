@@ -13,6 +13,7 @@ import type { StudioContext } from "../../core/studio-context";
 import type { ConnectionEntity } from "../../tools/connection/schema";
 import type { VirtualMCPEntity } from "../../tools/virtual/schema";
 import { isOrgSharedConnection } from "@decocms/shared/github-repo-scope";
+import { blocksV8EditorConnection } from "./blocks-v8-editor";
 import { PassthroughClient } from "./passthrough-client";
 import { renderSkillsCatalogBlock } from "./skills-instructions";
 import type { VirtualClientOptions } from "./types";
@@ -222,6 +223,25 @@ export async function createVirtualClientFrom(
       effectiveVirtualMcp = {
         ...virtualMcp,
         connections: [...virtualMcp.connections, boardConn],
+      };
+    }
+  }
+
+  // Graft the deco Editor's `edit_open_draft` onto a Blocks v8 project (see
+  // blocksV8EditorConnection). Absent when the org has no editor connection.
+  const editorConn = blocksV8EditorConnection(effectiveVirtualMcp);
+  if (
+    editorConn &&
+    !loadedConnections.some((c) => c.id === editorConn.connection_id)
+  ) {
+    const editor = await ctx.storage.connections
+      .findById(editorConn.connection_id, virtualMcp.organization_id)
+      .catch(() => null);
+    if (editor && editor.status === "active") {
+      loadedConnections.push(editor);
+      effectiveVirtualMcp = {
+        ...effectiveVirtualMcp,
+        connections: [...effectiveVirtualMcp.connections, editorConn],
       };
     }
   }

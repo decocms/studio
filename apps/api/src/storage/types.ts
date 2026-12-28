@@ -539,6 +539,8 @@ export interface ChannelsConversationTable {
   dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   dispatched_through_ts: ChannelsOptionalStamp;
   dispatched_through_id: ChannelsOptional<string>;
+  /** Migration 331: when the connected account stopped receiving it; null while it does. */
+  not_receiving_since: ChannelsOptionalStamp;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -2754,6 +2756,13 @@ export interface TaskBoardItemTable {
     string | null | undefined,
     string | null
   >;
+  /** A preview URL the run recorded for a change request whose CI names none.
+   *  Only on the repository's `preview_host` — see migration 329. */
+  preview_url: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Sender-minted finding identity (e.g. `diag:{domain}:{check_id}`) — the
    *  import refreshes an OPEN item with the same key instead of duplicating
    *  it. Null for human-created cards. */
@@ -3084,6 +3093,8 @@ export interface TaskBoardItem {
   externalUrl: string | null;
   /** Paths this task's work created or edited; empty when it named none. */
   previewRoutes: string[];
+  /** A preview URL the run recorded, on the repository's preview host. */
+  previewUrl: string | null;
   /** `jira` for the hidden anchor of a Jira-triggered run; null for a card the
    *  board shows. */
   source: "jira" | null;
@@ -3305,6 +3316,12 @@ export interface RepositoryTable {
   /** Repo-scoped `mcp-github` child whose token still clones this repo. */
   legacy_connection_id: string | null;
   monitor_deploys: ColumnType<boolean, boolean | undefined, boolean>;
+  /** The one host a card's recorded preview URL may point at (migration 329). */
+  preview_host: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

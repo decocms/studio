@@ -9,6 +9,9 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
+import { auth } from "../auth";
+import { schemaPlugins } from "../auth/schema-options";
+import { SERVED_AUTH_ROUTES } from "../auth/served-routes";
 import type { StudioDatabase } from "../database";
 import { setGlobalSettings, getSettings } from "../settings";
 import { createApp } from "./app";
@@ -134,6 +137,49 @@ describe("Hono App", () => {
 
       // Should not be 500 (route exists)
       expect(res.status).toBeLessThan(500);
+    });
+
+    it("serves the Better Auth routes on the list and no others", async () => {
+      type Endpoint = {
+        path?: string;
+        options?: {
+          method?: string | string[];
+          metadata?: { SERVER_ONLY?: boolean };
+        };
+      };
+      // `schemaPlugins` adds the plugins only some deployments turn on.
+      const endpoints = [
+        auth.api,
+        ...schemaPlugins().map((plugin) => plugin.endpoints ?? {}),
+      ].flatMap((api) => Object.values(api) as Endpoint[]);
+      const routes = new Set(
+        endpoints.flatMap(({ path, options }) =>
+          path && !options?.metadata?.SERVER_ONLY
+            ? [options?.method ?? []].flat().map((m) => `${m} ${path}`)
+            : [],
+        ),
+      );
+
+      const answered: string[] = [];
+      for (const route of routes) {
+        const [method = "", path = ""] = route.split(" ");
+        const url = `/api/auth${path.replace(/:\w+/g, "x")}`;
+        const res = await app.request(url, { method });
+        // The library's own 404 has no such body.
+        const refused = JSON.stringify({ error: "Not Found", path: url });
+        if ((await res.text()) !== refused) answered.push(route);
+      }
+      // Also fails when a route on the list is gone from the library.
+      expect(answered.sort()).toEqual([...SERVED_AUTH_ROUTES].sort());
+    });
+
+    it("checks the list before the handlers mounted for one route", async () => {
+      // Hono decodes the path and matches serveFullOrganization. The library
+      // doesn't decode it, and its own 404 has no body.
+      const path = "/api/auth/organization/get-full-organization";
+      const res = await app.request(path.replace(/n$/, "%6e"));
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not Found", path });
     });
 
     it("advertises only the standard OAuth scopes, not one per tool", async () => {

@@ -2,6 +2,11 @@
  * A bot (or any member) asked for permissions it lacks and sent this link.
  * The person sees who asks, for what, why and for how long, and approves or
  * denies, signed in. Opening the page decides nothing.
+ *
+ * A link the WhatsApp number sent a founder has a channel claim (`?claim=`):
+ * as on a connect link, one tap signs the browser in as the number's user,
+ * or the person takes the org over (`ConnectOrgGate`). That comes before
+ * the request, which still needs its own tap.
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
@@ -15,13 +20,16 @@ import {
   Shield01,
 } from "@untitledui/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { AccessScreenLayout } from "@/components/access-screen-layout";
 import { useT } from "@/i18n/use-t.ts";
 import { authClient } from "@/lib/auth-client";
 import { KEYS } from "@/lib/query-keys";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
+import { ConnectOrgGate } from "./connect/connect-link";
+
+const ROUTE = "/permission-request/$org/$id";
 
 function CenteredSpinner() {
   const t = useT();
@@ -82,13 +90,28 @@ function useDuration() {
 }
 
 export default function PermissionRequestRoute() {
+  const { org, id } = useParams({ from: ROUTE });
+  const { claim } = useSearch({ from: ROUTE });
+  if (!claim) return <PermissionRequest />;
+  return (
+    <ConnectOrgGate
+      org={org}
+      claim={claim}
+      next={`/permission-request/${encodeURIComponent(org)}/${encodeURIComponent(id)}?claim=${encodeURIComponent(claim)}`}
+    >
+      <PermissionRequest />
+    </ConnectOrgGate>
+  );
+}
+
+function PermissionRequest() {
   const t = useT();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const duration = useDuration();
   // When the page opened: "until about HH:MM" if approved now.
   const [openedAt] = useState(() => Date.now());
-  const { org, id } = useParams({ from: "/permission-request/$org/$id" });
+  const { org, id } = useParams({ from: ROUTE });
   const session = authClient.useSession();
   const user = session.data?.user ?? null;
   const key = KEYS.permissionRequest(org, id, user?.id ?? null);

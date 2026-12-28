@@ -25,7 +25,7 @@ test("a signed-in user cannot register an SSO provider", async ({
       },
     },
   });
-  expect(register.status()).toBe(403);
+  expect(register.status()).toBe(404);
 
   const signIn = await ctx.post("/api/auth/sign-in/sso", {
     data: { email: "someone@example.test", callbackURL: "/" },

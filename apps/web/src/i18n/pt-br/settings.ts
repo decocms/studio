@@ -1193,6 +1193,8 @@ export const settings = {
   "settings.secrets.sectionOrganization": "Organiza\u00e7\u00e3o",
   "settings.secrets.sectionPrivate": "Privado para mim",
   "settings.secrets.valueLabel": "Valor",
+  "settings.secrets.showValue": "Mostrar valor",
+  "settings.secrets.hideValue": "Ocultar valor",
   "settings.simpleModeSection.defaultBadge": "Padr\u00e3o",
   "settings.simpleModeSection.defaultModels": "Modelos padr\u00e3o",
   "settings.simpleModeSection.description":

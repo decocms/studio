@@ -1,5 +1,12 @@
 import { lookup } from "node:dns/promises";
 
+/**
+ * A first-party app's token on Studio's call to that app's connection
+ * (outbound/headers.ts `connectionAppToken`). A redirect to another origin
+ * drops it, like `Authorization`.
+ */
+export const APP_TOKEN_HEADER = "x-deco-app-token";
+
 /** RFC 1918 / loopback / link-local ranges, keyed off the first two IPv4 octets. */
 function isPrivateIPv4Octets(a: number, b: number | undefined): boolean {
   if (a === 10) return true;
@@ -250,11 +257,16 @@ export function createGuardedRedirectFetch(
         throw new Error("Too many redirects from the remote server");
       }
       const next = new URL(location, url);
-      const blocked = await guard(next.href);
+      const blocked = /^https?:$/.test(next.protocol)
+        ? await guard(next.href)
+        : "it leaves http(s)";
       if (blocked) {
         throw new Error(`Refusing to follow a redirect: ${blocked}`);
       }
-      if (next.origin !== url.origin) headers.delete("authorization");
+      if (next.origin !== url.origin) {
+        headers.delete("authorization");
+        headers.delete(APP_TOKEN_HEADER);
+      }
 
       const toGet =
         res.status === 303

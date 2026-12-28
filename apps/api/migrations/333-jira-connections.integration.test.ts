@@ -16,11 +16,11 @@ import { CredentialVault } from "../src/encryption/credential-vault";
 import { ChannelsStorage } from "../src/storage/channels";
 import { CredentialStorage } from "../src/storage/credentials";
 import { JiraConnectionStorage } from "../src/storage/jira-connections";
-import { up } from "./330-jira-connections";
+import { up } from "./333-jira-connections";
 
 const vault = new CredentialVault("0".repeat(64));
 
-describe("migration 330 — Jira connections", () => {
+describe("migration 333 — Jira connections", () => {
   let database: StudioDatabase;
   let jira: JiraConnectionStorage;
 

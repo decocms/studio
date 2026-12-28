@@ -5,14 +5,21 @@
  * `decofile-too-large`.
  */
 
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DRAFT_TOKEN_HEADER } from "@decocms/shared/decofile";
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { resetDecofileDiskCacheForTests } from "@/decofile/disk-cache";
-import type { RepoContentClient, TreeEntry } from "@/git-providers";
+import { signDraftToken } from "@/decofile/draft-token";
+import { mergedDocSha } from "@/decofile/read-decofile";
+import {
+  type RepoContentClient,
+  RepoWriteConflict,
+  type TreeEntry,
+} from "@/git-providers";
 import type { DecofilePendingBlock } from "@/storage/types";
 import type { Env } from "../hono-env";
 import { createDecofileRoutes } from "./decofile";
@@ -56,8 +63,20 @@ function setup(
   blocks: Record<string, string>,
   sized = true,
   archive: () => ReadableStream<Uint8Array> | null = () => null,
+  options: {
+    hasCms?: Promise<boolean>;
+    draftExists?: boolean;
+    create?: () => Promise<void>;
+    /** The project's directory in the repository. */
+    path?: string;
+  } = {},
 ) {
-  const calls = { tree: 0, blobs: [] as string[] };
+  const calls = {
+    tree: 0,
+    blobs: [] as string[],
+    projects: 0,
+    created: [] as { branch: string; sha: string }[],
+  };
   /** Saves held until publish, laid over the head on every read. */
   const pending: DecofilePendingBlock[] = [];
   const tree: TreeEntry[] = Object.entries(blocks).map(([stem, content]) => ({
@@ -75,7 +94,14 @@ function setup(
       path: `acme/r${++repoSeq}`,
     },
     getDefaultBranch: async () => "production",
-    getBranch: async () => ({ sha: "a".repeat(40) }),
+    getBranch: async (branch: string) =>
+      branch === "draft" && options.draftExists === false
+        ? null
+        : { sha: "a".repeat(40) },
+    createBranch: async (branch: string, sha: string) => {
+      calls.created.push({ branch, sha });
+      await options.create?.();
+    },
     getArchive: async () => archive(),
     listDecofileEntries: async () => {
       calls.tree++;
@@ -106,15 +132,19 @@ function setup(
         organizationSettings: { get: async () => ({ flags: {} }) },
         orgSites: { getBySlug: async (slug: string) => SITES[slug] ?? null },
         virtualMcps: {
-          findById: async (id: string) => ({
-            id,
-            organization_id: ORG,
-            metadata: {
-              previewServerUrl: "https://www.acme.test",
-              repository: { owner: "acme", name: "site" },
-            },
-            connections: [],
-          }),
+          findById: async (id: string) => {
+            calls.projects++;
+            return {
+              id,
+              organization_id: ORG,
+              metadata: {
+                previewServerUrl: "https://www.acme.test",
+                repository: { owner: "acme", name: "site" },
+                runtime: { path: options.path },
+              },
+              connections: [],
+            };
+          },
         },
       },
     } as unknown as StudioContext;
@@ -125,7 +155,10 @@ function setup(
     });
     hono.route(
       "/decofile",
-      createDecofileRoutes({ repoClientFor: async () => client }),
+      createDecofileRoutes({
+        repoClientFor: async () => client,
+        hasCms: async () => options.hasCms ?? true,
+      }),
     );
     return hono;
   }
@@ -133,7 +166,8 @@ function setup(
   return {
     calls,
     pending,
-    read: () => app(true).request("/decofile/p1/draft"),
+    read: (headers?: Record<string, string>) =>
+      app(true).request("/decofile/p1/draft", { headers }),
     readScoped: (projects: string[], project: string) =>
       app(true, projects).request(`/decofile/${project}/draft`),
     readQuery: (query: string) =>
@@ -203,6 +237,67 @@ for (const cache of [true, false]) {
       });
     });
 
+    it("answers an unchanged draft without opening its document", async () => {
+      const { read, readAnonymous, calls } = setup({ home: BLOCK });
+      const first = await read();
+      expect(first.headers.get("cache-control")).toBe("private, no-cache");
+      await first.json();
+      const opened = { ...calls, blobs: [...calls.blobs] };
+
+      // As the browser sends it back: weakened by the edge that compressed it.
+      const kept = { "if-none-match": `W/${first.headers.get("etag")}` };
+      const again = await read(kept);
+      expect(again.status).toBe(304);
+      expect(calls.tree).toBe(opened.tree);
+      expect(calls.blobs).toEqual(opened.blobs);
+
+      const token = again.headers.get(DRAFT_TOKEN_HEADER)!;
+      const pulled = await readAnonymous(token);
+      expect(pulled.status).toBe(200);
+      expect(pulled.headers.get("cache-control")).toBe("no-store");
+      expect(pulled.headers.get(DRAFT_TOKEN_HEADER)).toBeNull();
+    });
+
+    it("sends the document again once a save changed it", async () => {
+      const { read, pending } = setup({ home: BLOCK });
+      const first = await read();
+      await first.json();
+      pending.push({
+        blockKey: "home",
+        content: { title: "Changed" },
+        revision: "1",
+      });
+      const again = await read({
+        "if-none-match": first.headers.get("etag")!,
+      });
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({
+        decofile: { home: { title: "Changed" } },
+      });
+    });
+
+    it("sends the document again once the project's path changed", async () => {
+      const atRoot = await setup({ home: BLOCK }).read();
+      await atRoot.json();
+      const moved = setup({ home: BLOCK }, true, undefined, { path: "site" });
+      const again = await moved.read({
+        "if-none-match": atRoot.headers.get("etag")!,
+      });
+      expect(again.status).toBe(200);
+      const { decofile } = (await again.json()) as { decofile: unknown };
+      expect(decofile).toEqual({});
+    });
+
+    it("tells an open editor that asks with its version if the draft moved", async () => {
+      const { read, pending } = setup({ home: BLOCK });
+      const asked = { "if-none-match": `"${"a".repeat(40)}"` };
+      expect((await read(asked)).status).toBe(304);
+      pending.push({ blockKey: "home", content: null, revision: "1" });
+      const moved = await read(asked);
+      expect(moved.status).toBe(200);
+      await moved.json();
+    });
+
     it("serves an empty site", async () => {
       const { read, readAnonymous } = setup({});
       const { token, decofile } = (await (await read()).json()) as {
@@ -214,6 +309,129 @@ for (const cache of [true, false]) {
     });
   });
 }
+
+describe("decofile GET of a branch that does not exist yet", () => {
+  beforeEach(() => useCache(false));
+
+  it("streams the commit it forks from while creating it, and ends once it exists", async () => {
+    const creation = Promise.withResolvers<void>();
+    const { read, calls } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+      create: () => creation.promise,
+    });
+    const res = await read();
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const readChunk = async () => {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("the body ended");
+      text += decoder.decode(value);
+    };
+    while (!text.endsWith(`${BLOCK}}`)) await readChunk();
+
+    let ended = false;
+    const end = readChunk().then(() => {
+      ended = true;
+    });
+    await Bun.sleep(20);
+    expect(ended).toBe(false);
+
+    creation.resolve();
+    await end;
+    expect(JSON.parse(text)).toMatchObject({
+      version: "a".repeat(40),
+      decofile: { home: JSON.parse(BLOCK) },
+    });
+    expect(calls.created).toEqual([{ branch: "draft", sha: "a".repeat(40) }]);
+  });
+
+  it("opens the content and logs why when the branch can't be created", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const { read } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+      create: async () => {
+        throw new RepoWriteConflict("draft already exists", {
+          cause: new Error("refused by a repository rule"),
+        });
+      },
+    });
+    expect(await (await read()).json()).toMatchObject({
+      decofile: { home: JSON.parse(BLOCK) },
+    });
+    const logged = [...warn.mock.calls];
+    warn.mockRestore();
+    expect(logged).toEqual([
+      [
+        "decofile: could not create the draft branch",
+        { error: "refused by a repository rule" },
+      ],
+    ]);
+  });
+
+  it("answers a document the browser kept only once the branch exists", async () => {
+    const creation = Promise.withResolvers<void>();
+    const { read } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+      create: () => creation.promise,
+    });
+    let answered = false;
+    const again = (async () => {
+      const tag = mergedDocSha("a".repeat(40), null, "doc");
+      const res = await read({ "if-none-match": `W/"${tag}"` });
+      answered = true;
+      return res;
+    })();
+    await Bun.sleep(20);
+    expect(answered).toBe(false);
+
+    creation.resolve();
+    expect((await again).status).toBe(304);
+  });
+
+  it("keeps an anonymous draft pull on the published site", async () => {
+    const { readAnonymous, calls } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+    });
+    const token = signDraftToken({
+      organizationId: ORG,
+      virtualMcpId: "p1",
+      branch: "draft",
+    });
+    expect((await readAnonymous(token)).status).toBe(404);
+    expect(calls.created).toEqual([]);
+  });
+});
+
+describe("decofile GET and the plan", () => {
+  beforeEach(() => useCache(false));
+
+  it("reads while the plan is checked, and answers nothing of it when the plan says no", async () => {
+    const plan = Promise.withResolvers<boolean>();
+    const { read, calls } = setup({ home: BLOCK }, true, undefined, {
+      hasCms: plan.promise,
+      draftExists: false,
+    });
+    const pending = read();
+    while (calls.blobs.length === 0) await Bun.sleep(1);
+    plan.resolve(false);
+    const res = await pending;
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "This organization's plan does not include the CMS",
+      code: "feature_not_in_plan",
+    });
+    expect(res.headers.get("etag")).toBeNull();
+    expect(calls.created).toEqual([]);
+  });
+
+  it("resolves the project once per read", async () => {
+    const { read, calls } = setup({ home: BLOCK });
+    expect((await read()).status).toBe(200);
+    expect(calls.projects).toBe(1);
+  });
+});
 
 describe("decofile GET for a role scoped to some projects", () => {
   beforeEach(() => useCache(false));

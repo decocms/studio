@@ -74,7 +74,7 @@ mock.module("@/lib/auth-client", () => ({
 const navigateMock = mock(() => Promise.resolve());
 const routeRef = {
   current: {
-    fullPath: "/$org/home",
+    fullPath: "/$org/monitoring",
     search: {} as Record<string, unknown>,
     agentId: undefined as string | undefined,
     mainView: undefined as string | undefined,
@@ -119,7 +119,7 @@ describe("FloatingReleaseCard", () => {
     navigateMock.mockClear();
     startLayoutTourMock.mockClear();
     routeRef.current = {
-      fullPath: "/$org/home",
+      fullPath: "/$org/monitoring",
       search: {},
       agentId: undefined,
       mainView: undefined,

@@ -60,7 +60,7 @@ describe("deliverToThread (real Postgres, real DBOS)", () => {
   afterAll(async () => {
     await DBOS.shutdown();
     await env.close();
-  });
+  }, 60_000);
 
   async function newThread(
     overrides: Partial<Parameters<typeof ctx.storage.threads.create>[0]> = {},

@@ -24,7 +24,6 @@ import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
 import { JiraConnectionStorage } from "../storage/jira-connections";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
-import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   ingestInBatches,
   ingestJiraIssue,
@@ -209,9 +208,6 @@ describe("Jira issue → channel (real Postgres)", () => {
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:43",
       kind: "unknown",
-    });
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
     });
     jira = fakeJira();
     globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
@@ -481,18 +477,6 @@ describe("Jira issue → channel (real Postgres)", () => {
       "board:42": ISSUE_MESSAGES,
       "board:43": ISSUE_MESSAGES,
     });
-  });
-
-  it("ingests nothing for an org without channels on", async () => {
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: false },
-    });
-    expect(await run()).toEqual({
-      status: "skipped",
-      reason: "channels not enabled",
-    });
-    expect(await threads()).toEqual({});
-    expect(jira.calls).toEqual([]);
   });
 
   it("writes nothing for a blocked org, as a worker's post isn't taken", async () => {

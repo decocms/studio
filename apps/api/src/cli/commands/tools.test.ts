@@ -550,6 +550,43 @@ describe("toolsCommand call", () => {
       issues: [],
     });
   });
+
+  it.each([
+    [200, 0],
+    [500, 1],
+  ])(
+    "ends when its reader stops early, as `| head` does (HTTP %i exits %i)",
+    async (status, exitCode) => {
+      // Bigger than a pipe holds, so the command is still writing at that point.
+      using server = Bun.serve({
+        port: 0,
+        fetch: () =>
+          Response.json({ items: "a".repeat(1_000_000) }, { status }),
+      });
+      const target = server.url.origin;
+      await writeSession(dir, {
+        target,
+        clientId: "client_abc",
+        user: { sub: "u_1" },
+        accessToken: "at_123",
+        createdAt: "2026-05-04T00:00:00.000Z",
+      });
+      const cli = join(import.meta.dir, "../../cli.ts");
+      const child = Bun.spawn(
+        [
+          ...[process.execPath, cli, "tools", "call", "THREAD_LIST"],
+          ...["--org", "my-org", "--home", dir, "--target", target],
+        ],
+        { stdout: "pipe", stderr: "pipe", timeout: 4_000 },
+      );
+      const reader = child.stdout.getReader();
+      await reader.read();
+      await reader.cancel();
+
+      expect(await child.exited).toBe(exitCode);
+      expect(await new Response(child.stderr).text()).not.toContain("EPIPE");
+    },
+  );
 });
 
 describe("toolsCommand usage", () => {

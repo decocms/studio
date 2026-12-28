@@ -182,13 +182,20 @@
  * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
  * sweep's own re-offer applies the policy inside its existing step.
  *
- * Version 26 removes Jira's three scheduled sweeps. `jiraSettleWorkflow` and
+ * Version 26 adds a `provision` step to `channelEventWorkflow`, between
+ * `policy` and `offer`, for a batch on the number's own connection with a
+ * recent DM from a phone the policy lets through: one with no account gets
+ * its user and org there. A v25 run replayed on v26 would find `offer`
+ * recorded where `provision` now runs. v25 runs are started again under v26
+ * by the segment sweep, as for v22.
+ *
+ * Version 27 removes Jira's three scheduled sweeps. `jiraSettleWorkflow` and
  * `jiraChannelBackfillWorkflow` take the organization and the connection
  * instead of the integration's id, and `jiraTransition` and `settleJiraMove`
  * are tried again as `parse` is. After each failed try, a `nextTry` step
- * records whether and when the next one comes. A v25 settle wait or backfill
+ * records whether and when the next one comes. A v26 settle wait or backfill
  * still running strands: the move starts nothing, the backfill is asked for
- * again. v25 `channelEventWorkflow` runs are started again under v26 by the
- * segment sweep, as for v22, v24 and v25.
+ * again. v26 `channelEventWorkflow` runs are started again under v27 by the
+ * segment sweep, as for v22.
  */
-export const DBOS_WORKFLOW_VERSION = "26";
+export const DBOS_WORKFLOW_VERSION = "27";

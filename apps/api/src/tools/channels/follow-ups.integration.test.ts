@@ -16,7 +16,6 @@ import {
 } from "../../database/test-db-pg";
 import { createAutomationsStorage } from "../../storage/automations";
 import { ChannelsStorage, paceFollowUps } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { followUpContext, planFire } from "./dbos-follow-ups";
 import { CHANNELS_FOLLOW_UP_SCHEDULE } from "./index";
 
@@ -61,7 +60,6 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
       storage: {
         channels,
         automations,
-        organizationSettings: new OrganizationSettingsStorage(database.db),
         threads: { get: async (id: string) => threads[id] ?? null },
       },
       db: database.db,
@@ -105,9 +103,6 @@ describe("CHANNELS_FOLLOW_UP_SCHEDULE", () => {
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
     automations = createAutomationsStorage(database.db);
-    await new OrganizationSettingsStorage(database.db).upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     const created = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",

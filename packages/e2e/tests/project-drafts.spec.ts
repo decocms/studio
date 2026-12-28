@@ -60,7 +60,7 @@ test("another organization can't read or change a project's drafts", async ({
   await outsider.dispose();
 });
 
-test("the version switcher loads drafts as it scrolls and edits them one by one", async ({
+test("the version switcher loads drafts as it scrolls, edits them one by one and searches them", async ({
   authedPage: { page, orgSlug },
 }) => {
   test.setTimeout(120_000);
@@ -162,6 +162,28 @@ test("the version switcher loads drafts as it scrolls and edits them one by one"
     await expect(rows.first()).toContainText("Draft 1");
     await expect(row("Summer sale")).toBeVisible();
     await expect(row("Seed 59")).toHaveCount(0);
+
+    // A search finds one that isn't loaded yet, and shows nothing else.
+    const search = page.getByPlaceholder("Search by name or person");
+    await expect(search).toBeFocused();
+    await page.keyboard.type("oldest");
+    await expect(rows).toHaveCount(1);
+    await row("Oldest").locator("button[aria-pressed]").click();
+    await expect(switcher).toContainText("Oldest");
+
+    // It ended with the popover. The current draft can go while it is all a
+    // search shows: the session moves to the newest of the others.
+    await switcher.click();
+    await expect(row("Summer sale")).toBeVisible();
+    await expect(search).toHaveValue("");
+    await search.fill("oldest");
+    await expect(rows).toHaveCount(1);
+    await choose("Oldest", "Delete");
+    await confirm.getByRole("button", { name: "Delete" }).click();
+    await expect(switcher).toContainText("Draft 1");
+    await switcher.click();
+    await search.fill("oldest");
+    await expect(page.getByText("No drafts found.")).toBeVisible();
   } finally {
     await site.close();
   }

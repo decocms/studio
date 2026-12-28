@@ -96,7 +96,10 @@ async function call(
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
       ...(token ? { authorization: `Bearer ${token}` } : {}),
-      ...(rest.body ? { "content-type": "application/json" } : {}),
+      // A JSON string; a form (an image) carries its own multipart type.
+      ...(typeof rest.body === "string"
+        ? { "content-type": "application/json" }
+        : {}),
       ...(rest.headers as Record<string, string> | undefined),
     },
   });
@@ -119,7 +122,7 @@ async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
 const botPath = (
   botId: string,
   room: string,
-  action: "post" | "ack" | "members" | "thread",
+  action: "post" | "image" | "ack" | "members" | "thread",
 ) =>
   `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
 
@@ -144,6 +147,56 @@ export async function botPost(
     body: JSON.stringify({ ...post, text: post.text.slice(0, MAX_TEXT) }),
   });
   if (!r.ok) throw await refusal(r, "the message");
+  const body = (await r.json().catch(() => null)) as {
+    id?: unknown;
+    repeat?: unknown;
+  } | null;
+  return {
+    id: body?.id === undefined || body.id === null ? "" : String(body.id),
+    repeat: body?.repeat === true,
+  };
+}
+
+/** An image the bot posts: its bytes and the type they were checked as. */
+export interface BotImage {
+  bytes: Uint8Array<ArrayBuffer>;
+  type: "image/png" | "image/jpeg" | "image/webp";
+}
+
+const IMAGE_NAMES: Record<BotImage["type"], string> = {
+  "image/png": "imagem.png",
+  "image/jpeg": "imagem.jpg",
+  "image/webp": "imagem.webp",
+};
+
+/**
+ * Posts an image as the bot, with `post.text` as its caption (it may be
+ * empty): one line with the file, as deco.chat's `POST .../image` stores it.
+ */
+export async function botImagePost(
+  bot: { id: string; token: string },
+  room: string,
+  image: BotImage,
+  post: Omit<BotPost, "text"> & { text?: string },
+): Promise<{ id: string; repeat: boolean }> {
+  const form = new FormData();
+  form.set(
+    "file",
+    new Blob([image.bytes], { type: image.type }),
+    IMAGE_NAMES[image.type],
+  );
+  form.set(
+    "meta",
+    JSON.stringify({ ...post, text: (post.text ?? "").slice(0, MAX_TEXT) }),
+  );
+  const r = await call(botPath(bot.id, room, "image"), {
+    method: "POST",
+    token: bot.token,
+    body: form,
+    // Up to 5 MB uploaded, then stored before the line is posted: more than a text post's 10s.
+    timeoutMs: 30_000,
+  });
+  if (!r.ok) throw await refusal(r, "the image");
   const body = (await r.json().catch(() => null)) as {
     id?: unknown;
     repeat?: unknown;

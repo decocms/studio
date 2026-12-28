@@ -23,7 +23,6 @@ import {
   admin as adminPlugin,
   jwt,
   magicLink,
-  openAPI,
   OrganizationOptions,
 } from "better-auth/plugins";
 import { emailOTP } from "better-auth/plugins/email-otp";
@@ -176,11 +175,10 @@ const scopes = Object.values(getToolsByCategory())
  * any better-auth upgrade that touches the admin plugin's options handling.
  *
  * IMPORTANT: this makes the id a full admin for the ENTIRE admin plugin, so the
- * raw `/api/auth/admin/*` HTTP surface (set-role, set-user-password, ...) is
- * fenced off in app.ts — everything the dashboard needs goes through the
- * curated `/api/_admin/*` routes, which call `auth.api.*` in-process and
- * re-check the email allowlist on every request. Without that fence a pushed id
- * could mint a persistent, restart-surviving admin via set-role.
+ * raw `/api/auth/admin/*` HTTP surface (set-role, set-user-password, ...) must
+ * stay off the list in served-routes.ts — everything the dashboard needs goes
+ * through the curated `/api/_admin/*` routes, which call `auth.api.*`
+ * in-process and re-check the email allowlist on every request.
  */
 const deploymentAdminUserIds: string[] = [];
 
@@ -478,10 +476,6 @@ const plugins = pluginTuple(
     },
     adminUserIds: deploymentAdminUserIds,
   }),
-
-  // OpenAPI plugin for API documentation
-  // https://www.better-auth.com/docs/plugins/openAPI
-  openAPI(),
 
   // JWT plugin for issuing tokens with custom payloads
   // https://www.better-auth.com/docs/plugins/jwt

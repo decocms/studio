@@ -5,7 +5,9 @@ import {
   CONNECTION_TOOLS_SEARCH,
   closedSchemaKeys,
   connectionToolResult,
+  grantedEditorTools,
   rankTools,
+  reachableConnections,
   unknownArgumentsMessage,
 } from "./gateway";
 
@@ -291,5 +293,75 @@ describe("connectionToolResult", () => {
     expect(connectionToolResult({ content: [], _meta: [1] }, true)).toEqual({
       content: [],
     });
+  });
+});
+
+describe("the deco Editor connection on a run's key", () => {
+  const editor = {
+    id: "editor_org_1",
+    title: "deco Editor",
+    status: "active",
+  };
+  const stored = { id: "conn_a", title: "GitHub", status: "active" };
+  const ctxWith = (permissions?: Record<string, string[]>) =>
+    ({
+      auth: { permissions, permissionsOrganizationId: "org_1" },
+      storage: {
+        connections: {
+          list: async () => ({ items: [stored], totalCount: 1 }),
+          findById: async (id: string, org: string) =>
+            id === "editor_org_1" && org === "org_1" ? editor : null,
+        },
+      },
+    }) as unknown as Parameters<typeof reachableConnections>[0];
+
+  it("is reachable when the key names it (list never returns it)", async () => {
+    const reachable = await reachableConnections(
+      ctxWith({ self: [], conn_a: ["*"], editor_org_1: ["edit_open_draft"] }),
+      "org_1",
+    );
+    expect(reachable.map((c) => c.id)).toEqual(["conn_a", "editor_org_1"]);
+  });
+
+  it("is not reachable when the key does not name it, nor for a session", async () => {
+    expect(
+      (
+        await reachableConnections(
+          ctxWith({ self: [], conn_a: ["*"] }),
+          "org_1",
+        )
+      ).map((c) => c.id),
+    ).toEqual(["conn_a"]);
+    expect(
+      (await reachableConnections(ctxWith(undefined), "org_1")).map(
+        (c) => c.id,
+      ),
+    ).toEqual(["conn_a"]);
+  });
+
+  it("the search offers only the editor tools the key grants", () => {
+    const tools = [
+      tool("edit_open_draft"),
+      tool("content_rpc"),
+      tool("publish"),
+    ];
+    const ctx = ctxWith({ editor_org_1: ["edit_open_draft"] });
+    expect(
+      grantedEditorTools(ctx, "org_1", { id: "editor_org_1" }, tools).map(
+        (t) => t.name,
+      ),
+    ).toEqual(["edit_open_draft"]);
+    // Other connections, and a session, keep their whole list.
+    expect(grantedEditorTools(ctx, "org_1", { id: "conn_a" }, tools)).toBe(
+      tools,
+    );
+    expect(
+      grantedEditorTools(
+        ctxWith(undefined),
+        "org_1",
+        { id: "editor_org_1" },
+        tools,
+      ),
+    ).toBe(tools);
   });
 });

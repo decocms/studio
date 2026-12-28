@@ -27,7 +27,6 @@ import { getSettings } from "../../../settings";
 import { ChannelsStorage } from "../../../storage/channels";
 import { CredentialStorage } from "../../../storage/credentials";
 import { OAuthPkceStateStorage } from "../../../storage/oauth-pkce-states";
-import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import {
   CHANNELS_ACTION_CALL,
@@ -73,7 +72,6 @@ describe("the deco.chat channel", () => {
   let app: Awaited<ReturnType<typeof createApp>>;
   let channels: ChannelsStorage;
   let credentials: CredentialStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let connectionId: string;
 
   const owner: BoundAuthClient = {
@@ -103,7 +101,6 @@ describe("the deco.chat channel", () => {
       ),
       storage: {
         channels,
-        organizationSettings,
         credentials,
         oauthPkceStates: new OAuthPkceStateStorage(database.db),
       },
@@ -183,10 +180,6 @@ describe("the deco.chat channel", () => {
       database.db,
       new CredentialVault(getSettings().encryptionKey),
     );
-    organizationSettings = new OrganizationSettingsStorage(database.db);
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     vi.spyOn(auth.api, "getMcpSession").mockResolvedValue(null);
     vi.spyOn(auth.api, "verifyApiKey").mockResolvedValue({
       valid: false,

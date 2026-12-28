@@ -683,6 +683,106 @@ describe("the chat provider", () => {
     ]);
   });
 
+  test("send_message with an image posts it as one line, the text as its caption", async () => {
+    const sent: {
+      url: string;
+      auth: string | null;
+      type: string | null;
+      form: FormData | null;
+    }[] = [];
+    __setDecoChatForTesting({
+      origin: "https://chat.example.com",
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        sent.push({
+          url: input,
+          auth: headers.get("authorization"),
+          type: headers.get("content-type"),
+          form: init?.body instanceof FormData ? init.body : null,
+        });
+        return Response.json({
+          ok: true,
+          id: 44,
+          file: { name: "imagem.png", size: 8 },
+        });
+      },
+    });
+    const { ctx } = fakeContext({
+      bot_id: BOT_ID,
+      bot_token: "bot-token-example",
+    });
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    expect(
+      await call(ctx, "send_message", {
+        conversation_id: ROOM,
+        text: "antes e depois",
+        thread: "thread:a1b2c3d4",
+        client_id: "shot-evt-1",
+        image: Buffer.from(png).toString("base64"),
+        image_type: "image/png",
+      }),
+    ).toEqual({ ok: true, id: "44" });
+    expect(sent).toHaveLength(1);
+    const [req] = sent;
+    expect(req?.url).toBe(
+      `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/image`,
+    );
+    expect(req?.auth).toBe("Bearer bot-token-example");
+    // The form sets its own multipart type: never the JSON one.
+    expect(req?.type).toBeNull();
+    const file = req?.form?.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect((file as Blob).type).toBe("image/png");
+    expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(png);
+    expect(JSON.parse(String(req?.form?.get("meta")))).toEqual({
+      text: "antes e depois",
+      thread: "a1b2c3d4",
+      client_id: "shot-evt-1",
+    });
+  });
+
+  test("send_message needs text or an image, and an image its type", async () => {
+    fakeDecoChat(() => Response.json({ ok: true, id: 1 }));
+    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    await expect(
+      call(ctx, "send_message", { conversation_id: ROOM }),
+    ).rejects.toThrow();
+    await expect(
+      call(ctx, "send_message", {
+        conversation_id: ROOM,
+        image: "iVBORw0KGgo=",
+      }),
+    ).rejects.toThrow();
+  });
+
+  test("a caller names the image by its path, never in base64", () => {
+    expect(
+      bindAction(
+        "chat",
+        "send_message",
+        { conversation_id: ROOM, image_path: "/app/org/home/qa/shot.png" },
+        "bot-x",
+      ),
+    ).toMatchObject({
+      conversationId: ROOM,
+      filePath: "/app/org/home/qa/shot.png",
+    });
+    expect(() =>
+      bindAction(
+        "chat",
+        "send_message",
+        {
+          conversation_id: ROOM,
+          image: "iVBORw0KGgo=",
+          image_type: "image/png",
+        },
+        "bot-x",
+      ),
+    ).toThrow("in base64");
+  });
+
   test("deco.chat's refusal is the channel's, without the text", async () => {
     fakeDecoChat(() =>
       Response.json(

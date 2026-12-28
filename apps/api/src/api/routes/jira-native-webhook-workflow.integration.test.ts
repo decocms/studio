@@ -67,7 +67,6 @@ import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import { CredentialStorage } from "@/storage/credentials";
 import { JiraConnectionStorage } from "@/storage/jira-connections";
-import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import fixture from "../../jira/fixtures/channel-issue.json";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
 
@@ -215,9 +214,6 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
       title: "Board 42",
     });
     signingSecret = await jira.ensureWebhookSecret(ORG, connectionId);
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
-    });
 
     registerChannelEventWorkflow();
     registerChannelSegmentTurnWorkflow();
@@ -315,7 +311,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     setChannelMessageDispatcher(null);
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   beforeEach(() => {
     globalThis.fetch = (async (input: unknown) =>

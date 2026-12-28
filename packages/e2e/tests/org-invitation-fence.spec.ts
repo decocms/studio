@@ -8,6 +8,7 @@
 import type { Client } from "pg";
 import { connectDevDb } from "../fixtures/db";
 import { signUpViaApi } from "../fixtures/auth-api";
+import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
 type ApiContext = Awaited<ReturnType<typeof newApiContext>>;
@@ -84,17 +85,10 @@ test.describe("org invitation fence on raw Better Auth routes", () => {
     if (!orgId) throw new Error("org not found after signup");
 
     const roleSlug = `members-mgr-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      {
-        data: {
-          organizationId: orgId,
-          role: roleSlug,
-          permission: { self: ["ORGANIZATION_MEMBER_LIST"] },
-        },
-      },
-    );
-    expect(createRole.ok(), await createRole.text()).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: { self: ["ORGANIZATION_MEMBER_LIST"] },
+    });
 
     const plainCtx = await joinAs(playwright, db, ownerCtx, orgId, []);
     const managerCtx = await joinAs(playwright, db, ownerCtx, orgId, [

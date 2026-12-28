@@ -118,6 +118,12 @@ export const RepositorySchema = z.object({
   monitorDeploys: z
     .boolean()
     .describe("Its default-branch pushes show on the Monitor's Deploys tab."),
+  previewHost: z
+    .string()
+    .nullable()
+    .describe(
+      "The one host an agent may record as a card's preview URL, for change requests whose CI names no preview.",
+    ),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

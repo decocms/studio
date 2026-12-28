@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import type { CheckRun } from "./change-requests";
-import { changeRequestPreview, changeRequestPreviewUrl } from "./preview-url";
+import {
+  changeRequestPreview,
+  changeRequestPreviewUrl,
+  isOnPreviewHost,
+  parsePreviewHost,
+} from "./preview-url";
 
 const run = (over: Partial<CheckRun>): CheckRun => ({
   id: "1",
@@ -106,5 +111,50 @@ describe("changeRequestPreview", () => {
         open([run({ name: "build" }), run({ name: "test", state: "running" })]),
       ),
     ).toEqual({ state: "none", url: null });
+  });
+});
+
+describe("parsePreviewHost", () => {
+  it("takes a bare public hostname, lowercased", () => {
+    expect(parsePreviewHost(" WWW.Shop.com.br ")).toBe("www.shop.com.br");
+  });
+
+  it("refuses anything that would aim the probe elsewhere", () => {
+    for (const value of [
+      "https://www.shop.com",
+      "www.shop.com:8443",
+      "www.shop.com/x",
+      "localhost",
+      "10.0.0.1",
+      "metadata.google.internal",
+      "api.svc",
+    ]) {
+      expect(parsePreviewHost(value)).toBeNull();
+    }
+  });
+});
+
+describe("isOnPreviewHost", () => {
+  it("accepts https on exactly the host, query kept", () => {
+    expect(
+      isOnPreviewHost(
+        "https://www.shop.com/?preview-theme=a%3d",
+        "www.shop.com",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses other schemes, hosts, ports and credentials", () => {
+    for (const url of [
+      "http://www.shop.com/",
+      "https://evil.www.shop.com/",
+      "https://www.shop.com.evil.com/",
+      "https://www.shop.com:8443/",
+      "https://u:p@www.shop.com/",
+      "not a url",
+    ]) {
+      expect(isOnPreviewHost(url, "www.shop.com")).toBe(false);
+    }
+    expect(isOnPreviewHost("https://www.shop.com/", null)).toBe(false);
   });
 });

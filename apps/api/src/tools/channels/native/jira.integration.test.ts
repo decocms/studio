@@ -36,7 +36,6 @@ import { ChannelWebhookStorage } from "../../../storage/channel-webhooks";
 import { ChannelsStorage } from "../../../storage/channels";
 import { CredentialStorage } from "../../../storage/credentials";
 import { JiraConnectionStorage } from "../../../storage/jira-connections";
-import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { UserStorage } from "../../../storage/user";
 import {
@@ -177,7 +176,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
         channels,
         jiraConnections,
         users: new UserStorage(database.db),
-        organizationSettings: new OrganizationSettingsStorage(database.db),
       },
     }) as unknown as StudioContext;
 
@@ -242,9 +240,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
       database.db,
       new CredentialVault(KEY),
     );
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
-    });
     jira = fakeJira();
     globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
     backfills = [];
@@ -643,7 +638,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
     });
 
     it("deleting the connection leaves no credential and lets another site connect", async () => {
-      // As before migration 330.
+      // As before migration 333.
       await sql`
         INSERT INTO org_jira_integrations
           (organization_id, site_url, email, api_token, created_by, connection_id)
