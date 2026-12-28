@@ -390,13 +390,10 @@ export function ChatInput({
   onOpenContextPanel,
   showConnectionsBanner = false,
   homeTaskComposer = false,
-  taskHint = true,
 }: {
   onOpenContextPanel?: () => void;
   showConnectionsBanner?: boolean;
   homeTaskComposer?: boolean;
-  /** The PR-review promise under the composer; off where the work is not code. */
-  taskHint?: boolean;
 }) {
   const t = useT();
   const stream = useOptionalChatStream();
@@ -1021,12 +1018,6 @@ export function ChatInput({
               </div>
             </form>
           </TiptapProvider>
-
-          {taskIntake && taskHint && (
-            <p className="px-3 pt-3 text-left text-xs text-muted-foreground">
-              {t("chat.input.taskHint")}
-            </p>
-          )}
 
           {/* Connections Banner Footer - always visible on home */}
           {showConnectionsBanner && (

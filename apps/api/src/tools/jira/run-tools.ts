@@ -17,7 +17,6 @@
  * author footer: the run is the agent, not a person.
  */
 
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireOrganization, type StudioContext } from "@/core/studio-context";
@@ -61,18 +60,14 @@ interface RunIssue {
 }
 
 /**
- * The Jira connection, while the org has channels on: where a write is read
- * back into. Null leaves the write to the webhook.
+ * The Jira connection, where a write is read back into. Null leaves the
+ * write to the webhook.
  */
-async function runChannel(
+function runChannel(
   ctx: StudioContext,
   connection: JiraConnection,
-): Promise<JiraChannel | null> {
+): JiraChannel | null {
   try {
-    const settings = await ctx.storage.organizationSettings.get(
-      connection.organizationId,
-    );
-    if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
     return {
       channels: ctx.storage.channels,
       db: ctx.db,
@@ -243,7 +238,7 @@ export const JIRA_COMMENT_ADD = defineTool({
       input.body,
       { files: true },
     );
-    await ingestAfterWrite(client, await runChannel(ctx, connection), issueKey);
+    await ingestAfterWrite(client, runChannel(ctx, connection), issueKey);
     return { commentId: id, embeddedImages };
   },
 });
@@ -293,7 +288,7 @@ export const JIRA_ISSUE_TRANSITION = defineTool({
       input.issueKey,
     );
     const result = await transitionIssue(client, issueKey, input.toStatus);
-    await ingestAfterWrite(client, await runChannel(ctx, connection), issueKey);
+    await ingestAfterWrite(client, runChannel(ctx, connection), issueKey);
     return result;
   },
 });
@@ -339,7 +334,7 @@ export const JIRA_ISSUE_SEARCH = defineTool({
       connection.email,
       connection.apiToken,
     );
-    const channel = await runChannel(ctx, connection);
+    const channel = runChannel(ctx, connection);
     const scopes = [];
     for (const boardId of boardIds) {
       scopes.push(await boardScopeJql(client, channel, boardId));
@@ -567,7 +562,7 @@ export const JIRA_ISSUE_CREATE = defineTool({
     }
     // After the links, so the issue is read back with them.
     if (created) {
-      await ingestAfterWrite(client, await runChannel(ctx, connection), key);
+      await ingestAfterWrite(client, runChannel(ctx, connection), key);
     }
     return {
       key,

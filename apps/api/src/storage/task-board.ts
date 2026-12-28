@@ -597,6 +597,7 @@ export class TaskBoardStorage {
       dueDate?: string | null;
       externalUrl?: string | null;
       previewRoutes?: string[] | null;
+      previewUrl?: string | null;
       sortOrder?: number;
       /** See `applyHierarchy` for the rules. */
       parentId?: string | null;
@@ -661,6 +662,9 @@ export class TaskBoardStorage {
           : {}),
         ...(data.previewRoutes !== undefined
           ? { preview_routes: JSON.stringify(data.previewRoutes) }
+          : {}),
+        ...(data.previewUrl !== undefined
+          ? { preview_url: data.previewUrl }
           : {}),
         // A lane change without an explicit slot lands on top, like a create.
         ...(data.sortOrder !== undefined
@@ -1834,7 +1838,8 @@ export class TaskBoardStorage {
   /**
    * Super Agent cards whose run finished and left the board nothing: still In
    * Progress, no review cycle, no linked PR, nothing still running, and the
-   * newest linked run `completed`. `finishedAt` is when that run ended.
+   * newest linked run `completed`. `threadId` is that run's, `finishedAt` when
+   * it ended.
    *
    * Nothing else looks at this shape. The thread-finish backstop and stall
    * recovery both hold a repo-backed card In Progress until a PR is linked, and
@@ -1843,13 +1848,25 @@ export class TaskBoardStorage {
    * left the card there for good. A newest run that FAILED is the failure
    * reaction's card, not this one. Due-filtered on `last_swept_at` like
    * `listItemsPendingReview`, because the caller spends GitHub calls per card.
+   *
+   * `settledBefore` leaves out a card changed since. Handing one back to the
+   * Super Agent writes the card first and links the new run a moment later, and
+   * in between its newest run is still the old, finished one.
    */
   async listItemsFinishedWithoutPr(
     limit: number,
     dueBefore: Date,
-  ): Promise<{ id: string; organizationId: string; finishedAt: Date }[]> {
-    // `t.id desc` breaks a tied `updated_at` deterministically across both calls.
-    const newestLinked = (column: "status" | "updated_at") =>
+    settledBefore: Date,
+  ): Promise<
+    {
+      id: string;
+      organizationId: string;
+      threadId: string;
+      finishedAt: Date;
+    }[]
+  > {
+    // `t.id desc` breaks a tied `updated_at` deterministically across the calls.
+    const newestLinked = (column: "id" | "status" | "updated_at") =>
       sql<string>`(select t.${sql.ref(column)} from task_board_item_threads l
             join threads t on t.id = l.thread_id
            where l.task_board_item_id = i.id
@@ -1859,11 +1876,13 @@ export class TaskBoardStorage {
       .select([
         "i.id as id",
         "i.organization_id as organizationId",
+        newestLinked("id").as("threadId"),
         newestLinked("updated_at").as("finishedAt"),
       ])
       .where("i.status", "=", LANES.progress)
       .where("i.assignee_id", "=", SUPER_AGENT_ASSIGNEE_ID)
       .where("i.review_cycle_started_at", "is", null)
+      .where("i.updated_at", "<", settledBefore)
       .where("i.dismissed_at", "is", null)
       .where(sql<boolean>`NOT ${isFrozenDemoCard("i.id")}`)
       .where("i.retry_at", "is", null)
@@ -1903,6 +1922,7 @@ export class TaskBoardStorage {
     return rows.map((r) => ({
       id: r.id,
       organizationId: r.organizationId,
+      threadId: r.threadId,
       finishedAt: new Date(r.finishedAt),
     }));
   }
@@ -3372,6 +3392,7 @@ export class TaskBoardStorage {
     due_date: string | Date | null;
     external_url?: string | null;
     preview_routes?: string[] | null;
+    preview_url?: string | null;
     source?: "jira" | null;
     sort_order: number;
     key_seq: number;
@@ -3407,6 +3428,7 @@ export class TaskBoardStorage {
           : row.due_date,
       externalUrl: row.external_url ?? null,
       previewRoutes: row.preview_routes ?? [],
+      previewUrl: row.preview_url ?? null,
       source: row.source ?? null,
       sortOrder: row.sort_order,
       keySeq: row.key_seq,

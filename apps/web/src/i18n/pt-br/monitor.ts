@@ -6,6 +6,17 @@ export const monitor = {
   "monitor.connect.more": "Conecte mais fontes",
   "monitor.connect.ordersAlerts":
     "Alertas quando pedidos caem ou cancelamentos sobem",
+  "monitor.brief.title": "Resumo do dia",
+  "monitor.brief.today": "Hoje",
+  "monitor.brief.yesterday": "Ontem",
+  "monitor.brief.daysAgo": "Há {count} dias",
+  "monitor.brief.personal": "Para você",
+  "monitor.brief.org": "Organização",
+  "monitor.analysis.open": "Ver análise completa",
+  "monitor.brief.unreadable": "Não deu para abrir este resumo agora.",
+  "monitor.analysis.title": "Análise completa",
+  "monitor.analysis.back": "Voltar à visão geral",
+  "monitor.analysis.agents": "Métricas dos agentes",
   "monitor.signal.ack": "Ciente",
   "monitor.signals.title": "Precisa de atenção",
   "monitor.signal.deploy": "{metric} {pct} depois de um deploy",
@@ -338,7 +349,11 @@ export const monitor = {
   "monitor.spread.range": "melhor {best} · pior {worst}",
   "monitor.performance.org.emptyTitle": "Nenhum tráfego de CDN nestes projetos",
   "monitor.performance.org.emptyDesc":
-    "Os sites não serviram requisições pelo CDN da deco neste período. Sites Blocks v8 mostram a telemetria dentro do projeto.",
+    "Nenhum destes sites atendeu visitantes pela CDN da deco neste período. Sites no Blocks v8, a versão mais nova da deco, medem velocidade e erros por conta própria: abra o projeto para ver.",
+  "monitor.performance.org.v8Title":
+    "Estes sites mostram a velocidade dentro do projeto",
+  "monitor.performance.org.v8Desc":
+    "Eles usam o Blocks v8, a versão mais nova da deco, que mede velocidade e erros por conta própria, sem a CDN da deco. Abra um projeto para ver.",
   "monitor.performance.org.noCdn": "Sem tráfego de CDN neste período",
   "monitor.projectFilter.label": "Projeto",
   "monitor.projectFilter.all": "Todos os projetos",
@@ -586,7 +601,7 @@ export const monitor = {
   "monitor.repos.button": "Repositórios",
   "monitor.select.current": "{label}: {value}",
   "monitor.performance.org.blocks8":
-    "Site Blocks v8: abra para ver a telemetria",
+    "Site no Blocks v8: abra para ver velocidade e erros",
   "monitor.org.blocks8ExperimentsTitle":
     "Estes sites gerenciam os testes A/B no próprio app Experimentos",
   "monitor.org.openExperiments": "Abrir Experimentos",

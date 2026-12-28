@@ -27,7 +27,6 @@ import {
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
 import { type ChannelEvent, ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import { CHANNELS_MESSAGE_FEED } from "./index";
 import { forgetOpenedShareKeys } from "./virtual";
@@ -70,7 +69,6 @@ type FeedInput = Parameters<typeof CHANNELS_MESSAGE_FEED.handler>[0];
 describe("CHANNELS_MESSAGE_FEED", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   const vault = new CredentialVault("channels-feed-test");
   const keys = new Map<string, VerifiedApiKey>();
 
@@ -127,7 +125,7 @@ describe("CHANNELS_MESSAGE_FEED", () => {
       vault,
       db: database.db,
       baseUrl: BASE_URL,
-      storage: { channels, organizationSettings },
+      storage: { channels },
       // No file is in the org's files: attachments keep no path.
       orgFs: { filesExist: async () => new Set<string>() },
     } as unknown as StudioContext;
@@ -198,12 +196,6 @@ describe("CHANNELS_MESSAGE_FEED", () => {
              ('mem-feed-receiver', ${RECEIVER_USER}, ${RECEIVER}, 'owner', ${now})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
-    for (const org of [OWNER, RECEIVER]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
     const connect = async (org: string, source: string, externalId: string) => {
       const created = await channels.createConnection({
         organizationId: org,

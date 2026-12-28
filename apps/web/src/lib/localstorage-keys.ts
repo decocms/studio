@@ -32,9 +32,6 @@ export const LOCALSTORAGE_KEYS = {
   /** Whether a site's pages refused to load in the heatmap's frame last time. */
   heatmapFrameRefused: (origin: string) =>
     `studio:heatmap:frame-refused:${origin}`,
-  /** One entry per org holding the apps last opened in it — see
-   *  `lib/recent-apps.ts`. */
-  recentApps: (orgSlug: string) => `studio:recent-apps:${orgSlug}`,
   /** The projects last opened in the org, newest first — the rail's recents. */
   recentProjects: (orgSlug: string) => `studio:recent-projects:${orgSlug}`,
   /** Not scoped to an org — this is the list of orgs themselves. */
@@ -72,6 +69,9 @@ export const LOCALSTORAGE_KEYS = {
   /** Which monorepo app the preview shows, and whether it splits beside the main one. */
   previewAppLayout: (virtualMcpId: string) =>
     `studio:preview:app-layout:${virtualMcpId}`,
+  /** Whether a project's branch had its CMS schema committed when last read. */
+  cmsSchemaCommitted: (virtualMcpId: string) =>
+    `studio:cms:schema-committed:${virtualMcpId}`,
   /** Whether CMS list fields open one item at a time or expand items in place. */
   arrayFieldLayout: () => `studio:cms:array-field-layout`,
   /** A Blocks v8 project's Localhost choice (the `deco serve` endpoint), per

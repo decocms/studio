@@ -92,8 +92,10 @@ export function Combobox({
               triggerClassName,
             )}
           >
-            {selectedOption ? selectedOption.label : placeholder}
-            <ChevronSelectorVertical className="opacity-50" />
+            <span className="truncate">
+              {selectedOption ? selectedOption.label : placeholder}
+            </span>
+            <ChevronSelectorVertical className="shrink-0 opacity-50" />
           </Button>
         )}
       </PopoverTrigger>

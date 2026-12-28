@@ -4,11 +4,11 @@
  * Instance-level admin surface for operators (debugging a user's issue, fixing
  * org membership) — gated by `DEPLOYMENT_ADMIN_EMAILS` (a human's session) or
  * `DEPLOYMENT_ADMIN_TOKEN` (server-to-server, see `hasValidAdminToken`), not
- * by any per-org role. Every endpoint lives behind `requireDeploymentAdmin`,
- * and the raw Better Auth admin plugin (`/api/auth/admin/*`) is fenced off in `app.ts` so
- * a pushed `adminUserIds` id can't reach set-role / set-user-password / etc.
- * directly. The one exception the client hits directly is
- * `authClient.admin.stopImpersonating()`, which needs no admin permission.
+ * by any per-org role. Every endpoint lives behind `requireDeploymentAdmin`.
+ * They are the only way in: the raw Better Auth admin plugin
+ * (`/api/auth/admin/*`) isn't served (auth/served-routes.ts), except for
+ * `authClient.admin.stopImpersonating()`, which the client calls directly and
+ * which needs no admin permission.
  *
  * Impersonation and member-add are audited two ways: a durable stdout line
  * (captured in every deployment's logs — the self-hosts this surface targets
@@ -80,31 +80,6 @@ import {
  * second edit anywhere. Change the path here and both move together.
  */
 export const ADMIN_API_PREFIX = "/api/_admin";
-
-/**
- * Fence for the raw Better Auth admin plugin (`/api/auth/admin/*`), mounted in
- * app.ts BEFORE the catch-all auth handler. Every deployment-admin action goes
- * through `/api/_admin/*` (which calls `auth.api.*` in-process), so the only
- * admin-plugin endpoint the browser legitimately hits directly is
- * stop-impersonating (needs no admin permission). Leaving the rest reachable
- * would let any id pushed into deploymentAdminUserIds (see @/auth) call
- * set-role / set-user-password / ban-user etc. directly — a permanent,
- * restart-surviving escalation past the DEPLOYMENT_ADMIN_EMAILS allowlist.
- * 404 (not 403) so the surface isn't advertised.
- *
- * Lives here (not inline in app.ts) so the fence and the routes it protects
- * are one module: deleting or refactoring this file breaks the app.ts import
- * instead of silently leaving the raw surface open.
- */
-export function fenceRawAdminSurface(
-  c: Context<Env>,
-  next: () => Promise<void>,
-) {
-  if (c.req.path === "/api/auth/admin/stop-impersonating") {
-    return next();
-  }
-  return c.json({ error: "Not Found", path: c.req.path }, 404);
-}
 
 /**
  * CSRF defense-in-depth for the mutating admin routes. What actually blocks a

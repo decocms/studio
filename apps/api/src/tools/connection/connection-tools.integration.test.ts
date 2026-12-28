@@ -2694,7 +2694,7 @@ describe("Connection Tools", () => {
           data: {
             title: "Get Test",
             connection_type: "HTTP",
-            connection_url: "https://test.com",
+            connection_url: "https://get-test.invalid",
           },
         },
         ctx,

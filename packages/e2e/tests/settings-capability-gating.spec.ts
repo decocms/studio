@@ -79,13 +79,6 @@ test.describe("settings capability gating", () => {
       `accept-invitation failed: ${await accept.text().catch(() => "")}`,
     ).toBe(true);
 
-    // Make org A the member's active org so the shell loads it deterministically
-    // (signup left their own org active).
-    await page.context().request.post("/api/auth/organization/set-active", {
-      data: { organizationId: orgId },
-      headers: { Origin: ORIGIN },
-    });
-
     // Direct-navigating to a management route renders the no-access panel
     // (the route guard denies) instead of the page.
     await page.goto(`/${owner.orgSlug}/settings/members`);

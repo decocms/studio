@@ -96,6 +96,10 @@ import { DownstreamTokenStorage } from "@/storage/downstream-token";
 import { isDexDmRun } from "@/tools/channel-accounts/dm-channel";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types/virtual-mcp";
 import type { ConnectionEntity } from "@/tools/connection/schema";
+import {
+  blocksV8EditorConnection,
+  narrowEditorGrant,
+} from "@/mcp-clients/virtual-mcp/blocks-v8-editor";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
 import {
   getProjectScope,
@@ -553,11 +557,21 @@ export class SandboxDispatchClient {
         agent,
         settingsRead,
       ]);
-    const grants = connectionGrantsFor({
+    // A Blocks v8 project's run also reaches the editor's `edit_open_draft`
+    // (see blocksV8EditorConnection), only as far as the dispatcher may.
+    const editor = await this.blocksV8Editor(ownAgent, organization.id);
+    const runCandidates =
+      editor && !candidates.some((c) => c.id === editor.id)
+        ? [...candidates, editor]
+        : candidates;
+    const dispatcherGrants = connectionGrantsFor({
       ...authority,
-      connectionIds: candidates.map((connection) => connection.id),
+      connectionIds: runCandidates.map((connection) => connection.id),
     });
-    const connections = candidates.filter(
+    const grants = editor
+      ? narrowEditorGrant(dispatcherGrants, editor.id)
+      : dispatcherGrants;
+    const connections = runCandidates.filter(
       (connection) => connection.id in grants,
     );
     const selfTools = selfToolGrantsFor({
@@ -627,7 +641,9 @@ export class SandboxDispatchClient {
       thread,
       homeChat,
       connections,
-      ownIds,
+      // The editor's `edit_open_draft` is the project's own tool on a Blocks
+      // v8 site: say it is there and reached through Studio.
+      ownIds: editor ? new Set([...ownIds, editor.id]) : ownIds,
       mountedIds: new Set(mounted.map((connection) => connection.id)),
       selfTools,
     });
@@ -702,6 +718,25 @@ export class SandboxDispatchClient {
       url,
       headers: { Authorization: `Bearer ${token.accessToken}` },
     };
+  }
+
+  /**
+   * The org's deco Editor connection when the run's project is Blocks v8 and
+   * the connection exists; null otherwise, and when the lookup fails (the run
+   * then keeps the connections it had without this).
+   */
+  private async blocksV8Editor(
+    agent: VirtualMCPEntity | null,
+    organizationId: string,
+  ): Promise<ConnectionEntity | null> {
+    const entry = agent
+      ? blocksV8EditorConnection({ ...agent, connections: [] })
+      : null;
+    if (!entry || agent?.organization_id !== organizationId) return null;
+    const editor = await this.ctx.storage.connections
+      .findById(entry.connection_id, organizationId)
+      .catch(() => null);
+    return editor?.status === "active" ? editor : null;
   }
 
   /** This run's {@link runConnectionCandidates}, read from storage. */

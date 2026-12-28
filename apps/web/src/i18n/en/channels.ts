@@ -1,8 +1,5 @@
 export const channels = {
   "channels.nav": "Channels",
-  "channels.unavailableTitle": "Channels aren't enabled",
-  "channels.unavailableDescription":
-    "Channels aren't turned on for this organization.",
   "channels.connect": "Connect a channel",
   "channels.addKey": "Add with a key",
   "channels.addKey.title": "Add a channel with a key",
@@ -187,6 +184,10 @@ export const channels = {
   "channels.loadMore": "Load more",
   "channels.loadOlder": "Load older messages",
   "channels.noMessages": "No messages yet",
+  "channels.notReceiving":
+    "The connected account isn't receiving this conversation",
+  "channels.notReceivingSince":
+    "The connected account stopped receiving this conversation {time}. It left or is disconnected, and new messages won't arrive until it's back.",
   "channels.status.receiving": "Receiving · last event {time}",
   "channels.status.waiting": "Waiting for the first event",
   "channels.status.noBoard": "No board picked yet",

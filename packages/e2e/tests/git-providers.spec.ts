@@ -20,7 +20,7 @@
 import type { APIRequestContext } from "@playwright/test";
 import type { Client } from "pg";
 import { signUpViaApi } from "../fixtures/auth-api";
-import { connectDevDb } from "../fixtures/db";
+import { connectDevDb, setActiveOrg } from "../fixtures/db";
 import { callSelfMcpTool, findOrgId } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
@@ -407,7 +407,7 @@ test.describe("Git providers: tenancy", () => {
   /**
    * Two orgs may link the same repository; each owns its own row, and neither
    * can see or delete the other's. The attacker's session gets an explicit
-   * set-active: a signup-only session has `activeOrganizationId` NULL, which
+   * active org: a signup-only session has `activeOrganizationId` NULL, which
    * leaves `role` undefined and would let a broken gate pass unnoticed.
    */
   test("one org cannot read or delete another org's repository", async ({
@@ -438,11 +438,7 @@ test.describe("Git providers: tenancy", () => {
     expect(attackerRepo.id).not.toBe(victimRepo.id);
 
     const attackerOrgId = await findOrgId(attackerCtx, attacker.orgSlug);
-    const setActive = await attackerCtx.post(
-      "/api/auth/organization/set-active",
-      { data: { organizationId: attackerOrgId } },
-    );
-    expect(setActive.ok()).toBe(true);
+    await setActiveOrg(db, attackerCtx, attackerOrgId);
 
     const attackerList = await listRepositories(attackerCtx, attacker.orgSlug);
     expect(attackerList.repositories.map((r) => r.id)).toEqual([
@@ -501,14 +497,10 @@ test.describe("Git providers: connect permission", () => {
     const roleSlug = `restricted-connect-${Date.now()}-${Math.floor(
       Math.random() * 1e6,
     )}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      { data: { organizationId: orgId, role: roleSlug, permission: {} } },
-    );
-    expect(
-      createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
-    ).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: {},
+    });
 
     const memberCtx = await newApiContext(playwright);
     const member = await signUpViaApi(memberCtx);

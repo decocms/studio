@@ -17,8 +17,8 @@ import { expect, getE2EAppOrigin, newApiContext, test } from "../fixtures/test";
 const ORIGIN = getE2EAppOrigin();
 
 /**
- * Sign the page in as a fresh user, join `orgId` as a built-in "user", and make
- * it the active org. Returns nothing — the page is left authenticated.
+ * Sign the page in as a fresh user and join `orgId` as a built-in "user", which
+ * makes it the active org. Returns nothing — the page is left authenticated.
  */
 async function joinAsUser(
   page: Page,
@@ -47,11 +47,6 @@ async function joinAsUser(
     accept.ok(),
     `accept-invitation failed: ${await accept.text().catch(() => "")}`,
   ).toBe(true);
-
-  await page.context().request.post("/api/auth/organization/set-active", {
-    data: { organizationId: orgId },
-    headers: { Origin: ORIGIN },
-  });
 }
 
 test.describe("connections / agents / monitor gating", () => {

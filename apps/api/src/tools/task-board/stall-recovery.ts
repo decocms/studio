@@ -55,18 +55,32 @@ export function decideStallAction(thread: {
   harnessId: string | null;
 }): StallAction {
   if (thread.status === "completed") return "advance";
-  // Only v2 threads can take a new turn: dispatch nulls the part emitter for v1
-  // (deprecated, read-only), so a nudge would run with nothing persisted and
-  // nothing rendered. A failed v1 thread is left In Progress for a human rather
-  // than advanced — its work really is unfinished.
+  // A failed thread that can't take a turn is left In Progress for a human
+  // rather than advanced — its work really is unfinished.
   if (
     thread.status === "failed" &&
-    thread.messageStorageVersion === 2 &&
-    (thread.harnessId === "decopilot" || thread.harnessId === "claude-code")
+    canTakeTurn({
+      message_storage_version: thread.messageStorageVersion,
+      harness_id: thread.harnessId,
+    })
   ) {
     return "nudge";
   }
   return "none";
+}
+
+/**
+ * Only v2 threads can take a new turn: dispatch nulls the part emitter for v1
+ * (deprecated, read-only), so a nudge would run with nothing persisted and
+ * nothing rendered.
+ */
+function canTakeTurn(
+  thread: Pick<Thread, "message_storage_version" | "harness_id">,
+): boolean {
+  return (
+    thread.message_storage_version === 2 &&
+    (thread.harness_id === "decopilot" || thread.harness_id === "claude-code")
+  );
 }
 
 /**
@@ -102,6 +116,53 @@ async function nudgeThread(
     prompt: nudgePrompt(thread.harness_id),
     workflowID: `stall-nudge:${item.id}:${thread.id}`,
   });
+}
+
+/**
+ * Give a run that completed with no pull request one more turn on its own
+ * thread, once per thread, before its card goes to a person. The stored message
+ * is what says it was given.
+ *
+ * - `"sent"`: the turn was queued now.
+ * - `"pending"`: it was queued less than `graceMs` ago and may not have started.
+ * - `"spent"`: it was already given, or the thread cannot take one.
+ */
+export async function continueFinishedRun(
+  ctx: StudioContext,
+  item: TaskBoardItem,
+  threadId: string,
+  graceMs: number,
+): Promise<"sent" | "pending" | "spent"> {
+  const thread = await ctx.storage.threads.get(threadId);
+  if (
+    !thread ||
+    !canTakeTurn(thread) ||
+    !(await ctx.storage.taskBoard.runMovesLinkedCards(
+      thread.id,
+      item.organizationId,
+    ))
+  ) {
+    return "spent";
+  }
+  const messageId = `no-pr-nudge-${item.id}-${thread.id}`;
+  const given = await ctx.db
+    .selectFrom("thread_message_parts")
+    .select("persisted_at")
+    .where("thread_id", "=", thread.id)
+    .where("message_id", "=", messageId)
+    .limit(1)
+    .executeTakeFirst();
+  if (given) {
+    const at = given.persisted_at?.getTime() ?? 0;
+    return Date.now() - at < graceMs ? "pending" : "spent";
+  }
+  await nudgeThreadTurn(ctx, item, thread, {
+    messageId,
+    prompt: nudgePrompt(thread.harness_id),
+    workflowID: `no-pr-nudge:${item.id}:${thread.id}`,
+    runClass: "retry",
+  });
+  return "sent";
 }
 
 /**

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
-import { auth } from "../../auth";
+import { auth, authOrganizationApi } from "../../auth";
 import { createBoundAuthClient } from "../../core/context-factory";
 import type { StudioContext } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
@@ -21,7 +21,6 @@ import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
@@ -32,6 +31,14 @@ import {
   setDmCutoverForTest,
   triggerStartsAt,
 } from "../../tools/channel-accounts/dm-channel";
+import {
+  dmFoundersOf,
+  provisionDmFounders,
+} from "../../tools/channel-accounts/dm-provision";
+import {
+  type ProvisionChannelAccountInput,
+  provisionChannelAccount,
+} from "../../tools/channel-accounts/provision";
 import {
   CHANNELS_ACTION_SEND,
   CHANNELS_CONVERSATION_LIST,
@@ -597,7 +604,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       db: database.db,
       storage: {
         channels,
-        organizationSettings: new OrganizationSettingsStorage(database.db),
         users: new UserStorage(database.db),
       },
       orgFs: new OrgFs(
@@ -657,9 +663,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
       VALUES ('mem-dex-source', ${DEX_ID}, ${SOURCE_ORG}, ${BOT_MEMBER_ROLE}, ${now})
     `.execute(database.db);
-    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
-      flags: { channels_enabled: true },
-    });
     channels = new ChannelsStorage(database.db);
     const created = await channels.createConnection({
       organizationId: SOURCE_ORG,
@@ -711,10 +714,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     const [channel, ...others] = await virtualConnections(founder.org_id);
     expect(others).toEqual([]);
     expect(channel?.virtual_origin_id).toBe(source);
-    const flags = (
-      await new OrganizationSettingsStorage(database.db).get(founder.org_id)
-    )?.flags;
-    expect(flags?.channels_enabled).toBe(true);
 
     // The chat is stored, shared, and labeled for this account alone, before
     // the source has sent it.
@@ -934,6 +933,76 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       created_by: DEX_ID,
       connection_id: channel?.id,
     });
+  });
+
+  it("a founder's first DM to the number provisions them as the number knows them, once, answered from that DM on", async () => {
+    const sent = new Date(Date.now() - 30_000);
+    const stored = await channels.ingest(SOURCE_ORG, source, [
+      {
+        type: "person.upsert",
+        person: { id: "person-ana", name: "Ana Souza" },
+      },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-1",
+          conversation_id: DM,
+          author_id: "person-ana",
+          ts: sent,
+          text: "oi",
+          addressed: true,
+        },
+      },
+    ]);
+    const founders = dmFoundersOf("whatsapp", stored.inserted, Date.now());
+    let provisions = 0;
+    // As `channelEvent`'s runtime wires it (app.ts).
+    const deps = {
+      db: database.db,
+      provision: (input: ProvisionChannelAccountInput) => {
+        provisions++;
+        return provisionChannelAccount(
+          {
+            db: database.db,
+            authApi: authOrganizationApi,
+            dm: {
+              vault: new CredentialVault(getSettings().encryptionKey),
+              issuer: {
+                createApiKey: (body) => auth.api.createApiKey(body),
+              },
+            },
+          },
+          input,
+        );
+      },
+    };
+    await provisionDmFounders(deps, founders);
+    const account = await database.db
+      .selectFrom("channel_accounts")
+      .select(["account_id", "account_name", "organization_id"])
+      .executeTakeFirstOrThrow();
+    founderOrgs.push(account.organization_id);
+    expect(account).toMatchObject({
+      account_id: PHONE,
+      account_name: "Ana Souza",
+    });
+    // The org has the chat and Dex's automation that answers it.
+    const [channel] = await virtualConnections(account.organization_id);
+    expect(channel?.virtual_origin_id).toBe(source);
+    const dm = (await automations(account.organization_id)).filter(
+      (a) => a.connection_id === channel?.id,
+    );
+    expect(dm.length).toBeGreaterThan(0);
+    // Its trigger takes the DM that made the org.
+    for (const trigger of dm) {
+      expect(triggerStartsAt(String(trigger.created_at))).toBeLessThanOrEqual(
+        sent.getTime(),
+      );
+    }
+
+    // Mapped now: nothing more is provisioned.
+    await provisionDmFounders(deps, founders);
+    expect(provisions).toBe(1);
   });
 
   it("gives an org provisioned before it was configured the channel on its next call", async () => {

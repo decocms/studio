@@ -1,12 +1,9 @@
 /**
  * E2E: an owner can create a capability-scoped custom role.
  *
- * Regression guard for a Better Auth dynamic-AC gotcha: create-role checks that
- * the creator *holds* every permission they grant, and access-control matches
- * actions literally — so a built-in owner defined as `self: ["*"]` was reported
- * as "missing self:SOME_TOOL" and couldn't create any tool-scoped role
- * (YOU_ARE_NOT_ALLOWED_TO_CREATE_A_ROLE). The built-in roles now enumerate the
- * full tool list, so an owner can grant any tool.
+ * Roles are created with ORGANIZATION_ROLE_CREATE, as Settings → Roles does. It
+ * lets a creator grant only what they hold, so an owner has to count as holding
+ * every tool.
  *
  * The second test exercises the whole chain the role editor relies on:
  * create a scoped role → assign it to a member → that member's resolved
@@ -16,6 +13,7 @@
 import type { Client } from "pg";
 import { connectDevDb } from "../fixtures/db";
 import { signUpViaApi } from "../fixtures/auth-api";
+import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
 // The tools backing the monitoring:view capability (registry-metadata).
@@ -53,19 +51,14 @@ test.describe("create capability-scoped role", () => {
   }) => {
     const ctx = await newApiContext(playwright);
     const owner = await signUpViaApi(ctx);
-    const orgId = await orgIdForSlug(db, owner.orgSlug);
 
-    const res = await ctx.post("/api/auth/organization/create-role", {
-      data: {
-        organizationId: orgId,
-        role: `monitor-${Date.now()}`,
-        permission: { self: MONITORING_TOOLS },
-      },
-    });
-    expect(
-      res.ok(),
-      `create-role failed: ${await res.text().catch(() => "")}`,
-    ).toBe(true);
+    const created = await callSelfMcpTool<{ role: { permission: unknown } }>(
+      ctx,
+      owner.orgSlug,
+      "ORGANIZATION_ROLE_CREATE",
+      { role: `monitor-${Date.now()}`, permission: { self: MONITORING_TOOLS } },
+    );
+    expect(created.role.permission).toEqual({ self: MONITORING_TOOLS });
 
     await ctx.dispose();
   });
@@ -78,20 +71,10 @@ test.describe("create capability-scoped role", () => {
     const orgId = await orgIdForSlug(db, owner.orgSlug);
 
     const roleSlug = `monitor-${Date.now()}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      {
-        data: {
-          organizationId: orgId,
-          role: roleSlug,
-          permission: { self: MONITORING_TOOLS },
-        },
-      },
-    );
-    expect(
-      createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
-    ).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: { self: MONITORING_TOOLS },
+    });
 
     // A member, invited and then assigned the scoped role.
     const memberCtx = await newApiContext(playwright);

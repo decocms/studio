@@ -238,24 +238,6 @@ function blockedBy(block: PolicyBlock, who: PolicyIdentity): boolean {
   );
 }
 
-/**
- * Whether one person may be answered on a connection with this policy:
- * not blocked (nor unidentified, with a block list), and on the allowlist
- * when it is on, whatever its scope (for one person's DM, the room is that
- * person). `addressed_only` is not about the person. No policy allows
- * everyone.
- */
-export function personAllowed(
-  policy: ChannelPolicy | null,
-  who: PolicyIdentity,
-): boolean {
-  if (!policy) return true;
-  if (policy.block && (!identified(who) || blockedBy(policy.block, who))) {
-    return false;
-  }
-  return !allowOn(policy.allow) || allowedBy(policy.allow, who);
-}
-
 /** Why a message was or wasn't offered. Logged, never who wrote it. */
 export type PolicyVerdict =
   | "allowed"

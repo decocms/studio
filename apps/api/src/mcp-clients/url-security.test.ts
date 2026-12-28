@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import {
+  APP_TOKEN_HEADER,
   createGuardedRedirectFetch,
   createNoRedirectFetch,
   guardAgainstPrivateUrl,
@@ -206,8 +207,13 @@ describe("createNoRedirectFetch", () => {
 });
 
 describe("createGuardedRedirectFetch", () => {
-  const seen: { path: string; method: string; body: string; auth: string }[] =
-    [];
+  const seen: {
+    path: string;
+    method: string;
+    body: string;
+    auth: string;
+    app: string;
+  }[] = [];
   const record = async (req: Request) => {
     const { pathname } = new URL(req.url);
     seen.push({
@@ -215,6 +221,7 @@ describe("createGuardedRedirectFetch", () => {
       method: req.method,
       body: await req.text(),
       auth: req.headers.get("authorization") ?? "",
+      app: req.headers.get(APP_TOKEN_HEADER) ?? "",
     });
     return pathname;
   };
@@ -259,7 +266,22 @@ describe("createGuardedRedirectFetch", () => {
       method: "POST",
       body: '{"id":1}',
       auth: "Bearer secret",
+      app: "",
     });
+  });
+
+  it("refuses to leave http(s), whatever the guard allows", async () => {
+    const wrapped = createGuardedRedirectFetch(
+      async () => null,
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "file:///dev/null" },
+        }),
+    );
+    await expect(wrapped("https://example.com/token", post)).rejects.toThrow(
+      "Refusing to follow a redirect",
+    );
   });
 
   it("refuses a 307 or 302 that hops to a cloud-metadata address", async () => {
@@ -273,14 +295,16 @@ describe("createGuardedRedirectFetch", () => {
     }
   });
 
-  it("drops Authorization on a hop to another origin the guard allows", async () => {
+  it("drops Authorization and the app token on a hop to another origin the guard allows", async () => {
     seen.length = 0;
     const res = await createGuardedRedirectFetch(async () => null)(
       `${server.url.origin}/elsewhere`,
-      { ...post, headers: auth },
+      { ...post, headers: { ...auth, [APP_TOKEN_HEADER]: "app.jwt" } },
     );
     expect(await res.text()).toBe("/landed");
+    expect(seen[0]?.app).toBe("app.jwt");
     expect(seen[1]?.auth).toBe("");
+    expect(seen[1]?.app).toBe("");
     expect(seen[1]?.body).toBe('{"id":1}');
   });
 });

@@ -29,7 +29,7 @@ import {
 import { buildDbosConfig } from "../dbos/config";
 import { OAUTH_REFRESH_QUEUE } from "../dispatch-queue/queue-names";
 import { CredentialVault } from "../encryption/credential-vault";
-import { getSettings } from "../settings";
+import { getSettings, setGlobalSettings } from "../settings";
 import { ChannelsStorage } from "../storage/channels";
 import { ConnectionStorage } from "../storage/connection";
 import { CredentialStorage, type CredentialUse } from "../storage/credentials";
@@ -157,6 +157,8 @@ function rotatingProvider() {
 
 let provider: ReturnType<typeof rotatingProvider>;
 
+const settings = getSettings();
+
 beforeAll(async () => {
   podA = await startPod("a");
   podB = await startPod("b");
@@ -206,12 +208,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  setGlobalSettings(settings);
   await DBOS.shutdown();
   await closeDatabase(getDb());
   for (const pod of [podA, podB, impatientPod]) {
     await closeTestPgDatabase(pod.database);
   }
-});
+}, 60_000);
 
 beforeEach(() => {
   provider = rotatingProvider();
@@ -250,6 +253,15 @@ const stores = [
 
 for (const { name, ownerId, secretColumns, storeOf } of stores) {
   describe(`refresh across pods: ${name}`, () => {
+    beforeAll(() => {
+      // The provider is a local server: allowed as it is only for git accounts.
+      const { table } = storeOf(podA);
+      setGlobalSettings({
+        ...settings,
+        mcpAllowPrivateUrls: table !== "git_provider_account_credentials",
+      });
+    });
+
     const grant = (
       overrides: Partial<DownstreamTokenData> = {},
     ): DownstreamTokenData => ({

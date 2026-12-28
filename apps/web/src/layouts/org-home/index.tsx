@@ -3,8 +3,7 @@
  *
  * It picks a DESTINATION and no thread at all: cold entry must not mint a
  * conversation nobody asked for. In order: a `?main=` deep link that now has a
- * real path of its own, then the org's main agent (`useMainAgentId`), then
- * Home.
+ * real path of its own, then the project the URL names, then Monitor.
  */
 import { getRouteApi, Navigate } from "@tanstack/react-router";
 import { useProjectContext } from "@/sdk";
@@ -44,8 +43,7 @@ export default function OrgHome() {
   /** The scope the URL NAMES, and nothing else. This resolver is where
    *  cross-org travel lands (`travelTo` in the picker navigates to `/$org`
    *  with the picked project), so it forwards that scope and otherwise falls
-   *  through to the org home — which is the page worth landing on now that it
-   *  opens on the org's agents. Nothing here reads org settings any more, so
+   *  through to Monitor. Nothing here reads org settings any more, so
    *  the landing no longer waits on a query before it can decide. */
   const project = virtualmcpid?.trim() || null;
 
@@ -61,14 +59,10 @@ export default function OrgHome() {
     );
   }
 
-  /** No project to scope to — Home, which resolves on the Super Agent (the
-   *  absence of a project segment) and opens on its Overview default view.
-   *  The reducer form rather than a spread: Home declares its own search now
-   *  (`?view=`), so handing it this route's whole bag is a type error and,
-   *  worse, would carry another destination's state onto it. */
+  /** No project to scope to: Monitor, the org's home. */
   return (
     <Navigate
-      to={DESTINATION_ROUTE.home}
+      to={DESTINATION_ROUTE.monitoring}
       params={{ org: org.slug }}
       search={(prev: Record<string, unknown>) => ({
         ...prev,

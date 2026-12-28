@@ -12,12 +12,10 @@
  * on the `jira-channel` queue) is gone: the `channelEvent` run does its work.
  */
 
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { type ChannelEvent, ChannelsStorage } from "@/storage/channels";
 import { JiraConnectionStorage } from "@/storage/jira-connections";
-import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import { syncNativeAvatars } from "@/tools/channels/hub-avatars";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
@@ -145,9 +143,8 @@ export interface JiraChannelJob {
 }
 
 /**
- * The connection's channel job, or why there is none: an org without
- * `channels_enabled` ingests nothing, the same gate as the hub forwarder's.
- * `media: false` leaves files `pending` (a test without object storage).
+ * The connection's channel job, or why there is none. `media: false` leaves
+ * files `pending` (a test without object storage).
  */
 export async function jiraChannelJob(
   rt: JiraChannelRuntime,
@@ -159,12 +156,6 @@ export async function jiraChannelJob(
     connectionId,
   );
   if (!site) return { skipped: "no Jira connection" };
-  const settings = await new OrganizationSettingsStorage(rt.db).get(
-    site.organizationId,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-    return { skipped: "channels not enabled" };
-  }
   const target = {
     organizationId: site.organizationId,
     connectionId: site.connectionId,
@@ -225,9 +216,9 @@ async function planEvent(
  * A verified webhook delivery to a Jira channel connection, as the events
  * that bring its boards in line: the Jira provider's `handleWebhook`, in
  * the `channelEvent` run's `parse` step. None for an event the channel
- * doesn't handle, a connection with no credential, or an org without
- * `channels_enabled`. Only ids are taken from the payload: the content is
- * read from Jira with the connection's credential.
+ * doesn't handle or a connection with no credential. Only ids are taken
+ * from the payload: the content is read from Jira with the connection's
+ * credential.
  *
  * What Jira refuses maps to nothing and shows on the connection until a
  * delivery reads well. A failure that may pass throws.

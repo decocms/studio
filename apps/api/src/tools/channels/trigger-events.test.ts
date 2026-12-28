@@ -158,9 +158,6 @@ function listContext(connections: Partial<ChannelConnection>[]) {
     organization: { id: ORG, slug: "org-1" },
     access: { check: async () => {} },
     storage: {
-      organizationSettings: {
-        get: async () => ({ flags: { channels_enabled: true } }),
-      },
       channels: {
         listConnections: async (org: string, scope: unknown) => {
           scopes.push(scope);

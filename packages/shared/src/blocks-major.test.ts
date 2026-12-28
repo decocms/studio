@@ -267,6 +267,8 @@ describe("one v8 detector", () => {
         "the switch's writer: refuses a client metadata write of it",
       "apps/api/src/tools/virtual/blocks-v8-switch.ts#blocksV8SwitchPatch":
         "the switch's writer: isBlocksV8Project on the stored metadata",
+      "apps/api/src/mcp-clients/virtual-mcp/blocks-v8-editor.ts#blocksV8EditorConnection":
+        "isBlocksV8Project on the project's metadata: grafts the editor's edit_open_draft",
       "apps/web/src/views/virtual-mcp/settings/blocks-v8-site-section.tsx#BlocksV8SiteSection":
         "UI component: the admin's switch",
       "apps/web/src/views/virtual-mcp/settings/editor-v8-section.tsx#EditorV8Section":

@@ -1,9 +1,11 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
+import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
 import { decoRepoPath } from "./deco-repo-path";
 import {
+  type CommittedRead,
   readCommittedJson,
   readCommittedMetaViaGit,
 } from "./read-committed-file";
@@ -81,6 +83,48 @@ export function metaSourceOrder(input: {
     sources.push({ kind: "production", baseUrl: input.productionUrl });
   }
   return sources;
+}
+
+/**
+ * The schema of the first source that has one. `together` starts every read at
+ * once and still answers in source order.
+ */
+export async function firstMeta(
+  sources: MetaSource[],
+  read: (source: MetaSource) => Promise<LiveMeta | null>,
+  together: boolean,
+): Promise<LiveMeta | null> {
+  const reads = together ? sources.map(read) : [];
+  // An earlier source may settle it, leaving a later read with no one waiting.
+  for (const started of reads) started.catch(() => {});
+  for (const [i, source] of sources.entries()) {
+    const meta = await (reads[i] ?? read(source));
+    if (meta) return meta;
+  }
+  return null;
+}
+
+function lastSeenCommitted(virtualMcpId: string): boolean {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** A read that couldn't tell (`unavailable`) leaves what was known. */
+function rememberCommitted(
+  virtualMcpId: string,
+  kind: CommittedRead<LiveMeta>["kind"],
+): void {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    if (kind === "data") localStorage.setItem(key, "1");
+    if (kind === "absent") localStorage.removeItem(key);
+  } catch {
+    // Quota exceeded or privacy mode: both sources are asked again next time.
+  }
 }
 
 /**
@@ -274,11 +318,13 @@ export function useLiveMeta(
               fastPreviewActive,
               pullRequestPreviewReady: pullRequestDraft?.state === "ready",
             });
-      for (const source of sources) {
+      const read = async (source: MetaSource) => {
         if (source.kind === "committed") {
           const committed = await readCommitted();
-          if (committed.kind === "data") return committed.data;
-          continue;
+          if (fastPreviewActive) {
+            rememberCommitted(params!.virtualMcpId, committed.kind);
+          }
+          return committed.kind === "data" ? committed.data : null;
         }
         // Revalidate what we hold whenever the runtime gave us an etag to
         // revalidate WITH. Two reasons, both measured against a sandbox dev
@@ -290,12 +336,21 @@ export function useLiveMeta(
         // build" every couple of seconds. An etag is also what says the
         // runtime is new enough to accept the conditional request at all.
         const held = queryClient.getQueryData<LiveMeta>(queryKey);
-        const meta = await fetchLiveMeta(
+        return fetchLiveMeta(
           metaSourceUrl(source, params!),
           localOverride || held?.etag ? held : undefined,
         );
-        if (meta) return meta;
-      }
+      };
+      // Fast Preview's sites often commit no schema, and that "not found" takes
+      // as long as reading the deployed one: ask for both at once. Not when the
+      // project was last seen committing it: the deployed site loads its whole
+      // schema to answer, and the answer would be dropped.
+      const together =
+        fastPreviewActive &&
+        sources[0]?.kind === "committed" &&
+        !lastSeenCommitted(params!.virtualMcpId);
+      const meta = await firstMeta(sources, read, together);
+      if (meta) return meta;
       const err = new Error(
         "live meta unavailable (dev server down, no committed snapshot, no production fallback)",
       );

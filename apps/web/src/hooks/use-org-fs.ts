@@ -506,6 +506,14 @@ export function useOrgFsDownloadUrl(volume: string) {
   return (path: string) => fsUrl(org.slug, volume, "read", { path });
 }
 
+/**
+ * A read address for an `<a download>`. The route shows Markdown as a page to
+ * whoever opens it, and some browsers ask for a download the same way.
+ */
+export function downloadHref(readUrl: string): string {
+  return `${readUrl}&download=1`;
+}
+
 /** Volume-late variant for cross-volume feeds (the Library recent grid). */
 export function useOrgFsFileUrl() {
   const { org } = useProjectContext();
