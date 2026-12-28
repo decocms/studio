@@ -445,12 +445,13 @@ export async function deliverTurn(
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
+  const shown = await turnMessages(rt, automation, config, messages);
   const parts = segmentTurnParts({
     instruction,
     connectionId: segment.connectionId,
     conversationId: segment.conversationId,
     segmentKey: segment.segmentKey,
-    messages: await turnMessages(rt, automation, config, messages),
+    messages: shown,
     // After the caps, so a turn they refuse copies nothing.
     files: await messageFiles(
       ctx,
@@ -460,7 +461,7 @@ export async function deliverTurn(
         conversationId: segment.conversationId,
         from,
       },
-      messages,
+      shown,
     ),
     finalTextAnswers: dexDm,
   });

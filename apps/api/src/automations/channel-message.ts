@@ -83,7 +83,7 @@ import {
 } from "@/tools/channels/trigger-events";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
-import { FILE_WAIT_MS, type MessageFiles } from "./channel-files";
+import { FILE_WAIT_MS, type MessageFiles, namesItsFile } from "./channel-files";
 import type {
   ContextMessage,
   ContextMessagePart,
@@ -986,7 +986,8 @@ async function startPlainRun(
           connectionId: message.connectionId,
           message,
         }),
-        ...(message.hasFiles || message.replyTo
+        ...((message.hasFiles || message.replyTo) &&
+        !namesItsFile(message.externalId, message.text)
           ? {
               channelMessage: {
                 connectionId: message.connectionId,

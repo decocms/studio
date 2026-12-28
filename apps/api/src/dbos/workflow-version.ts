@@ -191,6 +191,7 @@
  * read the new answer as a turn, or find the new steps recorded where it
  * dispatches, so the bump keeps those runs off v26 pods. The segment sweep
  * cancels the v26 turns left behind and debounces their messages again
- * under v27; a v26 fire has no `channelMessage`, so its steps are the same.
+ * under v27. A fire enqueued by a v26 pod has no `channelMessage`, and the
+ * same steps as before.
  */
 export const DBOS_WORKFLOW_VERSION = "27";

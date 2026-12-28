@@ -695,13 +695,20 @@ describe("conversation triggers (real Postgres)", () => {
       said("m-1", { text: "hi", attachments: [] }),
       said("m-2", { text: "this one", reply_to: "m-1" }),
       said("m-3", { attachments: [{ name: "photo.jpg" }] }),
+      // Its source put the file here itself, and says so.
+      said("m-4", {
+        attachments: [{ name: "photo.jpg" }],
+        derived_text: "[Photo saved at /app/org/home/inbox/m-4.jpg]",
+      }),
     ]);
     await dispatch(stored, base + 10);
     const at = { connectionId: connection.id, conversationId: "group-1" };
-    const [first, reply, photo] = [...fires.values()].map(
+    expect(fires.size).toBe(4);
+    const [first, reply, photo, saved] = [...fires.values()].map(
       (fire) => fire.channelMessage,
     );
     expect(first).toBeUndefined();
+    expect(saved).toBeUndefined();
     expect(reply).toEqual({ ...at, id: "m-2", replyTo: "m-1" });
     expect(photo).toMatchObject({ ...at, id: "m-3", replyTo: null });
     const wait = (photo?.filesUntil ?? 0) - base;

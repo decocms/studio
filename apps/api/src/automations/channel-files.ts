@@ -60,14 +60,14 @@ const storedSize = (m: MessageWithFiles, file: ChannelAttachment) =>
 const typed = (m: MessageWithFiles) => !!m.text?.trim();
 
 /**
- * Whether what a source read from a message already says where its file is. A
- * source that hands a message over to Studio may have put the file (or that
- * of the message it replies to) in the answering organization itself, named
- * after the message: neither waited for nor told again.
+ * Whether a message's text already says where its file is. A source that
+ * hands a message over to Studio may have put the file (or that of the
+ * message it replies to) in the answering organization itself, named after
+ * the message: neither waited for nor told again.
  */
-function namesItsFile(id: string, derived: string | null | undefined) {
+export function namesItsFile(id: string, text: string | null | undefined) {
   const file = `/${id.replace(/[^A-Za-z0-9_-]/g, "_")}.`;
-  return !!derived
+  return !!text
     ?.split(/\s+/)
     .some((word) => word.includes(SANDBOX_HOME) && word.includes(file));
 }
@@ -171,6 +171,7 @@ export async function messageFiles(
     conversationId: string;
     from: ReadSource;
   },
+  /** `text` and `derivedText`: what the run is told of each. */
   messages: {
     id: string;
     replyTo: string | null;
