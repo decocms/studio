@@ -7,6 +7,7 @@ import {
   allowlistedAppFor,
   appTokenCacheKey,
   connectionAppToken,
+  isChatRunContext,
   isEditorConnectionFor,
   receivesAppToken,
   sanitizeCustomHeaders,
@@ -488,5 +489,25 @@ describe("allowlisted app connections", () => {
         plp: ["http://localhost:8787"],
       })?.id,
     ).toBe("plp");
+  });
+});
+
+describe("isChatRunContext", () => {
+  const ctx = (
+    auth: Record<string, unknown>,
+    metadata: Record<string, unknown>,
+  ) => ({ auth, metadata }) as unknown as StudioContext;
+
+  test("a sandbox run's key and an in-process run are chat runs (no editor app token)", () => {
+    expect(isChatRunContext(ctx({ boundThreadId: "thrd_1" }, {}))).toBe(true);
+    expect(
+      isChatRunContext(ctx({ method: "session" }, { threadId: "thrd_1" })),
+    ).toBe(true);
+  });
+
+  test("the person's browser session is not", () => {
+    expect(
+      isChatRunContext(ctx({ method: "session", user: { id: "u1" } }, {})),
+    ).toBe(false);
   });
 });
