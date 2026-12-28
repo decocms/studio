@@ -1848,10 +1848,15 @@ export class TaskBoardStorage {
    * left the card there for good. A newest run that FAILED is the failure
    * reaction's card, not this one. Due-filtered on `last_swept_at` like
    * `listItemsPendingReview`, because the caller spends GitHub calls per card.
+   *
+   * `settledBefore` leaves out a card changed since. Handing one back to the
+   * Super Agent writes the card first and links the new run a moment later, and
+   * in between its newest run is still the old, finished one.
    */
   async listItemsFinishedWithoutPr(
     limit: number,
     dueBefore: Date,
+    settledBefore: Date,
   ): Promise<
     {
       id: string;
@@ -1877,6 +1882,7 @@ export class TaskBoardStorage {
       .where("i.status", "=", LANES.progress)
       .where("i.assignee_id", "=", SUPER_AGENT_ASSIGNEE_ID)
       .where("i.review_cycle_started_at", "is", null)
+      .where("i.updated_at", "<", settledBefore)
       .where("i.dismissed_at", "is", null)
       .where(sql<boolean>`NOT ${isFrozenDemoCard("i.id")}`)
       .where("i.retry_at", "is", null)

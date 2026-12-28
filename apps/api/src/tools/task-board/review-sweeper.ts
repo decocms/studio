@@ -117,6 +117,11 @@ const REARM_DELAY_MS = 60 * 1000;
  *  a second before its PR arrives. */
 const NO_PR_HANDOFF_GRACE_MS = 15 * 60 * 1000;
 
+/** How long a card must sit unchanged before its last run counts as the one to
+ *  settle. A restarted card's new run is linked within seconds; continuing the
+ *  old one inside that gap puts two agents on the card. */
+const RESTART_SETTLE_MS = 2 * 60 * 1000;
+
 /** How long a failed run may sit unreacted-to before the sweeper steps in. Long
  *  enough that the in-band reaction (which runs within milliseconds of the
  *  failure) always wins the normal case, short enough that a card whose pod died
@@ -303,6 +308,7 @@ export class TaskBoardReviewSweeper {
     const finished = await this.taskBoard.listItemsFinishedWithoutPr(
       limit,
       dueBefore,
+      new Date(Date.now() - RESTART_SETTLE_MS),
     );
     for (const { id, organizationId, threadId, finishedAt } of finished) {
       try {

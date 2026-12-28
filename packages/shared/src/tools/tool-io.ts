@@ -901,6 +901,7 @@ export interface StudioToolIO {
         space: string | null;
         started_at: string | null;
         last_message_at: string | null;
+        not_receiving_since: string | null;
         visibility: "external" | "internal";
         labels: {
           key_id: string;

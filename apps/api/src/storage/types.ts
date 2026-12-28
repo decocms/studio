@@ -537,6 +537,8 @@ export interface ChannelsConversationTable {
   dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   dispatched_through_ts: ChannelsOptionalStamp;
   dispatched_through_id: ChannelsOptional<string>;
+  /** Migration 331: when the connected account stopped receiving it; null while it does. */
+  not_receiving_since: ChannelsOptionalStamp;
 }
 
 export type ChannelVisibility = "internal" | "external";
