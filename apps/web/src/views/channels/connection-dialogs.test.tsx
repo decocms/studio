@@ -194,15 +194,44 @@ describe("connectInput", () => {
   });
 });
 
+const open = (onCreated = () => {}) =>
+  show(<ConnectDialog open onOpenChange={() => {}} onCreated={onCreated} />);
+
+describe("ConnectDialog: sources", () => {
+  const sources = () =>
+    body()
+      .getAllByRole("radio")
+      .map((radio) => (radio as HTMLInputElement).value);
+
+  test("offers what Studio connects itself, and the rest to who runs a worker", () => {
+    open();
+    expect(sources()).toEqual(["jira", "chat"]);
+    fireEvent.click(
+      body().getByRole("button", { name: en["channels.form.ownWorker"] }),
+    );
+    expect(sources()).toEqual([
+      "jira",
+      "chat",
+      "whatsapp",
+      "discord",
+      "slack",
+      "gchat",
+      "grain",
+      "teams",
+    ]);
+    fireEvent.click(body().getByRole("radio", { name: /Slack/ }));
+    expect(
+      body().getByLabelText(en["channels.form.externalId"]),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("ConnectDialog: Jira", () => {
   beforeEach(() => {
     state.calls = [];
     state.createError = null;
     state.verifiedAt = null;
   });
-
-  const open = (onCreated = () => {}) =>
-    show(<ConnectDialog open onOpenChange={() => {}} onCreated={onCreated} />);
 
   /**
    * Types into a controlled field. happy-dom doesn't deliver input events to

@@ -51,18 +51,20 @@ export interface Secret {
   rotated: boolean;
 }
 
-/** CHANNELS_CONNECTION_CREATE's sources, in the order the picker offers them. */
-const SOURCES = [
+/** CHANNELS_CONNECTION_CREATE's sources that work once connected: Studio
+ *  talks to them itself. */
+const SOURCES = ["jira", "chat"] as const;
+/** The ones that only give a token, for a worker the organization runs. The
+ *  picker shows them when asked. */
+const WORKER_SOURCES = [
   "whatsapp",
   "discord",
   "slack",
   "gchat",
   "grain",
   "teams",
-  "jira",
-  "chat",
 ] as const;
-type Source = (typeof SOURCES)[number];
+type Source = (typeof SOURCES)[number] | (typeof WORKER_SOURCES)[number];
 
 /** Where Atlassian makes the API token the Jira form asks for. */
 const JIRA_TOKEN_URL =
@@ -157,7 +159,8 @@ export function ConnectDialog({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const [source, setSource] = useState<Source>("whatsapp");
+  const [source, setSource] = useState<Source>(SOURCES[0]);
+  const [ownWorker, setOwnWorker] = useState(false);
   const [fields, setFields] = useState<ConnectFields>(EMPTY_FIELDS);
   // A Jira site, once connected: the dialog goes on to its webhook and, when
   // Jira has called it, to its boards.
@@ -278,8 +281,13 @@ export function ConnectDialog({
             <legend className="mb-2 text-sm font-medium">
               {t("channels.form.source")}
             </legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {SOURCES.map((s) => (
+            <div
+              className={cn(
+                "grid grid-cols-2 gap-2",
+                ownWorker && "sm:grid-cols-3",
+              )}
+            >
+              {[...SOURCES, ...(ownWorker ? WORKER_SOURCES : [])].map((s) => (
                 <label
                   key={s}
                   className={cn(
@@ -305,6 +313,15 @@ export function ConnectDialog({
                 </label>
               ))}
             </div>
+            {!ownWorker && (
+              <button
+                type="button"
+                onClick={() => setOwnWorker(true)}
+                className="focus-ring self-start rounded text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              >
+                {t("channels.form.ownWorker")}
+              </button>
+            )}
           </fieldset>
           {source === "jira" ? (
             <>
