@@ -29,9 +29,9 @@
  *   --timeout S      kill a file still running after S seconds (default 600)
  *   --exclude PATH   skip files under this path prefix (repeatable)
  *
- * A file whose run crashed Bun itself (its crash banner is in the output) runs
- * once more even with --retries 0: the runtime failed, not a test. A test
- * failure is never retried beyond --retries.
+ * A file whose run crashed Bun itself (its crash banner is in the output, or a
+ * signal killed it) runs once more even with --retries 0: the runtime failed,
+ * not a test. A test failure is never retried beyond --retries.
  *
  * Exit codes: 0 all passed, 1 at least one file failed, 2 the runner itself
  * could not run (bad arguments, no files, database setup failed).
@@ -143,7 +143,7 @@ async function runFile(
   databaseUrl: string,
   worker: number,
   cwd: string,
-): Promise<{ ok: boolean; output: string }> {
+): Promise<{ ok: boolean; crashed: boolean; output: string }> {
   // `2>&1` inside one shell keeps bun's stdout and stderr in order.
   const absolute = resolve(file);
   const proc = Bun.spawn(
@@ -172,10 +172,18 @@ async function runFile(
   if (timedOut) {
     return {
       ok: false,
+      crashed: false,
       output: `${output}\nKilled after ${timeoutSeconds}s (--timeout)\n`,
     };
   }
-  return { ok: code === 0, output };
+  return {
+    ok: code === 0,
+    // glibc aborts on a corrupted heap ("malloc(): unsorted double linked list
+    // corrupted") without Bun's banner, so a signal counts too.
+    crashed:
+      code !== 0 && (proc.signalCode !== null || BUN_CRASH.test(output)),
+    output,
+  };
 }
 
 function report(result: Result, output: string, worker: number) {
@@ -231,7 +239,7 @@ await Promise.all(
         attempts++;
         const run = await runFile(file, databaseUrl, worker, cwd);
         ok = run.ok;
-        const crashed = !ok && BUN_CRASH.test(run.output);
+        const crashed = run.crashed;
         // Every attempt's output is kept, so a pass on retry still shows the
         // failure it recovered from.
         output +=
