@@ -375,15 +375,15 @@ describe("decofile GET of a branch that does not exist yet", () => {
       create: () => creation.promise,
     });
     let answered = false;
-    const again = read({ "if-none-match": `"${"a".repeat(40)}"` });
-    const settled = again.then(() => {
+    const again = (async () => {
+      const res = await read({ "if-none-match": `"${"a".repeat(40)}"` });
       answered = true;
-    });
+      return res;
+    })();
     await Bun.sleep(20);
     expect(answered).toBe(false);
 
     creation.resolve();
-    await settled;
     expect((await again).status).toBe(304);
   });
 
