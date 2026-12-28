@@ -450,6 +450,11 @@ const permissionRequestRoute = createRoute({
   component: lazyRouteComponent(
     () => import("./routes/permission-request.tsx"),
   ),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+    }),
+  ),
 });
 
 // ============================================

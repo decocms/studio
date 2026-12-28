@@ -5,7 +5,7 @@
  * refuses local origins), so the same-tab OAuth return is checked at the
  * callback handoff.
  */
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 import { signUpViaApi, TEST_PASSWORD } from "../fixtures/auth-api";
 import { connectDevDb } from "../fixtures/db";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
@@ -77,6 +77,53 @@ async function expiredClaim(
     await db.end();
   }
   return id;
+}
+
+/** An org Studio provisioned for a WhatsApp number, and a claim of its own. */
+async function provisionedClaim(service: APIRequestContext) {
+  const SERVICE = { Authorization: "Bearer e2e-channels-service-token" };
+  // Provisioning needs a verified Dex user; the stack seeds none.
+  const db = await connectDevDb();
+  try {
+    const now = new Date().toISOString();
+    await db.query(
+      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+       VALUES ($1, 'dex@deco.bot', true, 'Dex', $2, $2) ON CONFLICT DO NOTHING`,
+      [`user_dex_${crypto.randomUUID()}`, now],
+    );
+  } finally {
+    await db.end();
+  }
+  const digits = crypto.getRandomValues(new Uint8Array(11));
+  const phone = `55${Array.from(digits, (d) => d % 10).join("")}`;
+  const provisioned = await service.post(
+    "/api/internal/channel-accounts/provision",
+    {
+      headers: SERVICE,
+      data: { channel: "whatsapp", account_id: phone, account_name: "Ana" },
+    },
+  );
+  expect(provisioned.ok(), await provisioned.text()).toBe(true);
+  const org = (await provisioned.json()) as {
+    user_id: string;
+    org_id: string;
+    org_slug: string;
+  };
+  const opened = await service.post(
+    `/api/${org.org_slug}/internal/channel-accounts/claims`,
+    {
+      headers: SERVICE,
+      data: {
+        channel: "whatsapp",
+        account_id: phone,
+        account_name: "Ana",
+        return_url: `${getE2EAppOrigin()}/?connected=1`,
+      },
+    },
+  );
+  expect(opened.ok()).toBe(true);
+  const { id } = (await opened.json()) as { id: string };
+  return { org, phone, claim: id };
 }
 
 async function signIn(page: Page, email: string) {
@@ -353,49 +400,8 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
   authedPage: { page, user },
   playwright,
 }) => {
-  const SERVICE = { Authorization: "Bearer e2e-channels-service-token" };
-  // Provisioning needs a verified Dex user; the stack seeds none.
-  const db = await connectDevDb();
-  try {
-    const now = new Date().toISOString();
-    await db.query(
-      `INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
-       VALUES ($1, 'dex@deco.bot', true, 'Dex', $2, $2) ON CONFLICT DO NOTHING`,
-      [`user_dex_${crypto.randomUUID()}`, now],
-    );
-  } finally {
-    await db.end();
-  }
   const service = await newApiContext(playwright);
-  const digits = crypto.getRandomValues(new Uint8Array(11));
-  const phone = `55${Array.from(digits, (d) => d % 10).join("")}`;
-  const provisioned = await service.post(
-    "/api/internal/channel-accounts/provision",
-    {
-      headers: SERVICE,
-      data: { channel: "whatsapp", account_id: phone, account_name: "Ana" },
-    },
-  );
-  expect(provisioned.ok(), await provisioned.text()).toBe(true);
-  const org = (await provisioned.json()) as {
-    user_id: string;
-    org_id: string;
-    org_slug: string;
-  };
-  const opened = await service.post(
-    `/api/${org.org_slug}/internal/channel-accounts/claims`,
-    {
-      headers: SERVICE,
-      data: {
-        channel: "whatsapp",
-        account_id: phone,
-        account_name: "Ana",
-        return_url: `${getE2EAppOrigin()}/?connected=1`,
-      },
-    },
-  );
-  expect(opened.ok()).toBe(true);
-  const { id } = (await opened.json()) as { id: string };
+  const { org, phone, claim: id } = await provisionedClaim(service);
 
   await page.goto(`/connect-app/${org.org_slug}/conn_example?claim=${id}`);
   const masked = `+55 ••• ${phone.slice(-4)}`;
@@ -440,6 +446,56 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
     expect(mine).toEqual([]);
   } finally {
     await check.end();
+  }
+  await service.dispose();
+});
+
+test("a permission request's claim signs in as the number, and only the page's own button approves", async ({
+  page,
+  playwright,
+}) => {
+  const service = await newApiContext(playwright);
+  const { org, phone, claim } = await provisionedClaim(service);
+  const id = `prq_${crypto.randomUUID()}`;
+  const db = await connectDevDb();
+  try {
+    await db.query(
+      `INSERT INTO permission_requests
+         (id, organization_id, requester_user_id, kind, permissions, reason, target_role, expires_at)
+       SELECT $1, $2, m."userId", 'role_grant', '{"self":["CHANGE_REQUEST_MERGE"]}',
+         'Publish what you approve', 'bot-extras', now() + interval '1 hour'
+       FROM member m JOIN "user" u ON u.id = m."userId"
+       WHERE m."organizationId" = $2 AND u.email = 'dex@deco.bot'`,
+      [id, org.org_id],
+    );
+    const request = async () =>
+      (
+        await db.query(
+          "SELECT status, decided_by FROM permission_requests WHERE id = $1",
+          [id],
+        )
+      ).rows;
+    const link = `/permission-request/${org.org_slug}/${id}`;
+
+    await page.goto(`${link}?claim=${claim}`);
+    await page
+      .getByRole("button", { name: `Continue as +55 ••• ${phone.slice(-4)}` })
+      .click();
+    // Signed in, on the same page without the spent claim: still to decide.
+    await expect(page).toHaveURL(
+      (url) => url.pathname === link && url.search === "",
+    );
+    const approve = page.getByRole("button", { name: /^Add to / });
+    await expect(approve).toBeVisible();
+    expect(await request()).toEqual([{ status: "pending", decided_by: null }]);
+
+    await approve.click();
+    await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+    expect(await request()).toEqual([
+      { status: "approved", decided_by: org.user_id },
+    ]);
+  } finally {
+    await db.end();
   }
   await service.dispose();
 });

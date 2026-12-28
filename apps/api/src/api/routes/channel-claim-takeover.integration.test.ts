@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { createHmac } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { sql } from "kysely";
-import { BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
+import { BOT_EXTRAS_ROLE, BOT_MEMBER_ROLE } from "@decocms/shared/auth/roles";
 import { auth } from "../../auth";
 import { CHANNEL_CLAIM_SIGN_IN_PATH } from "../../auth/channel-claim-sign-in";
 import type { StudioDatabase } from "../../database";
@@ -22,6 +22,7 @@ import {
 } from "../../storage/channel-accounts";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrganizationSettingsStorage } from "../../storage/organization-settings";
+import { PermissionRequestStorage } from "../../storage/permission-requests";
 import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
 import { CredentialVault } from "../../encryption/credential-vault";
@@ -1103,6 +1104,73 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       SELECT id FROM apikey WHERE "userId" = ${p.user_id} AND name LIKE 'Permission request%'
     `.execute(database.db);
     expect(keys).toEqual([]);
+  });
+
+  it("lets the account's user, then who takes the org over, decide Dex's request, each with their own call", async () => {
+    const p = await provision();
+    const requests = new PermissionRequestStorage(database.db);
+    const ask = (tool: string) =>
+      requests.create({
+        organizationId: p.org_id,
+        requesterUserId: DEX_ID,
+        kind: "role_grant",
+        permissions: { self: [tool] },
+        reason: "Publish what you approve",
+        durationSeconds: null,
+        targetRole: BOT_EXTRAS_ROLE,
+        expiresAt: new Date(Date.now() + 3_600_000),
+      });
+    const first = await ask("CHANGE_REQUEST_MERGE");
+    const second = await ask("CMS_PUBLISH");
+    const statusOf = async (id: string) =>
+      (await requests.get(p.org_id, id))?.status;
+
+    const as = await signInWithLink(p);
+    withRealSessions();
+    const seen = await toolCall(
+      await as(`${p.org_slug}/tools/PERMISSION_REQUEST_GET`, { id: first }),
+    );
+    expect(seen).toMatchObject({ ok: true, body: { can_decide: true } });
+    // Neither signing in nor reading the request decided it.
+    expect(await statusOf(first)).toBe("pending");
+    const decided = await toolCall(
+      await as(`${p.org_slug}/tools/PERMISSION_REQUEST_DECIDE`, {
+        id: first,
+        decision: "approve",
+      }),
+    );
+    expect(decided.ok).toBe(true);
+    expect(await requests.get(p.org_id, first)).toMatchObject({
+      status: "approved",
+      decided_by: { id: p.user_id },
+    });
+
+    // The other request outlives a takeover, and its new owner decides it.
+    expect((await takeOver(p)).status).toBe(200);
+    expect(await statusOf(second)).toBe("pending");
+    const asFounder = asCookie("test-session=1");
+    expect(
+      await toolCall(
+        await asFounder(`${p.org_slug}/tools/PERMISSION_REQUEST_GET`, {
+          id: second,
+        }),
+      ),
+    ).toMatchObject({ ok: true, body: { can_decide: true } });
+    expect(await statusOf(second)).toBe("pending");
+    expect(
+      (
+        await toolCall(
+          await asFounder(`${p.org_slug}/tools/PERMISSION_REQUEST_DECIDE`, {
+            id: second,
+            decision: "approve",
+          }),
+        )
+      ).ok,
+    ).toBe(true);
+    expect(await requests.get(p.org_id, second)).toMatchObject({
+      status: "approved",
+      decided_by: { id: FOUNDER },
+    });
   });
 
   it("doesn't take another org over as a provisional user", async () => {
