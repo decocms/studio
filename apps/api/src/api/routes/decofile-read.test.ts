@@ -14,6 +14,7 @@ import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { resetDecofileDiskCacheForTests } from "@/decofile/disk-cache";
 import { signDraftToken } from "@/decofile/draft-token";
+import { mergedDocSha } from "@/decofile/read-decofile";
 import {
   type RepoContentClient,
   RepoWriteConflict,
@@ -283,7 +284,8 @@ for (const cache of [true, false]) {
         "if-none-match": atRoot.headers.get("etag")!,
       });
       expect(again.status).toBe(200);
-      expect(await again.json()).toMatchObject({ decofile: {} });
+      const { decofile } = (await again.json()) as { decofile: unknown };
+      expect(decofile).toEqual({});
     });
 
     it("tells an open editor that asks with its version if the draft moved", async () => {
@@ -376,7 +378,8 @@ describe("decofile GET of a branch that does not exist yet", () => {
     });
     let answered = false;
     const again = (async () => {
-      const res = await read({ "if-none-match": `"${"a".repeat(40)}"` });
+      const tag = mergedDocSha("a".repeat(40), null, "doc");
+      const res = await read({ "if-none-match": `W/"${tag}"` });
       answered = true;
       return res;
     })();

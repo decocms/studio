@@ -539,7 +539,8 @@ export function createDecofileRoutes(
       if (site !== undefined) headers["x-deco-draft-site"] = site;
       if (scope.userId) {
         // The editor's browser keeps the document and asks if it changed. Its
-        // tag covers what the version doesn't, such as the project's path.
+        // tag covers what the version doesn't, such as the project's path. When
+        // the fields around the decofile change, bump MERGED_DOC_FORMAT.
         const tag = mergedDocSha(version, scope.packagePath, "doc");
         headers.ETag = `"${tag}"`;
         headers["Cache-Control"] = "private, no-cache";

@@ -144,16 +144,23 @@ export async function fetchDecofile(
   queryClient: QueryClient,
   params: DecofileScopeParams,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(decofileApiUrl(params), { cache: "no-cache" });
-  if (!res.ok) {
-    return throwContentResponseError(res, "Read decofile");
-  }
-  const body = (await res.json()) as {
-    version: string;
-    token?: string;
-    apiHost?: string;
-    decofile: Record<string, unknown>;
+  const read = async (cache: RequestCache) => {
+    const res = await fetch(decofileApiUrl(params), { cache });
+    if (!res.ok) return throwContentResponseError(res, "Read decofile");
+    const body = (await res.json()) as {
+      version: string;
+      token?: string;
+      apiHost?: string;
+      decofile: Record<string, unknown>;
+    };
+    return { res, body };
   };
+  const { res, body } = await read("no-cache").catch((err) => {
+    // A document cut short on its way can be kept too, and the server would
+    // confirm it as unchanged on every read.
+    if (err instanceof SyntaxError) return read("reload");
+    throw err;
+  });
   const token = res.headers.get(DRAFT_TOKEN_HEADER) ?? body.token;
   if (token) {
     setDecofileDraft(queryClient, params, {

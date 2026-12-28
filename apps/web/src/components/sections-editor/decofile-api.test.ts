@@ -43,4 +43,17 @@ describe("fetchDecofile", () => {
   it("takes the body's grant from a server that sends no header", async () => {
     expect((await readWith({}))?.token).toBe("in-the-body");
   });
+
+  it("downloads a document again when the kept one was cut short", async () => {
+    const asked: (RequestCache | undefined)[] = [];
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      asked.push(init?.cache);
+      return init?.cache === "reload"
+        ? Response.json({ version: "v1", token: "t", decofile: { home: {} } })
+        : new Response('{"version":"v1","decofile":{"home":');
+    }) as unknown as typeof fetch;
+    const read = fetchDecofile(new QueryClient(), PARAMS);
+    expect(await read).toEqual({ home: {} });
+    expect(asked).toEqual(["no-cache", "reload"]);
+  });
 });
