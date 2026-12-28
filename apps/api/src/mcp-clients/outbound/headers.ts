@@ -452,12 +452,25 @@ export function isEditorConnectionFor(
 }
 
 /**
+ * Whether `ctx` runs a chat's model: a sandbox run's key (bound to its
+ * thread) or an in-process run (`dispatch-run` sets `metadata.threadId`).
+ * Chat runs get no editor app token (decision of 2026-12-05): a Blocks v8
+ * chat reaches the editor only for `edit_open_draft`, which needs none, and
+ * the open editor frame saves the change with the person's own session.
+ */
+export function isChatRunContext(
+  ctx: Pick<StudioContext, "auth" | "metadata">,
+): boolean {
+  return !!ctx.auth.boundThreadId || !!ctx.metadata?.threadId;
+}
+
+/**
  * The viewing person's editor app token, when `connection` is the org's
  * deco Editor connection (`isEditorConnectionFor`); null otherwise, and when
  * the credential may not hold one (a Studio JWT, an impersonated session, a
- * background run): the editor then refuses its CMS routes. The token names
- * no site settings (the editor imports them with a one-site token). Never
- * throws.
+ * background run), and for a chat run ({@link isChatRunContext}): the editor
+ * then refuses its CMS routes. The token names no site settings (the editor
+ * imports them with a one-site token). Never throws.
  */
 export async function editorAppToken(
   connection: Pick<
@@ -476,6 +489,7 @@ export async function editorAppToken(
   ) {
     return null;
   }
+  if (isChatRunContext(ctx)) return null;
   const organizationId = connection.organization_id;
   const key = editorTokenCacheKey(ctx, organizationId);
   const now = Date.now();
