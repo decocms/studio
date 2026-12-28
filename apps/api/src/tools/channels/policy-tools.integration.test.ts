@@ -15,7 +15,6 @@ import {
 import { CredentialVault } from "../../encryption/credential-vault";
 import { ChannelCredentialStorage } from "../../storage/channel-credentials";
 import { ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import {
   CHANNELS_CONNECTION_POLICY_GET,
@@ -32,7 +31,6 @@ describe("the connection policy tools", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let channelCredentials: ChannelCredentialStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let mine: string;
   let theirs: string;
 
@@ -59,7 +57,7 @@ describe("the connection policy tools", () => {
         ORG_ID,
       ),
       boundAuth,
-      storage: { channels, channelCredentials, organizationSettings },
+      storage: { channels, channelCredentials },
     } as unknown as StudioContext;
   }
 
@@ -83,11 +81,7 @@ describe("the connection policy tools", () => {
       database.db,
       new CredentialVault(Buffer.from("0".repeat(32)).toString("base64")),
     );
-    organizationSettings = new OrganizationSettingsStorage(database.db);
     const connect = async (org: string) => {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
       const created = await channels.createConnection({
         organizationId: org,
         source: "chat",

@@ -31,7 +31,6 @@ import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { JiraIntegrationStorage } from "../../storage/jira-integrations";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
@@ -237,7 +236,6 @@ describe("CHANNELS_ACTION tools", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
   let users: UserStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let jiraIntegrations: JiraIntegrationStorage;
   let worker: ReturnType<typeof Bun.serve>;
   let connectionId: string;
@@ -305,7 +303,7 @@ describe("CHANNELS_ACTION tools", () => {
         undefined,
         ORG_ID,
       ),
-      storage: { channels, users, organizationSettings, jiraIntegrations },
+      storage: { channels, users, jiraIntegrations },
       db: database.db,
       orgFs: orgFsOf(ORG_ID),
     } as unknown as StudioContext;
@@ -466,14 +464,10 @@ describe("CHANNELS_ACTION tools", () => {
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
     users = new UserStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
     jiraIntegrations = new JiraIntegrationStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     const own = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",
@@ -1492,7 +1486,7 @@ describe("CHANNELS_ACTION tools", () => {
       const asker = {
         auth: { user: { id: "user_123" } },
         organization: { id: OTHER_ORG_ID, slug: OTHER_ORG_ID },
-        storage: { channels, users, organizationSettings, jiraIntegrations },
+        storage: { channels, users, jiraIntegrations },
         db: database.db,
         orgFs: null,
       } as unknown as StudioContext;

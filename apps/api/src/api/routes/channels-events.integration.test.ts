@@ -761,12 +761,6 @@ describe("the channel ingestion route", () => {
           createdAt: new Date().toISOString(),
         })
         .execute();
-    const setFlag = (org: string, on: boolean) =>
-      sql`
-        INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
-        VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
-        ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
-      `.execute(database.db);
 
     it("whoami names the token's organization and connection, and nothing else", async () => {
       await addOrg("org_ingest", "ingest-team");
@@ -949,20 +943,6 @@ describe("the channel ingestion route", () => {
         });
       } finally {
         await rm("./data/assets/org_ingest", { recursive: true, force: true });
-      }
-    });
-
-    it("ingests whatever `channels_enabled` says, as the org's path does", async () => {
-      const mine = await connect("org_1", "bot-1");
-      for (const on of [false, true]) {
-        await setFlag("org_1", on);
-        const batch = { events: events(1) };
-        expect((await call("events", mine.token, batch)).status).toBe(200);
-        expect((await post("org_1", mine.id, batch, mine.token)).status).toBe(
-          200,
-        );
-        expect((await call("uploads", mine.token, photo)).status).toBe(200);
-        expect((await call("whoami", mine.token)).status).toBe(200);
       }
     });
 

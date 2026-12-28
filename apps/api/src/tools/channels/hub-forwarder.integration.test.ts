@@ -155,13 +155,6 @@ describe("hub forwarder", () => {
       .orderBy("external_id")
       .execute();
 
-  const setFlag = (org: string, on: boolean) =>
-    sql`
-      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
-      VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
-      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
-    `.execute(database.db);
-
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -506,7 +499,7 @@ describe("hub forwarder", () => {
     ).toBeNull();
   });
 
-  test("copies only connections an admin linked, and only while their org's flag is on", async () => {
+  test("copies only connections an admin linked", async () => {
     const { id } = await connect();
     // Another org connects the same account id: nobody linked it, it gets nothing.
     const other = "org_channels_forwarder_other";
@@ -515,7 +508,6 @@ describe("hub forwarder", () => {
       VALUES (${other}, ${other}, ${other}, ${new Date().toISOString()})
       ON CONFLICT (id) DO NOTHING
     `.execute(database.db);
-    await setFlag(other, true);
     const mine = await syncOf(id);
     const copy = await channels.createConnection({
       organizationId: other,
@@ -532,12 +524,6 @@ describe("hub forwarder", () => {
     listed = await channels.listSourceSyncs();
     expect(listed.some((c) => c.id === id)).toBe(false);
     await channels.setSourceLink(orgId, id, "admin-1");
-
-    // Linked but with the flag off: nothing either.
-    await setFlag(orgId, false);
-    listed = await channels.listSourceSyncs();
-    expect(listed.some((c) => c.id === id)).toBe(false);
-    await setFlag(orgId, true);
   });
 
   test("leaves the hub's accounts behind; a new conversation is internal whatever the hub says", async () => {

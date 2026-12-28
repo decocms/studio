@@ -33,7 +33,6 @@ import {
 import { CredentialVault } from "../../../encryption/credential-vault";
 import { ChannelsStorage } from "../../../storage/channels";
 import { JiraIntegrationStorage } from "../../../storage/jira-integrations";
-import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { UserStorage } from "../../../storage/user";
 import {
@@ -176,7 +175,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
         channels,
         jiraIntegrations,
         users: new UserStorage(database.db),
-        organizationSettings: new OrganizationSettingsStorage(database.db),
       },
     }) as unknown as StudioContext;
 
@@ -233,9 +231,6 @@ describe("Jira as a channel connection (real Postgres)", () => {
       database.db,
       new CredentialVault(KEY),
     );
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
-    });
     jira = fakeJira();
     globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
     backfills = [];

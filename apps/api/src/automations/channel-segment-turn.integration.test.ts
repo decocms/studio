@@ -107,9 +107,6 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
         aiProviderKeys,
       },
     } as unknown as StudioContext;
-    await organizationSettings.upsert(env.orgId, {
-      flags: { channels_enabled: true },
-    });
     agentId = (
       await ctx.storage.virtualMcps.create(env.orgId, env.userId, {
         title: "channel agent",

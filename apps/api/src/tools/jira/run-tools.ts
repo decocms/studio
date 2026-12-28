@@ -17,7 +17,6 @@
  * author footer: the run is the agent, not a person.
  */
 
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireOrganization, type StudioContext } from "@/core/studio-context";
@@ -61,19 +60,15 @@ interface RunIssue {
 }
 
 /**
- * The integration's channel connection, while the org has channels on: where
- * a write is read back into. Null leaves the write to the webhook.
+ * The integration's channel connection, where a write is read back into.
+ * Null leaves the write to the webhook.
  */
-async function runChannel(
+function runChannel(
   ctx: StudioContext,
   integration: OrgJiraIntegration,
-): Promise<JiraChannel | null> {
+): JiraChannel | null {
   if (!integration.connectionId) return null;
   try {
-    const settings = await ctx.storage.organizationSettings.get(
-      integration.organizationId,
-    );
-    if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
     return {
       channels: ctx.storage.channels,
       db: ctx.db,
@@ -246,11 +241,7 @@ export const JIRA_COMMENT_ADD = defineTool({
       input.body,
       { files: true },
     );
-    await ingestAfterWrite(
-      client,
-      await runChannel(ctx, integration),
-      issueKey,
-    );
+    await ingestAfterWrite(client, runChannel(ctx, integration), issueKey);
     return { commentId: id, embeddedImages };
   },
 });
@@ -300,11 +291,7 @@ export const JIRA_ISSUE_TRANSITION = defineTool({
       input.issueKey,
     );
     const result = await transitionIssue(client, issueKey, input.toStatus);
-    await ingestAfterWrite(
-      client,
-      await runChannel(ctx, integration),
-      issueKey,
-    );
+    await ingestAfterWrite(client, runChannel(ctx, integration), issueKey);
     return result;
   },
 });
@@ -350,7 +337,7 @@ export const JIRA_ISSUE_SEARCH = defineTool({
       integration.email,
       integration.apiToken,
     );
-    const channel = await runChannel(ctx, integration);
+    const channel = runChannel(ctx, integration);
     const scopes = [];
     for (const boardId of boardIds) {
       scopes.push(await boardScopeJql(client, channel, boardId));
@@ -578,7 +565,7 @@ export const JIRA_ISSUE_CREATE = defineTool({
     }
     // After the links, so the issue is read back with them.
     if (created) {
-      await ingestAfterWrite(client, await runChannel(ctx, integration), key);
+      await ingestAfterWrite(client, runChannel(ctx, integration), key);
     }
     return {
       key,

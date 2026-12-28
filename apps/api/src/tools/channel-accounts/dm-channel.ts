@@ -3,7 +3,6 @@ import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
 import {
@@ -16,7 +15,6 @@ import { ensureDexAutomation } from "@/automations/builtin";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
-import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
 import type { InstructionFileRef } from "@/automations/turn-instructions";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
@@ -112,7 +110,6 @@ export async function shareDmChannel(
   if (!sourceId) return { status: "off" };
   const { db } = deps;
   const channels = new ChannelsStorage(db);
-  const settings = new OrganizationSettingsStorage(db);
 
   const conversationId = dmConversationId(input.account);
   if (!conversationId) {
@@ -141,14 +138,6 @@ export async function shareDmChannel(
     .where("id", "=", source.organizationId)
     .executeTakeFirst();
   if (!sourceOrg) return { status: "skipped", reason: "source_missing" };
-  if (
-    !orgFlagEnabled(
-      (await settings.get(source.organizationId))?.flags,
-      "channels_enabled",
-    )
-  ) {
-    return { status: "skipped", reason: "source_channels_off" };
-  }
   const issuerIsMember = await db
     .selectFrom("member")
     .select("id")
@@ -207,13 +196,6 @@ export async function shareDmChannel(
     if (!created) {
       await revoke();
       return { status: "present" };
-    }
-    // Channels are off by default; one turned off on purpose stays off.
-    const flags = (await settings.get(input.organizationId))?.flags;
-    if (flags?.channels_enabled === undefined) {
-      await settings.upsert(input.organizationId, {
-        flags: { channels_enabled: true },
-      });
     }
     return { status: "added", connectionId: created.id };
   } catch (err) {

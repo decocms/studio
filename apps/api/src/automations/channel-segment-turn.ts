@@ -40,7 +40,6 @@ import type {
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
 import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
@@ -143,17 +142,13 @@ export function setChannelSegmentTurnRuntime(
 }
 
 /** Where the creator reads the conversation, as the channels read tools
- *  decide it: their permission, the product flag, a connection holding it
- *  (a virtual one through its key). Null when they don't. */
+ *  decide it: their permission and a connection holding it (a virtual one
+ *  through its key). Null when they don't. */
 async function readSource(
   ctx: StudioContext,
   segment: TurnSegment,
 ): Promise<ReadSource | null> {
   if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) return null;
-  const settings = await ctx.storage.organizationSettings.get(
-    segment.organizationId,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
   return eventReadSource(ctx, segment.organizationId, {
     connectionId: segment.connectionId,
     conversationId: segment.conversationId,

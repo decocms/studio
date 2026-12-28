@@ -75,7 +75,7 @@ interface JiraChannel {
   hook: (payload: unknown) => ReturnType<APIRequestContext["post"]>;
 }
 
-/** Channels on, the stub site connected as a channel, its board picked. */
+/** The stub site connected as a channel, its board picked. */
 async function connectJira(
   api: APIRequestContext,
   orgSlug: string,
@@ -86,10 +86,6 @@ async function connectJira(
     "ORGANIZATION_GET",
     {},
   );
-  await callSelfMcpTool(api, orgSlug, "ORGANIZATION_SETTINGS_UPDATE", {
-    organizationId: orgId,
-    flags: { channels_enabled: true },
-  });
   const { connection } = await callSelfMcpTool<{
     connection: { id: string };
   }>(api, orgSlug, "CHANNELS_CONNECTION_CREATE", {

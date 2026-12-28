@@ -156,24 +156,15 @@ export class JiraIntegrationStorage {
   }
 
   /**
-   * Ids of the integrations with a channel connection in an org with
-   * `channels_enabled`: the channel sweeps' work list (ids, as
-   * `listWithBoardsIds`).
+   * Ids of the integrations with a channel connection: the channel sweeps'
+   * work list (ids, as `listWithBoardsIds`).
    */
   async listChannelIds(): Promise<string[]> {
     const rows = await this.db
-      .selectFrom("org_jira_integrations as j")
-      .innerJoin(
-        "organization_settings",
-        "organization_settings.organizationId",
-        "j.organization_id",
-      )
-      .select("j.id")
-      .where("j.connection_id", "is not", null)
-      .where(
-        sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
-      )
-      .orderBy("j.created_at", "asc")
+      .selectFrom("org_jira_integrations")
+      .select("id")
+      .where("connection_id", "is not", null)
+      .orderBy("created_at", "asc")
       .execute();
     return rows.map((row) => row.id);
   }

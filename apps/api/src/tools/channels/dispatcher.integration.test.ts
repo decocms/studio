@@ -13,7 +13,6 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import {
   CHANNELS_CONVERSATION_DISPATCHER_SET,
@@ -27,7 +26,6 @@ const USER_ID = "user_1";
 describe("CHANNELS_CONVERSATION_DISPATCHER_SET", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let mine: string;
   let theirs: string;
 
@@ -55,7 +53,7 @@ describe("CHANNELS_CONVERSATION_DISPATCHER_SET", () => {
         org,
       ),
       boundAuth,
-      storage: { channels, organizationSettings },
+      storage: { channels },
     } as unknown as StudioContext;
   }
 
@@ -78,12 +76,6 @@ describe("CHANNELS_CONVERSATION_DISPATCHER_SET", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     channels = new ChannelsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
-    for (const org of [ORG_ID, OTHER_ORG]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
     const connect = async (org: string) => {
       const created = await channels.createConnection({
         organizationId: org,
