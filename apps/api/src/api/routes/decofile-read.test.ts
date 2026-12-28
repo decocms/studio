@@ -66,6 +66,8 @@ function setup(
     hasCms?: Promise<boolean>;
     draftExists?: boolean;
     create?: () => Promise<void>;
+    /** The project's directory in the repository. */
+    path?: string;
   } = {},
 ) {
   const calls = {
@@ -137,6 +139,7 @@ function setup(
               metadata: {
                 previewServerUrl: "https://www.acme.test",
                 repository: { owner: "acme", name: "site" },
+                runtime: { path: options.path },
               },
               connections: [],
             };
@@ -270,6 +273,27 @@ for (const cache of [true, false]) {
       expect(await again.json()).toMatchObject({
         decofile: { home: { title: "Changed" } },
       });
+    });
+
+    it("sends the document again once the project's path changed", async () => {
+      const atRoot = await setup({ home: BLOCK }).read();
+      await atRoot.json();
+      const moved = setup({ home: BLOCK }, true, undefined, { path: "site" });
+      const again = await moved.read({
+        "if-none-match": atRoot.headers.get("etag")!,
+      });
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({ decofile: {} });
+    });
+
+    it("tells an open editor that asks with its version if the draft moved", async () => {
+      const { read, pending } = setup({ home: BLOCK });
+      const asked = { "if-none-match": `"${"a".repeat(40)}"` };
+      expect((await read(asked)).status).toBe(304);
+      pending.push({ blockKey: "home", content: null, revision: "1" });
+      const moved = await read(asked);
+      expect(moved.status).toBe(200);
+      await moved.json();
     });
 
     it("serves an empty site", async () => {

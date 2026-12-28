@@ -75,6 +75,7 @@ import {
 } from "@/decofile/git-compat";
 import {
   DecofileTooLargeError,
+  mergedDocSha,
   readDecofileSnapshot,
   streamDocument,
 } from "@/decofile/read-decofile";
@@ -537,13 +538,17 @@ export function createDecofileRoutes(
       };
       if (site !== undefined) headers["x-deco-draft-site"] = site;
       if (scope.userId) {
-        // The editor's browser keeps the document and asks if it changed.
+        // The editor's browser keeps the document and asks if it changed. Its
+        // tag covers what the version doesn't, such as the project's path.
+        const tag = mergedDocSha(version, scope.packagePath, "doc");
+        headers.ETag = `"${tag}"`;
         headers["Cache-Control"] = "private, no-cache";
         headers[DRAFT_TOKEN_HEADER] = token;
       }
       // The edge weakens the tag of a response it compresses (`W/"…"`).
-      const kept = c.req.header("if-none-match")?.replace(/^W\//, "");
-      if (kept === headers.ETag) {
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      // An open editor asks with the version: has the draft moved?
+      if (known === headers.ETag || known === `"${version}"`) {
         // The site may pull with this answer's token: see the body's end below.
         await branchReady;
         return c.body(null, 304, headers);

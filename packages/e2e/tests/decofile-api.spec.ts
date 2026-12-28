@@ -17,7 +17,7 @@
  *     apiHost: <authority serving this API>, decofile: {...} }
  *     where decofile keys are the percent-DECODED (until stable) stems of
  *     `.deco/blocks/*.json` files at the branch head.
- *   - ETag = `"<head sha>"`; If-None-Match on it -> 304.
+ *   - If-None-Match on `"<head sha>"` or on a session read's ETag -> 304.
  *   - PATCH writes land as ONE commit per request batch, blocks serialized as
  *     pretty-printed JSON + trailing newline; deleting a key removes EVERY
  *     alias file whose stem decodes to that key.
@@ -284,7 +284,6 @@ test.describe("decofile API", () => {
         "Compre%20Junto",
         "Hero",
       ]);
-      expect(res.headers()["etag"]).toBe(`"${body.version}"`);
 
       // Conditional re-read on the same head: 304, no body.
       const cached = await ctx.get(url, {
@@ -297,7 +296,7 @@ test.describe("decofile API", () => {
       // answered with a grant of its own: the kept body's may have expired.
       expect(res.headers()["cache-control"]).toBe("private, no-cache");
       const kept = await ctx.get(url, {
-        headers: { "if-none-match": `W/"${body.version}"` },
+        headers: { "if-none-match": `W/${res.headers()["etag"]}` },
       });
       expect(kept.status()).toBe(304);
       const freshToken = kept.headers()["x-deco-draft-token"]!;
