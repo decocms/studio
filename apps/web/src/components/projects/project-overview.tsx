@@ -65,7 +65,7 @@ export function ProjectOverview({ project }: { project: VirtualMCPEntity }) {
           <Suspense fallback={null}>
             <DetachedChatContext>
               <ChatPrefsProvider>
-                <ChatInput homeTaskComposer taskHint={false} />
+                <ChatInput homeTaskComposer />
               </ChatPrefsProvider>
             </DetachedChatContext>
           </Suspense>
