@@ -9,6 +9,7 @@ import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DRAFT_TOKEN_HEADER } from "@decocms/shared/decofile";
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { resetDecofileDiskCacheForTests } from "@/decofile/disk-cache";
@@ -161,7 +162,8 @@ function setup(
   return {
     calls,
     pending,
-    read: () => app(true).request("/decofile/p1/draft"),
+    read: (headers?: Record<string, string>) =>
+      app(true).request("/decofile/p1/draft", { headers }),
     readScoped: (projects: string[], project: string) =>
       app(true, projects).request(`/decofile/${project}/draft`),
     readQuery: (query: string) =>
@@ -228,6 +230,45 @@ for (const cache of [true, false]) {
       ]);
       expect(doc["collections/blog/posts/abc"]).toMatchObject({
         post: { slug: "guia", status: "published" },
+      });
+    });
+
+    it("answers an unchanged draft without opening its document", async () => {
+      const { read, readAnonymous, calls } = setup({ home: BLOCK });
+      const first = await read();
+      expect(first.headers.get("cache-control")).toBe("private, no-cache");
+      await first.json();
+      const opened = { ...calls, blobs: [...calls.blobs] };
+
+      // As the browser sends it back: weakened by the edge that compressed it.
+      const kept = { "if-none-match": `W/${first.headers.get("etag")}` };
+      const again = await read(kept);
+      expect(again.status).toBe(304);
+      expect(calls.tree).toBe(opened.tree);
+      expect(calls.blobs).toEqual(opened.blobs);
+
+      const token = again.headers.get(DRAFT_TOKEN_HEADER)!;
+      const pulled = await readAnonymous(token);
+      expect(pulled.status).toBe(200);
+      expect(pulled.headers.get("cache-control")).toBe("no-store");
+      expect(pulled.headers.get(DRAFT_TOKEN_HEADER)).toBeNull();
+    });
+
+    it("sends the document again once a save changed it", async () => {
+      const { read, pending } = setup({ home: BLOCK });
+      const first = await read();
+      await first.json();
+      pending.push({
+        blockKey: "home",
+        content: { title: "Changed" },
+        revision: "1",
+      });
+      const again = await read({
+        "if-none-match": first.headers.get("etag")!,
+      });
+      expect(again.status).toBe(200);
+      expect(await again.json()).toMatchObject({
+        decofile: { home: { title: "Changed" } },
       });
     });
 
@@ -301,6 +342,25 @@ describe("decofile GET of a branch that does not exist yet", () => {
         { error: "refused by a repository rule" },
       ],
     ]);
+  });
+
+  it("answers a document the browser kept only once the branch exists", async () => {
+    const creation = Promise.withResolvers<void>();
+    const { read } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+      create: () => creation.promise,
+    });
+    let answered = false;
+    const again = read({ "if-none-match": `"${"a".repeat(40)}"` });
+    const settled = again.then(() => {
+      answered = true;
+    });
+    await Bun.sleep(20);
+    expect(answered).toBe(false);
+
+    creation.resolve();
+    await settled;
+    expect((await again).status).toBe(304);
   });
 
   it("keeps an anonymous draft pull on the published site", async () => {

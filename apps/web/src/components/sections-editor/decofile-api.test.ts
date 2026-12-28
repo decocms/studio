@@ -1,0 +1,46 @@
+import { afterEach, describe, expect, it, mock } from "bun:test";
+import { DRAFT_TOKEN_HEADER } from "@decocms/shared/decofile";
+import { QueryClient } from "@tanstack/react-query";
+import { fetchDecofile, getDecofileDraft } from "./decofile-api";
+
+const PARAMS = { orgSlug: "acme", virtualMcpId: "p1", branch: "draft" };
+
+describe("fetchDecofile", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  async function readWith(headers: Record<string, string>) {
+    const fetched = mock(async () =>
+      Response.json(
+        {
+          version: "v1",
+          token: "in-the-body",
+          apiHost: "studio.test",
+          decofile: { home: {} },
+        },
+        { headers },
+      ),
+    );
+    globalThis.fetch = fetched as unknown as typeof fetch;
+    const queryClient = new QueryClient();
+    expect(await fetchDecofile(queryClient, PARAMS)).toEqual({ home: {} });
+    expect(fetched).toHaveBeenCalledWith("/api/acme/decofile/p1/draft", {
+      cache: "no-cache",
+    });
+    return getDecofileDraft(queryClient, PARAMS);
+  }
+
+  it("takes the grant from the header: a kept body holds an older one", async () => {
+    expect(await readWith({ [DRAFT_TOKEN_HEADER]: "fresh" })).toEqual({
+      version: "v1",
+      token: "fresh",
+      apiHost: "studio.test",
+    });
+  });
+
+  it("takes the body's grant from a server that sends no header", async () => {
+    expect((await readWith({}))?.token).toBe("in-the-body");
+  });
+});

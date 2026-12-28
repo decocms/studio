@@ -293,6 +293,20 @@ test.describe("decofile API", () => {
       expect(cached.status()).toBe(304);
       expect((await cached.body()).length).toBe(0);
 
+      // The tag as a browser holds it once the edge compressed the response,
+      // answered with a grant of its own: the kept body's may have expired.
+      expect(res.headers()["cache-control"]).toBe("private, no-cache");
+      const kept = await ctx.get(url, {
+        headers: { "if-none-match": `W/"${body.version}"` },
+      });
+      expect(kept.status()).toBe(304);
+      const freshToken = kept.headers()["x-deco-draft-token"]!;
+      const pulled = await anon.get(
+        `${url}?token=${encodeURIComponent(freshToken)}`,
+      );
+      expect(pulled.status()).toBe(200);
+      expect(pulled.headers()["cache-control"]).toBe("no-store");
+
       // Anonymous without token: 401.
       const noToken = await anon.get(url);
       expect(noToken.status()).toBe(401);
