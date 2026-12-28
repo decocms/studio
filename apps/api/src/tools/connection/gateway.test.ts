@@ -5,6 +5,7 @@ import {
   CONNECTION_TOOLS_SEARCH,
   closedSchemaKeys,
   connectionToolResult,
+  oversizedArgumentsMessage,
   rankTools,
   unknownArgumentsMessage,
 } from "./gateway";
@@ -70,24 +71,33 @@ describe("rankTools", () => {
 });
 
 describe("CONNECTION_TOOL_CALL arguments bound", () => {
-  it("accepts a small arguments payload", () => {
-    expect(
-      CONNECTION_TOOL_CALL.inputSchema.safeParse({
-        connectionId: "c1",
-        toolName: "echo",
-        arguments: { message: "hi" },
-      }).success,
-    ).toBe(true);
+  const MB = 1024 * 1024;
+  // `{"file":""}` is 11 bytes around the value.
+  const argumentsOf = (bytes: number) => ({ file: "a".repeat(bytes - 11) });
+
+  it("accepts arguments up to exactly 2 MB", () => {
+    expect(oversizedArgumentsMessage({})).toBeNull();
+    expect(oversizedArgumentsMessage(argumentsOf(2 * MB))).toBeNull();
   });
 
-  it("rejects an oversized arguments payload", () => {
+  it("names the size, the limit, and what to do about a file", () => {
+    expect(oversizedArgumentsMessage(argumentsOf(3 * MB))).toBe(
+      "The arguments are 3.0 MB, over the 2 MB limit, so nothing was sent to the " +
+        "connection. Base64 makes a file about a third larger: keep an " +
+        "attached file under 1.4 MB, or pass a link if the tool accepts one.",
+    );
+  });
+
+  it("never reports a size equal to the limit it refuses", () => {
+    expect(oversizedArgumentsMessage(argumentsOf(2 * MB + 1))).toStartWith(
+      "The arguments are 2.1 MB, over the 2 MB limit",
+    );
+  });
+
+  it("counts bytes, not characters", () => {
     expect(
-      CONNECTION_TOOL_CALL.inputSchema.safeParse({
-        connectionId: "c1",
-        toolName: "echo",
-        arguments: { message: "a".repeat(300 * 1024) },
-      }).success,
-    ).toBe(false);
+      oversizedArgumentsMessage({ text: "é".repeat(1.5 * MB) }),
+    ).toStartWith("The arguments are 3.1 MB");
   });
 });
 

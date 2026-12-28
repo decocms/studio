@@ -218,6 +218,34 @@ describe("tools REST for a connection tool call with unknown keys", () => {
   });
 });
 
+describe("tools REST for a connection tool call with a large payload", () => {
+  const callWith = (bytes: number) =>
+    call(app({ user }).hono, "CONNECTION_TOOL_CALL", {
+      connectionId: "conn_strict",
+      toolName: "search_pull_requests",
+      arguments: { file: "a".repeat(bytes) },
+    });
+
+  it("answers 400 with the size and the limit in `error`", async () => {
+    const res = await callWith(3 * 1024 * 1024);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(Object.keys(body)).toEqual(["error"]);
+    expect(body.error).toStartWith(
+      "The arguments are 3.1 MB, over the 2 MB limit",
+    );
+  });
+
+  it("lets a 1 MB payload through to the connection tool's own checks", async () => {
+    const res = await callWith(1024 * 1024);
+    expect(await res.json()).toEqual({
+      error:
+        'Unknown key "file" in arguments for search_pull_requests. ' +
+        "Accepted keys: query.",
+    });
+  });
+});
+
 describe("tools REST for a tool that hits a provider rate limit", () => {
   const limited = (retryAfterMs: number | null, status = 403) =>
     new GitProviderError({

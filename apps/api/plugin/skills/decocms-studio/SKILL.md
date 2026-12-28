@@ -94,7 +94,8 @@ then call it with `CONNECTION_TOOL_CALL`, whose input is exactly
 `{"connectionId","toolName","arguments"}`: the connection tool's own fields go
 inside `arguments`. Both refuse a key they do not accept and list the accepted
 ones, and so does `arguments` when the connection tool's schema forbids extra
-keys.
+keys. `arguments` can be up to 2 MB of JSON, so a file sent as base64 must be
+under 1.4 MB.
 
 ## 4. REST routes
 
