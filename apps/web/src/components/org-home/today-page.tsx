@@ -1,6 +1,7 @@
-/** The org's Overview under the new navigation: the greeting with the apps
+/** The org's Overview: the greeting with the apps
  *  you last had open, what wants you today, and how each project is moving.
- *  Built from the board, the inbox and this browser's app history. */
+ *  Built from the board, the inbox, this browser's app history and the
+ *  daily brief in the org filesystem. */
 
 import { usePreferences } from "@/hooks/use-preferences";
 import { ChatInput } from "@/components/chat/input";
@@ -11,7 +12,8 @@ import {
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { Suspense } from "react";
 import { Page } from "@/components/page";
-import { ConnectPill } from "./connect-pill";
+import { ConnectBanner } from "./connect-pill";
+import { DailyBriefCard } from "./daily-brief-card";
 import { runningAgents, shippedSince, tasksNeedingMe } from "./daily-pulse";
 import {
   briefDate,
@@ -149,6 +151,7 @@ function OrgHomeBody({
           {greeting} {brief}
         </h1>
       </div>
+      <DailyBriefCard />
       <ForYou
         waiting={waiting}
         tasks={tasks}
@@ -184,7 +187,7 @@ export function TodayPage() {
 
   return (
     <Page>
-      <Page.Actions secondary={<ConnectPill />}>
+      <Page.Actions>
         {canManageProjects && <NewProjectButton source="org_home_header" />}
       </Page.Actions>
       <Page.Content>
@@ -193,6 +196,7 @@ export function TodayPage() {
           /** `min-h-full` gives the empty state a height to centre in. */
           className="flex min-h-full flex-col gap-10"
         >
+          <ConnectBanner />
           {taskIntakeEnabled && (
             <Suspense fallback={null}>
               <DetachedChatContext>

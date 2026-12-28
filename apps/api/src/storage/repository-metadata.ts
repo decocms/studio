@@ -1,7 +1,10 @@
+import { type Kysely, type RawBuilder, sql } from "kysely";
 import {
   RepositoryBindingSchema,
   type RepositoryBinding,
 } from "@decocms/shared/sdk/types/virtual-mcp";
+import { repositoryBindingKey } from "@decocms/shared/repository-binding";
+import type { Database } from "./types";
 
 type RepositoryMetadata = Record<string, unknown> & {
   repository?: RepositoryBinding | null;
@@ -77,6 +80,36 @@ export function readRepositoryMetadata(
   return result;
 }
 
+/**
+ * A project's metadata as read from its row. `connections.repository_id` is
+ * the repository reference; the id in the JSON binding is only the fallback
+ * for rows whose column is NULL. The column names no repository by itself, so
+ * it is ignored when the row has no binding. Without `releases`, which moved
+ * to `project_drafts`.
+ */
+export function readProjectRepositoryMetadata(
+  value: unknown,
+  repositoryId: string | null | undefined,
+): RepositoryMetadata | null {
+  const metadata = readRepositoryMetadata(value);
+  delete metadata?.releases;
+  if (!repositoryId || !metadata?.repository) return metadata;
+  return { ...metadata, repository: { ...metadata.repository, repositoryId } };
+}
+
+/**
+ * The metadata a project write stores, with the row's `releases`: its drafts
+ * from before `project_drafts` (migration 328). No read returns them, so a
+ * write would drop them, and the previous release needs them after a rollback.
+ */
+export function keepStoredReleases(
+  metadata: Record<string, unknown> | null,
+  stored: unknown,
+): Record<string, unknown> | null {
+  const releases = object(parseStored(stored))?.releases;
+  return releases === undefined ? metadata : { ...metadata, releases };
+}
+
 function bindingForStorage(
   value: unknown,
 ): RepositoryBinding | null | undefined {
@@ -118,4 +151,112 @@ export function writeRepositoryMetadata(
     }
   }
   return result;
+}
+
+function parseStored(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function bindingKey(value: unknown): string | null {
+  const url = object(value)?.url;
+  return typeof url === "string" ? repositoryBindingKey({ url }) : null;
+}
+
+/**
+ * The `connections.repository_id` a project metadata write may store, and the
+ * metadata to store beside it. The column is the only place a write puts the
+ * id: the stored binding never carries `repositoryId`, whatever the caller
+ * sent. Deploy only after every replica reads the id from the column
+ * (`readProjectRepositoryMetadata`); a replica that reads it from the JSON
+ * sees rows written here as unlinked.
+ *
+ * The id a caller sends is no foreign key, so it can name a repository that
+ * was unlinked or belongs to another organization. Such an id is not stored.
+ *
+ * A binding without a usable id keeps the row's current reference while it
+ * still names the stored repository, because clients rebuild metadata from
+ * fields that do not always carry the id. For a row written before the column
+ * existed, that reference is the id in its stored JSON: the write moves it to
+ * the column when the repository still exists, so the row does not come out
+ * unlinked.
+ */
+export async function resolveRepositoryLink<
+  M extends Record<string, unknown> | null | undefined,
+>(
+  db: Kysely<Database>,
+  organizationId: string,
+  metadata: M,
+  stored?: { metadata: unknown; repositoryId: string | null } | null,
+): Promise<{ metadata: M; repositoryId: string | null }> {
+  const incoming = object(metadata?.repository);
+  if (!metadata || !incoming) return { metadata, repositoryId: null };
+  const { repositoryId: id, ...unlinked } = incoming;
+  const next = { ...metadata, repository: unlinked };
+  const owned = async (candidate: unknown): Promise<string | null> => {
+    if (typeof candidate !== "string" || candidate.length === 0) return null;
+    const repository = await db
+      .selectFrom("repositories")
+      .select("id")
+      .where("id", "=", candidate)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    return repository?.id ?? null;
+  };
+  const named = await owned(id);
+  if (named) return { metadata: next, repositoryId: named };
+  if (!stored) return { metadata: next, repositoryId: null };
+  const key = bindingKey(incoming);
+  const previous = readRepositoryMetadata(
+    parseStored(stored.metadata),
+  )?.repository;
+  if (key === null || key !== bindingKey(previous))
+    return { metadata: next, repositoryId: null };
+  return {
+    metadata: next,
+    repositoryId: stored.repositoryId ?? (await owned(previous?.repositoryId)),
+  };
+}
+
+/**
+ * `metadata` (jsonb) without `repositoryId` wherever a binding names `id`,
+ * under both the stored keys and the canonical ones mixed-format rows carry.
+ */
+export function stripRepositoryId(
+  metadata: RawBuilder<unknown>,
+  id: string,
+): RawBuilder<unknown> {
+  const path = (key: string) => sql.lit(`{${key},repositoryId}`);
+  const single = (key: string) => sql`
+    lateral (select case
+      when prev.m #>> ${path(key)} = ${id} then prev.m #- ${path(key)}
+      else prev.m end as m) `;
+  const list = (key: string) => sql`
+    lateral (select case
+      when jsonb_typeof(prev.m -> ${sql.lit(key)}) = 'array' then
+        jsonb_set(prev.m, ${sql.lit(`{${key}}`)}, (
+          select coalesce(jsonb_agg(
+            case when entry.value ->> 'repositoryId' = ${id}
+              then entry.value - 'repositoryId' else entry.value end
+            order by entry.position), '[]'::jsonb)
+          from jsonb_array_elements(prev.m -> ${sql.lit(key)})
+            with ordinality as entry(value, position)))
+      else prev.m end as m) `;
+  const steps = [
+    ...Object.entries(STORED_KEYS).flatMap(([key, storedKey]) =>
+      key === "repository"
+        ? [single(key), single(storedKey)]
+        : [list(key), list(storedKey)],
+    ),
+  ];
+  // Each step reads the previous one's output, so `prev` is re-aliased per step.
+  return steps.reduce<RawBuilder<unknown>>(
+    (prev, step) =>
+      sql`(select next.m from (select ${prev} as m) prev, ${step} next)`,
+    metadata,
+  );
 }

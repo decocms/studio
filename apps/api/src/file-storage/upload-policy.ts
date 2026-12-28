@@ -2,8 +2,10 @@
  * Server-side upload policy: object key generation + content-type allowlist
  * + size cap. The active enforcement point is the proxy upload route
  * (`apps/api/src/api/routes/file-uploads.ts`), which:
- *   - validates the `Content-Type` header against ALLOWED_CONTENT_TYPES
- *     before reading the body;
+ *   - resolves the stored type from the body's leading bytes
+ *     (`sniff-content-type.ts`), falling back to the `Content-Type` header
+ *     only for types the bytes cannot prove, and validates it against
+ *     ALLOWED_CONTENT_TYPES before the rest of the body is streamed;
  *   - validates the `Content-Length` header against MAX_UPLOAD_BYTES;
  *   - wraps the request stream in a counting transform that aborts the
  *     S3 multipart upload if the actual byte count exceeds the cap (a
@@ -97,6 +99,31 @@ export function assertAllowed(contentType: string, size: number): void {
   if (size > MAX_UPLOAD_BYTES) {
     throw new UploadRejected(
       `File too large: ${size} bytes (max ${MAX_UPLOAD_BYTES}).`,
+    );
+  }
+}
+
+/**
+ * A replace overwrites an object in place so its public URL serves the new
+ * bytes. It may only target an object under the config's prefix, and only
+ * with the media type that object already has: pages embedding the URL
+ * expect that format. `existingContentType` is null when the object has none.
+ */
+export function assertReplaceable(params: {
+  prefix: string | null;
+  key: string;
+  existingContentType: string | null;
+  contentType: string;
+}): void {
+  if (params.prefix && !params.key.startsWith(params.prefix)) {
+    throw new UploadRejected("The file to replace is outside this bucket.");
+  }
+  const existing = params.existingContentType
+    ? normalizeContentType(params.existingContentType)
+    : null;
+  if (existing !== normalizeContentType(params.contentType)) {
+    throw new UploadRejected(
+      `Replace it with a file of the same type (${existing ?? "unknown"}).`,
     );
   }
 }

@@ -4,7 +4,7 @@
  * It exists because the headless hand-off to the reviewers never worked, for two
  * independent reasons, and both are invisible from inside a DBOS workflow:
  *
- * 1. **The PR was never linked.** `capturePrForRun` is only reachable from the
+ * 1. **The PR was never linked.** `capturePrForRun` was only reachable from the
  *    NATIVE Decopilot loop — the `onPrOpened` MCP wrapper and the `onStepFinish`
  *    bash scan. A Super Agent task runs the `claude-code` harness *inside a
  *    sandbox*, so Claude Code opens the PR in the pod and it passes through
@@ -59,7 +59,6 @@
 
 import type { StudioContextFactory } from "@/automations/fire";
 import type { StudioContext } from "@/core/studio-context";
-import type { OrganizationBillingStorage } from "@/storage/organization-billing";
 import type { TaskBoardStorage } from "@/storage/task-board";
 import type { TaskBoardItem } from "@/storage/types";
 import {
@@ -77,10 +76,11 @@ import {
   emitTaskBoardUpdated,
   handTaskToHuman,
   reactToFailedTaskRun,
-  refundUnproductiveTaskClaims,
 } from "./run-reactions";
-import { TaskQuotaError } from "@/billing/task-quota";
-import { ABANDONED_FAILURE_REASON } from "./stall-recovery";
+import {
+  ABANDONED_FAILURE_REASON,
+  continueFinishedRun,
+} from "./stall-recovery";
 import { STALL_FAILURE_REASON } from "@/api/routes/decopilot/run-reactor";
 import { THREAD_EXPIRY_MS } from "@/tools/thread/helpers";
 import { previewMatchesHead, prReadyForReview } from "./prs-get";
@@ -107,7 +107,7 @@ const DEFAULT_BATCH_SIZE = 50;
 
 /** How long to wait before retrying a retry whose DISPATCH threw (not the run —
  *  the enqueue itself). Short: nothing was spent, and the failure is usually a
- *  blip in the context factory or the quota read. */
+ *  blip in the context factory. */
 const REARM_DELAY_MS = 60 * 1000;
 
 /** How long a card may sit In Review with no linked PR, or In Progress after
@@ -117,25 +117,16 @@ const REARM_DELAY_MS = 60 * 1000;
  *  a second before its PR arrives. */
 const NO_PR_HANDOFF_GRACE_MS = 15 * 60 * 1000;
 
+/** How long a card must sit unchanged before its last run counts as the one to
+ *  settle. A restarted card's new run is linked within seconds; continuing the
+ *  old one inside that gap puts two agents on the card. */
+const RESTART_SETTLE_MS = 2 * 60 * 1000;
+
 /** How long a failed run may sit unreacted-to before the sweeper steps in. Long
  *  enough that the in-band reaction (which runs within milliseconds of the
  *  failure) always wins the normal case, short enough that a card whose pod died
  *  mid-reaction recovers on its own. */
 const UNHANDLED_FAILURE_GRACE_MS = 2 * 60 * 1000;
-
-/**
- * True for a retry dispatch failure that a later tick cannot fix.
- *
- * Everything else the dispatch can throw (the context factory, a quota READ, a
- * DB blip) is a blip worth re-arming for. A quota REJECTION is not: the
- * per-task cap and an exhausted period bucket both stay exhausted, and the
- * re-arm deliberately leaves `attempts` untouched — so that one failure mode
- * would re-throw every minute forever with a budget that never terminates.
- * Pure — unit-tested.
- */
-export function isPermanentDispatchFailure(err: unknown): boolean {
-  return err instanceof TaskQuotaError;
-}
 
 /**
  * True when a PR-less card has been In Review long enough to hand over.
@@ -169,7 +160,6 @@ export class TaskBoardReviewSweeper {
   constructor(
     private readonly taskBoard: TaskBoardStorage,
     private readonly contextFactory: StudioContextFactory,
-    private readonly billing: OrganizationBillingStorage,
     private readonly options: TaskBoardReviewSweeperOptions = {},
   ) {}
 
@@ -279,7 +269,7 @@ export class TaskBoardReviewSweeper {
    * no longer advances to In Review, that would be a permanent strand. This is
    * the floor: the reaction is idempotent (it re-reads the card and both writes
    * are conditional on In Progress), so re-running it costs a query and fixes the
-   * gap and refunds the claim.
+   * gap.
    */
   private async reactToUnhandledFailures(limit: number): Promise<void> {
     const stuck = await this.taskBoard.listItemsStuckAfterFailure(
@@ -292,12 +282,6 @@ export class TaskBoardReviewSweeper {
           `[task-board-review-sweeper] reacting to an unhandled failure on ${id}`,
         );
         await reactToFailedTaskRun(this.taskBoard, threadId, organizationId);
-        await refundUnproductiveTaskClaims(
-          this.taskBoard,
-          this.billing,
-          threadId,
-          organizationId,
-        );
       } catch (err) {
         console.error(
           `[task-board-review-sweeper] unhandled-failure reaction for ${id} failed`,
@@ -310,10 +294,11 @@ export class TaskBoardReviewSweeper {
   /**
    * Settle cards whose run finished In Progress with nothing linked
    * (`listItemsFinishedWithoutPr`): find the PR by the run's branch and send it
-   * to the reviewers, or, once the grace passes with none, hand the card to a
-   * person In Review — where a PR-less card already ends up via
-   * `handOffReviewWithoutPr`. Before this, both cases sat In Progress forever.
-   * Returns how many cards reached their reviewers.
+   * to the reviewers, or, once the grace passes with none, give the run one more
+   * turn to finish, and after that hand the card to a person In Review — where a
+   * PR-less card already ends up via `handOffReviewWithoutPr`. Before this, both
+   * cases sat In Progress forever.
+   * Returns how many cards reached their reviewers or got that turn.
    */
   private async settleFinishedRunsWithoutPr(
     limit: number,
@@ -323,8 +308,9 @@ export class TaskBoardReviewSweeper {
     const finished = await this.taskBoard.listItemsFinishedWithoutPr(
       limit,
       dueBefore,
+      new Date(Date.now() - RESTART_SETTLE_MS),
     );
-    for (const { id, organizationId, finishedAt } of finished) {
+    for (const { id, organizationId, threadId, finishedAt } of finished) {
       try {
         if (!(await this.taskBoard.claimSweep(id, organizationId, dueBefore))) {
           continue;
@@ -351,6 +337,21 @@ export class TaskBoardReviewSweeper {
           continue;
         }
         if (!noPrHandoffDue(finishedAt.getTime(), Date.now())) continue;
+        // A turn that cannot be given (no budget, no plan) goes to a person too.
+        const turn = await continueFinishedRun(
+          ctx,
+          item,
+          threadId,
+          NO_PR_HANDOFF_GRACE_MS,
+        ).catch((err) => {
+          console.error(
+            `[task-board-review-sweeper] continuing the run on ${id} failed`,
+            err,
+          );
+          return "spent" as const;
+        });
+        if (turn === "sent") count++;
+        if (turn !== "spent") continue;
         const reason =
           "the run finished without opening a pull request — there is " +
           "nothing for a reviewer to review";
@@ -432,23 +433,10 @@ export class TaskBoardReviewSweeper {
           `[task-board-review-sweeper] retry dispatch for ${id} failed`,
           err,
         );
-        // A failure no later tick can fix must not be re-armed (see
-        // `isPermanentDispatchFailure`) — the card would sit In Progress with
-        // no run behind it and the same rejection every minute. Send it back
-        // to Backlog with the reason, the same terminal the retry budget itself
-        // has when it runs out.
-        if (isPermanentDispatchFailure(err)) {
-          await this.returnToBacklog(
-            id,
-            organizationId,
-            err instanceof Error ? err.message : String(err),
-          );
-          continue;
-        }
         // The claim already cleared `retry_at`, so leaving it here would spend
         // the attempt on a run that never started — the exact silent strand this
         // whole path exists to remove. Re-arm it instead: the dispatch itself can
-        // fail on infrastructure (the context factory, the quota read), and that
+        // fail on infrastructure (the context factory), and that
         // deserves the same recovery as the run it was going to start. The
         // attempt counter is untouched, so the budget still terminates.
         await this.taskBoard
@@ -467,48 +455,6 @@ export class TaskBoardReviewSweeper {
       }
     }
     return count;
-  }
-
-  /**
-   * Park a card a retry can no longer help back in Backlog, with the reason on
-   * its timeline — the same landing `reactToFailedTaskRun` gives a card that
-   * runs out of retry budget, so a human sees one shape for "the agent stopped
-   * and it needs you" rather than a card frozen In Progress.
-   */
-  private async returnToBacklog(
-    id: string,
-    organizationId: string,
-    reason: string,
-  ): Promise<void> {
-    try {
-      const item = await this.taskBoard.getById(id, organizationId);
-      if (!item || item.status !== LANES.progress) return;
-      const returned = await this.taskBoard.returnToBacklogAfterFailure(
-        id,
-        organizationId,
-        item.updatedBy,
-      );
-      if (!returned) return;
-      await this.taskBoard
-        .recordActivity({
-          taskBoardItemId: id,
-          action: "status_changed",
-          actorId: null,
-          data: {
-            from: LANES.progress,
-            to: LANES.intake,
-            reason,
-            retriesSpent: item.retryAttempts,
-          },
-        })
-        .catch(() => {});
-      emitTaskBoardUpdated(organizationId, returned);
-    } catch (err) {
-      console.error(
-        `[task-board-review-sweeper] returning ${id} to backlog failed`,
-        err,
-      );
-    }
   }
 
   /**

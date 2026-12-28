@@ -43,10 +43,10 @@ export interface VmcpRuntimeMetadata {
   previewServerUrl?: string | null;
   productionUrl?: string | null;
   fastPreview?: boolean | null;
-  /** Server-managed: `8` when main's schema is a Blocks v8 one (see
-   *  `isBlocksV8Project` in `@decocms/shared/blocks-major`). Absent on every
-   *  v7 site. */
-  blocksMajor?: number | null;
+  /** Server-managed: the "Blocks v8 site" switch (`isBlocksV8Project` in
+   *  `@decocms/shared/blocks-major`), which only an org admin turns on.
+   *  Absent on every v7 site. */
+  blocksV8?: boolean | null;
 }
 
 /**
@@ -93,5 +93,18 @@ export function readThreadRuntime(
   return (
     parseThreadRuntime(threadMetadata?.runtime) ??
     defaultThreadRuntime(vmcpMetadata)
+  );
+}
+
+/**
+ * The project's pull request drafts: picking an open pull request opens a CMS
+ * draft on its branch, rendered on its deploy preview. Every Fast Preview
+ * project has them, except a Blocks v8 site, whose drafts are not branches.
+ */
+export function pullRequestDraftsCapability(
+  vmcpMetadata: VmcpRuntimeMetadata | null | undefined,
+): boolean {
+  return (
+    fastPreviewCapability(vmcpMetadata) && !isBlocksV8Project(vmcpMetadata)
   );
 }

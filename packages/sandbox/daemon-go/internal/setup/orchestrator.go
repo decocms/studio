@@ -2,6 +2,7 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -71,6 +72,12 @@ type Orchestrator struct {
 	// The `running` state a checkout interrupted, restored by stepStartInner
 	// when the dev server turns out never to have stopped. Zero otherwise.
 	interruptedRunning events.LifecycleState
+	// "Run this step even though the usual short-circuit says it is already
+	// done." Set by ResumeInstall/ResumeStart and consumed by the step itself,
+	// so the intent travels WITH the queued step: a caller that mutated shared
+	// state instead would have it overwritten by whatever is already in flight.
+	forceInstall bool
+	forceStart   bool
 
 	// Held for the duration of a secondary-checkout sweep. Its own lock, not
 	// `mu`: the sweep runs OFF the step queue (see CloneSecondariesNow) and must
@@ -85,6 +92,22 @@ type Orchestrator struct {
 	apps       map[string]*extraApp
 	sniffersMu sync.Mutex
 	sniffers   map[string]*proc.PortSniffer
+
+	// ctx is cancelled by Shutdown; every clone and checkout derives from it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// The checkout in flight, if any: the branch it targets and how to drop
+	// it once the configured branch moves on. Guarded by mu.
+	checkoutBranchName string
+	checkoutCancel     context.CancelFunc
+	// Clones and checkouts in flight, so Shutdown can wait them out;
+	// gitOpsIdle, when set, is closed once the count drops to zero. Guarded
+	// by mu.
+	gitOps     int
+	gitOpsIdle chan struct{}
+	// treeStep names the checkout step writing the working tree, if one is.
+	// Guarded by mu.
+	treeStep string
 }
 
 func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
@@ -93,6 +116,7 @@ func NewOrchestrator(deps OrchestratorDeps) *Orchestrator {
 		apps:     map[string]*extraApp{},
 		sniffers: map[string]*proc.PortSniffer{},
 	}
+	o.ctx, o.cancel = context.WithCancel(context.Background())
 	deps.TaskManager.OnTaskExit(func(s proc.TaskSummary) {
 		if s.LogName == "" || !proc.IsWellKnownStarter(s.LogName) {
 			return
@@ -147,6 +171,52 @@ func (o *Orchestrator) ResumeFrom(step Step) {
 	o.enqueue(step)
 }
 
+// ResumeInstall queues an install. `force` makes it run even when the install
+// fingerprint still matches — the fingerprint is the package manager, the
+// runtime and the branch HEAD, so a dependency added to the working tree
+// without a commit is invisible to it and the step would skip an install the
+// caller knows it needs.
+func (o *Orchestrator) ResumeInstall(force bool) {
+	o.armForce(&o.forceInstall, force)
+	o.clearCrashError()
+	o.enqueue(StepInstall)
+}
+
+// ResumeStart queues a start. `force` respawns the dev server even when the
+// same command is already running or the install fingerprint does not match —
+// the two short-circuits that otherwise make this a no-op. It is the user
+// asking for the process back: after a failed install (which stopped the dev
+// task and marked the fingerprint bad) nothing else can bring it up, and a
+// restart that silently does nothing is how freshly pushed env never reaches
+// the process it was pushed for.
+func (o *Orchestrator) ResumeStart(force bool) {
+	o.armForce(&o.forceStart, force)
+	o.clearCrashError()
+	o.enqueue(StepStart)
+}
+
+// armForce raises a force flag for the step about to be queued. Never lowers
+// one: a plain resume arriving between a forced resume and its step must not
+// cancel the force.
+func (o *Orchestrator) armForce(flag *bool, force bool) {
+	if !force {
+		return
+	}
+	o.mu.Lock()
+	*flag = true
+	o.mu.Unlock()
+}
+
+// takeForce reads and clears a force flag. Consumed inside the step, once: a
+// second step must not inherit the first one's intent.
+func (o *Orchestrator) takeForce(flag *bool) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	forced := *flag
+	*flag = false
+	return forced
+}
+
 // RestartDev force-respawns the dev server. It clears a latched crash error
 // (so the start step below isn't skipped) and unconditionally stops the current
 // dev task before restarting, so it recovers a process that is alive-but-wedged
@@ -155,6 +225,11 @@ func (o *Orchestrator) ResumeFrom(step Step) {
 // ResumeFrom(StepStart) would short-circuit on "dev already running".
 func (o *Orchestrator) RestartDev() {
 	o.clearCrashError()
+	// Forced for the same reason it stops the task by hand: the gates below
+	// are what make a plain resume a no-op. Without it the fingerprint check
+	// refuses every restart after a failed install, which is exactly when the
+	// watchdog is the only thing left trying.
+	o.armForce(&o.forceStart, true)
 	o.stopDevTask()
 	o.enqueue(StepStart)
 }
@@ -166,6 +241,16 @@ func (o *Orchestrator) RestartDev() {
 func (o *Orchestrator) clearCrashError() {
 	if o.deps.GetStatus().State == "error" {
 		o.deps.SetStatus(events.DaemonStatus{State: "running"})
+	}
+}
+
+// clearCrashErrorFor un-latches a dev-crash error for every transition that
+// queues a step. Each step ends in stepStart, which skips while the status is
+// `error`. A pm/runtime change after a crash used to install, skip the start,
+// and leave the lifecycle in `installing` with nothing running.
+func (o *Orchestrator) clearCrashErrorFor(t config.Transition) {
+	if _, queuesStep := transitionToStep(t); queuesStep {
+		o.clearCrashError()
 	}
 }
 
@@ -182,7 +267,11 @@ func (o *Orchestrator) Handle(t config.Transition) {
 	//
 	// Idempotent (clear-then-write), so paying it on every transition costs two
 	// file writes and buys independence from Classify's ordering.
-	o.installGitCredentials(o.deps.Store.Read())
+	cfg := o.deps.Store.Read()
+	o.installGitCredentials(cfg)
+	if cfg != nil {
+		o.dropStaleCheckout(cfg.Branch())
+	}
 	if t.Kind == config.KindGitCredentialRefresh {
 		if t.CloneUrl != "" {
 			o.syncGitRemoteCredentials(t.CloneUrl)
@@ -192,13 +281,7 @@ func (o *Orchestrator) Handle(t config.Transition) {
 		// has to stop working here rather than at the next boot.
 		return
 	}
-	// A fresh claim/reclaim or branch switch is an explicit "start over" — clear
-	// a latched dev-crash error so the pipeline's start step isn't skipped. This
-	// is what makes a SANDBOX_START reclaim onto a VM whose dev server had
-	// crashed actually restart it, instead of reusing the wedged process.
-	if t.Kind == config.KindBootstrap || t.Kind == config.KindBranchChange {
-		o.clearCrashError()
-	}
+	o.clearCrashErrorFor(t)
 	// Secondary checkouts, off the queue. Classify() has no opinion on
 	// `git.repositories` — a patch that only adds one is a no-op transition, so
 	// before this the config push alone cloned nothing and the whole feature
@@ -217,6 +300,120 @@ func (o *Orchestrator) Handle(t config.Transition) {
 		return
 	}
 	o.enqueue(step)
+}
+
+// dropStaleCheckout cancels a checkout in flight whose branch is no longer the
+// configured one. Its network retries can wait about a minute, and the step
+// queue holds the checkout of the new branch behind it.
+func (o *Orchestrator) dropStaleCheckout(branch string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.checkoutCancel == nil || o.checkoutBranchName == branch {
+		return
+	}
+	o.checkoutCancel()
+	o.checkoutCancel = nil
+}
+
+// baseCtx is o.ctx, or Background for an Orchestrator built without
+// NewOrchestrator (tests).
+func (o *Orchestrator) baseCtx() context.Context {
+	if o.ctx == nil {
+		return context.Background()
+	}
+	return o.ctx
+}
+
+// beginGitOp counts a clone or checkout for Shutdown to wait on. Call the
+// returned func when it ends.
+func (o *Orchestrator) beginGitOp() func() {
+	o.mu.Lock()
+	o.gitOps++
+	o.mu.Unlock()
+	return func() {
+		o.mu.Lock()
+		o.gitOps--
+		if o.gitOps == 0 && o.gitOpsIdle != nil {
+			close(o.gitOpsIdle)
+			o.gitOpsIdle = nil
+		}
+		o.mu.Unlock()
+	}
+}
+
+// shuttingDown reports whether Shutdown has run.
+func (o *Orchestrator) shuttingDown() bool {
+	return o.baseCtx().Err() != nil
+}
+
+// ShutdownResult says what Shutdown left running.
+type ShutdownResult struct {
+	// Drained is true when every clone and checkout stopped within the wait.
+	Drained bool
+	// TreeStep names a checkout step still writing the working tree when the
+	// wait ran out, and Branch the branch it was switching to. Empty when
+	// none was: then nothing writes the tree any more, since no tree write
+	// starts after Shutdown.
+	TreeStep string
+	Branch   string
+}
+
+// Shutdown stops every clone and checkout and waits up to `wait` for them to
+// end, so the shutdown sync does not publish a tree a checkout is writing.
+//
+// Network steps (ls-remote, fetch, clone) are killed and retry waits end at
+// once: they never write the user's tree, and a slow fetch must not hold up
+// the publish that saves the user's work. A checkout step already writing the
+// tree (WriteTree: the checkout and the stash around it) runs to its end,
+// since one cut off halfway leaves a tree worse than either branch; one not
+// yet started never starts.
+func (o *Orchestrator) Shutdown(wait time.Duration) ShutdownResult {
+	o.mu.Lock()
+	// Under mu, which writeTree holds while it checks the context: once this
+	// returns, no tree write can start.
+	if o.cancel != nil {
+		o.cancel()
+	}
+	var idle chan struct{}
+	if o.gitOps > 0 {
+		if o.gitOpsIdle == nil {
+			o.gitOpsIdle = make(chan struct{})
+		}
+		idle = o.gitOpsIdle
+	}
+	o.mu.Unlock()
+	if idle == nil {
+		return ShutdownResult{Drained: true}
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-idle:
+		return ShutdownResult{Drained: true}
+	case <-timer.C:
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return ShutdownResult{TreeStep: o.treeStep, Branch: o.checkoutBranchName}
+}
+
+// writeTree is CheckoutBranchParams.WriteTree: it records the step for
+// Shutdown, and refuses to start once ctx is done (Shutdown cancels it under
+// the same lock).
+func (o *Orchestrator) writeTree(ctx context.Context, step string, write func() int) (int, error) {
+	o.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return -1, err
+	}
+	o.treeStep = step
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		o.treeStep = ""
+		o.mu.Unlock()
+	}()
+	return write(), nil
 }
 
 // CloneSecondariesNow checks out any secondary repository the current config
@@ -491,6 +688,7 @@ func (o *Orchestrator) stepCloneInner() bool {
 
 	if cloneUrl != "" && !paths.HasGitRepo(o.deps.RepoDir) {
 		o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloning})
+		endGitOp := o.beginGitOp()
 		cloneLogPath := paths.AppLogPath(o.deps.LogsDir, "clone")
 		os.Remove(cloneLogPath)
 		cloneTee := proc.NewLogTee(cloneLogPath, installLogMaxBytes)
@@ -506,8 +704,16 @@ func (o *Orchestrator) stepCloneInner() bool {
 				o.rawChunk(data)
 				cloneTee.Write(data)
 			},
+			Ctx: o.baseCtx(),
 		})
 		cloneTee.Close()
+		endGitOp()
+		if result.Code != 0 && o.shuttingDown() {
+			// Killed by Shutdown, not failed: the phase stays cloning, which
+			// also keeps the shutdown sync off this partial tree.
+			o.chunk("\r\n[orchestrator] clone stopped: the daemon is shutting down\r\n")
+			return false
+		}
 		if result.Code != 0 {
 			errMsg := fmt.Sprintf("exit %d", result.Code)
 			o.chunk(fmt.Sprintf("\r\n[orchestrator] clone failed (%s)\r\n", errMsg))
@@ -527,8 +733,13 @@ func (o *Orchestrator) stepCloneInner() bool {
 			o.noteInterruptedRunning()
 			o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCheckingOut, To: branch})
 			if err := o.checkoutBranch(branch); err != nil {
-				o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
-				o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+				if errors.Is(err, context.Canceled) {
+					// Superseded by a newer branch (its step is queued) or the
+					// daemon is stopping: neither is a failed checkout.
+					o.chunk(fmt.Sprintf("\r\n[orchestrator] %s\r\n", err.Error()))
+					return false
+				}
+				o.failCheckout(branch, err)
 				return false
 			}
 		} else {
@@ -634,6 +845,7 @@ func (o *Orchestrator) cloneSecondaryRepos(cfg *config.Enriched) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			defer o.beginGitOp()()
 			// Its own tmp dir, so two clones cannot write each other's
 			// submodule PATs into one fixed-name credentials file.
 			result := SpawnClone(CloneDeps{
@@ -645,7 +857,12 @@ func (o *Orchestrator) cloneSecondaryRepos(cfg *config.Enriched) {
 				// Output is dropped rather than streamed: N clones interleaving
 				// line-by-line is unreadable, and the primary owns the stream.
 				OnChunk: func(string) {},
+				Ctx:     o.baseCtx(),
 			})
+			if result.Code != 0 && o.shuttingDown() {
+				o.chunk(fmt.Sprintf("\r\n[orchestrator] secondary repo %s: clone stopped, the daemon is shutting down\r\n", j.name))
+				return
+			}
 			if result.Code != 0 {
 				o.chunk(fmt.Sprintf("\r\n[orchestrator] secondary repo %s failed to clone (exit %d) — continuing without it\r\n", j.name, result.Code))
 				return
@@ -678,6 +895,11 @@ func (o *Orchestrator) stepInstallInner() bool {
 	if cfg == nil {
 		return false
 	}
+	// Consumed here, ahead of every short-circuit below: a force this step
+	// returns early on is a force this step answered, and leaving it armed
+	// hands it to whatever install comes next — one that was never asked to
+	// bypass its fingerprint and would reinstall a tree that did not move.
+	forced := o.takeForce(&o.forceInstall)
 	// Clone-only: the consumer wants the checkout, nothing else. Skipped here
 	// rather than by omitting `application`, because fillApplicationDefaults
 	// autodetects a package manager from the lockfile and would put the install
@@ -686,7 +908,10 @@ func (o *Orchestrator) stepInstallInner() bool {
 		o.chunk("[orchestrator] clone-only: skipping dependency install\r\n")
 		return true
 	}
-	if o.deps.InstallState.IsInstalledFor(cfg, o.branchHead()) {
+	// Forced: the shared install state is not consulted at all, so an install
+	// finishing concurrently cannot mark the fingerprint good underneath this
+	// one and turn it back into the skip it was asked to bypass.
+	if !forced && o.deps.InstallState.IsInstalledFor(cfg, o.branchHead()) {
 		o.broadcastDiscoveredScripts(cfg)
 		return true
 	}
@@ -721,14 +946,18 @@ func (o *Orchestrator) stepInstallInner() bool {
 		Env:         os.Getenv("SANDBOX_ENV"),
 		Log:         func(m string) { o.chunk(m + "\r\n") },
 	}
-	if TryRestoreGolden(golden) {
+	// The golden key is the lockfile, not the command that installed it. An
+	// install override (one workspace of a monorepo, say) builds a different
+	// tree from the same lockfile, so it neither restores a golden nor
+	// publishes one: either direction would hand some sandbox the other's tree.
+	useGolden := cfg.InstallCommand() == ""
+	if useGolden && TryRestoreGolden(golden) {
 		o.mu.Lock()
 		o.pendingGolden = nil // restored an existing golden — nothing to publish
 		o.mu.Unlock()
-		o.relinkAfterGolden(cfg, RestoreL1)
+		relinked := o.relinkAfterGolden(cfg, RestoreL1)
 		EmitDepsRestore(RestoreL1, cloneUrl, elapsedMs(), bootId, pkgCache)
-		o.markInstallSucceeded(cfg)
-		return true
+		return o.finishGoldenInstall(cfg, forced, relinked)
 	}
 
 	// L2: the same lockfile may already be archived on the shared store even
@@ -739,14 +968,13 @@ func (o *Orchestrator) stepInstallInner() bool {
 	// node's L1 from the extracted tree — the next pod here gets the reflink
 	// instead of another extract. PublishRemoteGolden no-ops on an existing key,
 	// so it is safe that the same transition also runs the L2 publish.
-	if TryRestoreRemoteGolden(RemoteGoldenFrom(golden)) {
+	if useGolden && TryRestoreRemoteGolden(RemoteGoldenFrom(golden)) {
 		o.mu.Lock()
 		o.pendingGolden = &golden
 		o.mu.Unlock()
-		o.relinkAfterGolden(cfg, RestoreL2)
+		relinked := o.relinkAfterGolden(cfg, RestoreL2)
 		EmitDepsRestore(RestoreL2, cloneUrl, elapsedMs(), bootId, pkgCache)
-		o.markInstallSucceeded(cfg)
-		return true
+		return o.finishGoldenInstall(cfg, forced, relinked)
 	}
 
 	o.chunk("[orchestrator] installing dependencies\r\n")
@@ -780,9 +1008,11 @@ func (o *Orchestrator) stepInstallInner() bool {
 
 	// Not published yet: PublishPendingGolden runs off the probe's `running`
 	// transition, so only a boot that actually came up publishes.
-	o.mu.Lock()
-	o.pendingGolden = &golden
-	o.mu.Unlock()
+	if useGolden {
+		o.mu.Lock()
+		o.pendingGolden = &golden
+		o.mu.Unlock()
+	}
 
 	// Install scripts (postinstall/prepare — lefthook, husky) can overwrite
 	// .git/hooks; reinstall so branch protection and build-artifact unstaging
@@ -814,20 +1044,22 @@ func (o *Orchestrator) stepInstallInner() bool {
 // in tens of milliseconds, not a second install. Doing it unconditionally
 // also keeps the fast path correct for hoisted and any future linker layout.
 //
-// Best-effort: a restored golden is still a usable tree, so a failure here is
-// no worse than the skip-install behaviour it replaces — it is logged and the
-// boot continues rather than being marked failed.
-func (o *Orchestrator) relinkAfterGolden(cfg *config.Enriched, tier RestoreSource) {
+// Best-effort on an ordinary boot: a restored golden is still a usable tree,
+// so a failure here is no worse than the skip-install behaviour it replaces —
+// it is logged and the boot continues rather than being marked failed. The
+// caller decides, because that stops being true for a FORCED install (see
+// finishGoldenInstall); the bool says which happened.
+func (o *Orchestrator) relinkAfterGolden(cfg *config.Enriched, tier RestoreSource) bool {
 	o.chunk(fmt.Sprintf("[orchestrator] relinking workspaces after %s golden restore\r\n", tier))
 	code, ran := SpawnInstall(cfg, o.deps.RepoDir, cfg.Env, func(data string) { o.rawChunk(data) })
 	if !ran {
-		return
+		return true
 	}
 	if code != 0 {
 		o.chunk(fmt.Sprintf(
 			"\r\n[orchestrator] warning: relink after %s golden restore failed (exit %d) — continuing with the restored tree\r\n",
 			tier, code))
-		return
+		return false
 	}
 	// The relink can run install scripts (postinstall/prepare — lefthook,
 	// husky), which overwrite .git/hooks; reinstall them, same as the
@@ -837,9 +1069,33 @@ func (o *Orchestrator) relinkAfterGolden(cfg *config.Enriched, tier RestoreSourc
 			o.chunk(fmt.Sprintf("\r\n[orchestrator] warning: could not reinstall sandbox git hooks: %s\r\n", err.Error()))
 		}
 	}
+	return true
+}
+
+// finishGoldenInstall records the outcome of an install the golden cache
+// served, and reports whether the pipeline may continue.
+//
+// The relink is what makes the restored tree match the manifest, and on an
+// ordinary boot the two already agree — so a failure is cosmetic and the boot
+// goes on. A FORCED install is the opposite case by definition: the caller
+// rewrote the manifest in the working tree, and the relink is the only thing
+// that fetches what it added. Marking that a success hands the dev server a
+// tree missing the very package the app being installed imports, and records
+// a fingerprint saying it is installed, so nothing retries.
+func (o *Orchestrator) finishGoldenInstall(cfg *config.Enriched, forced, relinked bool) bool {
+	if forced && !relinked {
+		errMsg := "relink after golden restore failed"
+		o.chunk("\r\n[orchestrator] install failed (" + errMsg + ")\r\n")
+		o.deps.InstallState.Mark(Fingerprint(cfg, o.branchHead()), false)
+		o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseInstallFailed, Error: errMsg})
+		return false
+	}
+	o.markInstallSucceeded(cfg)
+	return true
 }
 
 func (o *Orchestrator) stepStartInner() startOutcome {
+	forced := o.takeForce(&o.forceStart)
 	cfg := o.deps.Store.Read()
 	if cfg == nil {
 		return startSkipped
@@ -853,7 +1109,10 @@ func (o *Orchestrator) stepStartInner() startOutcome {
 		o.chunk(fmt.Sprintf("\r\n[orchestrator] skipping start: status=%s (resume to retry)\r\n", status.State))
 		return startSkipped
 	}
-	if !o.deps.InstallState.IsInstalledFor(cfg, o.branchHead()) {
+	// A failed install stops the dev task and marks the fingerprint bad, so
+	// this gate would then refuse every restart — the watchdog's included —
+	// and leave the pod with no way back. A forced start is the way out.
+	if !forced && !o.deps.InstallState.IsInstalledFor(cfg, o.branchHead()) {
 		o.chunk("\r\n[orchestrator] skipping start: install fingerprint mismatch\r\n")
 		return startSkipped
 	}
@@ -866,7 +1125,7 @@ func (o *Orchestrator) stepStartInner() startOutcome {
 		return startFailed
 	}
 
-	if runningCmd, runningCwd, found := o.deps.TaskManager.RunningCommandByLogName(command.Source); found &&
+	if runningCmd, runningCwd, found := o.deps.TaskManager.RunningCommandByLogName(command.Source); !forced && found &&
 		runningCmd == command.Cmd && runningCwd == command.Cwd {
 		o.chunk(fmt.Sprintf("[orchestrator] dev already running (%s) — skipping restart\r\n", command.Source))
 		cur := o.deps.Lifecycle.Current().Phase
@@ -904,7 +1163,20 @@ type startCommand struct {
 }
 
 func (o *Orchestrator) buildStartCommand(cfg *config.Enriched) (startCommand, bool) {
-	return buildStartCommandAt(cfg, paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath()))
+	return buildMainStartCommand(cfg, paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath()))
+}
+
+// buildMainStartCommand is the main app's dev command: the project's dev
+// override when set, else the package manager running the first well-known
+// starter script. The override is logged as the "dev" task so everything that
+// finds the dev server by log name (stop, restart, port sniffing) still does.
+// Extra apps never take it: it names the main app's server.
+func buildMainStartCommand(cfg *config.Enriched, cwd string) (startCommand, bool) {
+	if dev := cfg.DevCommand(); dev != "" && cfg.PmName() != "" {
+		cmd := fmt.Sprintf("%scd %s && %s", cfg.RuntimePathPrefix, cwd, dev)
+		return startCommand{Cmd: cmd, Cwd: cwd, Label: "$ " + cmd, Source: proc.WellKnownStarters[0]}, true
+	}
+	return buildStartCommandAt(cfg, cwd)
 }
 
 func buildStartCommandAt(cfg *config.Enriched, cwd string) (startCommand, bool) {
@@ -995,6 +1267,26 @@ func (o *Orchestrator) resumeAfterCheckout(cfg *config.Enriched) events.Lifecycl
 	return prev
 }
 
+// failCheckout ends a checkout that could not reach the requested branch. The
+// dev server still running from the previous branch is stopped: left up, it
+// keeps answering on the preview URL with the wrong branch's code, and nothing
+// on the page says so. clone-failed is not a restartable phase, so the watchdog
+// leaves it down, and the daemon serves a failure page on the preview until a
+// later checkout succeeds.
+func (o *Orchestrator) failCheckout(branch string, err error) {
+	o.chunk(fmt.Sprintf("\r\n[orchestrator] checkout failed: %s\r\n", err.Error()))
+	// The serving state noted before the checkout no longer exists; a later
+	// "dev already running" path must not report it back.
+	o.mu.Lock()
+	o.interruptedRunning = events.LifecycleState{}
+	o.mu.Unlock()
+	if o.deps.TaskManager != nil {
+		o.chunk(fmt.Sprintf("[orchestrator] stopping the dev server: it was serving a branch other than '%s'\r\n", branch))
+		o.stopDevTask()
+	}
+	o.deps.Lifecycle.Transition(events.LifecycleState{Phase: events.PhaseCloneFailed, Error: err.Error()})
+}
+
 func (o *Orchestrator) stopDevTask() {
 	for _, starter := range proc.WellKnownStarters {
 		o.deps.TaskManager.KillByLogName(starter, true, 15) // SIGTERM
@@ -1064,17 +1356,62 @@ func (o *Orchestrator) installGitCredentials(cfg *config.Enriched) {
 	}
 }
 
+// checkoutBranch checks out branch, abandoning it (an error wrapping
+// context.Canceled) when Shutdown runs or the configured branch changes.
 func (o *Orchestrator) checkoutBranch(branch string) error {
-	repoDir := o.deps.RepoDir
+	defer o.beginGitOp()()
+	ctx, cancel := context.WithCancel(o.baseCtx())
+	o.mu.Lock()
+	o.checkoutBranchName, o.checkoutCancel = branch, cancel
+	o.mu.Unlock()
+	defer func() {
+		o.mu.Lock()
+		if o.checkoutBranchName == branch {
+			o.checkoutBranchName, o.checkoutCancel = "", nil
+		}
+		o.mu.Unlock()
+		cancel()
+	}()
+	// The branch may have moved on between the store read and here.
+	if o.deps.Store != nil {
+		if cfg := o.deps.Store.Read(); cfg != nil && cfg.Branch() != branch {
+			cancel()
+		}
+	}
 	return gitx.CheckoutBranch(gitx.CheckoutBranchParams{
-		RepoDir: repoDir,
+		RepoDir: o.deps.RepoDir,
 		Branch:  branch,
+		// With RunNetwork set, RunStep runs only the local steps that write
+		// the tree (checkout, stash), always inside writeTree. Not cancellable:
+		// see Shutdown.
 		RunStep: func(argv []string) int {
-			o.rawChunk("$ " + formatArgv(argv) + "\r\n")
-			return SpawnStepArgv(argv, func(data string) { o.rawChunk(data) }, gitStepEnv)
+			return runRedactedStep(context.Background(), argv, o.rawChunk, nil)
 		},
 		Log: func(message string) { o.chunk(message) },
+		RunNetwork: func(argv []string) (int, string) {
+			return o.runCheckoutNetworkStep(ctx, argv)
+		},
+		WriteTree: o.writeTree,
+		Ctx:       ctx,
 	})
+}
+
+// runCheckoutNetworkStep streams one checkout step to the setup log like
+// RunStep, and also returns the output so CheckoutBranch can tell a network
+// failure (retried) from an auth or not-found error (terminal). ctx kills the
+// step: it only talks to the remote.
+func (o *Orchestrator) runCheckoutNetworkStep(ctx context.Context, argv []string) (int, string) {
+	var mu sync.Mutex
+	var out strings.Builder
+	code := runStep(argv, CloneDeps{Ctx: ctx, OnChunk: func(data string) {
+		mu.Lock()
+		out.WriteString(data)
+		mu.Unlock()
+		o.rawChunk(data)
+	}})
+	mu.Lock()
+	defer mu.Unlock()
+	return code, out.String()
 }
 
 func (o *Orchestrator) fillApplicationDefaults() {
@@ -1145,6 +1482,12 @@ func (o *Orchestrator) fillApplicationDefaults() {
 func (o *Orchestrator) markInstallSucceeded(cfg *config.Enriched) {
 	o.deps.InstallState.Mark(Fingerprint(cfg, o.branchHead()), true)
 	o.broadcastDiscoveredScripts(cfg)
+	if o.deps.RepoDir != "" {
+		installRoot := paths.ResolvePmRoot(o.deps.RepoDir, cfg.PmPath())
+		for _, excluded := range ExcludeForeignLockfiles(o.deps.RepoDir, installRoot) {
+			o.chunk(fmt.Sprintf("[orchestrator] %s is not the repo's lockfile; added it to .git/info/exclude\r\n", excluded))
+		}
+	}
 }
 
 func (o *Orchestrator) broadcastDiscoveredScripts(cfg *config.Enriched) {

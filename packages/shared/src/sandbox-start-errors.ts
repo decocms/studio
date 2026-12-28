@@ -16,6 +16,12 @@ export const SANDBOX_START_ERROR_CODES = {
    * be linked again — so the UI must say that instead of "not authenticated".
    */
   githubConnectionMissing: "GITHUB_CONNECTION_MISSING",
+  /**
+   * This deployment runs no sandbox provider, so no start can succeed and a
+   * retry fixes nothing. Set by the web client from the public config; the
+   * server is never asked.
+   */
+  sandboxUnavailable: "SANDBOX_UNAVAILABLE",
 } as const;
 
 export type SandboxStartErrorCode =

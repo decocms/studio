@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import {
   blockComponentName,
+  blockPropChoices,
   blocksPostStatus,
   buildBlogBlock,
   DEFAULT_SCHEDULE_HOUR,
   defaultScheduledDatetime,
   blogBlockTypeFor,
+  customBlogSectionPaths,
+  blocksForFormat,
   discoverBlogBlockTypes,
+  BLOG_KINDS,
   emptyBlogPayload,
+  POST_STATUSES,
+  isBlogPostBlockResolveType,
   KNOWN_BLOG_BLOCK_EXAMPLES,
   listPostsWithMeta,
   missingPostFields,
@@ -27,7 +33,7 @@ import {
   filledTerms,
   selectBrandEvidence,
   setPostStatus,
-  stampPostModified,
+  preparePostWrite,
   scanCampaigns,
   buildCampaignBlock,
   emptyCampaign,
@@ -292,6 +298,144 @@ describe("discoverBlogBlockTypes", () => {
     ]);
   });
 
+  test("customPaths opens another app's sections under those folders", () => {
+    const out = discoverBlogBlockTypes(
+      metaWith([
+        "acme-ui/sections/Blog/Hero.tsx",
+        "acme-ui/sections/Blog/Post/Gallery.tsx",
+        "acme-ui/sections/Blogger/Card.tsx",
+        "acme-ui/sections/Header.tsx",
+        "site/sections/Blog/Post/Paragraph.tsx",
+      ]),
+      { customPaths: ["acme-ui/sections/blog"] },
+    );
+    expect(out.map((b) => b.resolveType).sort()).toEqual([
+      "acme-ui/sections/Blog/Hero.tsx",
+      "acme-ui/sections/Blog/Post/Gallery.tsx",
+      "site/sections/Blog/Post/Paragraph.tsx",
+    ]);
+  });
+
+  test("customPaths as the blog app stores them, any case, or one section's own path", () => {
+    const decofile = {
+      "deco-blog": {
+        __resolveType: "site/apps/deco/blog.ts",
+        customSectionPaths: [
+          "ACME-UI/Sections/BLOG/",
+          "acme-ui/sections/Cta.tsx",
+        ],
+      },
+    };
+    const out = discoverBlogBlockTypes(
+      metaWith(["acme-ui/sections/Blog/Hero.tsx", "acme-ui/sections/Cta.tsx"]),
+      { customPaths: customBlogSectionPaths(decofile) },
+    );
+    expect(out.map((b) => b.resolveType).sort()).toEqual([
+      "acme-ui/sections/Blog/Hero.tsx",
+      "acme-ui/sections/Cta.tsx",
+    ]);
+  });
+
+  test("customPaths skips the sections every picker hides", () => {
+    const out = discoverBlogBlockTypes(
+      metaWith([
+        "website/sections/Rendering/Lazy.tsx",
+        "website/sections/Rendering/SingleDeferred.tsx",
+        "site/sections/Theme/Theme.tsx",
+        "site/sections/Blog/HeroPreview.tsx",
+        "site/sections/Blog/Hero.tsx",
+      ]),
+      { customPaths: ["website", "site"] },
+    );
+    expect(out.map((b) => b.resolveType)).toEqual([
+      "site/sections/Blog/Hero.tsx",
+    ]);
+  });
+
+  test("customPaths only opens sections, never the app's loaders or actions", () => {
+    const out = discoverBlogBlockTypes(
+      {
+        manifest: {
+          blocks: {
+            sections: { "acme-ui/sections/Hero.tsx": {} },
+            loaders: { "acme-ui/loaders/products.ts": {} },
+            actions: { "acme-ui/actions/subscribe.ts": {} },
+          },
+        },
+        schema: {},
+      },
+      { customPaths: ["acme-ui"] },
+    );
+    expect(out.map((b) => b.resolveType)).toEqual([
+      "acme-ui/sections/Hero.tsx",
+    ]);
+  });
+
+  test("customPaths blocks are custom: kept by hideDefaults, labelled by their schema", () => {
+    const out = discoverBlogBlockTypes(
+      metaWithSchemas([
+        { resolveType: "blog/sections/blocks/Heading.tsx" },
+        {
+          resolveType: "acme-ui/sections/Blog/Heading.tsx",
+          title: "Acme heading",
+          description: "Heading in the brand's type scale",
+        },
+      ]),
+      { hideDefaults: true, customPaths: ["acme-ui/sections/blog"] },
+    );
+    expect(out).toEqual([
+      {
+        resolveType: "acme-ui/sections/Blog/Heading.tsx",
+        title: "Acme heading",
+        description: "Heading in the brand's type scale",
+        iconName: "HeadingSquare",
+        iconUrl: undefined,
+        source: "site",
+      },
+    ]);
+  });
+
+  test("a custom-path block named like a built-in looks like it when its schema says nothing", () => {
+    const block = discoverBlogBlockTypes(
+      metaWith(["acme-ui/sections/Blog/Paragraph.tsx"]),
+      {
+        customPaths: ["acme-ui/sections/blog"],
+      },
+    )[0]!;
+    expect(block).toMatchObject({
+      title: "Paragraph",
+      description: "Rich text content",
+      iconName: "Pilcrow01",
+      source: "site",
+    });
+  });
+
+  test("hideDefaults hides every blog app block, even one a custom path covers", () => {
+    const out = discoverBlogBlockTypes(
+      metaWith([
+        "blog/sections/Template.tsx",
+        "blog/sections/blocks/Paragraph.tsx",
+        "acme-ui/sections/Blog/Hero.tsx",
+      ]),
+      { hideDefaults: true, customPaths: ["blog", "acme-ui/sections/blog"] },
+    );
+    expect(out.map((b) => b.resolveType)).toEqual([
+      "acme-ui/sections/Blog/Hero.tsx",
+    ]);
+  });
+
+  test("a block under both a built-in prefix and a custom path is listed once", () => {
+    const out = discoverBlogBlockTypes(
+      metaWith(["site/sections/Blog/Post/Paragraph.tsx"]),
+      {
+        customPaths: ["site/sections/blog"],
+      },
+    );
+    expect(out.map((b) => b.resolveType)).toEqual([
+      "site/sections/Blog/Post/Paragraph.tsx",
+    ]);
+  });
+
   test("site blocks: @icon as plain string is treated as untitled icon name", () => {
     const block = discoverBlogBlockTypes(
       metaWithSchemas([
@@ -303,6 +447,30 @@ describe("discoverBlogBlockTypes", () => {
     )[0]!;
     expect(block.iconName).toBe("Star01");
     expect(block.iconUrl).toBeUndefined();
+  });
+});
+
+describe("isBlogPostBlockResolveType", () => {
+  test("custom-path sections get the built-in editors by file name", () => {
+    const paragraph = "acme-ui/sections/Blog/Paragraph.tsx";
+    expect(isBlogPostBlockResolveType(paragraph)).toBe(false);
+    expect(
+      isBlogPostBlockResolveType(paragraph, ["acme-ui/sections/blog"]),
+    ).toBe(true);
+    expect(
+      isBlogPostBlockResolveType("acme-ui/sections/Blogger/Paragraph.tsx", [
+        "acme-ui/sections/blog",
+      ]),
+    ).toBe(false);
+  });
+
+  test("the built-in prefixes need no custom path", () => {
+    expect(
+      isBlogPostBlockResolveType("blog/sections/blocks/Paragraph.tsx"),
+    ).toBe(true);
+    expect(
+      isBlogPostBlockResolveType("site/sections/Blog/Post/Paragraph.tsx"),
+    ).toBe(true);
   });
 });
 
@@ -348,6 +516,94 @@ describe("blogBlockTypeFor", () => {
     expect(blogBlockTypeFor("site/sections/Blog/Post/Promo.tsx", meta)).toEqual(
       discoverBlogBlockTypes(meta)[0]!,
     );
+  });
+
+  test("only the blog app's own blocks are 'app'; a stored block from any other app is 'site'", () => {
+    const meta = metaWith([]);
+    expect(
+      blogBlockTypeFor("blog/sections/blocks/Quote.tsx", meta).source,
+    ).toBe("app");
+    expect(blogBlockTypeFor("blog/sections/Template.tsx", meta).source).toBe(
+      "app",
+    );
+    expect(
+      blogBlockTypeFor("acme-ui/sections/ProductShelf.tsx", meta).source,
+    ).toBe("site");
+  });
+});
+
+describe("customBlogSectionPaths", () => {
+  const blogApp = (customSectionPaths: unknown) => ({
+    "deco-blog": {
+      __resolveType: "site/apps/deco/blog.ts",
+      customSectionPaths,
+    },
+  });
+
+  test("reads the blog app block's folders, lowercased", () => {
+    expect(
+      customBlogSectionPaths(
+        blogApp(["acme-ui/sections/Blog", "shared-ui/sections/Post"]),
+      ),
+    ).toEqual(["acme-ui/sections/blog", "shared-ui/sections/post"]);
+  });
+
+  test("is empty without a blog app block or with the prop unset", () => {
+    expect(customBlogSectionPaths({})).toEqual([]);
+    expect(customBlogSectionPaths(blogApp(undefined))).toEqual([]);
+    expect(
+      customBlogSectionPaths({
+        "deco-blog": { __resolveType: "site/apps/deco/blog.ts" },
+      }),
+    ).toEqual([]);
+  });
+
+  test("ignores a value that is not a list of strings", () => {
+    expect(customBlogSectionPaths(blogApp("acme-ui/sections/Blog"))).toEqual(
+      [],
+    );
+    expect(
+      customBlogSectionPaths(blogApp({ 0: "acme-ui/sections/Blog" })),
+    ).toEqual([]);
+    expect(
+      customBlogSectionPaths(blogApp(["acme-ui/sections/Blog", 42])),
+    ).toEqual([]);
+  });
+
+  test("drops blank entries, trims slashes and dedupes regardless of case", () => {
+    expect(
+      customBlogSectionPaths(
+        blogApp([
+          "",
+          "   ",
+          "/",
+          " acme-ui/sections/Blog/ ",
+          "/acme-ui/sections/blog",
+          "ACME-UI/sections/Blog//",
+        ]),
+      ),
+    ).toEqual(["acme-ui/sections/blog"]);
+  });
+
+  test("keeps a relative path as written, so it matches nothing", () => {
+    expect(customBlogSectionPaths(blogApp(["./sections/Blog"]))).toEqual([
+      "./sections/blog",
+    ]);
+  });
+
+  test("ignores the same prop on blocks that are not the blog app", () => {
+    expect(
+      customBlogSectionPaths({
+        "other-app": {
+          __resolveType: "site/apps/deco/website.ts",
+          customSectionPaths: ["acme-ui/sections/Blog"],
+        },
+        "collections/blog/posts/a": {
+          __resolveType: "site/apps/deco/blog.ts",
+          customSectionPaths: ["acme-ui/sections/Blog"],
+        },
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -989,6 +1245,16 @@ describe("emptyDraftPostPayload / planningMeta", () => {
     expect(planningMeta(payload).campaignKey).toBe("c1");
   });
 
+  test("on the legacy format, starts the body as empty HTML in content", () => {
+    const payload = emptyDraftPostPayload({
+      title: "How to read a label",
+      now,
+      legacyContent: true,
+    });
+    expect(payload.content).toBe("");
+    expect(payload).not.toHaveProperty("sections");
+  });
+
   test("planningMeta tolerates a missing planning object", () => {
     expect(planningMeta({})).toEqual({});
   });
@@ -999,7 +1265,10 @@ describe("listPlanningPosts / listAllPostsWithMeta", () => {
     const decofile = {
       [`${PLANNING_POST_KEY_PREFIX}1`]: buildPlanningPostBlock(
         `${PLANNING_POST_KEY_PREFIX}1`,
-        { title: "An idea", status: "draft" },
+        {
+          title: "An idea",
+          status: "draft",
+        },
       ),
       ...decofileWithPosts({
         "collections/blog/posts/2": { title: "Live", status: "published" },
@@ -1210,26 +1479,64 @@ describe("relationPickerState", () => {
   });
 });
 
-describe("stampPostModified", () => {
-  test("sets dateModified to an ISO date-time, preserving other fields", () => {
-    const next = stampPostModified({ title: "P", slug: "p" });
-    expect(next.title).toBe("P");
-    expect(next.slug).toBe("p");
+describe("preparePostWrite", () => {
+  test("never stamps dateModified", () => {
+    expect(preparePostWrite({ title: "P", slug: "p" })).toEqual({
+      title: "P",
+      slug: "p",
+    });
+    expect(
+      preparePostWrite({ date: "2026-10-21", dateModified: "2026-11-02" })
+        .dateModified,
+    ).toBe("2026-11-02");
+  });
+
+  test("stores ISO dates as the bare day they stand for", () => {
+    const next = preparePostWrite({
+      date: "2026-10-21T00:00:00.000Z",
+      dateModified: "2026-10-21",
+    });
+    expect(next.date).toBe("2026-10-21");
+  });
+
+  test("saves an edited legacy post whose stamp is before its date", () => {
+    const next = preparePostWrite({
+      title: "Edited",
+      date: "2026-12-20",
+      dateModified: "2026-12-16T20:04:25.984Z",
+    });
+    expect(next.title).toBe("Edited");
+    expect(next.date).toBe("2026-12-20");
     expect(typeof next.dateModified).toBe("string");
-    const stamp = String(next.dateModified);
-    expect(new Date(stamp).toISOString()).toBe(stamp);
+    expect(String(next.dateModified)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  test("renames legacy statuses", () => {
+    expect(preparePostWrite({ status: "idea" }).status).not.toBe("idea");
   });
 
   test("does not mutate the input payload", () => {
-    const payload = { title: "P" };
-    stampPostModified(payload);
-    expect(payload).toEqual({ title: "P" });
+    const payload = { title: "P", date: "2026-10-21T00:00:00.000Z" };
+    preparePostWrite(payload);
+    expect(payload).toEqual({ title: "P", date: "2026-10-21T00:00:00.000Z" });
   });
 });
 
 describe("emptyBlogPayload", () => {
   test("new authors default to type Person", () => {
     expect(emptyBlogPayload("authors").type).toBe("Person");
+  });
+
+  test("a new post's body is blocks by default", () => {
+    const payload = emptyBlogPayload("posts");
+    expect(payload.sections).toEqual([]);
+    expect(payload).not.toHaveProperty("content");
+  });
+
+  test("a new post's body is empty HTML on the legacy format", () => {
+    const payload = emptyBlogPayload("posts", { legacyContent: true });
+    expect(payload.content).toBe("");
+    expect(payload).not.toHaveProperty("sections");
   });
 });
 
@@ -1499,6 +1806,68 @@ describe("scanBlogEntries duplicate names", () => {
   });
 });
 
+describe("the name a new record is created with is never a duplicate", () => {
+  // Read off the seed itself, so the check can't drift from what is stored.
+  const seeded = {
+    post: String(emptyBlogPayload("posts").title),
+    author: String(emptyBlogPayload("authors").name),
+    category: String(emptyBlogPayload("categories").name),
+  };
+  const authorBlock = (name: string) => ({
+    __resolveType: "blog/loaders/Author.ts",
+    author: { name },
+  });
+
+  test("two new posts, live or planned, don't flag each other", () => {
+    const decofile = {
+      "collections/blog/posts/a": postBlock(seeded.post),
+      ...planningPost("b", seeded.post),
+      ...planningPost("c", "  untitled   POST "),
+    };
+    expect(duplicateTitleKeys(decofile).size).toBe(0);
+    expect(
+      hasDuplicateName(decofile, "posts", "blog-manager/posts/d", seeded.post),
+    ).toBe(false);
+    expect(
+      listAllPostsWithMeta(decofile).some((post) => post.duplicateTitle),
+    ).toBe(false);
+  });
+
+  test("the list rows don't flag new categories or authors either", () => {
+    const scanned = scanBlogEntries({
+      a: categoryBlock(seeded.category, "one"),
+      b: categoryBlock(seeded.category, "two"),
+      c: authorBlock(seeded.author),
+      d: authorBlock(seeded.author),
+      e: postBlock(seeded.post),
+      f: postBlock(seeded.post),
+    });
+    for (const kind of BLOG_KINDS) {
+      expect(scanned[kind].every((e) => !e.duplicateName)).toBe(true);
+    }
+    expect(
+      hasDuplicateName(
+        { a: categoryBlock(seeded.category, "one") },
+        "categories",
+        "new-key",
+        seeded.category,
+      ),
+    ).toBe(false);
+  });
+
+  test("a real title shared with a new post's neighbors still clashes", () => {
+    const decofile = {
+      ...planningPost("a", seeded.post),
+      ...planningPost("b", "Receitas"),
+      "collections/blog/posts/c": postBlock("receitas"),
+    };
+    expect([...duplicateTitleKeys(decofile)].sort()).toEqual([
+      "blog-manager/posts/b",
+      "collections/blog/posts/c",
+    ]);
+  });
+});
+
 describe("listAllPostPayloads", () => {
   test("includes a planning draft, which carries no __resolveType", () => {
     const decofile = {
@@ -1518,7 +1887,10 @@ describe("renameCategoryOnPost reaches a draft", () => {
     const draft = { title: "D", categories: [{ name: "Old", slug: "old" }] };
     expect(
       renameCategoryOnPost(draft, "old", { name: "New", slug: "new" }),
-    ).toEqual({ title: "D", categories: [{ name: "New", slug: "new" }] });
+    ).toEqual({
+      title: "D",
+      categories: [{ name: "New", slug: "new" }],
+    });
   });
 });
 
@@ -1550,7 +1922,9 @@ describe("renameCategoryOnPost (name-only pass)", () => {
     const payload = { categories: [{ name: "Old", slug: "news" }] };
     expect(
       renameCategoryOnPost(payload, "news", { name: "New", slug: "news" }),
-    ).toEqual({ categories: [{ name: "New", slug: "news" }] });
+    ).toEqual({
+      categories: [{ name: "New", slug: "news" }],
+    });
   });
 
   test("is a no-op (same reference) when the name already matches", () => {
@@ -1581,7 +1955,9 @@ describe("renameCategoryOnPost (name-only pass)", () => {
     const payload = { categories: ["news"] };
     expect(
       renameCategoryOnPost(payload, "news", { name: "News", slug: "news" }),
-    ).toEqual({ categories: [{ name: "News", slug: "news" }] });
+    ).toEqual({
+      categories: [{ name: "News", slug: "news" }],
+    });
   });
 });
 
@@ -2089,17 +2465,68 @@ describe("sectionResolveTypes", () => {
   test("maps a component name to this site's own resolveType", () => {
     expect(
       sectionResolveTypes(metaWith(["site/sections/Blog/Post/Heading.tsx"])),
+    ).toEqual({
+      Heading: "site/sections/Blog/Post/Heading.tsx",
+    });
+  });
+
+  test("a custom path beats the site's post sections, which beat the app", () => {
+    const all = [
+      "blog/sections/blocks/Paragraph.tsx",
+      "site/sections/Blog/Post/Paragraph.tsx",
+      "acme-ui/sections/Blog/Paragraph.tsx",
+    ];
+    for (const order of [all, [...all].reverse()]) {
+      expect(
+        sectionResolveTypes(metaWith(order), {
+          customPaths: ["acme-ui/sections/blog"],
+        }),
+      ).toEqual({ Paragraph: "acme-ui/sections/Blog/Paragraph.tsx" });
+      expect(sectionResolveTypes(metaWith(order))).toEqual({
+        Paragraph: "site/sections/Blog/Post/Paragraph.tsx",
+      });
+    }
+  });
+
+  test("the site wins whatever the blocks are titled", () => {
+    expect(
+      sectionResolveTypes(
+        metaWithSchemas([
+          { resolveType: "blog/sections/blocks/Heading.tsx" },
+          {
+            resolveType: "site/sections/Blog/Post/Heading.tsx",
+            title: "Zebra heading",
+          },
+        ]),
+      ),
     ).toEqual({ Heading: "site/sections/Blog/Post/Heading.tsx" });
   });
 
-  test("one name wins when app and site both define it", () => {
-    const map = sectionResolveTypes(
-      metaWith([
-        "blog/sections/blocks/Paragraph.tsx",
-        "site/sections/Blog/Post/Paragraph.tsx",
-      ]),
-    );
-    expect(Object.keys(map)).toEqual(["Paragraph"]);
+  test("each name is settled on its own, so sources can mix", () => {
+    expect(
+      sectionResolveTypes(
+        metaWith([
+          "blog/sections/blocks/Paragraph.tsx",
+          "blog/sections/blocks/Table.tsx",
+          "site/sections/Blog/Post/Paragraph.tsx",
+        ]),
+      ),
+    ).toEqual({
+      Paragraph: "site/sections/Blog/Post/Paragraph.tsx",
+      Table: "blog/sections/blocks/Table.tsx",
+    });
+  });
+
+  test("custom paths rank in the order the blog app lists them", () => {
+    const meta = metaWith([
+      "a-ui/sections/Blog/Table.tsx",
+      "b-ui/sections/Blog/Table.tsx",
+    ]);
+    expect(
+      sectionResolveTypes(meta, {
+        customPaths: ["b-ui/sections/blog", "a-ui/sections/blog"],
+      }),
+    ).toEqual({ Table: "b-ui/sections/Blog/Table.tsx" });
   });
 
   test("a site with no post sections maps nothing", () => {
@@ -2118,6 +2545,48 @@ describe("sectionResolveTypes", () => {
         { hideDefaults: true },
       ),
     ).toEqual({ Paragraph: "site/sections/Blog/Post/Paragraph.tsx" });
+  });
+
+  test("hideDefaults drops an app block even when nothing else has that name", () => {
+    expect(
+      sectionResolveTypes(
+        metaWith([
+          "blog/sections/blocks/Table.tsx",
+          "site/sections/Blog/Post/Paragraph.tsx",
+          "acme-ui/sections/Blog/Quote.tsx",
+        ]),
+        { hideDefaults: true, customPaths: ["acme-ui/sections/blog"] },
+      ),
+    ).toEqual({
+      Paragraph: "site/sections/Blog/Post/Paragraph.tsx",
+      Quote: "acme-ui/sections/Blog/Quote.tsx",
+    });
+  });
+});
+
+describe("blocksForFormat", () => {
+  const meta = metaWith([
+    "blog/sections/blocks/Heading.tsx",
+    "blog/sections/blocks/Table.tsx",
+    "site/sections/Blog/Post/Heading.tsx",
+    "site/sections/Blog/Post/Paragraph.tsx",
+  ]);
+  const names = (value: string) =>
+    blocksForFormat({ value }, meta, {}).map((block) => block.name);
+
+  test("a brief that links a shadowed block gets the one that answers to its name", () => {
+    expect(names("[@Heading](blog/sections/blocks/Heading.tsx)")).toEqual([
+      "Heading",
+    ]);
+  });
+
+  test("offers each name once, cited or not", () => {
+    expect(names("@Table and @Paragraph")).toEqual(["Paragraph", "Table"]);
+    expect(names("no citations").sort()).toEqual([
+      "Heading",
+      "Paragraph",
+      "Table",
+    ]);
   });
 });
 
@@ -2725,7 +3194,9 @@ describe("brandBlockToSave", () => {
   test("an edited brand field wins over the stored copy", () => {
     expect(
       brandBlockToSave({ companyName: "Novo" }, { companyName: "Velho" }, null),
-    ).toEqual({ companyName: "Novo" });
+    ).toEqual({
+      companyName: "Novo",
+    });
   });
 
   test("a site with no rules to carry saves just the brand half", () => {
@@ -2893,30 +3364,19 @@ describe("applyExtractResult, example fields", () => {
 });
 
 describe("canDeletePost", () => {
-  test("allows an archived post", () => {
-    expect(canDeletePost({ status: "archived" })).toBe(true);
-  });
-
-  test("refuses every other status, including the live ones", () => {
-    for (const status of [
-      "draft",
-      "idea",
-      "generating",
-      "awaiting_review",
-      "in_review",
-      "scheduled",
-      "published",
-    ]) {
-      expect(canDeletePost({ status })).toBe(false);
+  test("allows every status a person owns, the live ones included", () => {
+    for (const status of POST_STATUSES.filter((s) => s !== "generating")) {
+      expect(canDeletePost(status)).toBe(true);
     }
   });
 
-  test("refuses a post with no status — that reads as published", () => {
-    expect(canDeletePost({})).toBe(false);
+  test("refuses a post generation is still writing", () => {
+    expect(canDeletePost("generating")).toBe(false);
   });
 
-  test("refuses an unrecognized status rather than guessing", () => {
-    expect(canDeletePost({ status: "whatever" })).toBe(false);
+  test("reads a stored status the way the board does", () => {
+    expect(canDeletePost(postStatus({ status: "in_review" }))).toBe(true);
+    expect(canDeletePost(postStatus({}))).toBe(true);
   });
 });
 
@@ -3118,6 +3578,74 @@ describe("rawBlockSchema", () => {
       schema: { definitions: { A: { $ref: "#/definitions/A" } } },
     } as unknown as LiveMeta;
     expect(rawBlockSchema(RT, cyclic)).toEqual({});
+  });
+});
+
+describe("blockPropChoices", () => {
+  const RT = "site/sections/Blog/Post/Callout.tsx";
+  const metaWith = (variant: unknown) =>
+    ({
+      manifest: {
+        blocks: { sections: { [RT]: { $ref: "#/definitions/Callout" } } },
+      },
+      schema: {
+        definitions: {
+          Callout: {
+            type: "object",
+            allOf: [{ $ref: "#/definitions/CalloutProps" }],
+            properties: { __resolveType: { type: "string", enum: [RT] } },
+          },
+          CalloutProps: {
+            type: "object",
+            properties: { title: { type: "string" }, variant },
+          },
+          Variant: { type: "string", enum: ["info", "summary"] },
+        },
+      },
+    }) as unknown as LiveMeta;
+
+  test("reads an enum, which is how a TanStack site declares a union", () => {
+    const meta = metaWith({
+      type: "string",
+      enum: ["info", "warning", "success"],
+      nullable: true,
+    });
+    expect(blockPropChoices(RT, "variant", meta)).toEqual([
+      "info",
+      "warning",
+      "success",
+    ]);
+  });
+
+  test("reads an anyOf of consts, which is how a Deno site declares one", () => {
+    const meta = metaWith({
+      anyOf: [
+        { type: "string", const: "info", default: "info" },
+        { type: "string", const: "tip", default: "tip" },
+        { type: "null" },
+      ],
+    });
+    expect(blockPropChoices(RT, "variant", meta)).toEqual(["info", "tip"]);
+  });
+
+  test("follows a ref to a named type", () => {
+    const meta = metaWith({ $ref: "#/definitions/Variant" });
+    expect(blockPropChoices(RT, "variant", meta)).toEqual(["info", "summary"]);
+  });
+
+  test("names none for a free string, a missing prop or an unknown block", () => {
+    const meta = metaWith({ type: "string" });
+    expect(blockPropChoices(RT, "variant", meta)).toEqual([]);
+    expect(blockPropChoices(RT, "title", meta)).toEqual([]);
+    expect(blockPropChoices(RT, "nope", meta)).toEqual([]);
+    expect(blockPropChoices("site/sections/Nope.tsx", "variant", meta)).toEqual(
+      [],
+    );
+  });
+
+  test("keeps only the strings of a mixed enum", () => {
+    const meta = metaWith({ enum: ["info", 2, null, "tip"] });
+    expect(blockPropChoices(RT, "variant", meta)).toEqual(["info", "tip"]);
   });
 });
 

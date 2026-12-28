@@ -12,7 +12,7 @@
 
 import { useSearch } from "@tanstack/react-router";
 import { useRouteDefaultMain } from "@/hooks/use-route-default-main";
-import { Globe01, Monitor01 } from "@untitledui/icons";
+import { Globe01, Monitor01, Target04 } from "@untitledui/icons";
 import { createElement } from "react";
 import {
   getReportsAgentId,
@@ -26,7 +26,6 @@ import {
 import { getUIResourceUri } from "@decocms/shared/mcp-apps/types";
 import { toTitleCase } from "@/components/chat/message/parts/tool-call-part/utils";
 import { agentHasClonableSource } from "@/lib/agent-capabilities";
-import { useMainSchemaV8 } from "@/hooks/use-main-schema-v8";
 import { useChatTask } from "@/components/chat/index";
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import type { ThreadExpandedTool } from "@decocms/shared/entities";
@@ -35,6 +34,7 @@ import {
   formatPinnedViewTabId,
   parseAutomationTabId,
   formatAgentViewTabId,
+  parseCaseTabId,
   parseCodeTabId,
   parseDeckTabId,
   parseFileTabId,
@@ -59,6 +59,7 @@ import { resolveCmsMode } from "@decocms/shared/sdk/types";
 import { useReportsOnly } from "@/hooks/use-organization-settings";
 import { useProjectScope } from "@/hooks/use-project-scope";
 import { useT } from "@/i18n/use-t.ts";
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 import { useProjectNativeViewPresence } from "./use-project-native-view-presence";
 import {
   projectDefaultViewUnavailable,
@@ -125,8 +126,6 @@ export function useMainPanelTabs(ctx: {
     entity,
   );
   const nativeViews = useProjectNativeViewPresence(mainViewContext.project);
-  // Read main's schema as soon as a project opens: the editor waits on it.
-  useMainSchemaV8(mainViewContext.project?.id);
   const mainViewPresence = projectMainViewPresence(
     mainViewContext.resolvedScopeId,
     agentHasClonableSource(mainViewContext.project?.metadata),
@@ -215,8 +214,7 @@ export function useMainPanelTabs(ctx: {
   const nativeViewPending = {
     assets: nativeViews.assetsPending,
     siteAccess: nativeViews.siteAccessPending,
-    releases: nativeViews.releasesPending,
-    calendar: nativeViews.calendarPending,
+    blog: nativeViews.blogPending,
   };
 
   const { activeTab: rawActiveTab, mainOpen } = resolveActiveTabAndOpen({
@@ -242,10 +240,12 @@ export function useMainPanelTabs(ctx: {
   /** Resolve the Site Editor's available subviews before validating a stored
    * default, so a retired Content/Code default cannot fall back to itself when
    * that subview is no longer present. */
+  const editorV8 = useCurrentProjectEditorV8();
   const surfaceTabIds = resolveSurfaceTabs({
     hasSource: previewSource === "repo" || reportsOnly,
     runtime,
     cmsMode,
+    editorV8,
   });
   const showContent = surfaceTabIds.includes("content");
   // The agent's configured default main view — but never a project view that is
@@ -394,6 +394,18 @@ export function useMainPanelTabs(ctx: {
       ]
     : [];
 
+  // The chat's business case canvas (Plan): same pill semantics.
+  const caseTabs: Tab[] = parseCaseTabId(activeTab)
+    ? [
+        {
+          id: activeTab,
+          title: t("page.businessCase"),
+          kind: "file",
+          icon: { kind: "component", Component: Target04 },
+        },
+      ]
+    : [];
+
   // Ephemeral Library file-preview tab (the `library-file` view): an org
   // file referenced from a chat message, opened as a side panel on desktop.
   // Same pill semantics as file/deck previews; title is the basename.
@@ -439,6 +451,7 @@ export function useMainPanelTabs(ctx: {
     ...surfaceTabs,
     ...fileTabs,
     ...deckTabs,
+    ...caseTabs,
     ...libraryFileTabs,
     ...layoutTabs.map((t) => ({
       id: formatAgentViewTabId(t.id),

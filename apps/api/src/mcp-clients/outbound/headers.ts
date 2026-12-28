@@ -5,8 +5,12 @@
  * Handles configuration token issuance and OAuth token refresh.
  */
 
+import { serviceTokenFor } from "./service-tokens";
 import { extractConnectionPermissions } from "@/auth/configuration-scopes";
-import { issueStudioToken } from "@/auth/jwt";
+import { createHash } from "node:crypto";
+import { issueStudioToken, stateProof } from "@/auth/jwt";
+import { orgFlagEnabled } from "@decocms/shared/organization/schema";
+import { omitSecretConfiguration } from "@decocms/shared/sdk";
 import type { StudioContext } from "@/core/studio-context";
 import { SpanStatusCode } from "@opentelemetry/api";
 import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
@@ -19,6 +23,22 @@ import {
   STUDIO_HEADERS,
   writeStudioHeader,
 } from "@/core/studio-headers";
+import {
+  editorConnectionOrigin,
+  isWellKnownEditorConnection,
+  parseEditorConnectionId,
+} from "@decocms/shared/sdk";
+import { EDITOR_APP } from "@decocms/shared/app-catalog";
+import { issueAppToken } from "@/hosted/app-token";
+import { betterAuthSigner } from "@/hosted/app-token-key";
+import { getSettings } from "@/settings";
+
+/**
+ * The deco Editor's app token (hosted/app-token.ts) on Studio's call to the
+ * editor's own connection (`editor_<orgId>`): the editor decides CMS access
+ * from it alone. Every other connection never gets it.
+ */
+export const APP_TOKEN_HEADER = "x-deco-app-token";
 
 /**
  * Strip `__binding` from configuration state values before embedding in JWTs.
@@ -98,6 +118,7 @@ const RESERVED_HEADER_NAMES = new Set(
     "authorization",
     "x-caller-id",
     "x-request-id",
+    APP_TOKEN_HEADER,
     ...Object.values(STUDIO_HEADERS),
     ...Object.values(LEGACY_HEADERS),
   ].map((name) => name.toLowerCase()),
@@ -173,6 +194,55 @@ export async function buildRequestHeaders(
   );
 }
 
+const TOKEN_TTL_SECONDS = 5 * 60;
+
+/** Names one configuration state, so an MCP can tell which one the vault gave it. */
+export function configurationStateHash(state: Record<string, unknown>): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stripBindingMetadata(state)))
+    .digest("base64url");
+}
+
+/**
+ * The state the token carries. A connection whose MCP reads its secrets back
+ * from Studio gets them left out, with the hash and proof it needs to do so.
+ */
+export async function tokenState(
+  connection: ConnectionEntity,
+  ctx: StudioContext,
+  exp: number,
+): Promise<{
+  state?: Record<string, unknown>;
+  stateHash?: string;
+  stateProof?: string;
+}> {
+  if (!connection.configuration_state) return {};
+  const state = stripBindingMetadata(connection.configuration_state) as Record<
+    string,
+    unknown
+  >;
+  const secretFields = connection.configuration_secret_fields;
+  const organizationId = ctx.organization?.id;
+  if (
+    connection.configuration_secret_delivery !== "fetch" ||
+    !secretFields?.length ||
+    !organizationId
+  ) {
+    return { state };
+  }
+  // ponytail: one settings read per call to an opted-in connection; cache per org if it shows up in traces.
+  const settings = await ctx.storage.organizationSettings.get(organizationId);
+  if (!orgFlagEnabled(settings?.flags, "mcp_secrets_via_fetch")) {
+    return { state };
+  }
+  const stateHash = configurationStateHash(state);
+  return {
+    state: omitSecretConfiguration(state, secretFields),
+    stateHash,
+    stateProof: stateProof(connection.id, stateHash, exp),
+  };
+}
+
 async function _buildRequestHeaders(
   connection: ConnectionEntity,
   ctx: StudioContext,
@@ -203,31 +273,30 @@ async function _buildRequestHeaders(
   // real user. This causes monitoring to incorrectly attribute actions to the connection
   // creator. Better solution: create a dedicated "Decopilot" service user per organization
   // for automated actions, so they're properly distinguished from real user activity.
+  const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
   const [configurationToken, error] = userId
-    ? await issueStudioToken({
-        sub: userId,
-        user: {
-          id: userId,
-          email: ctxUser?.email,
-          name: ctxUser?.name,
-          role: ctxUser?.role,
+    ? await issueStudioToken(
+        {
+          sub: userId,
+          user: {
+            id: userId,
+            email: ctxUser?.email,
+            name: ctxUser?.name,
+            role: ctxUser?.role,
+          },
+          metadata: {
+            ...(await tokenState(connection, ctx, exp)),
+            studioUrl: ctx.baseUrl,
+            meshUrl: ctx.baseUrl,
+            connectionId,
+            organizationId: ctx.organization?.id,
+            organizationName: ctx.organization?.name,
+            organizationSlug: ctx.organization?.slug,
+          },
+          permissions,
         },
-        metadata: {
-          state: connection.configuration_state
-            ? (stripBindingMetadata(connection.configuration_state) as Record<
-                string,
-                unknown
-              >)
-            : undefined,
-          studioUrl: ctx.baseUrl,
-          meshUrl: ctx.baseUrl,
-          connectionId,
-          organizationId: ctx.organization?.id,
-          organizationName: ctx.organization?.name,
-          organizationSlug: ctx.organization?.slug,
-        },
-        permissions,
-      })
+        exp,
+      )
         .then((token) => [token, null] as const)
         .catch((error) => [null, error] as const)
     : [null, new Error("User ID required to issue configuration token")];
@@ -301,6 +370,10 @@ async function _buildRequestHeaders(
     accessToken = connection.connection_token;
     accessTokenIsRawConnectionToken = true;
   }
+  const serviceToken = accessToken
+    ? null
+    : serviceTokenFor(connection.connection_url);
+  if (serviceToken) accessToken = serviceToken;
 
   // Add authorization header if we have a token
   if (accessToken) {
@@ -314,5 +387,135 @@ async function _buildRequestHeaders(
     writeStudioHeader(headers, "token", configurationToken);
   }
 
+  const appToken = await editorAppToken(connection, ctx);
+  if (appToken) headers[APP_TOKEN_HEADER] = appToken;
+
   return headers;
+}
+
+/**
+ * The proxy mints one editor token per (person, credential, organization) a
+ * minute at most, instead of a few database reads on every tool call. The
+ * key names the credential (an API key's id, an OAuth client and its tool
+ * scopes, a session) and its expiry, so a token is never reused by another
+ * credential.
+ */
+const EDITOR_TOKEN_REUSE_MS = 60_000;
+const EDITOR_TOKEN_CACHE_MAX = 5_000;
+const editorTokens = new Map<string, { token: string; until: number }>();
+
+export function editorTokenCacheKey(
+  ctx: StudioContext,
+  organizationId: string,
+): string | null {
+  const a = ctx.auth;
+  if (!a.user?.id || !a.method) return null;
+  const scopes = ctx.boundAuth?.oauthToolScopes
+    ? [...ctx.boundAuth.oauthToolScopes].sort().join(",")
+    : "";
+  return JSON.stringify([
+    a.user.id,
+    a.method,
+    a.apiKey?.id ?? null,
+    a.oauthClientId ?? null,
+    scopes,
+    a.credentialExpiresAt?.getTime() ?? null,
+    a.impersonatedBy ?? null,
+    a.onBehalfOf ?? false,
+    organizationId,
+  ]);
+}
+
+/**
+ * Is `connection` the org's built-in deco Editor connection, for the org this
+ * request acts in, pointing at the allowlisted editor origin? Only then does
+ * it get the viewer's app token: the in-memory entity (branded, never a
+ * stored row; reserved ids cannot be stored), whose id, organization and the
+ * request's organization agree, and whose URL is `<editor origin>/mcp`.
+ */
+export function isEditorConnectionFor(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  organizationId: string | undefined,
+  allowedOrigins: readonly string[] | undefined,
+): boolean {
+  const idOrg = parseEditorConnectionId(connection.id);
+  if (!idOrg || !organizationId) return false;
+  if (connection.organization_id !== idOrg || idOrg !== organizationId) {
+    return false;
+  }
+  if (!isWellKnownEditorConnection(connection)) return false;
+  const origin = editorConnectionOrigin(allowedOrigins);
+  return !!origin && connection.connection_url === `${origin}/mcp`;
+}
+
+/**
+ * The viewing person's editor app token, when `connection` is the org's
+ * deco Editor connection (`isEditorConnectionFor`); null otherwise, and when
+ * the credential may not hold one (a Studio JWT, an impersonated session, a
+ * background run): the editor then refuses its CMS routes. The token names
+ * no site settings (the editor imports them with a one-site token). Never
+ * throws.
+ */
+export async function editorAppToken(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  ctx: StudioContext,
+): Promise<string | null> {
+  const connectionId = connection.id;
+  if (
+    !isEditorConnectionFor(
+      connection,
+      ctx.organization?.id,
+      getSettings().mcpAppUrlOrigins,
+    )
+  ) {
+    return null;
+  }
+  const organizationId = connection.organization_id;
+  const key = editorTokenCacheKey(ctx, organizationId);
+  const now = Date.now();
+  const cached = key ? editorTokens.get(key) : undefined;
+  if (cached && cached.until > now) return cached.token;
+  try {
+    const result = await issueAppToken(ctx, EDITOR_APP, {
+      org: organizationId,
+      by: "id",
+      allowSession: true,
+      truncate: true,
+      settings: "single-site",
+      signer: betterAuthSigner(ctx.authInstance),
+    });
+    if ("token" in result) {
+      if (key) {
+        if (editorTokens.size >= EDITOR_TOKEN_CACHE_MAX) editorTokens.clear();
+        // Reused for a minute: it still has four or more minutes left then.
+        editorTokens.set(key, {
+          token: result.token,
+          until: Math.min(
+            now + EDITOR_TOKEN_REUSE_MS,
+            (result.claims.exp - 240) * 1000,
+          ),
+        });
+      }
+      return result.token;
+    }
+    if (result.status !== 403 && result.status !== 401) {
+      console.warn("[Proxy] no editor app token", {
+        connectionId,
+        code: result.code,
+      });
+    }
+    return null;
+  } catch (error) {
+    console.error("[Proxy] editor app token failed", {
+      connectionId,
+      error: (error as Error).message,
+    });
+    return null;
+  }
 }

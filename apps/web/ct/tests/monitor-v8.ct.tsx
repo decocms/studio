@@ -120,10 +120,10 @@ test("explains missing request metrics and points to what already works", async 
   );
   const c = await mount(<SiteTelemetryMonitor base={BASE} site="demo" />);
 
-  await expect(c.getByText("Request metrics are on their way")).toBeVisible();
+  await expect(c.getByText("Visit numbers aren't coming in yet")).toBeVisible();
   await expect(
     c.getByText(
-      'Request data starts with @decocms/blocks 8.5. Upgrade the site to it; on Next.js, also add an instrumentation.ts file with: export { register } from "@decocms/nextjs/instrumentation". Upstream calls and errors are already shown.',
+      "This site is on a version that doesn't send these numbers yet. Once it's updated, they'll show up here. Integration calls and errors already show up.",
     ),
   ).toBeVisible();
   await c.getByRole("button", { name: "See upstream calls" }).click();

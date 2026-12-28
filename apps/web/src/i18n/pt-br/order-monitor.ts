@@ -4,7 +4,6 @@ export const orderMonitor = {
   "orderMonitor.ordersTab": "Pedidos",
   "orderMonitor.storesTab": "Lojas",
   "orderMonitor.store": "Loja",
-  "orderMonitor.openTask": "Tarefa aberta",
   "orderMonitor.allStores": "Todas as lojas",
   "orderMonitor.pickStore": "Loja",
   "orderMonitor.pickDay": "Dia",
@@ -12,7 +11,6 @@ export const orderMonitor = {
   "orderMonitor.backToNow": "Voltar para agora",
   "orderMonitor.reviewingAt": "Revendo o dia em {at} ({timezone})",
   "orderMonitor.projected": "Projeção de hoje",
-  "orderMonitor.ingestIncident": "Incidente de ingestão",
   "orderMonitor.ordersTitle": "Pedidos ({count} até agora)",
   "orderMonitor.channelsTitle": "Por canal de venda",
   "orderMonitor.channelFallback": "Canal {id}",
@@ -30,6 +28,10 @@ export const orderMonitor = {
   "orderMonitor.observedVsExpected":
     "{observed} vs {expected} esperados, {from}–{to}",
   "orderMonitor.observedOfExpected": "{observed} de {expected} esperados",
+  "orderMonitor.cardsThrough":
+    "{observed} de {tried} clientes no cartão aprovados, {from}–{to}",
+  "orderMonitor.cardsThroughShort":
+    "{observed} de {tried} clientes no cartão aprovados",
   "orderMonitor.since": "desde {ago}",
   "orderMonitor.pushAt": "Push em {repo} às {time}",
   "orderMonitor.series.today": "Hoje",
@@ -44,6 +46,8 @@ export const orderMonitor = {
   "orderMonitor.rule.ordersDrop": "Pedidos",
   "orderMonitor.rule.deniedSpike": "Pagamentos negados",
   "orderMonitor.rule.cancelSpike": "Cancelamentos",
+  "orderMonitor.rule.checkoutFailures": "Checkouts com falha",
+  "orderMonitor.rule.cardFailures": "Pagamentos no cartão",
   "orderMonitor.status.ok": "OK",
   "orderMonitor.status.warning": "Atenção",
   "orderMonitor.status.alert": "Alerta",
@@ -55,4 +59,6 @@ export const orderMonitor = {
   "orderMonitor.noStoresTitle": "Nenhuma loja monitorada",
   "orderMonitor.noStoresBody":
     "Instale o app de ingestão de pedidos em uma conexão VTEX para acompanhar o fluxo de pedidos aqui.",
+  "orderMonitor.noStoresBodyAnyPlatform":
+    "Conecte uma loja ({platforms}) com as credenciais dela para acompanhar o fluxo de pedidos aqui.",
 } satisfies Record<keyof typeof orderMonitorEn, string>;

@@ -44,6 +44,7 @@ type Props = {
   branch: string;
   /** The `CMS` block, or a stand-in holding only its type when absent. */
   block: Record<string, unknown>;
+  decofile: Record<string, unknown>;
   saveGuard: SaveGuard;
   /** The block's generic form, for what this page shows read-only. */
   onOpenForm: () => void;
@@ -56,7 +57,7 @@ type Props = {
  * set with variants shows read-only with the way to the block's form.
  */
 export function CmsSettingsPage(props: Props) {
-  // A discard of the block (Review & Publish) drops what was changed here,
+  // A discard of the block (Review changes) drops what was changed here,
   // typed text included: the page shows the draft's values again.
   const [discards, setDiscards] = useState(0);
   useContentDiscardListener(props.orgSlug, props.virtualMcpId, (keys) => {
@@ -64,6 +65,7 @@ export function CmsSettingsPage(props: Props) {
   });
   return (
     <HeldBlockView
+      listing={props.decofile}
       orgSlug={props.orgSlug}
       virtualMcpId={props.virtualMcpId}
       branch={props.branch}

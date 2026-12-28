@@ -1,23 +1,6 @@
 import type { routes as routesEn } from "../en/routes.ts";
 
 export const routes = {
-  "routes.agentsList.agentsHeading": "Projetos",
-  "routes.agentsList.askAdminToCreate":
-    "Peça a um administrador da organização para criar um.",
-  "routes.agentsList.cancelButton": "Cancelar",
-  "routes.agentsList.createAgent": "Novo projeto",
-  "routes.agentsList.createAgentToGetStarted": "Crie um projeto para começar.",
-  "routes.agentsList.deleteAgentDescription":
-    "Esta ação não pode ser desfeita. Isto deletará permanentemente",
-  "routes.agentsList.deleteAgentTitle": "Deletar Projeto?",
-  "routes.agentsList.deleteButton": "Deletar",
-  "routes.agentsList.deletedAgent": 'Projeto "{title}" deletado',
-  "routes.agentsList.noAgentsFound": "Nenhum projeto encontrado",
-  "routes.agentsList.noAgentsMatchSearch":
-    'Nenhum projeto corresponde a "{search}"',
-  "routes.agentsList.noAgentsYet": "Nenhum projeto ainda",
-  "routes.agentsList.searchPlaceholder": "Pesquise um projeto...",
-  "routes.agentsList.title": "Projetos",
   "routes.reportsOnboarding.authCopy.accountExists":
     "Já existe uma conta com este e-mail. Tente entrar em vez de criar uma nova conta.",
   "routes.reportsOnboarding.authCopy.alreadyHaveAccount": "Já tem uma conta? ",
@@ -34,7 +17,6 @@ export const routes = {
   "routes.reportsOnboarding.authCopy.dontHaveAccount": "Não tem uma conta? ",
   "routes.reportsOnboarding.authCopy.emailLabel": "E-mail",
   "routes.reportsOnboarding.authCopy.emailPlaceholder": "Endereço de e-mail",
-  "routes.reportsOnboarding.authCopy.enterCodePlaceholder": "Informe o código",
   "routes.reportsOnboarding.authCopy.forgotPassword": "Esqueceu a senha?",
   "routes.reportsOnboarding.authCopy.genericError":
     "Algo deu errado. Tente novamente.",
@@ -66,6 +48,7 @@ export const routes = {
   "routes.reportsOnboarding.authCopy.signInFailed": "Falha ao entrar",
   "routes.reportsOnboarding.authCopy.signInWithEmailCode":
     "Entrar com código por e-mail",
+  "routes.reportsOnboarding.authCopy.signInWithPasskey": "Entrar com passkey",
   "routes.reportsOnboarding.authCopy.signInWithPassword": "Entrar com senha",
   "routes.reportsOnboarding.authCopy.signUp": "Criar conta",
   "routes.reportsOnboarding.authCopy.signUpFailed": "Falha ao criar conta",
@@ -77,7 +60,6 @@ export const routes = {
     "Código de verificação",
   "routes.reportsOnboarding.authCopy.verificationCodeTitle":
     "Informe o código de verificação",
-  "routes.reportsOnboarding.authCopy.verify": "Verificar",
   "routes.reportsOnboarding.authCopy.verifying": "Verificando...",
   "routes.reportsOnboarding.authCopy.welcomeTitle": "Bem-vindo à deco",
   "routes.reportsOnboarding.chooseOrg": "Escolha uma organização",
@@ -99,8 +81,8 @@ export const routes = {
   "routes.reportsOnboarding.couldNotVerifyCommerceSetting":
     "Não foi possível verificar a configuração do Deco Score.",
   "routes.reportsOnboarding.createNewOrg": "Criar nova organização",
-  "routes.reportsOnboarding.emailAccessMultipleOrgs":
-    "Seu e-mail pode acessar mais de uma organização. Escolha onde a configuração de commerce deve continuar.",
+  "routes.reportsOnboarding.emailMatchesOrgApproval":
+    "Seu domínio de e-mail corresponde a uma organização que requer aprovação de administrador para entrar. Solicite acesso ou crie uma nova organização para continuar agora.",
   "routes.reportsOnboarding.onboardingNeedsSupport":
     "O onboarding de commerce precisa de suporte",
   "routes.reportsOnboarding.onboardingUnavailable":
@@ -164,6 +146,16 @@ export const routes = {
   "routes.reportsOnboarding.companionSection.retry": "Tentar novamente",
   "routes.reportsOnboarding.companionSection.statusUnavailable":
     "Não conseguimos verificar suas conexões do Google agora — fontes que você já conectou podem aparecer como desconectadas. Você ainda pode continuar.",
+  "routes.oauthConsent.allow": "Permitir",
+  "routes.oauthConsent.deny": "Negar",
+  "routes.oauthConsent.description":
+    "{client} quer agir como você no Studio. Só permita apps que você mesmo configurou.",
+  "routes.oauthConsent.redirectLabel": "O acesso será enviado para",
+  "routes.oauthConsent.scopesLabel": "Acesso solicitado",
+  "routes.oauthConsent.title": "Permitir acesso à sua conta?",
+  "routes.oauthConsent.unknownClient": "Um app sem nome",
+  "routes.oauthConsent.unavailable":
+    "Esta solicitação de autorização é inválida ou expirou.",
   "routes.oauthCallback.authenticationComplete": "Autenticação concluída.",
   "routes.oauthCallback.authenticationFailed": "Falha na autenticação do MCP",
   "routes.oauthCallback.authenticationFailedTitle": "Autenticação Falhou",
@@ -189,19 +181,15 @@ export const routes = {
     "Processando autenticação...",
   "routes.oauthCallbackAiProvider.windowCloseAuto":
     "Esta janela será fechada automaticamente.",
-  "routes.onboarding.accessMultiple": "Você tem acesso a várias organizações",
-  "routes.onboarding.accessSingle": "Você tem acesso a uma organização",
   "routes.onboarding.allowSignups": "Permitir inscrições @{domain}",
   "routes.onboarding.allowSignupsDescription":
-    "Qualquer pessoa com um e-mail verificado @{domain} pode ingressar nesta organização",
+    "Qualquer pessoa com um e-mail verificado @{domain} pode solicitar entrada nesta organização",
   "routes.onboarding.checkFailed":
     "Não foi possível verificar {domain} para uma organização existente.",
   "routes.onboarding.checking": "Verificando {domain}...",
   "routes.onboarding.continue": "Continuar",
   "routes.onboarding.createNewOrg": "Criar uma nova organização",
   "routes.onboarding.creating": "Criando...",
-  "routes.onboarding.emailMatchesOrg":
-    "Seu domínio de e-mail corresponde a uma organização existente.",
   "routes.onboarding.emailMatchesOrgApproval":
     "Seu domínio de e-mail corresponde a uma organização que requer aprovação de administrador para aderir.",
   "routes.onboarding.failedCreateOrg": "Falha ao criar organização",
@@ -220,8 +208,8 @@ export const routes = {
     "Configure sua organização para começar",
   "routes.onboarding.step.claimingDomain": "Reivindicando domínio de e-mail",
   "routes.onboarding.step.creatingOrg": "Criando organização",
-  "routes.onboarding.step.enablingAutoJoin":
-    "Habilitando auto-join para sua equipe",
+  "routes.onboarding.step.enablingJoinRequests":
+    "Habilitando solicitações de entrada para sua equipe",
   "routes.onboarding.uploadOrgLogo": "Fazer upload do logotipo da organização",
   "routes.onboarding.welcomeTitle": "Bem-vindo ao deco",
   "routes.reports.failedToLoadReportAriaLabel":

@@ -17,6 +17,11 @@ export interface AuthConfig {
   };
   emailOtp: {
     enabled: boolean;
+    /** Number of characters in the emailed sign-in code. */
+    length: number;
+  };
+  passkey: {
+    enabled: boolean;
   };
   socialProviders: {
     enabled: boolean;
@@ -69,6 +74,12 @@ export interface PublicConfig {
    * `monitor_enabled` flag.
    */
   monitorGa?: boolean;
+  /**
+   * Origins an MCP App may be loaded from with iframe `src` instead of
+   * `srcdoc` (env `MCP_APP_URL_ORIGINS`), behind the `editor_v8` org flag.
+   * See `@decocms/shared/mcp-apps/app-url`.
+   */
+  mcpAppUrlOrigins?: string[];
   /** The order monitor runs here: the Orders sub-tab and the Stores tab show. */
   orderMonitorEnabled?: boolean;
   /**

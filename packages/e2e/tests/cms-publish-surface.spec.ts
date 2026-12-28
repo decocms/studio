@@ -51,7 +51,8 @@ const SHELL_TIMEOUT_MS = 60_000;
 const STAYS_OPEN_MS = 2_000;
 
 /** UI copy — the header's split button (thread.cmsActions / headerActions). */
-const REVIEW_AND_PUBLISH = "Review & Publish";
+/** "Review changes", or "Review N changes" once the count is known. */
+const REVIEW_CHANGES = /^Review (?:1 change|\d+ changes|changes)$/;
 const MORE_ACTIONS = "More actions";
 const SUBMIT_FOR_REVIEW = "Submit for review";
 
@@ -128,8 +129,7 @@ test.describe("fast preview publish surface", () => {
 
     const { submit, publish } = ctas(page);
     const primary = page.getByRole("button", {
-      name: REVIEW_AND_PUBLISH,
-      exact: true,
+      name: REVIEW_CHANGES,
     });
 
     /**

@@ -6,10 +6,13 @@
  */
 
 import type { OrderMonitorChannel } from "@decocms/shared/order-monitor";
+import { useMonitorOrg } from "./monitor-org-context";
 import { sameRepositoryBinding } from "@decocms/shared/repository-binding";
 import { resolveAgentSiteSlug } from "@decocms/shared/site-slug";
 import { localInstant } from "@/components/order-monitor/order-monitor-day";
+import { useAlerts } from "@/hooks/use-alerts";
 import { useFeature } from "@/hooks/use-entitlements";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
 import {
   useRepositories,
   useRepositoryDeploys,
@@ -17,20 +20,25 @@ import {
 import {
   useOrderMonitorDays,
   useOrderMonitorStores,
+  useSiteTraffic,
 } from "@/hooks/use-order-monitor";
 import { usePublicConfig } from "@/hooks/use-public-config";
-import { useConnections, useVirtualMCPsNonBlocking } from "@/sdk";
+import {
+  isStudioPackAgent,
+  useConnections,
+  useVirtualMCPsNonBlocking,
+} from "@/sdk";
 import {
   type Comparison,
   type Deploy,
   type Kpi,
   type MetricPoint,
   type MonitorBoard,
+  ordersSource,
   type ProjectRow,
-  measureDeploy,
   type Signal,
   type SourceRow,
-  type StoreHours,
+  splitUnreadStores,
   storeStatus,
   storeTimezone,
   sum,
@@ -53,95 +61,124 @@ export function useLiveBoard(
   const config = usePublicConfig();
   // Off the plan, the order monitor answers 403: no stores, not a broken page.
   const monitoring = useFeature("monitoring");
-  const storesQuery = useOrderMonitorStores(
-    orgSlug,
-    config.orderMonitorEnabled === true && monitoring,
-  );
+  const storesEnabled = config.orderMonitorEnabled === true && monitoring;
+  const shopifyMonitor = useOrgFlag("order_monitor_shopify");
+  const wakeMonitor = useOrgFlag("order_monitor_wake");
+  const storesQuery = useOrderMonitorStores(orgSlug, storesEnabled);
   const allStores = monitoring ? (storesQuery.data ?? []) : [];
-  const stores = scopeId
+  // Another org's board: its stores and sites only; your alerts, projects,
+  // connections and repositories aren't its.
+  const viewing = useMonitorOrg() !== undefined;
+  const ownAlerts = useAlerts(orgSlug).alerts;
+  const alerts = viewing ? [] : ownAlerts;
+  // Empty means "no store" only once the read answered; disabled keeps its old upsell meaning. See ordersSourceState.
+  const storesConfirmed = !storesEnabled || storesQuery.isSuccess;
+  const scopedStores = scopeId
     ? allStores.filter((s) => s.agentIds.includes(scopeId))
     : allStores;
   // A past day ends at midnight in each store's own timezone.
   const dayQueries = useOrderMonitorDays(
     orgSlug,
-    stores.map((s) => ({
+    scopedStores.map((s) => ({
       connectionId: s.connectionId,
       at: date ? localInstant(date, "23:59:59", storeTimezone(s)) : undefined,
     })),
   );
+  const { readable: stores, unread: unreadStores } = splitUnreadStores(
+    scopedStores,
+    dayQueries,
+    date ? null : new Date(),
+  );
+  const unreadIds = new Set(unreadStores.map((u) => u.store.connectionId));
   const dayOf = new Map(
-    stores.flatMap((store, i) => {
+    scopedStores.flatMap((store, i) => {
       const day = dayQueries[i]?.data;
-      return day ? [[store.connectionId, day] as const] : [];
+      return day && !unreadIds.has(store.connectionId)
+        ? [[store.connectionId, day] as const]
+        : [];
     }),
   );
   const days = [...dayOf.values()];
-  const projects = useVirtualMCPsNonBlocking();
-  const connections = useConnections();
+  const ownProjects = useVirtualMCPsNonBlocking();
+  const projects = viewing ? [] : ownProjects;
+  // Visitors in the first store's day, so the cards share one clock; the
+  // browser's when there is no store.
+  const timezone = stores[0]
+    ? storeTimezone(stores[0])
+    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const scopedSite = scopeId
+    ? resolveAgentSiteSlug(projects.find((p) => p.id === scopeId))
+    : null;
+  // A failed read leaves the card as it was; it never fails the board.
+  const traffic =
+    useSiteTraffic(
+      orgSlug,
+      {
+        tz: timezone,
+        at: date ? localInstant(date, "23:59:59", timezone) : undefined,
+        site: scopedSite ?? null,
+      },
+      monitoring && (!scopeId || !!scopedSite),
+    ).data ?? null;
+  const ownConnections = useConnections();
+  const connections = viewing ? [] : ownConnections;
   const repositories = useRepositories().data ?? [];
-  const monitored = repositories.filter((r) => r.monitorDeploys);
+  const monitored = viewing ? [] : repositories.filter((r) => r.monitorDeploys);
   const pushes = useRepositoryDeploys(monitored.map((r) => r.id)).data ?? [];
 
   const daysReady = days.length === stores.length && stores.length > 0;
-  // A store whose day failed would leave every total waiting on it.
-  const dayError = dayQueries.find((q) => q.error)?.error ?? null;
+  // The board fails only when no store's day could be read.
+  const dayError =
+    stores.length === 0
+      ? (dayQueries.find((q) => q.error)?.error ?? null)
+      : null;
 
-  // The rules' states are now's; a past day has no verdicts of its own.
-  const signals: Signal[] = (date ? [] : stores).flatMap((store) =>
-    store.rules.flatMap((r): Signal[] =>
-      r.status === "warning" || r.status === "alert"
-        ? [
-            {
-              kind: "orders",
-              id: `${store.connectionId}:${r.rule}`,
-              severity: r.status,
-              since: r.since,
-              projectId: scopeId ?? store.agentIds[0] ?? null,
-              storeId: store.connectionId,
-              storeTitle: store.title,
-              rule: r.rule,
-              observed: r.verdict.observed,
-              expected: r.verdict.expected,
-              after: null,
-              task: r.task,
-            },
-          ]
-        : [],
-    ),
-  );
+  // Open alerts are now's; a past day shows none. A store alert belongs to
+  // the projects that sell through the store, so a scoped board keeps only
+  // its own stores' alerts.
+  const storeOf = new Map(allStores.map((s) => [s.connectionId, s]));
+  const signals: Signal[] = (date ? [] : alerts).flatMap((alert): Signal[] => {
+    const store = storeOf.get(alert.subjectId);
+    if (scopeId && store && !store.agentIds.includes(scopeId)) return [];
+    return [
+      {
+        kind: "alert",
+        id: alert.id,
+        severity: "alert",
+        since: alert.createdAt,
+        projectId: store ? (scopeId ?? store.agentIds[0] ?? null) : null,
+        storeId: store?.connectionId ?? null,
+        title: alert.title,
+        link: alert.link,
+      },
+    ];
+  });
 
   const scoped = scopeId ? projects.filter((p) => p.id === scopeId) : projects;
-  const sites = scoped.filter((p) => resolveAgentSiteSlug(p));
+  // Studio's own agents come with every org and carry no site, the Deco Score
+  // Agent included even when it's bound to the store's repository.
+  const sites = scoped.filter(
+    (p) =>
+      !isStudioPackAgent(p.id) &&
+      p.metadata?.type !== "commerce-discovery" &&
+      resolveAgentSiteSlug(p),
+  );
   const analytics = connections.filter((c) => matches(c, "google-analytics"));
   const search = connections.filter((c) => matches(c, "search-console"));
-  const vtex = connections.filter(
-    (c) => matches(c, "vtex") || matches(c, "shopify"),
-  );
   const lastEvaluated = stores
     .flatMap((s) => s.rules.map((r) => r.evaluatedAt))
     .sort()
     .at(-1);
 
   const sources: SourceRow[] = [
-    stores.length > 0
-      ? {
-          id: "orders",
-          state: "live",
-          detail: { provider: "VTEX", count: stores.length },
-          lastEventAt: lastEvaluated ?? null,
-          lakeRows: null,
-          icon: vtex[0]?.icon ?? null,
-        }
-      : {
-          // A store connected without the order ingest isn't in the lake yet.
-          id: "orders",
-          state: vtex.length > 0 ? "partial" : "off",
-          detail:
-            vtex.length > 0 ? { provider: "VTEX", count: vtex.length } : null,
-          lastEventAt: null,
-          lakeRows: null,
-          icon: vtex[0]?.icon ?? null,
-        },
+    ordersSource({
+      stores: stores.map((s) => s.platform),
+      connections,
+      storesConfirmed,
+      shopifyMonitor,
+      wakeMonitor,
+      lastEvaluated,
+    }),
     {
       id: "site",
       state: sites.length > 0 ? "live" : "off",
@@ -202,6 +239,25 @@ export function useLiveBoard(
     const hourly = (key: "today" | Comparison, h: number) =>
       days.length === 0 ? null : sum(days.map((d) => d.orders[key][h] ?? null));
     const hours = Array.from({ length: 24 }, (_, h) => h);
+    // Each store's warning and alert levels added up; none while any store doesn't judge the hour.
+    const bandOf = (
+      levels: (d: (typeof days)[number]) => {
+        warn: (number | null)[];
+        alert: (number | null)[];
+      },
+      h: number,
+    ): [number, number] | null => {
+      const pairs = days.map((d) => {
+        const { warn, alert } = levels(d);
+        return [alert[h] ?? null, warn[h] ?? null] as const;
+      });
+      return days.length > 0 &&
+        pairs.every(([a, w]) => a !== null && w !== null)
+        ? [sum(pairs.map(([a]) => a)), sum(pairs.map(([, w]) => w))]
+        : null;
+    };
+    const ordersBand = (h: number) =>
+      bandOf((d) => ({ warn: d.orders.warnAt, alert: d.orders.alertAt }), h);
     const points: MetricPoint[] = hours
       .filter((h) => h < running)
       .map((h) => ({
@@ -210,6 +266,7 @@ export function useLiveBoard(
         d1: hourly("d1", h),
         w1: hourly("w1", h),
         y1: hourly("y1", h),
+        band: ordersBand(h),
       }));
     // The hours still to come: the order monitor's expected count, which past
     // now is its projection, beside the reference days' same hours.
@@ -224,6 +281,7 @@ export function useLiveBoard(
         d1: hourly("d1", h),
         w1: hourly("w1", h),
         y1: hourly("y1", h),
+        band: ordersBand(h),
       }));
     const backfills = days.flatMap((d) => (d.backfill ? [d.backfill] : []));
     kpis.push({
@@ -266,11 +324,108 @@ export function useLiveBoard(
             d1: canceled("d1", h),
             w1: canceled("w1", h),
             y1: canceled("y1", h),
+            band: bandOf(
+              (d) => ({
+                warn: d.cancellations.canceledWarnAt,
+                alert: d.cancellations.canceledAlertAt,
+              }),
+              h,
+            ),
           }))
         : null,
     });
   }
-  if (analytics.length === 0) {
+  // Purchases per hour and per day so far: what the sites report to the
+  // collector, else the stores' orders when no site reports any.
+  const hoursSoFar = (traffic?.visitors.today ?? []).flatMap((v, h) =>
+    v === null ? [] : [h],
+  );
+  const purchases: {
+    hour: (key: "today" | Comparison, h: number) => number | null;
+    day: (key: "today" | Comparison) => number;
+  } | null = !traffic
+    ? null
+    : Object.values(traffic.headline.conversions).some((n) => n > 0)
+      ? {
+          hour: (key, h) => traffic.conversions[key][h] ?? null,
+          day: (key) => traffic.headline.conversions[key],
+        }
+      : daysReady
+        ? {
+            hour: (key, h) => sum(days.map((d) => d.orders[key][h] ?? null)),
+            day: (key) =>
+              sum(
+                hoursSoFar.map((h) =>
+                  sum(days.map((d) => d.orders[key][h] ?? null)),
+                ),
+              ),
+          }
+        : null;
+  if (traffic) {
+    const { visitors, headline } = traffic;
+    kpis.push({
+      id: "audience",
+      source: "site",
+      value: headline.visitors.today,
+      references: {
+        d1: headline.visitors.d1,
+        w1: headline.visitors.w1,
+        y1: headline.visitors.y1,
+      },
+      points: hoursSoFar.map((h) => ({
+        bucket: h * 12 + 6,
+        value: visitors.today[h] ?? null,
+        d1: visitors.d1[h] ?? null,
+        w1: visitors.w1[h] ?? null,
+        y1: visitors.y1[h] ?? null,
+      })),
+    });
+    const { pageviews } = traffic;
+    kpis.push({
+      id: "pageviews",
+      source: "site",
+      value: headline.pageviews.today,
+      references: {
+        d1: headline.pageviews.d1,
+        w1: headline.pageviews.w1,
+        y1: headline.pageviews.y1,
+      },
+      points: hoursSoFar.map((h) => ({
+        bucket: h * 12 + 6,
+        value: pageviews.today[h] ?? null,
+        d1: pageviews.d1[h] ?? null,
+        w1: pageviews.w1[h] ?? null,
+        y1: pageviews.y1[h] ?? null,
+      })),
+    });
+  }
+  if (traffic && purchases) {
+    const { visitors, headline } = traffic;
+    const rate = (n: number | null, of: number | null) =>
+      n === null || !of ? null : n / of;
+    // The headline is a share; the plotted points are percentages.
+    const percent = (key: "today" | Comparison, h: number) => {
+      const r = rate(purchases.hour(key, h), visitors[key][h] ?? null);
+      return r === null ? null : r * 100;
+    };
+    kpis.push({
+      id: "conversion",
+      source: "site",
+      value: rate(purchases.day("today"), headline.visitors.today),
+      references: {
+        d1: rate(purchases.day("d1"), headline.visitors.d1),
+        w1: rate(purchases.day("w1"), headline.visitors.w1),
+        y1: rate(purchases.day("y1"), headline.visitors.y1),
+      },
+      points: hoursSoFar.map((h) => ({
+        bucket: h * 12 + 6,
+        value: percent("today", h),
+        d1: percent("d1", h),
+        w1: percent("w1", h),
+        y1: percent("y1", h),
+      })),
+    });
+  } else if (analytics.length === 0) {
     kpis.push({
       id: "conversion",
       source: "analytics",
@@ -330,28 +485,14 @@ export function useLiveBoard(
         // By store: a store several projects aggregate alerts in each of them.
         signals: signals.filter(
           (s) =>
-            s.kind === "orders" &&
+            s.kind === "alert" &&
             own.some((store) => store.connectionId === s.storeId),
         ).length,
       },
     ];
   });
 
-  const storeHours = (connectionId: string): StoreHours[] => {
-    const day = dayOf.get(connectionId);
-    return day
-      ? [
-          {
-            start: Date.parse(localInstant(day.date, "00:00:00", day.timezone)),
-            done: day.done,
-            today: day.orders.today,
-            w1: day.orders.w1,
-          },
-        ]
-      : [];
-  };
   const repositoryOf = new Map(monitored.map((r) => [r.id, r]));
-  // Each push is measured on the orders of the stores its projects sell through.
   const deployHistory: Deploy[] | null =
     monitored.length === 0
       ? null
@@ -368,9 +509,6 @@ export function useLiveBoard(
             return !!binding && sameRepositoryBinding(binding, target);
           });
           if (scopeId && bound.length === 0) return [];
-          const own = stores.filter((s) =>
-            bound.some((p) => s.agentIds.includes(p.id)),
-          );
           return [
             {
               id: `${push.repositoryId}:${last.sha}`,
@@ -381,11 +519,6 @@ export function useLiveBoard(
               message: last.message,
               author: last.author,
               task: null,
-              around: null,
-              ...measureDeploy(
-                Date.parse(push.at),
-                own.flatMap((s) => storeHours(s.connectionId)),
-              ),
             },
           ];
         });
@@ -406,7 +539,12 @@ export function useLiveBoard(
             today: c.today.map((v, h) => (h < running ? v : null)),
           }))
         : null,
-      stores: stores.map((store) => ({ store })),
+      devices: traffic?.devices ?? null,
+      stores: stores.map((store) => ({
+        store,
+        day: dayOf.get(store.connectionId),
+      })),
+      unreadStores,
       deploys:
         deployHistory?.filter((d) => {
           const at = Date.parse(d.at);

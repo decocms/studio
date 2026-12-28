@@ -2,8 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Session } from "./session";
-import { readDataArg, studioFetch, writeResponse } from "./studio-request";
+import { type Session, writeSession } from "./session";
+import {
+  readDataArg,
+  requireSession,
+  studioFetch,
+  writeResponse,
+} from "./studio-request";
 
 const session: Session = {
   target: "https://studio.example.com",
@@ -118,6 +123,57 @@ describe("studioFetch", () => {
     );
   });
 
+  describe("with per-org tokens", () => {
+    const run: Session = {
+      ...session,
+      orgTokens: {
+        "example-org": { accessToken: "at_org", expiresAt: 1_900_000_000 },
+      },
+    };
+    const bearerFor = async (target: Session, path: string) => {
+      const { calls, fetchImpl } = recordingFetch();
+      await studioFetch(target, path, { method: "GET", fetch: fetchImpl });
+      return new Headers(calls[0]!.init.headers).get("authorization");
+    };
+
+    it("uses the token of the org in the path", async () => {
+      expect(await bearerFor(run, "/api/example-org/tools")).toBe(
+        "Bearer at_org",
+      );
+      expect(await bearerFor(run, "/api/example-org")).toBe("Bearer at_org");
+      expect(await bearerFor(run, "/api/example%2Dorg/tools/X")).toBe(
+        "Bearer at_org",
+      );
+    });
+
+    it("uses accessToken for another org, or a path with no org", async () => {
+      for (const path of [
+        "/api/other-org/tools",
+        "/api/example-org-2/tools",
+        "/api/_admin/x",
+        "/mcp/self",
+        "/api/%E0%A4%A/tools",
+      ]) {
+        expect(await bearerFor(run, path)).toBe("Bearer at_123");
+      }
+    });
+
+    it("reads the org from where the request goes, not the raw path", async () => {
+      expect(await bearerFor(run, "/api/other-org/../example-org/tools")).toBe(
+        "Bearer at_org",
+      );
+      expect(await bearerFor(run, "/api/example-org/../other-org/tools")).toBe(
+        "Bearer at_123",
+      );
+    });
+
+    it("a session without orgTokens uses accessToken", async () => {
+      expect(await bearerFor(session, "/api/example-org/tools")).toBe(
+        "Bearer at_123",
+      );
+    });
+  });
+
   for (const path of [
     "https://evil.example.net/steal",
     "//evil.example.net/steal",
@@ -176,16 +232,64 @@ describe("writeResponse", () => {
   });
 
   it("hints at logging in again to the session's studio on 401", async () => {
-    const { code } = await collect(new Response("", { status: 401 }));
+    const code = await writeResponse(
+      new Response("", { status: 401 }),
+      { ...session, refreshToken: "rt_1" },
+      async () => {},
+    );
     expect(code).toBe(1);
     expect(errors.join("\n")).toContain(
+      "Run `decocms auth login --target https://studio.example.com` to authenticate again.",
+    );
+  });
+
+  it("on 401 without a refresh token, says to report an environment-provided session", async () => {
+    const { code } = await collect(new Response("", { status: 401 }));
+    expect(code).toBe(1);
+    const message = errors.join("\n");
+    expect(message).toContain("provided by the environment");
+    expect(message).toContain("report this error instead of logging in");
+    expect(message).toContain(
       "decocms auth login --target https://studio.example.com",
     );
+  });
+
+  it("treats an empty refresh token as none on 401", async () => {
+    await writeResponse(
+      new Response("", { status: 401 }),
+      { ...session, refreshToken: "" },
+      async () => {},
+    );
+    expect(errors.join("\n")).toContain("provided by the environment");
   });
 
   it("handles an empty body", async () => {
     const { code, body } = await collect(new Response(null, { status: 204 }));
     expect(code).toBe(0);
     expect(body).toBe("");
+  });
+});
+
+describe("requireSession", () => {
+  it("on an expired session with no refresh token, says to report an environment-provided session", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "studio-request-"));
+    const errors: string[] = [];
+    const errSpy = spyOn(console, "error").mockImplementation(
+      (msg: unknown) => {
+        errors.push(String(msg));
+      },
+    );
+    try {
+      await writeSession(dataDir, { ...session, expiresAt: 1 });
+      expect(
+        await requireSession({ dataDir, target: session.target }),
+      ).toBeNull();
+      expect(errors.join("\n")).toContain(
+        "expired and has no refresh token. If this session was provided by the environment",
+      );
+    } finally {
+      errSpy.mockRestore();
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

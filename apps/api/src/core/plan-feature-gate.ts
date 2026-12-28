@@ -290,6 +290,19 @@ export async function orgHasFeature(
 }
 
 /**
+ * The gateway's answer behind `orgHasFeature`, without its fail-open: null
+ * when there is no answer (plans off, gateway unreachable with nothing cached).
+ */
+export async function orgFeatureAnswer(
+  ctx: StudioContext,
+  organizationId: string,
+  feature: PlanFeature,
+): Promise<boolean | null> {
+  const state = await getOrgPlanState(requestUserId(ctx), organizationId);
+  return state ? isFeatureAllowed(state.features, feature) : null;
+}
+
+/**
  * `orgHasFeature` for a caller with no request user, such as a scheduled
  * sweep: the plan is read as `userId`, which the caller takes from the org's
  * own data (the install's `created_by`). Same fail-open as `orgHasFeature`.
@@ -301,30 +314,6 @@ export async function orgHasFeatureAsUser(
 ): Promise<boolean> {
   const state = await getOrgPlanState(userId, organizationId);
   return isFeatureAllowed(state?.features ?? null, feature);
-}
-
-/**
- * Whether the gateway CONFIRMS the org's plan includes `feature`.
- *
- * The opposite bias of `orgHasFeature`, for lifting a limit: no answer (plans
- * off, gateway down, nothing cached) confirms nothing, or a blip would lift
- * the limit for every org.
- */
-export async function orgPlanConfirmsFeature(
-  userId: string | undefined,
-  organizationId: string,
-  feature: PlanFeature,
-): Promise<boolean> {
-  const state = await getOrgPlanState(userId, organizationId);
-  return isFeatureConfirmed(state?.features ?? null, feature);
-}
-
-/** `isFeatureAllowed` without the fail-open: `null` confirms nothing. */
-export function isFeatureConfirmed(
-  features: Record<string, boolean> | null,
-  feature: PlanFeature,
-): boolean {
-  return features?.[feature] === true;
 }
 
 function requestUserId(ctx: StudioContext): string | undefined {
@@ -411,6 +400,20 @@ export async function assertAiBudget(
   throw new AiBudgetExhaustedError(
     `${what} is paused: this organization has used its monthly AI allowance`,
   );
+}
+
+/**
+ * The boolean behind `assertAiBudget`: whether the org may spend AI right now
+ * (its monthly envelope is not exhausted, or it has wallet credit behind it).
+ * Same reasoning and same fail-open as `assertAiBudget` — for a gate that needs
+ * a yes/no rather than a throw (see `orgCanUseBoardAi`).
+ */
+export async function orgAiBudgetAvailable(
+  ctx: StudioContext,
+  organizationId: string,
+): Promise<boolean> {
+  const state = await getOrgPlanState(requestUserId(ctx), organizationId);
+  return !isUsageBlocked(state?.usageState ?? null, state?.creditsUsd ?? null);
 }
 
 /**

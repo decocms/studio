@@ -3,7 +3,7 @@ import {
   navigateToTabRouteTarget,
 } from "@/layouts/main-panel-tabs/tab-route";
 import { withTaskIntake } from "./task-intake";
-import { OpenFileChip } from "./open-file-chip";
+import { ContextChips } from "./context-chips";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { isModKey } from "@/lib/keyboard-shortcuts";
@@ -71,6 +71,10 @@ import {
   type TiptapInputHandle,
 } from "./tiptap/input";
 import { isTiptapDocEmpty } from "./tiptap/utils";
+import {
+  draftExceedsMessageBodyLimit,
+  MAX_ATTACHMENTS_MB,
+} from "./message-size";
 import { ToolsPopover } from "./tools-popover";
 import { SessionStats } from "./usage-stats";
 import { authClient } from "@/lib/auth-client.ts";
@@ -306,7 +310,7 @@ function ModeDismissPill({
       {icon}
       <span
         className={cn(
-          "min-w-0 truncate transition-[max-width,opacity] duration-200 ease-out max-w-0 opacity-0 @[320px]/chat-bottom:opacity-100",
+          "min-w-0 truncate transition-[max-width,opacity] duration-200 ease-out max-w-0 opacity-0 @[480px]/chat-bottom:opacity-100",
           maxWidthClass,
         )}
       >
@@ -632,6 +636,13 @@ export function ChatInput({
       return;
     }
     if (composerAction === "send" && tiptapDoc) {
+      // Kept in the composer so the user can drop a file and send again.
+      if (draftExceedsMessageBodyLimit(tiptapDoc)) {
+        toast.error(
+          t("chat.chatContext.messageTooLarge", { limit: MAX_ATTACHMENTS_MB }),
+        );
+        return;
+      }
       track("chat_message_sent", {
         thread_id: taskId || null,
         mode: chatMode,
@@ -797,7 +808,7 @@ export function ChatInput({
                 disabled={voice.status === "recording"}
               />
 
-              <OpenFileChip />
+              <ContextChips />
               <div className="group/input relative flex flex-col gap-2 flex-1">
                 <TiptapInput
                   ref={tiptapRef}
@@ -874,7 +885,7 @@ export function ChatInput({
                           label={t("chat.input.planMode")}
                           icon={<BookOpen01 size={14} className="shrink-0" />}
                           colorClass="text-brand-purple-dark dark:text-brand-purple hover:bg-brand-purple/10"
-                          maxWidthClass="@[320px]/chat-bottom:max-w-32"
+                          maxWidthClass="@[480px]/chat-bottom:max-w-32"
                         />
                       )}
                       {chatMode === "gen-image" && imageModel && (
@@ -883,7 +894,7 @@ export function ChatInput({
                           label={t("chat.input.createImage")}
                           icon={<Image01 size={14} className="shrink-0" />}
                           colorClass="text-pink-600 dark:text-pink-400 hover:bg-pink-500/10 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                          maxWidthClass="@[320px]/chat-bottom:max-w-[120px]"
+                          maxWidthClass="@[480px]/chat-bottom:max-w-[120px]"
                         />
                       )}
                       {chatMode === "web-search" && webSearchModel && (
@@ -892,7 +903,7 @@ export function ChatInput({
                           label={t("chat.input.webSearch")}
                           icon={<Globe02 size={14} className="shrink-0" />}
                           colorClass="text-brand-blue-dark dark:text-brand-blue hover:bg-brand-blue/10 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                          maxWidthClass="@[320px]/chat-bottom:max-w-[120px]"
+                          maxWidthClass="@[480px]/chat-bottom:max-w-[120px]"
                         />
                       )}
                       {chatMode === "deep-research" && deepResearchModel && (
@@ -901,7 +912,7 @@ export function ChatInput({
                           label={t("chat.input.deepResearch")}
                           icon={<Telescope size={14} className="shrink-0" />}
                           colorClass="text-brand-blue-dark dark:text-brand-blue hover:bg-brand-blue/10 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                          maxWidthClass="@[320px]/chat-bottom:max-w-[120px]"
+                          maxWidthClass="@[480px]/chat-bottom:max-w-[120px]"
                         />
                       )}
                       {contextWindow && lastTotalTokens > 0 && (

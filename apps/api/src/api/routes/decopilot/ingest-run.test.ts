@@ -300,6 +300,34 @@ describe("ingestRun initialAckSeq resume floor", () => {
       { runId: "run_1", fenceToken: "fence_a", finalSeq: 6 },
     ]);
   });
+
+  test("a stream that resumes inside a text block and a tool call completes, publishing every chunk", async () => {
+    const d = deps();
+    const tail = [
+      { type: "text-delta", id: "t1", delta: "rest" },
+      { type: "text-end", id: "t1" },
+      { type: "tool-output-available", toolCallId: "c1", output: "ok" },
+      { type: "finish", finishReason: "stop" },
+    ] as UIMessageChunk[];
+    await ingestRun(
+      {
+        runId: "run_1",
+        fenceToken: "fence_a",
+        initialAckSeq: 3,
+        chunks: chunks(...tail.map((chunk, i) => ({ seq: 4 + i, chunk }))),
+      },
+      d.deps,
+    );
+    expect(d.published.map((p) => p.msgId)).toEqual([
+      "run_1:fence_a:4",
+      "run_1:fence_a:5",
+      "run_1:fence_a:6",
+      "run_1:fence_a:7",
+    ]);
+    expect(d.done).toEqual([
+      { runId: "run_1", fenceToken: "fence_a", finalSeq: 7 },
+    ]);
+  });
 });
 
 describe("ingestRun done marker", () => {

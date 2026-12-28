@@ -43,6 +43,10 @@ export interface ComboboxProps {
   /** The search text as typed, for options fetched by query. Reset to "" on
    *  close, since the input starts empty when the popover reopens. */
   onSearchChange?: (search: string) => void;
+  /** The trigger's accessible name, for a combobox without a visible label. */
+  ariaLabel?: string;
+  /** Shown under the list, e.g. a note that the options are incomplete. */
+  footer?: ReactNode;
 }
 
 export function Combobox({
@@ -60,6 +64,8 @@ export function Combobox({
   filter,
   renderSearchAction,
   onSearchChange,
+  ariaLabel,
+  footer,
 }: ComboboxProps) {
   const selectedOption = options.find((option) => option.value === value);
   const [open, setOpenState] = useState(false);
@@ -79,6 +85,7 @@ export function Combobox({
           <Button
             variant="outline"
             role="combobox"
+            aria-label={ariaLabel}
             className={cn(
               "justify-between rounded-[var(--studio-control-radius,var(--radius-lg))]",
               width,
@@ -134,6 +141,7 @@ export function Combobox({
               })}
             </CommandGroup>
           </CommandList>
+          {footer}
         </Command>
       </PopoverContent>
     </Popover>

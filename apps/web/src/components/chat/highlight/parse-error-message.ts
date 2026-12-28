@@ -1,3 +1,16 @@
+/** Set by the API when the provider rejected the member's linked plan token
+ *  (`PLAN_AUTH_PREFIX` in apps/api/src/harnesses/plan-credential.ts). */
+const PLAN_AUTH_PREFIX = "[PLAN_AUTH]";
+
+/** The run failed because a linked GitHub Copilot / Claude plan's token was
+ *  rejected. Returns the API's full text (prefix removed) to show as the
+ *  technical detail, or null for any other error. */
+export function planAuthErrorDetails(message: string): string | null {
+  const at = message.indexOf(PLAN_AUTH_PREFIX);
+  if (at === -1) return null;
+  return message.slice(at + PLAN_AUTH_PREFIX.length).trim();
+}
+
 // Raw error.message strings can be anything: a clean string, an HTML page
 // from an upstream proxy (Cloudflare 5xx), a JSON blob, a network failure.
 // Classify to pick a human summary + recovery hint; preserve the original

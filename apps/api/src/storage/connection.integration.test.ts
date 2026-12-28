@@ -8,6 +8,7 @@ import {
 import type { StudioDatabase } from "../database";
 import { ConnectionStorage } from "./connection";
 import { CredentialVault } from "../encryption/credential-vault";
+import { SECRET_CONFIGURATION_PLACEHOLDER } from "@decocms/shared/sdk";
 
 describe("ConnectionStorage", () => {
   let database: StudioDatabase;
@@ -24,6 +25,56 @@ describe("ConnectionStorage", () => {
 
   afterAll(async () => {
     await closeTestPgDatabase(database);
+  });
+
+  describe("secret configuration fields", () => {
+    it("redacts secret values on public reads only", async () => {
+      const created = await storage.create({
+        organization_id: "org_123",
+        created_by: "user_123",
+        title: "VTEX",
+        connection_type: "HTTP",
+        connection_url: "https://vtex.example.com/mcp",
+        configuration_state: { accountName: "store", appToken: "real-token" },
+        configuration_secret_fields: ["appToken"],
+      });
+
+      const full = await storage.findById(created.id);
+      expect(full?.configuration_state).toEqual({
+        accountName: "store",
+        appToken: "real-token",
+      });
+      expect(full?.configuration_secret_fields).toEqual(["appToken"]);
+
+      const publicItem = await storage.findPublicById(created.id);
+      expect(publicItem?.configuration_state).toEqual({
+        accountName: "store",
+        appToken: SECRET_CONFIGURATION_PLACEHOLDER,
+      });
+
+      const { items: listed } = await storage.listPublic("org_123");
+      const listedItem = listed.find((c) => c.id === created.id);
+      expect(listedItem?.configuration_state?.appToken).toBe(
+        SECRET_CONFIGURATION_PLACEHOLDER,
+      );
+    });
+
+    it("leaves rows without a secret field list unredacted", async () => {
+      const created = await storage.create({
+        organization_id: "org_123",
+        created_by: "user_123",
+        title: "Legacy",
+        connection_type: "HTTP",
+        connection_url: "https://legacy.example.com/mcp",
+        configuration_state: { appToken: "legacy-token" },
+      });
+
+      const publicItem = await storage.findPublicById(created.id);
+      expect(publicItem?.configuration_secret_fields).toBeNull();
+      expect(publicItem?.configuration_state).toEqual({
+        appToken: "legacy-token",
+      });
+    });
   });
 
   describe("create", () => {
@@ -166,6 +217,70 @@ describe("ConnectionStorage", () => {
     it("should return null for non-existent ID", async () => {
       const found = await storage.findById("conn_nonexistent");
       expect(found).toBeNull();
+    });
+  });
+
+  describe("public reads", () => {
+    const createWithToken = (title: string) =>
+      storage.create({
+        organization_id: "org_456",
+        created_by: "user_123",
+        title,
+        connection_type: "HTTP",
+        connection_url: "https://public-read.example.com/mcp",
+        connection_token: "public-read-secret",
+      });
+
+    it("never decrypts or returns the token, only whether one is stored", async () => {
+      const withToken = await createWithToken("With token");
+      const withoutToken = await storage.create({
+        organization_id: "org_456",
+        created_by: "user_123",
+        title: "Without token",
+        connection_type: "HTTP",
+        connection_url: "https://public-read.example.com/mcp",
+      });
+      const ciphertext = (
+        await database.db
+          .selectFrom("connections")
+          .select("connection_token")
+          .where("id", "=", withToken.id)
+          .executeTakeFirstOrThrow()
+      ).connection_token;
+      const decrypted: string[] = [];
+      const spyStorage = new ConnectionStorage(database.db, {
+        decrypt: async (value: string) => {
+          decrypted.push(value);
+          return vault.decrypt(value);
+        },
+      } as CredentialVault);
+
+      const found = await spyStorage.findPublicById(withToken.id, "org_456");
+      const { items, totalCount } = await spyStorage.listPublic("org_456");
+
+      expect(found).not.toHaveProperty("connection_token");
+      expect(found?.has_connection_token).toBe(true);
+      expect(items.every((c) => !("connection_token" in c))).toBe(true);
+      expect(
+        items.find((c) => c.id === withToken.id)?.has_connection_token,
+      ).toBe(true);
+      expect(
+        items.find((c) => c.id === withoutToken.id)?.has_connection_token,
+      ).toBe(false);
+      expect(totalCount).toBe((await storage.list("org_456")).totalCount);
+      expect(decrypted).not.toContain(ciphertext);
+    });
+
+    it("reports a stored token that no longer decrypts as stored", async () => {
+      const created = await createWithToken("Rotated key");
+      const otherKey = new ConnectionStorage(
+        database.db,
+        new CredentialVault(CredentialVault.generateKey()),
+      );
+
+      const found = await otherKey.findPublicById(created.id);
+
+      expect(found?.has_connection_token).toBe(true);
     });
   });
 
@@ -526,43 +641,6 @@ describe("ConnectionStorage", () => {
 
       const found = await storage.findById(created.id);
       expect(found).toBeNull();
-    });
-  });
-
-  describe("testConnection", () => {
-    it("should throw when connection not found", async () => {
-      await expect(storage.testConnection("conn_nonexistent")).rejects.toThrow(
-        "Connection not found",
-      );
-    });
-
-    it("should return unhealthy for unreachable connection", async () => {
-      const created = await storage.create({
-        organization_id: "org_123",
-        created_by: "user_123",
-        title: "Unreachable",
-        connection_type: "HTTP",
-        connection_url: "https://this-should-not-exist-12345.com/mcp",
-      });
-
-      const result = await storage.testConnection(created.id);
-
-      expect(result.healthy).toBe(false);
-      expect(result.latencyMs).toBeGreaterThan(0);
-    });
-
-    it("should return unhealthy instead of probing a private-network URL", async () => {
-      const created = await storage.create({
-        organization_id: "org_123",
-        created_by: "user_123",
-        title: "Private target",
-        connection_type: "HTTP",
-        connection_url: "http://169.254.169.254/latest/meta-data/",
-      });
-
-      const result = await storage.testConnection(created.id);
-
-      expect(result.healthy).toBe(false);
     });
   });
 

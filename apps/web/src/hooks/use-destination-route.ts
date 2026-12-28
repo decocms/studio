@@ -24,6 +24,8 @@ export const DESTINATION_ROUTE = {
   threadAnalytics: "/$org/thread-analytics",
   discover: "/$org/discover",
   plan: "/$org/plan",
+  /** One loss from Plan's store analysis; Plan stays the destination. */
+  planOpportunity: "/$org/plan/opportunity/$opportunityId",
   monitoring: "/$org/monitoring",
   /** The `/$org` resolver. Transiently matched before it redirects, so Home
    *  highlights there instead of leaving the list blank on cold entry. */
@@ -41,6 +43,8 @@ export const PROJECT_ROUTE = {
   siteEditor: "/$org/projects/$agentId/site-editor",
   siteEditorContent: "/$org/projects/$agentId/site-editor/content",
   siteEditorCode: "/$org/projects/$agentId/site-editor/code",
+  blog: "/$org/projects/$agentId/blog",
+  blogPost: "/$org/projects/$agentId/blog/posts/$postId",
   automations: "/$org/projects/$agentId/automations",
   automation: "/$org/projects/$agentId/automations/$automationId",
   app: "/$org/projects/$agentId/apps/$connectionId/$toolName",
@@ -55,16 +59,13 @@ export const PROJECT_ROUTE = {
   releases: "/$org/projects/$agentId/releases",
   hosting: "/$org/projects/$agentId/hosting",
   e2e: "/$org/projects/$agentId/e2e",
-  analytics: "/$org/projects/$agentId/analytics",
-  experiments: "/$org/projects/$agentId/experiments",
   calendar: "/$org/projects/$agentId/calendar",
-  monitor: "/$org/projects/$agentId/cdn",
+  experiments: "/$org/projects/$agentId/experiments",
   plan: "/$org/projects/$agentId/plan",
+  planOpportunity: "/$org/projects/$agentId/plan/opportunity/$opportunityId",
+  businessCase: "/$org/projects/$agentId/plan/case",
   monitoring: "/$org/projects/$agentId/monitoring",
 } as const;
-
-export type DestinationRoutePath =
-  (typeof DESTINATION_ROUTE)[keyof typeof DESTINATION_ROUTE];
 
 /** The matched leaf route's full path, e.g. `"/$org/tasks/{-$taskKey}"`. */
 export function useLeafRoutePath(): string {
@@ -72,40 +73,6 @@ export function useLeafRoutePath(): string {
     select: (state) => state.matches.at(-1)?.fullPath ?? "",
   });
 }
-
-/** Which side of the project scope a destination is bound to, for the two that
- *  are: `"project-only"` cannot be shown for the whole org, `"org-only"` cannot
- *  be narrowed to one project. Only the CLASSIC sidebar asks — see below. */
-type ScopeBinding = "project-only" | "org-only";
-
-const SCOPE_BOUND_ROUTES: ReadonlyMap<string, ScopeBinding> = new Map<
-  DestinationRoutePath,
-  ScopeBinding
->([
-  [DESTINATION_ROUTE.reports, "project-only"],
-  [DESTINATION_ROUTE.library, "org-only"],
-  [DESTINATION_ROUTE.threadAnalytics, "org-only"],
-]);
-
-/** Whether `path` names a page that exists under `scopeId` — `null` being the
- *  organization itself. Unbound destinations exist on both sides, so the answer
- *  is `true` for everything the map does not name. */
-export function routeExistsInScope(
-  path: string,
-  scopeId: string | null,
-): boolean {
-  const binding = SCOPE_BOUND_ROUTES.get(path);
-  if (binding === undefined) return true;
-  return binding === "project-only" ? scopeId !== null : scopeId === null;
-}
-
-/**
- * Under New Layout every destination exists on both sides of the scope, so
- * nothing above is consulted: Library was the last exception — the org's files
- * were one drive and a project had none — and a project owns its folder now
- * (`@decocms/shared/organization/project-folder`), so both readings are real pages.
- * Leaving a project un-narrows the page you are on rather than relocating you.
- */
 
 /** The semantic view owned by the current route, used by the existing sidebar. */
 export function useActivePanelSegment(): string | undefined {

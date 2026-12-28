@@ -4,6 +4,8 @@ import {
   type SectionVariantEntry,
 } from "@/components/sections-editor/section-variant-list";
 import { PageVariantTabs } from "@/components/sections-editor/page-variant-tabs";
+import { VariantSelect } from "@/components/sections-editor/sections-editor-panels";
+import type { VariantSchedule } from "@/components/sections-editor/variant-schedule";
 import type { PageVariant } from "@/components/sections-editor/page-variants";
 import { VariantRenameDialog } from "@/components/sections-editor/variant-rename-dialog";
 import {
@@ -53,10 +55,12 @@ export function SectionVariantListHarness({
 
 export function PageVariantTabsHarness({
   variants,
+  schedules = [],
   activeIndex,
   matchers = [],
 }: {
   variants: PageVariant[];
+  schedules?: Array<VariantSchedule | null>;
   activeIndex: number;
   matchers?: Array<{ resolveType: string; iconName: string }>;
 }) {
@@ -67,6 +71,7 @@ export function PageVariantTabsHarness({
       <PageVariantTabs
         listKey="ct"
         variants={variants}
+        schedules={schedules}
         activeIndex={activeIndex}
         decofile={{}}
         meta={null}
@@ -77,6 +82,32 @@ export function PageVariantTabsHarness({
         onDuplicate={(index) => push({ type: "duplicate", index })}
         onDelete={(index) => push({ type: "delete", index })}
         onAdd={() => push({ type: "add" })}
+      />
+      <EventLog events={events} />
+    </div>
+  );
+}
+
+export function VariantSelectHarness({
+  variants,
+  schedules,
+  activeIndex,
+}: {
+  variants: Array<{ label: string }>;
+  schedules?: Array<VariantSchedule | null>;
+  activeIndex: number;
+}) {
+  const [events, setEvents] = useState<unknown[]>([]);
+  const push = (e: unknown) => setEvents((prev) => [...prev, e]);
+  return (
+    <div data-testid="harness" className="flex justify-end p-2">
+      <VariantSelect
+        variants={variants}
+        schedules={schedules}
+        activeIndex={activeIndex}
+        onSelect={(index) => push({ type: "select", index })}
+        onManage={() => push({ type: "manage" })}
+        onRemoveAll={() => push({ type: "removeAll" })}
       />
       <EventLog events={events} />
     </div>

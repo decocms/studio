@@ -300,8 +300,7 @@ jobs:
             - **Monitoring dashboard** (no ClickHouse), **billing** (no Stripe),
               **outbound email** (no mail provider).
             - **Multi-pod behaviour** — a preview is one pod. Do not conclude
-              "it worked in preview" about a distributed-systems change; that is
-              what `tests/multi-pod/` is for.
+              "it worked in preview" about a distributed-systems change.
 
             </details>
 

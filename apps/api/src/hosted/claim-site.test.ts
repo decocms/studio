@@ -5,6 +5,7 @@ import {
   backfillSiteClaims,
   claimProjectSite,
   linkProjectSite,
+  siteSlugAvailability,
   type SiteClaimCandidate,
   type SiteClaimDeps,
 } from "./claim-site";
@@ -593,5 +594,60 @@ describe("backfillSiteClaims", () => {
     expect(report.assetConfigErrors).toEqual([
       { ...candidate("org-a", "p1", "shop"), error: "db down" },
     ]);
+  });
+});
+
+describe("siteSlugAvailability", () => {
+  const deps = (
+    initial: Record<string, string | Row> = {},
+    extra: Partial<SiteClaimDeps> = {},
+  ) => ({
+    orgSites: memorySites(initial).orgSites,
+    isDecoSite: noDecoSites,
+    otherOrgNamingSlug: async () => null,
+    ...extra,
+  });
+  const input = { slug: "shop", organizationId: "org-a" };
+
+  it("is free when nobody has it", async () => {
+    expect(await siteSlugAvailability(deps(), input)).toEqual({
+      available: true,
+    });
+  });
+
+  it("is free when the org owns it unlinked", async () => {
+    expect(await siteSlugAvailability(deps({ shop: "org-a" }), input)).toEqual({
+      available: true,
+    });
+  });
+
+  it("is taken by another org, a project, deco.cx or a tombstone", async () => {
+    const reason = async (d: SiteClaimDeps) => {
+      const out = await siteSlugAvailability(d, input);
+      return out.available ? null : out.reason;
+    };
+    expect(await reason(deps({ shop: "org-b" }))).toBe("other-org");
+    expect(
+      await reason(deps({ shop: { organizationId: "org-a", projectId: "p" } })),
+    ).toBe("linked-elsewhere");
+    expect(
+      await reason(deps({ shop: { organizationId: null, projectId: null } })),
+    ).toBe("reserved");
+    expect(
+      await reason(deps({}, { otherOrgNamingSlug: async () => "org-b" })),
+    ).toBe("other-org-project");
+    expect(await reason(deps({}, { isDecoSite: async () => true }))).toBe(
+      "deco.cx",
+    );
+  });
+
+  it("writes nothing", async () => {
+    const sites = memorySites();
+    await siteSlugAvailability(
+      { orgSites: sites.orgSites, isDecoSite: noDecoSites },
+      input,
+    );
+    expect(sites.claims).toEqual([]);
+    expect(sites.links).toEqual([]);
   });
 });

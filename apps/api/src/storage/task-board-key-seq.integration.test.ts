@@ -33,7 +33,8 @@ async function waitForBlockedBackend(database: StudioDatabase): Promise<void> {
   while (Date.now() < deadline) {
     const { rows } = await sql<{ count: number }>`
       SELECT count(*)::int AS count FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND state = 'active'
+      WHERE datname = current_database()
+        AND wait_event_type = 'Lock' AND state = 'active'
     `.execute(database.db);
     if ((rows[0]?.count ?? 0) > 0) return;
     await sleep(10);

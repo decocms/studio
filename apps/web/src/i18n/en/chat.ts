@@ -23,6 +23,8 @@ export const chat = {
   "chat.voice.sendFailed":
     "Could not send or complete this request. Return to the chat to check its status.",
   "chat.input.openFileContext": "The agent sees {name}, the file you have open",
+  "chat.input.viewContext": "The agent sees that you are on {name}",
+  "chat.input.viewDismiss": "Leave this page out",
   "chat.input.openFileDismiss": "Leave this file out",
   "chat.input.taskMode": "Task",
   "chat.input.startTask": "Start task",
@@ -75,6 +77,8 @@ export const chat = {
   "chat.chatContext.failedToCancel": "Failed to cancel",
   "chat.chatContext.failedToQueueMessage": "Failed to queue message",
   "chat.chatContext.failedToSendEditedMessage": "Failed to send edited message",
+  "chat.chatContext.messageTooLarge":
+    "This message is too large to send. Attachments in one message can add up to about {limit} MB — remove a file and try again.",
   "chat.chatContext.stillSendingPreviousMessage":
     "Still sending your previous message — try again in a moment",
   "chat.chatContext.useChatPrefsMissingContext":
@@ -208,6 +212,8 @@ export const chat = {
     "I encountered this error: {error}. Can you help me fix it?",
   "chat.highlight.hideTechnicalDetails": "Hide technical details",
   "chat.highlight.implementPlanMessage": "Implement this plan:\n\n{plan}",
+  "chat.highlight.planAuthRejected":
+    "The linked GitHub Copilot or Claude plan this chat used was rejected: its token expired or was revoked. Studio stopped using it until it is re-linked in Settings. Send your message again to continue without it.",
   "chat.highlight.pleaseContinue": "Please continue.",
   "chat.highlight.responseIncomplete": "Response incomplete",
   "chat.highlight.responseStoppedUnexpectedly":
@@ -219,14 +225,14 @@ export const chat = {
     "Response reached the model's output limit. Different models have different limits. Try switching models or asking it to continue.",
   "chat.highlight.warningDescriptionToolCalls":
     "Response paused after tool execution to prevent infinite loops and save costs. Click continue to keep working.",
-  "chat.iceBreakers.allPromptsTitle": "All prompts",
-  "chat.iceBreakers.failedToLoadPrompt":
-    "Failed to load prompt. Please try again.",
-  "chat.iceBreakers.mcpClientNotAvailable": "MCP client not available",
-  "chat.iceBreakers.moreButton": "+{count} more",
-  "chat.iceBreakers.noPromptsMatch": 'No prompts match "{search}"',
-  "chat.iceBreakers.promptsLabel": "Prompts",
-  "chat.iceBreakers.searchPromptsPlaceholder": "Search prompts...",
+  "chat.draft.editing": "Editing",
+  "chat.draft.ready": "Ready to publish",
+  "chat.draft.change": "{count} change",
+  "chat.draft.changes": "{count} changes",
+  "chat.draft.open": "Open",
+  "chat.emptyState.draftPending": "Draft pending",
+  "chat.emptyState.continue": "Continue",
+  "chat.emptyState.start": "Ask anything or hand off a task",
   "chat.imageLightbox.downloadImage": "Download image",
   "chat.imageLightbox.zoomIn": "Zoom in",
   "chat.imageLightbox.zoomOut": "Zoom out",
@@ -309,8 +315,6 @@ export const chat = {
   "chat.proposePlan.rejected": "Rejected",
   "chat.proposePlan.viewPlan": "View plan",
   "chat.queueTray.cancelFailed": "Failed to cancel",
-  "chat.queueTray.queuedMessage": "{count} queued message",
-  "chat.queueTray.queuedMessages": "{count} queued messages",
   "chat.queueTray.removeFromQueue": "Remove from queue",
   "chat.queueTray.sendNow": "Send now",
   "chat.runStatus.analyzingScopeDetail": "Working out how to respond",
@@ -418,6 +422,8 @@ export const chat = {
   "chat.tierTrigger.tierSmart": "Smart",
   "chat.tierTrigger.tierThinking": "Thinking",
   "chat.threadsMenu.chats": "Chats",
+  "chat.threadsMenu.searchPlaceholder": "Search chats",
+  "chat.threadsMenu.searchEverywhere": "Search all chats for “{query}”",
   "chat.toolsPopover.addFile": "Add file",
   "chat.toolsPopover.approval": "Approval",
   "chat.toolsPopover.connections": "Connections",
@@ -476,16 +482,6 @@ export const chat = {
   "chat.todoStatus.completed": "completed",
   "chat.todoStatus.inProgress": "in progress",
   "chat.todoStatus.pending": "pending",
-  "chat.subscriptionLimit.trialLabel": "Subscription required",
-  "chat.subscriptionLimit.trialTitle":
-    "This organization used its 3 free auto-task runs. Subscribe to keep going.",
-  "chat.subscriptionLimit.monthlyLabel": "Auto-task quota used up",
-  "chat.subscriptionLimit.monthlyTitle":
-    "This organization used its auto-task runs for this billing cycle. More become available next cycle.",
-  "chat.subscriptionLimit.runsLabel": "Task limit reached",
-  "chat.subscriptionLimit.runsTitle":
-    "This task reached its re-run limit. Create a new task to keep going.",
-  "chat.subscriptionLimit.subscribeButton": "Subscribe",
   "chat.planRefused.budgetLabel": "AI allowance used up",
   "chat.planRefused.budgetTitle":
     "This organization has used 100% of its AI allowance. Choose a plan to keep chatting.",

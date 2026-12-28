@@ -14,7 +14,11 @@ import { releaseChannel } from "./release-channel.ts";
 import { orgs } from "./orgs.ts";
 import { monitoring } from "./monitoring.ts";
 import { orderMonitor } from "./order-monitor.ts";
+import { ingestionConsent } from "./ingestion-consent.ts";
 import { monitor } from "./monitor.ts";
+import { monitorAnalyticsLive } from "./monitor-analytics-live.ts";
+import { monitorAnalyticsFilters } from "./monitor-analytics-filters.ts";
+import { monitorAnalyticsPanels } from "./monitor-analytics-panels.ts";
 import { mainPanelTabs } from "./main-panel-tabs.ts";
 import { markdownEditor } from "./markdown-editor.ts";
 import { library } from "./library.ts";
@@ -47,6 +51,10 @@ import { sandbox } from "./sandbox.ts";
 import { settings } from "./settings.ts";
 import { announcements } from "./announcements.ts";
 import { assets } from "./assets.ts";
+import { plan } from "./plan.ts";
+import { channels } from "./channels.ts";
+import { channelsSharing } from "./channels-sharing.ts";
+import { channelsIngest } from "./channels-ingest.ts";
 
 // English is the source of truth: every domain file is spread here and
 // TranslationKey is derived from the result. pt-BR mirrors this structure
@@ -66,7 +74,11 @@ export const en = {
   ...orgs,
   ...monitoring,
   ...orderMonitor,
+  ...ingestionConsent,
   ...monitor,
+  ...monitorAnalyticsLive,
+  ...monitorAnalyticsFilters,
+  ...monitorAnalyticsPanels,
   ...mainPanelTabs,
   ...experiments,
   ...releases,
@@ -99,6 +111,10 @@ export const en = {
   ...settings,
   ...announcements,
   ...assets,
+  ...plan,
+  ...channels,
+  ...channelsSharing,
+  ...channelsIngest,
   ...projects,
   ...page,
 } as const;

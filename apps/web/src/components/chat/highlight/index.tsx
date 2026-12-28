@@ -3,14 +3,12 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { AlertCircle, AlertTriangle, Copy01 } from "@untitledui/icons";
 import { toast } from "sonner";
 import {
-  readToolApprovalLevel,
   usePreferences,
   type ToolApprovalLevel,
 } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/en/index.ts";
 import { useChatPrefs, useChatStream, useChatTask } from "../context";
-import type { RequestOptions } from "../store/thread-connection";
 import { ApprovalHighlight, extractPendingApprovals } from "./approval";
 import {
   ProposePlanHighlight,
@@ -23,12 +21,13 @@ import { isSuggestTaskPending } from "./is-suggest-task-pending";
 import { TodosHighlight } from "./todos";
 import { CollapsibleHighlight } from "./collapsible-highlight";
 import { CreditsExhaustedBanner } from "../credits-exhausted-banner";
-import { SubscriptionLimitHighlight } from "./subscription-limit";
 import { PlanRefusedHighlight } from "./plan-refused";
 import { useHighlightFlags } from "./use-highlight-count";
-import { useOpenBillingUrl } from "@/hooks/use-open-billing-url";
 import { useFeature } from "@/hooks/use-entitlements";
-import { parseErrorMessage } from "./parse-error-message";
+import { parseErrorMessage, planAuthErrorDetails } from "./parse-error-message";
+import { isPayloadTooLargeError } from "../chat-post-error";
+import { MAX_ATTACHMENTS_MB } from "../message-size";
+import { useChatRequestOptions } from "./use-chat-request-options";
 import type { SuggestTaskToolPart, UserAskToolPart } from "../types";
 
 // ============================================================================
@@ -80,9 +79,31 @@ function StatusHighlight(props: StatusHighlightProps) {
               });
         })();
 
-  const { summary, rawDetails } = isError
-    ? parseErrorMessage(rawMessage)
-    : { summary: rawMessage, rawDetails: null };
+  // Over the body cap: the same turn fails the same way however it is sent,
+  // so there is nothing for "Fix in chat" to do — the user has to drop files.
+  const tooLarge =
+    props.variant === "error" && isPayloadTooLargeError(props.error);
+
+  // The member's linked plan was rejected: the API already stopped using it,
+  // so say what happened in the user's language and keep the API's text
+  // (which plan, the provider's error) as the detail.
+  const planAuthDetails = isError ? planAuthErrorDetails(rawMessage) : null;
+
+  const { summary, rawDetails } = tooLarge
+    ? {
+        summary: t("chat.chatContext.messageTooLarge", {
+          limit: MAX_ATTACHMENTS_MB,
+        }),
+        rawDetails: null,
+      }
+    : planAuthDetails !== null
+      ? {
+          summary: t("chat.highlight.planAuthRejected"),
+          rawDetails: planAuthDetails,
+        }
+      : isError
+        ? parseErrorMessage(rawMessage)
+        : { summary: rawMessage, rawDetails: null };
 
   return (
     <CollapsibleHighlight
@@ -93,7 +114,7 @@ function StatusHighlight(props: StatusHighlightProps) {
       variant={variant}
       onClose={onDismiss}
       footerRight={
-        isError ? (
+        tooLarge ? undefined : isError ? (
           <Button
             size="sm"
             variant="outline"
@@ -187,31 +208,10 @@ export function ChatHighlight({
   } = useChatStream();
   const [preferences, setPreferences] = usePreferences();
   const { virtualMcpId, createTaskWithMessage } = useChatTask();
-  const { chatMode, setChatMode, simpleModeTier } = useChatPrefs();
+  const { setChatMode } = useChatPrefs();
   const canBuyCredits = useFeature("credits");
-  const { mutate: subscribe } = useOpenBillingUrl(
-    "ORGANIZATION_BILLING_CHECKOUT_START",
-    "taskBoard.subscriptionPaywall.checkoutError",
-  );
-  const handleSubscribe = () => subscribe();
 
-  // Build a fresh RequestOptions at call time so tier/mode reflect the
-  // user's current selection. `toolApprovalLevel` is passed in explicitly:
-  // the approval dropdown flips it to "auto" and triggers Accept-All in
-  // the same handler, so reading React state here would see the stale
-  // pre-change value.
-  const buildRequestOptions = (
-    toolApprovalLevel: ToolApprovalLevel,
-  ): RequestOptions => ({
-    ...(voiceMode ? { voiceMode: true } : {}),
-    tier: simpleModeTier,
-    mode: chatMode,
-    toolApprovalLevel,
-    agent: virtualMcpId ? { id: virtualMcpId } : undefined,
-  });
-
-  const currentApprovalLevel: ToolApprovalLevel =
-    preferences.toolApprovalLevel ?? readToolApprovalLevel();
+  const buildRequestOptions = useChatRequestOptions({ voiceMode });
 
   const lastMessage = messages.at(-1);
   const assistantParts =
@@ -268,7 +268,7 @@ export function ChatHighlight({
         toolCallId: part.toolCallId,
         output: { response },
       },
-      buildRequestOptions(currentApprovalLevel),
+      buildRequestOptions(),
     );
   };
 
@@ -282,7 +282,7 @@ export function ChatHighlight({
         toolCallId: part.toolCallId,
         output: { accepted },
       },
-      buildRequestOptions(currentApprovalLevel),
+      buildRequestOptions(),
     );
   };
 
@@ -292,7 +292,7 @@ export function ChatHighlight({
     setPreferences({ ...preferences, toolApprovalLevel: "auto" });
 
     // Send plan to a new thread via sendToChat
-    createTaskWithMessage({
+    void createTaskWithMessage({
       virtualMcpId,
       message: {
         parts: [
@@ -360,13 +360,6 @@ export function ChatHighlight({
   return (
     <div className={cn(!inline && "absolute bottom-full left-0 right-0")}>
       <TodosHighlight todos={flags.todos} />
-      {flags.subscriptionErrorKind && (
-        <SubscriptionLimitHighlight
-          kind={flags.subscriptionErrorKind}
-          onDismiss={clearError}
-          onSubscribe={handleSubscribe}
-        />
-      )}
       {flags.planRefusal && (
         <PlanRefusedHighlight kind={flags.planRefusal} onDismiss={clearError} />
       )}

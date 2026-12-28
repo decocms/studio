@@ -29,11 +29,13 @@ export const LOCALSTORAGE_KEYS = {
   /** The assignee filter the org's task board opens on for this user. */
   taskBoardAssignee: (orgId: string, userId: string) =>
     `studio:task-board-assignee:${orgId}:${userId}`,
+  /** Whether a site's pages refused to load in the heatmap's frame last time. */
+  heatmapFrameRefused: (origin: string) =>
+    `studio:heatmap:frame-refused:${origin}`,
   /** One entry per org holding the apps last opened in it — see
    *  `lib/recent-apps.ts`. */
   recentApps: (orgSlug: string) => `studio:recent-apps:${orgSlug}`,
-  /** The projects last opened in the org, newest first — the rail's recents
-   *  under the new navigation. */
+  /** The projects last opened in the org, newest first — the rail's recents. */
   recentProjects: (orgSlug: string) => `studio:recent-projects:${orgSlug}`,
   /** Not scoped to an org — this is the list of orgs themselves. */
   recentOrgs: () => `studio:recent-orgs`,
@@ -51,16 +53,22 @@ export const LOCALSTORAGE_KEYS = {
     `studio:sidebar:section-open:${locator}:${folderId}`,
   ptBrAnnouncementSeen: (userId: string) =>
     `studio:announcement:pt-br:${userId}`,
+  /** sessionStorage: set when the legacy admin's redirect lands here, cleared
+   *  when the welcome card is dismissed. */
+  legacyAdminArrival: () => `studio:legacy-admin-arrival`,
   /** Per-project "Local" preview override — a tunnel URL the CMS + preview point
    *  at instead of the managed sandbox/production. Per-browser: a tunnel to a
    *  dev server only this machine can reach, so it never belongs on shared
    *  project metadata. */
   localPreviewUrl: (virtualMcpId: string) =>
     `studio:local-preview-url:${virtualMcpId}`,
-  previewDeviceSize: (virtualMcpId: string) =>
-    `studio:preview:device-size:${virtualMcpId}`,
+  previewDeviceSize: (virtualMcpId: string, mobileApp = false) =>
+    `studio:preview:device-size:${mobileApp ? "app:" : ""}${virtualMcpId}`,
   previewEditingMode: (virtualMcpId: string) =>
     `studio:preview:editing-mode:${virtualMcpId}`,
+  /** A mobile-app project's "View on phone" popover was opened once: its highlight stops. */
+  mobileAppQrSeen: (virtualMcpId: string) =>
+    `studio:preview:mobile-app-qr-seen:${virtualMcpId}`,
   /** Which monorepo app the preview shows, and whether it splits beside the main one. */
   previewAppLayout: (virtualMcpId: string) =>
     `studio:preview:app-layout:${virtualMcpId}`,

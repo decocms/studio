@@ -96,3 +96,43 @@ func TestFinishedReturnsOnCancelNotOnlyOnTaskDone(t *testing.T) {
 
 	m.Kill(task.ID, syscall.SIGKILL)
 }
+
+// A replacement task waits on the old task's done before it writes its header,
+// so the old task's flush must come first: after the header, it would land
+// under the new task and drain the new task's held tail.
+func TestFinalizeFlushesBeforeAReplacementHeader(t *testing.T) {
+	var mu sync.Mutex
+	var events []string
+	record := func(e string) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}
+	m := NewTaskManager(TaskManagerDeps{
+		LogsDir: t.TempDir(),
+		BroadcastChunk: func(source, stream, data string, tee bool) {
+			if stream == "" {
+				record("header")
+			}
+		},
+		FlushChunks: func(source string) {
+			// Slow, so a replacement that did not wait would write its
+			// header first.
+			time.Sleep(50 * time.Millisecond)
+			record("flush")
+		},
+	})
+	defer m.Shutdown()
+
+	first := m.Spawn(TaskSpec{Command: "sleep 5", Mode: "pipe", LogName: "dev"})
+	m.Spawn(TaskSpec{Command: "sleep 5", Mode: "pipe", LogName: "dev", ReplaceByLogName: true})
+	if _, ok := m.Finished(first.ID, nil); !ok {
+		t.Fatal("first task not found")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"header", "flush", "header"}
+	if len(events) < 3 || events[0] != want[0] || events[1] != want[1] || events[2] != want[2] {
+		t.Fatalf("events = %v, want %v first", events, want)
+	}
+}

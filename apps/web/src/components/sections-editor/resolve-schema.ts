@@ -60,7 +60,14 @@ export interface SchemaProperty {
     schema?: SchemaProperty;
     /** Value of the union discriminator field (e.g. `image-card`). */
     discriminatorValue?: string;
+    /** The branch lists its discriminator in `required`. */
+    discriminatorRequired?: boolean;
   }>;
+  /**
+   * A block-ref typed as plain `Section`: it accepts every section, while its
+   * `anyOfRefs` name only a few. `Section<T>` lists exactly what it accepts.
+   */
+  acceptsAnySection?: true;
   /** Property used to pick the active union branch (e.g. `type`). */
   discriminatorKey?: string;
   /**
@@ -286,6 +293,20 @@ function lookupManifestBlockSchema(
   return {};
 }
 
+/**
+ * Whether this meta knows the block at all — the exact question
+ * {@link lookupManifestBlockSchema} answers, since it returns `{}` for a
+ * resolveType it cannot place. Worth asking before rendering a form: a block
+ * the manifest has no entry for falls back to the site-wide schema, whose
+ * fields belong to no block in particular.
+ */
+export function hasManifestBlockSchema(
+  resolveType: string,
+  meta: LiveMeta,
+): boolean {
+  return Object.keys(lookupManifestBlockSchema(resolveType, meta)).length > 0;
+}
+
 /** Whether resolveType refers to a manifest `apps` block (legacy + site/apps aliases). */
 export function isResolvableManifestApp(
   meta: LiveMeta,
@@ -446,6 +467,20 @@ function buildSchema(
     return unwrapRefAliases(resolveRef(s.$ref), new Set([...seen, key]));
   };
 
+  /** True when `s` aliases the registry of every section (plain `Section`, not `Section<T>`). */
+  const refsSectionRegistry = (
+    s: RawSchema,
+    seen: Set<string> = new Set(),
+  ): boolean => {
+    if (typeof s.$ref !== "string") return false;
+    const key = s.$ref.split("/").pop() ?? "";
+    if (s.$ref === "#/root/sections" || key === SECTION_REF_DEF_KEY) {
+      return true;
+    }
+    if (!key || seen.has(key)) return false;
+    return refsSectionRegistry(resolveRef(s.$ref), new Set([...seen, key]));
+  };
+
   const inlineLoaderResolveType = (s: RawSchema): string | undefined => {
     const rtEnum = (
       (s.properties as RawSchema | undefined)?.__resolveType as
@@ -507,16 +542,20 @@ function buildSchema(
     s: RawSchema,
     seenRefs: Set<string> = new Set(),
     depth = 0,
+    /** Collects the `$ref` keys merged in, so the caller can treat them as entered (see buildProperty). */
+    mergedRefs?: Set<string>,
   ): RawSchema => {
     if (depth > MAX_COLLECT_PROPS_DEPTH) return {};
 
     if (typeof s.$ref === "string") {
       const key = s.$ref.split("/").pop() ?? "";
       if (seenRefs.has(key)) return {};
+      mergedRefs?.add(key);
       return collectProps(
         resolveRef(s.$ref),
         new Set([...seenRefs, key]),
         depth + 1,
+        mergedRefs,
       );
     }
 
@@ -538,7 +577,7 @@ function buildSchema(
       if (!Array.isArray(arr)) continue;
       for (const part of arr as RawSchema[]) {
         const carriedRequired = asStringArray(props.__required);
-        const partProps = collectProps(part, seenRefs, depth + 1);
+        const partProps = collectProps(part, seenRefs, depth + 1, mergedRefs);
         props = { ...props, ...partProps };
         // required is an intersection: only allOf members contribute.
         const merged =
@@ -640,6 +679,8 @@ function buildSchema(
     // would be silently dropped.
     let type: string | undefined;
     let unionLeaf: RawSchema | undefined;
+    // Items of a nullable union's array leaf: deco emits `T[] | null` as `anyOf: [{ $ref: "[T]" }, null]`, so the items live on the referenced def.
+    let unionLeafItems: RawSchema | undefined;
     // When set, `resolved.title` is a machine-generated intersection name, not a label.
     let suppressResolvedTitle = false;
     if (resolved.type) {
@@ -657,13 +698,19 @@ function buildSchema(
       } else if (nonNull.length === 1) {
         const first = nonNull[0]!;
         unionLeaf = first;
-        type = first.type
-          ? Array.isArray(first.type)
-            ? String(first.type[0])
-            : String(first.type)
-          : typeof first.$ref === "string"
-            ? "object"
-            : "string";
+        const leafDef = unwrapRefAliases(first);
+        if (typeof first.$ref === "string" && isArraySchemaBranch(leafDef)) {
+          type = "array";
+          unionLeafItems = leafDef.items as RawSchema | undefined;
+        } else {
+          type = first.type
+            ? Array.isArray(first.type)
+              ? String(first.type[0])
+              : String(first.type)
+            : typeof first.$ref === "string"
+              ? "object"
+              : "string";
+        }
       } else {
         // const-only branches: TypeScript string/number enum
         if (enumFromConsts) {
@@ -692,6 +739,10 @@ function buildSchema(
 
         // deco.cx inline loader branches
         const loaderBranches = nonNull.filter(isInlineLoaderBranch);
+        const acceptsAnySection =
+          refsSectionRegistry(v) ||
+          nonNull.some((b) => refsSectionRegistry(b)) ||
+          undefined;
 
         // Site `global` / page `sections`: plain section arrays with an optional
         // page multivariate flag branch. Prefer the array (admin hides the flag UI).
@@ -863,6 +914,7 @@ function buildSchema(
                   ? resolved.description
                   : undefined,
             anyOfRefs,
+            acceptsAnySection,
             plainSchema,
             hidden:
               isSchemaHidden(resolved) || isSchemaHidden(v) ? true : undefined,
@@ -1025,6 +1077,11 @@ function buildSchema(
                   ? def.description
                   : undefined,
               discriminatorValue,
+              // Read here, not from `schema`: a cyclic or deep branch has none.
+              discriminatorRequired: [
+                def,
+                ...((def.allOf as RawSchema[]) ?? []),
+              ].some((part) => asStringArray(part.required).includes("type")),
               // Type-discriminated branches have no module resolveType to
               // re-resolve from, so keep them eager regardless of union size.
               schema: eagerBranchSchema(def, depth + 1, nonNull.length, false),
@@ -1165,6 +1222,7 @@ function buildSchema(
           }
           return {
             type: "block-ref",
+            acceptsAnySection,
             title:
               typeof v.title === "string"
                 ? v.title
@@ -1221,7 +1279,7 @@ function buildSchema(
             }
             return {
               title: branchTitle(branch, `Option ${index + 1}`),
-              schema: buildProperty(branch, depth + 1),
+              schema: buildProperty(branch, depth + 1, unionSeen),
               discriminators: Object.keys(discriminators).length
                 ? discriminators
                 : undefined,
@@ -1266,12 +1324,25 @@ function buildSchema(
       type = "object";
     }
 
+    // `T | null` whose `T` re-enters an ancestor: `collectProps` drops the seen `$ref`, so expand it on demand instead of emitting an empty object.
+    const cyclicLeafRef =
+      type === "object" &&
+      typeof unionLeaf?.$ref === "string" &&
+      unionSeen.has(unionLeaf.$ref.split("/").pop() ?? "")
+        ? unionLeaf.$ref
+        : undefined;
+
     // Nested properties for object types (see MAX_STRUCTURE_DEPTH).
     let nestedProperties: Record<string, SchemaProperty> | undefined;
     let requiredKeys: string[] | undefined;
     let lazyBlock = false;
-    if (depth < MAX_STRUCTURE_DEPTH && !cyclicRef) {
-      const nestedRaw = collectProps(resolved);
+    if (depth < MAX_STRUCTURE_DEPTH && !cyclicRef && !cyclicLeafRef) {
+      // Merged union `$ref`s count as entered: a loader that is a branch of its own return type's fields re-expands exponentially otherwise.
+      const mergedRefs = new Set<string>();
+      const nestedRaw = collectProps(resolved, unionSeen, 0, mergedRefs);
+      const nestedSeen = mergedRefs.size
+        ? new Set([...unionSeen, ...mergedRefs])
+        : unionSeen;
       const rtEnum = (nestedRaw.__resolveType as RawSchema | undefined)?.enum;
       lazyBlock =
         Array.isArray(rtEnum) && rtEnum.length === 1 && rtEnum[0] === "lazy";
@@ -1286,7 +1357,7 @@ function buildSchema(
           nestedProperties[k] = buildProperty(
             raw as RawSchema,
             depth + 1,
-            unionSeen,
+            nestedSeen,
           );
         }
       }
@@ -1299,7 +1370,8 @@ function buildSchema(
       depth < MAX_STRUCTURE_DEPTH &&
       !cyclicRef
     ) {
-      const rawItems = resolved.items as RawSchema | undefined;
+      const rawItems =
+        (resolved.items as RawSchema | undefined) ?? unionLeafItems;
       if (rawItems) {
         // Pass the `$ref` itself so the cycle guard sees the item type.
         itemsSchema = buildProperty(rawItems, depth + 1, unionSeen);
@@ -1362,7 +1434,7 @@ function buildSchema(
         typeof v.$ref === "string" &&
         (type === "object" || type === "array" || resolved.type === "array")
           ? v.$ref
-          : undefined,
+          : cyclicLeafRef,
       hidden: isSchemaHidden(resolved) || isSchemaHidden(v) ? true : undefined,
       titleBy:
         typeof resolved.titleBy === "string"

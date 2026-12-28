@@ -1,11 +1,13 @@
 /**
  * POST /api/_github/webhook — GitHub event intake.
  *
- * Two consumers, one endpoint (GitHub Apps have exactly one webhook url):
+ * Three consumers, one endpoint (GitHub Apps have exactly one webhook url):
  *  - `push` refreshes tenant warm pools.
  *  - `check_suite` / `issue_comment` re-read the task board PR cards for the
  *    PR the event names, so CI results and a deploy bot's preview url reach the
  *    open dialog in about a second instead of on a poll.
+ *  - `pull_request` fires the automations whose `github_pull_request` starter
+ *    watches the repository (`automations/github-pull-request.ts`).
  *
  * OPTIONAL everywhere. Without `GITHUB_WEBHOOK_SECRET` the route answers 503
  * and both consumers still catch up on their own polling. Instance-level
@@ -18,7 +20,9 @@ import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getOrInitSharedRunner } from "@/sandbox/lifecycle";
+import type { AutomationEventDispatcher } from "@/automations/automation-event-dispatcher";
 import type { StudioContextFactory } from "@/automations/fire";
+import { githubPullRequestDelivery } from "@/automations/github-pull-request";
 import type { TaskBoardStorage } from "@/storage/task-board";
 import { refreshItemPrCards } from "@/tools/task-board/prs-get";
 
@@ -103,6 +107,7 @@ export function prRefsFromGithubEvent(
 export interface GithubWebhookDeps {
   taskBoard: () => TaskBoardStorage;
   contextFactory: () => StudioContextFactory;
+  automationEvents: () => AutomationEventDispatcher;
 }
 
 export function createGithubWebhookRoutes(deps: GithubWebhookDeps): Hono {
@@ -135,7 +140,11 @@ export function createGithubWebhookRoutes(deps: GithubWebhookDeps): Hono {
       const event = c.req.header("x-github-event");
       // 200-and-ignore everything we don't handle: GitHub retries on non-2xx,
       // and there is nothing to retry for an event nobody consumes.
-      if (event !== "push" && !PR_CARD_EVENTS.has(event ?? "")) {
+      if (
+        event !== "push" &&
+        event !== "pull_request" &&
+        !PR_CARD_EVENTS.has(event ?? "")
+      ) {
         return c.json({ ok: true, ignored: "event" });
       }
 
@@ -165,6 +174,25 @@ export function createGithubWebhookRoutes(deps: GithubWebhookDeps): Hono {
             ),
           );
         return c.json({ ok: true });
+      }
+
+      if (event === "pull_request") {
+        const delivery = githubPullRequestDelivery(payload);
+        if (!delivery) return c.json({ ok: true, ignored: "action" });
+        try {
+          const fired = await deps
+            .automationEvents()
+            .dispatchGithubPullRequest(
+              delivery,
+              c.req.header("x-github-delivery"),
+            );
+          return c.json({ ok: true, fired });
+        } catch (err) {
+          // Same reason as the PR card lookup below: answer 200 and let the
+          // delivery log carry the miss.
+          console.error("[github-webhook] pull_request dispatch failed:", err);
+          return c.json({ ok: true, fired: 0 });
+        }
       }
 
       const refs = prRefsFromGithubEvent(event ?? "", payload);

@@ -2,8 +2,9 @@
  * Send ONE more user turn onto an existing task run's thread, preserving its
  * context.
  *
- * Shared by the two callers that need it: the board-open stall recovery (finish
- * what you started) and the reviewer comment enforcement (record your pass).
+ * Shared by the callers that need it: the board-open stall recovery (finish
+ * what you started), the reviewer comment enforcement (record your pass), and
+ * a person's comment to a run (`mention-runs.ts`).
  * Everything is keyed off (caller-chosen) ids rather than fresh ones — the
  * message id makes the part write idempotent and the `workflowID` makes the
  * enqueue collapse — so a caller that re-runs every minute forever still
@@ -11,8 +12,6 @@
  * "already nudged" marker of its own.
  */
 
-import { taskRunMetadata } from "@/billing/subsidized-runs";
-import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
 import {
   assertAiBudget,
   FeatureNotInPlanError,
@@ -20,13 +19,14 @@ import {
 } from "@/core/plan-feature-gate";
 import { resolveTier } from "@/core/resolve-tier";
 import type { StudioContext } from "@/core/studio-context";
-import { enqueueThreadRun } from "@/dispatch-queue";
+import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
 import {
   RUN_CLASS_METADATA_KEY,
   type RunClass,
 } from "@/dispatch-queue/run-priority";
 import type { TaskBoardItem, Thread } from "@/storage/types";
 import { getDecopilotId } from "@decocms/shared/sdk";
+import { resolveTaskRunModel } from "./task-run-harness";
 
 export async function nudgeThreadTurn(
   ctx: StudioContext,
@@ -66,7 +66,13 @@ export async function nudgeThreadTurn(
   }
   await assertAiBudget(ctx, organizationId, "continuing a task agent");
 
-  const model = await resolveTier(ctx, "smart");
+  // The dispatch refuses anyone but the thread's owner, who stays the same when
+  // the card is handed to someone else or a teammate writes to the run.
+  const userId = thread.created_by;
+  const model =
+    thread.harness_id === "claude-code"
+      ? await resolveTaskRunModel(ctx, organizationId, userId, "claude-code")
+      : await resolveTier(ctx, "smart");
   const agentId = thread.virtual_mcp_id ?? getDecopilotId(organizationId);
 
   const requestMessage = {
@@ -80,49 +86,45 @@ export async function nudgeThreadTurn(
 
   // Persist the user turn before dispatch, for the same ordering reason as
   // `enqueueAgentRunForTask`: the projector can otherwise land the reply first
-  // and invert the two in the UI.
-  await new PartEmitter({
-    storage: ctx.storage.threads.messageParts(),
-    orgId: organizationId,
-    threadId: thread.id,
-    runId: thread.id,
-  }).emitRequestMessage(requestMessage);
-
-  await enqueueThreadRun(
-    {
-      threadId: thread.id,
-      source: "background-tool",
-      request: {
-        messages: [requestMessage],
-        models: {
-          credentialId: model.credentialId,
-          thinking: { id: model.modelId, title: model.modelMeta.title },
-        },
-        agent: { id: agentId, ...(opts.agent ?? {}) },
-        temperature: 0.5,
-        toolApprovalLevel: "auto",
-        mode: "default",
-        organizationId,
-        userId: item.assignedBy ?? item.createdBy,
-        // The thread's OWN runtime, not a hardcoded Decopilot: a Super Agent
-        // task on an org with a repo runs `claude-code`, and dispatching it as
-        // Decopilot would answer with a different agent than the one that did
-        // the work.
-        harnessId:
-          thread.harness_id === "claude-code" ? "claude-code" : "decopilot",
-        // The branch the previous run was dispatched on, so the re-prompt lands
-        // in a sandbox on the SAME checkout (`resolveSandboxBranch` needs the
-        // explicit bare `thread:<id>` key for a run that started repo-less and
-        // bound one mid-run with `TASK_ADD_REPO`; every other case re-derives
-        // to the same value).
-        ...(thread.branch ? { branch: thread.branch } : {}),
-        taskId: thread.id,
-        runMetadata: {
-          ...taskRunMetadata(item),
-          ...(opts.runClass ? { [RUN_CLASS_METADATA_KEY]: opts.runClass } : {}),
-        },
+  // and invert the two in the UI. `deliverToThread` stores it before it
+  // enqueues.
+  await deliverToThread(ctx, {
+    organizationId,
+    thread,
+    message: requestMessage,
+    mode: "queue",
+    persist: "always",
+    workflowID: opts.workflowID,
+    source: "background-tool",
+    buildRequest: async (message) => ({
+      messages: [message],
+      models: {
+        credentialId: model.credentialId,
+        thinking: { id: model.modelId, title: model.modelMeta.title },
       },
-    },
-    { workflowID: opts.workflowID },
-  );
+      agent: { id: agentId, ...(opts.agent ?? {}) },
+      temperature: 0.5,
+      toolApprovalLevel: "auto",
+      mode: "default",
+      organizationId,
+      userId,
+      // The thread's OWN runtime, not a hardcoded Decopilot: a Super Agent
+      // task on an org with a repo runs `claude-code`, and dispatching it as
+      // Decopilot would answer with a different agent than the one that did
+      // the work.
+      harnessId:
+        thread.harness_id === "claude-code" ? "claude-code" : "decopilot",
+      // The branch the previous run was dispatched on, so the re-prompt lands
+      // in a sandbox on the SAME checkout (`resolveSandboxBranch` needs the
+      // explicit bare `thread:<id>` key for a run that started repo-less and
+      // bound one mid-run with `TASK_ADD_REPO`; every other case re-derives
+      // to the same value).
+      ...(thread.branch ? { branch: thread.branch } : {}),
+      taskId: thread.id,
+      runMetadata: {
+        taskBoardItemId: item.id,
+        ...(opts.runClass ? { [RUN_CLASS_METADATA_KEY]: opts.runClass } : {}),
+      },
+    }),
+  });
 }

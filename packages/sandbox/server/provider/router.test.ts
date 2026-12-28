@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { sleep } from "@decocms/shared/std";
 import { FreestyleApiError } from "freestyle";
 import { ConfigRequestError } from "../daemon-client";
 import type { SandboxProvider } from "./agent-sandbox";
+import { SandboxClaimStuckError } from "./agent-sandbox/constants";
 import {
   handleShare,
   type OwningSandboxProvider,
@@ -29,15 +30,19 @@ function fake(
     alive?: boolean;
     capacity?: boolean;
     owns?: boolean | Error;
+    aliveError?: Error;
     ensureError?: Error;
     pools?: { tenant: string; image: string }[];
   } = {},
 ) {
   const calls: string[] = [];
+  const ensureOpts: EnsureOptions[] = [];
   const provider = {
     calls,
-    ensure: async () => {
+    ensureOpts,
+    ensure: async (_id: unknown, opts: EnsureOptions = {}) => {
       calls.push("ensure");
+      ensureOpts.push(opts);
       if (state.ensureError) throw state.ensureError;
       return {
         handle: HANDLE,
@@ -47,8 +52,16 @@ function fake(
         provider: kind === "fs" ? "freestyle" : "kubernetes",
       };
     },
-    alive: async () => state.alive ?? false,
-    hasSchedulableCapacity: async () => state.capacity ?? true,
+    alive: async () => {
+      calls.push("alive");
+      if (state.aliveError) throw state.aliveError;
+      return state.alive ?? false;
+    },
+    hasSchedulableCapacity: async () => {
+      calls.push("capacity");
+      if (state.aliveError) throw state.aliveError;
+      return state.capacity ?? true;
+    },
     owns: async () => {
       calls.push("owns");
       if (state.owns instanceof Error) throw state.owns;
@@ -61,10 +74,34 @@ function fake(
     getPreviewUrl: async () => kind,
     close: () => {},
   };
-  return provider as unknown as OwningSandboxProvider & { calls: string[] };
+  return provider as unknown as OwningSandboxProvider & {
+    calls: string[];
+    ensureOpts: EnsureOptions[];
+  };
 }
 
 describe("SandboxProviderRouter", () => {
+  test("lists both providers' sandboxes for the credential push", () => {
+    const listing = (handle: string) => ({
+      handle,
+      tenant: { orgId: "o", userId: "u" },
+      repos: [{ repositoryId: "r" }],
+      orgFs: false,
+    });
+    const router = new SandboxProviderRouter({
+      kubernetes: Object.assign(fake("k8s"), {
+        listSandboxes: () => [listing("pod")],
+      }),
+      freestyle: Object.assign(fake("fs"), {
+        listSandboxes: () => [listing("vm")],
+      }),
+    });
+    expect(router.listSandboxes().map((l) => l.handle)).toEqual(["pod", "vm"]);
+    expect(
+      new SandboxProviderRouter({ freestyle: fake("fs") }).listSandboxes(),
+    ).toEqual([]);
+  });
+
   test("honors the requested provider for a new sandbox", async () => {
     const router = new SandboxProviderRouter({
       kubernetes: fake("k8s"),
@@ -199,6 +236,43 @@ describe("SandboxProviderRouter", () => {
     });
   });
 
+  test("stops waiting on an unreachable Kubernetes API, and asks again later", async () => {
+    let now = 0;
+    const kubernetes = fake("k8s", { aliveError: new Error("502 sandbox op") });
+    const router = new SandboxProviderRouter(
+      { kubernetes, freestyle: fake("fs") },
+      { now: () => now },
+    );
+    const place = (i: number) => kindOf(router, `h-${i}`, {});
+
+    // Each failed placement probes alive and capacity; three failures open it.
+    expect(await place(0)).toBe("freestyle");
+    expect(await place(1)).toBe("freestyle");
+    kubernetes.calls.length = 0;
+    expect(await place(2)).toBe("freestyle");
+    expect(kubernetes.calls).toEqual([]);
+
+    now += 30_000;
+    expect(await place(3)).toBe("freestyle");
+    expect(kubernetes.calls).toContain("alive");
+  });
+
+  test("a live Kubernetes sandbox is found again once its API answers", async () => {
+    let now = 0;
+    const state: { alive: boolean; aliveError?: Error } = {
+      alive: true,
+      aliveError: new Error("502 sandbox op"),
+    };
+    const router = new SandboxProviderRouter(
+      { kubernetes: fake("k8s", state), freestyle: fake("fs") },
+      { now: () => now },
+    );
+    for (let i = 0; i < 3; i++) await kindOf(router, HANDLE, {});
+    state.aliveError = undefined;
+    now += 30_000;
+    expect(await kindOf(router, HANDLE, {})).toBe("kubernetes");
+  });
+
   test("a live Kubernetes sandbox is placed without asking Freestyle", async () => {
     const freestyle = fake("fs");
     const router = new SandboxProviderRouter({
@@ -226,20 +300,18 @@ describe("SandboxProviderRouter", () => {
     });
   });
 
-  test("falls back to Kubernetes when Freestyle fails", async () => {
+  test("a failed Freestyle ensure never moves to Kubernetes", async () => {
+    const kubernetes = fake("k8s");
     const router = new SandboxProviderRouter({
-      kubernetes: fake("k8s"),
+      kubernetes,
       freestyle: fake("fs", {
         ensureError: new FreestyleApiError(429, { code: "RATE_LIMITED" }),
       }),
     });
-    const sb = await router.ensure(ID, { provider: "freestyle" });
-    expect(sb.provider).toBe("kubernetes");
-    expect(sb.placement).toEqual({
-      reason: "fallback",
-      fallbackFrom: "freestyle",
-    });
-    expect(await router.getPreviewUrl(HANDLE)).toBe("k8s");
+    await expect(
+      router.ensure(ID, { provider: "freestyle" }),
+    ).rejects.toBeInstanceOf(FreestyleApiError);
+    expect(kubernetes.calls).not.toContain("ensure");
   });
 
   test("falls back to Freestyle when Kubernetes has no capacity", async () => {
@@ -266,21 +338,6 @@ describe("SandboxProviderRouter", () => {
       ConfigRequestError,
     );
     expect(freestyle.calls).not.toContain("ensure");
-  });
-
-  test("a resume that falls back deletes the old sandbox", async () => {
-    const freestyle = fake("fs", {
-      owns: true,
-      ensureError: new FreestyleApiError(503, { code: "UNAVAILABLE" }),
-    });
-    const router = new SandboxProviderRouter({
-      kubernetes: fake("k8s"),
-      freestyle,
-    });
-    const sb = await router.ensure(ID, {});
-    expect(sb.provider).toBe("kubernetes");
-    await sleep(0);
-    expect(freestyle.calls).toContain("delete");
   });
 
   test("Android never goes to Freestyle, even on failure", async () => {
@@ -314,5 +371,109 @@ describe("SandboxProviderRouter", () => {
       reason: "existing",
     });
     expect(kubernetes.calls).toContain("delete");
+  });
+
+  test("an existing Kubernetes claim that never becomes ready moves to Freestyle", async () => {
+    // The provider deletes the stuck claim and fails instead of recreating it
+    // on Kubernetes, where it would get stuck the same way.
+    const kubernetes = fake("k8s", {
+      alive: true,
+      ensureError: new SandboxClaimStuckError(
+        `claim ${HANDLE} never became ready`,
+      ),
+    });
+    const freestyle = fake("fs");
+    const router = new SandboxProviderRouter(
+      { kubernetes, freestyle },
+      { freestyleShare: 1 },
+    );
+    const sb = await router.ensure(ID, {});
+    expect(kubernetes.ensureOpts[0]?.onStuckClaim).toBe("fail");
+    expect(sb.provider).toBe("freestyle");
+    expect(sb.placement).toEqual({
+      reason: "fallback",
+      fallbackFrom: "kubernetes",
+    });
+    // Freestyle builds its own sandbox; the hint is for Kubernetes only.
+    expect(freestyle.ensureOpts[0]?.onStuckClaim).toBeUndefined();
+    await sleep(0);
+    expect(kubernetes.calls).toContain("delete");
+  });
+
+  test("a claim placed by the split moves too; a requested or Android one is recreated", async () => {
+    const share = handleShare(HANDLE);
+    const split = fake("k8s");
+    await new SandboxProviderRouter(
+      { kubernetes: split, freestyle: fake("fs") },
+      { freestyleShare: Math.max(0, share - 0.01) },
+    ).ensure(ID, {});
+    expect(split.ensureOpts[0]?.onStuckClaim).toBe("fail");
+
+    const requested = fake("k8s");
+    await new SandboxProviderRouter({
+      kubernetes: requested,
+      freestyle: fake("fs"),
+    }).ensure(ID, { provider: "kubernetes" });
+    expect(requested.ensureOpts[0]?.onStuckClaim).toBeUndefined();
+
+    const android = fake("k8s", { alive: true });
+    await new SandboxProviderRouter({
+      kubernetes: android,
+      freestyle: fake("fs"),
+    }).ensure(ID, { sandboxImage: "android" });
+    expect(android.ensureOpts[0]?.onStuckClaim).toBeUndefined();
+
+    const alone = fake("k8s", { alive: true });
+    await new SandboxProviderRouter({ kubernetes: alone }).ensure(ID, {});
+    expect(alone.ensureOpts[0]?.onStuckClaim).toBeUndefined();
+  });
+
+  test("logs each placement with its handle and reason", async () => {
+    const lines: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((...args) => {
+      lines.push(args.join(" "));
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const router = new SandboxProviderRouter(
+        {
+          kubernetes: fake("k8s", {
+            alive: true,
+            ensureError: new SandboxClaimStuckError("stuck"),
+          }),
+          freestyle: fake("fs"),
+        },
+        { freestyleShare: 1 },
+      );
+      await router.ensure(ID, {});
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+    expect(lines).toContain(
+      `[SandboxProviderRouter] place ${HANDLE} on kubernetes (existing)`,
+    );
+    expect(lines).toContain(
+      `[SandboxProviderRouter] place ${HANDLE} on freestyle (fallback from kubernetes)`,
+    );
+  });
+
+  test("two ensures for one handle land on one provider", async () => {
+    const fsState: { owns?: boolean } = {};
+    const freestyle = fake("fs", fsState);
+    const create = freestyle.ensure.bind(freestyle);
+    freestyle.ensure = async (...args) => {
+      await sleep(20);
+      fsState.owns = true;
+      return create(...args);
+    };
+    const kubernetes = fake("k8s");
+    const router = new SandboxProviderRouter({ kubernetes, freestyle });
+    const [a, b] = await Promise.all([
+      router.ensure(ID, { provider: "freestyle" }),
+      router.ensure(ID, { provider: "kubernetes" }),
+    ]);
+    expect([a.previewUrl, b.previewUrl]).toEqual(["fs", "fs"]);
+    expect(kubernetes.calls).not.toContain("ensure");
   });
 });

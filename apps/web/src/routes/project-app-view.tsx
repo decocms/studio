@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 import {
   getGatewayClientId,
   stripToolNamespace,
@@ -7,13 +8,13 @@ import {
   useProjectContext,
   useMCPClient,
   useMCPToolsList,
-  useMCPToolCall,
+  useMCPToolCallQuery,
 } from "@/sdk";
 import type {
   McpUiDisplayMode,
   McpUiMessageRequest,
 } from "@modelcontextprotocol/ext-apps";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { contentBlocksToTiptapDoc } from "@decocms/shared/mcp-apps/content-blocks";
 import { MCPAppRenderer } from "@/mcp-apps/mcp-app-renderer";
 import {
@@ -23,12 +24,18 @@ import {
 import { useChatStream, useChatPrefs } from "@/components/chat/context.tsx";
 import { usePanelActions } from "@/layouts/shell-layout";
 import {
-  parseAppArgs,
+  type AppArgs,
   resolveAppArgs,
   resolveAppNavigateTarget,
 } from "@/routes/project-app-navigate.ts";
 import { ConnectSourceDialog } from "@/routes/reports-onboarding/connect-source-dialog.tsx";
 import { useNavigate } from "@tanstack/react-router";
+import type { McpHostProject } from "@/mcp-apps/use-app-bridge.ts";
+import { useProjectScope } from "@/hooks/use-project-scope";
+import {
+  projectAppContext,
+  projectToolArgs,
+} from "@/routes/project-app-context.ts";
 import { useState } from "react";
 
 function AppRenderer({
@@ -37,6 +44,8 @@ function AppRenderer({
   tool,
   connectionId,
   orgId,
+  orgSlug,
+  project,
   args,
   searchArgs,
 }: {
@@ -51,9 +60,15 @@ function AppRenderer({
   };
   connectionId: string;
   orgId?: string;
+  orgSlug: string;
+  /** Editor v8 only: the project the app is opened in. */
+  project?: McpHostProject;
   args?: Record<string, unknown>;
-  searchArgs?: string;
+  searchArgs?: AppArgs;
 }) {
+  // The cacheable GET (ETag, IndexedDB warm start) serves every connection but
+  // Studio's own `_self` one, which keeps the JSON-RPC read.
+  const viaGet = !connectionId.endsWith("_self");
   const navigate = useNavigate();
   const { sendMessage } = useChatStream();
   const { setAppContext, clearAppContext } = useChatPrefs();
@@ -77,14 +92,24 @@ function AppRenderer({
   };
   const [initialSearchArgs] = useState(searchArgs);
   const toolInput = {
+    ...(project && projectToolArgs(tool.inputSchema, project)),
     ...args,
-    ...(tool.annotations?.readOnlyHint && parseAppArgs(initialSearchArgs)),
+    ...(tool.annotations?.readOnlyHint && initialSearchArgs),
   };
-  const { data: toolResult } = useMCPToolCall({
+  // Not suspending: the app's HTML loads and its iframe boots while the entry
+  // tool runs (they don't depend on each other); the bridge sends the result to
+  // the view when it lands. A failed call reaches the view as a tool error.
+  const call = useMCPToolCallQuery({
     client,
     toolName: tool.name,
     toolArguments: toolInput,
   });
+  const toolResult: CallToolResult | undefined = call.error
+    ? {
+        isError: true,
+        content: [{ type: "text", text: call.error.message }],
+      }
+    : call.data;
 
   const clientId = getGatewayClientId(tool._meta);
   const strippedName = stripToolNamespace(tool.name, clientId);
@@ -138,6 +163,9 @@ function AppRenderer({
       <MCPAppRenderer
         resourceURI={resourceURI}
         orgId={orgId}
+        orgSlug={viaGet ? orgSlug : undefined}
+        connectionId={viaGet ? connectionId : undefined}
+        project={project}
         toolInfo={{ tool: strippedTool }}
         toolInput={toolInput}
         toolResult={toolResult}
@@ -166,13 +194,22 @@ export function AppViewContent({
   toolName,
   args,
   searchArgs,
+  view,
 }: {
   connectionId: string;
   toolName: string;
   args?: Record<string, unknown>;
-  searchArgs?: string;
+  searchArgs?: AppArgs;
+  /** Editor v8: the app section to open (hostContext.view). */
+  view?: string;
 }) {
   const { org } = useProjectContext();
+  const project = projectAppContext(
+    useCurrentProjectEditorV8(),
+    org.slug,
+    useProjectScope().project?.metadata?.siteSlug,
+    view,
+  );
   const client = useMCPClient({
     connectionId,
     orgId: org.id,
@@ -220,6 +257,8 @@ export function AppViewContent({
       tool={tool}
       connectionId={connectionId}
       orgId={org.id}
+      orgSlug={org.slug}
+      project={project}
       args={args}
       searchArgs={searchArgs}
     />

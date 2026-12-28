@@ -1,4 +1,9 @@
 import type { UIMessageChunk } from "ai";
+import {
+  studioCliOutput,
+  studioToolCallFromCodexCommand,
+  studioUiToolCall,
+} from "./studio-cli";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -10,10 +15,27 @@ export function record(value: unknown): Record<string, unknown> {
 
 function tool(
   item: Record<string, unknown>,
-): { name: string; input: unknown } | null {
+  studioCli: boolean,
+  connectionApps: boolean,
+): {
+  name: string;
+  input: unknown;
+  studioCli?: true;
+  connectionId?: string;
+} | null {
   switch (item.type) {
-    case "commandExecution":
+    case "commandExecution": {
+      const call = studioCli
+        ? studioToolCallFromCodexCommand(item.command)
+        : null;
+      if (call) {
+        return {
+          ...(connectionApps ? studioUiToolCall(call) : call),
+          studioCli: true,
+        };
+      }
       return { name: "bash", input: { command: item.command, cwd: item.cwd } };
+    }
     case "fileChange":
       return { name: "edit", input: { changes: item.changes } };
     case "mcpToolCall":
@@ -55,6 +77,15 @@ export class CodexChunkTranslator {
   private usageBaseline:
     | { input: number; output: number; cached: number }
     | undefined;
+
+  /** `studioCli`: a command that is one `decocms tools call` renders as that tool. */
+  constructor(
+    private readonly options: {
+      studioCli?: boolean;
+      /** Editor v8: `CONNECTION_TOOL_CALL` renders as the connection's tool. */
+      connectionApps?: boolean;
+    } = {},
+  ) {}
 
   close(): UIMessageChunk[] {
     const chunks: UIMessageChunk[] = [];
@@ -205,7 +236,11 @@ export class CodexChunkTranslator {
     const id = item.id;
     const done = method === "item/completed";
     const chunks: UIMessageChunk[] = [];
-    const call = tool(item);
+    const call = tool(
+      item,
+      Boolean(this.options.studioCli),
+      Boolean(this.options.connectionApps),
+    );
     if (call) {
       if (!this.calls.has(id)) {
         chunks.push(...this.close(), {
@@ -216,7 +251,39 @@ export class CodexChunkTranslator {
         });
         this.calls.add(id);
       }
-      if (done) {
+      if (done && call.studioCli) {
+        const output =
+          typeof item.aggregatedOutput === "string"
+            ? item.aggregatedOutput
+            : "";
+        const failed = item.status !== "completed" || item.exitCode !== 0;
+        chunks.push(
+          failed
+            ? {
+                type: "tool-output-error",
+                toolCallId: id,
+                errorText:
+                  output.trim() ||
+                  `decocms exited with ${item.exitCode == null ? `status ${String(item.status)}` : `code ${String(item.exitCode)}`}`,
+              }
+            : {
+                type: "tool-output-available",
+                toolCallId: id,
+                output: studioCliOutput(output),
+              },
+          ...(call.connectionId
+            ? [
+                {
+                  type: "data-tool-metadata" as const,
+                  id,
+                  data: { _meta: { connectionId: call.connectionId } },
+                },
+              ]
+            : []),
+          { type: "finish-step" },
+          { type: "start-step" },
+        );
+      } else if (done) {
         const failed =
           item.status === "failed" ||
           item.status === "declined" ||

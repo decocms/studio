@@ -16,6 +16,8 @@ import { z } from "zod";
 import type { SandboxRecord } from "@decocms/shared/sdk";
 import {
   composeSandboxRef,
+  type EnsureOptions,
+  type Sandbox,
   type SandboxProviderKind,
   type SandboxPurpose,
   type Workload,
@@ -84,6 +86,10 @@ import { getPublicUrl } from "../../core/server-constants";
 import { mintOrgFsConfigJson } from "../../file-storage/mount/provisioning";
 import { setSandboxMapEntry } from "./sandbox-map";
 import { lookupRecordedSandbox } from "./recorded-sandbox";
+import {
+  rotateReusedSandboxGitCredential,
+  SandboxTokenRejectedError,
+} from "./sync-git-credentials";
 import {
   cloneInfoForRepository,
   findRepositoryForBinding,
@@ -247,6 +253,36 @@ export const SANDBOX_START = defineTool({
 });
 
 /**
+ * Reuse returns before `provider.ensure`, the only place a sandbox otherwise
+ * gets a fresh git token. Best-effort: the turn still runs on the old token.
+ * Returns false when the daemon rejected Studio's token, so the caller rebinds
+ * the sandbox through `provider.ensure` instead of reusing it.
+ */
+async function rotateGitCredentialOnReuse(
+  ctx: StudioContext,
+  runner: SandboxProvider,
+  handle: string,
+  threadId: string | undefined,
+  metadata: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    const repository =
+      (await getThreadRepository(ctx, threadId)) ??
+      (metadata as RepositoryMetadata).repository ??
+      null;
+    if (!repository) return true;
+    await rotateReusedSandboxGitCredential(ctx, runner, handle, repository);
+  } catch (err) {
+    if (err instanceof SandboxTokenRejectedError) return false;
+    console.warn(
+      "[ensureSandbox] git credential rotation on reuse failed",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  return true;
+}
+
+/**
  * Lazy provisioner for the always-on sandbox tools path. Mirrors SANDBOX_START's
  * flow but: (a) tolerates a missing GitHub repo (boots a blank sandbox),
  * and (b) takes a fast path when the existing sandboxMap entry already
@@ -281,7 +317,7 @@ export async function ensureSandbox(
      * not about the sandbox. Not fired on the resume fast path — no pod was
      * bound there, so a caller keeps whatever it already assumed.
      */
-    onBound?: (info: { warmPoolAdopted: boolean }) => void;
+    onBound?: (info: Pick<Sandbox, "warmPoolAdopted" | "recovered">) => void;
     /**
      * Skip the resume fast path, for a caller that just lost this sandbox
      * mid-turn. A claim or VM that still exists says nothing about the daemon
@@ -290,6 +326,8 @@ export async function ensureSandbox(
      * it.
      */
     revalidate?: boolean;
+    /** See `EnsureOptions.recover`. Needs `revalidate`. */
+    recover?: EnsureOptions["recover"];
   },
   ctx: StudioContext,
 ): Promise<SandboxRecord> {
@@ -309,13 +347,30 @@ export async function ensureSandbox(
   // A recorded entry is trusted only if a pod actually answers at it. Nothing
   // but SANDBOX_DELETE removes a cell, so an evicted pod leaves one behind
   // forever; probing it is what makes that self-healing rather than sticky.
-  if (existing && !input.revalidate) {
+  let revalidate = input.revalidate === true;
+  if (existing && !revalidate) {
     // A probe that ERRORS is not evidence the pod is gone — treat it as alive,
     // the same way the events handler does. Reaping on a throttled control-plane
     // call would tear down a healthy sandbox and re-clone it from scratch.
     const alive = await runner.alive(existing.sandboxHandle).catch(() => true);
-    if (alive) return existing;
-    if (agentEntry) {
+    // A stale sandbox goes on to `ensure`, which replaces it.
+    const stale =
+      alive &&
+      ((await runner.stale?.(existing.sandboxHandle).catch(() => false)) ??
+        false);
+    if (stale) {
+      revalidate = true;
+    } else if (alive) {
+      const accepted = await rotateGitCredentialOnReuse(
+        ctx,
+        runner,
+        existing.sandboxHandle,
+        recordThreadId,
+        metadata,
+      );
+      if (accepted) return existing;
+      revalidate = true;
+    } else if (agentEntry) {
       await removeSandboxMapEntry(
         ctx.storage.virtualMcps,
         input.virtualMcpId,
@@ -372,9 +427,10 @@ export async function ensureSandbox(
       metadata,
       repository: primary,
       threadRepos,
-      existing: input.revalidate ? existing : null,
+      existing: revalidate ? existing : null,
       runner,
       ...(input.purpose ? { purpose: input.purpose } : {}),
+      recover: input.recover,
     });
   let provisioned: Awaited<ReturnType<typeof provision>>;
   try {
@@ -396,7 +452,7 @@ export async function ensureSandbox(
     });
     provisioned = await provision(null);
   }
-  input.onBound?.({ warmPoolAdopted: provisioned.warmPoolAdopted });
+  input.onBound?.(provisioned);
   return provisioned.entry;
 }
 
@@ -422,6 +478,7 @@ type StartParams = {
   purpose?: SandboxPurpose;
   /** See SANDBOX_START's `provider`. */
   provider?: SandboxProviderKind;
+  recover?: EnsureOptions["recover"];
 };
 
 /**
@@ -528,6 +585,7 @@ async function provisionSandbox(params: StartParams): Promise<{
   entry: SandboxRecord;
   isNewVm: boolean;
   warmPoolAdopted: boolean;
+  recovered?: Sandbox["recovered"];
 }> {
   const {
     ctx,
@@ -567,8 +625,15 @@ async function provisionSandbox(params: StartParams): Promise<{
       })
     : null;
 
-  let { runtime, packageManager, port, packageManagerPath, apps } =
-    resolveRuntimeConfig(metadata);
+  let {
+    runtime,
+    packageManager,
+    port,
+    packageManagerPath,
+    apps,
+    installCommand,
+    devCommand,
+  } = resolveRuntimeConfig(metadata);
 
   // Submodules and private package deps live in repos a per-repo clone token
   // can't reach. Read off the ORG, not this agent: a task-board run's sandbox
@@ -758,6 +823,8 @@ async function provisionSandbox(params: StartParams): Promise<{
           packageManager,
           ...(port !== null ? { devPort: Number(port) } : {}),
           ...(packageManagerPath ? { packageManagerPath } : {}),
+          ...(installCommand ? { installCommand } : {}),
+          ...(devCommand ? { devCommand } : {}),
           ...(orgFlagEnabled(orgSettings?.flags, "multi_app_preview")
             ? { apps }
             : {}),
@@ -837,11 +904,30 @@ async function provisionSandbox(params: StartParams): Promise<{
           // omitted workload still installed (404 packages, competing with the run
           // that only wanted the checkout).
           cloneOnly,
-          ...(orgFlagEnabled(orgSettings?.flags, "sandbox_repo_snapshots")
-            ? { repoSnapshot: true }
+          // Every org: a new Freestyle sandbox forks its repo's snapshot,
+          // already cloned, installed and serving. While the default branch's
+          // head has none, it forks the previous one when the claim's checkout
+          // fetches, or with `sandbox_snapshot_fallback` brings it to the
+          // head first; otherwise it clones fresh (see pickRepoSnapshot).
+          // STUDIO_SANDBOX_REPO_SNAPSHOTS=false turns it off fleet-wide.
+          ...(getSettings().sandboxRepoSnapshotsEnabled
+            ? {
+                repoSnapshot: true,
+                ...(orgFlagEnabled(
+                  orgSettings?.flags,
+                  "sandbox_snapshot_fallback",
+                )
+                  ? { repoSnapshotFallback: true }
+                  : {}),
+              }
             : {}),
           ...(purpose ? { purpose } : {}),
           ...(provider ? { provider } : {}),
+          ...(params.recover ? { recover: params.recover } : {}),
+          // Absent is `medium`; the metadata column is JSON, so only `small` is trusted.
+          ...((metadata as RuntimeConfigMeta).runtime?.vmSize === "small"
+            ? { vmSize: "small" as const }
+            : {}),
           ...(sandboxImage !== "default" ? { sandboxImage } : {}),
           tenant: {
             orgId,
@@ -898,6 +984,8 @@ async function provisionSandbox(params: StartParams): Promise<{
       port: runtimePort,
       path: runtimePath,
       apps: workload?.apps ?? null,
+      installCommand,
+      devCommand,
     },
   };
 
@@ -922,7 +1010,8 @@ async function provisionSandbox(params: StartParams): Promise<{
   mark("map-writes");
   // Different handle = new sandbox (stale entry / orphan recovery / state miss).
   const isNewVm = !existing || existing.sandboxHandle !== sandbox.handle;
-  return { entry, isNewVm, warmPoolAdopted: sandbox.warmPoolAdopted };
+  const { warmPoolAdopted, recovered } = sandbox;
+  return { entry, isNewVm, warmPoolAdopted, recovered };
 }
 
 /**
@@ -1059,7 +1148,7 @@ const CAPACITY_POLL_MS = 5_000;
  * retrying. The status stays in the message for the logs; `cause` keeps the
  * original for anything that wants it.
  */
-async function ensureOrRephrase(
+export async function ensureOrRephrase(
   runner: SandboxProvider,
   ...args: Parameters<SandboxProvider["ensure"]>
 ): Promise<Awaited<ReturnType<SandboxProvider["ensure"]>>> {
@@ -1074,7 +1163,7 @@ async function ensureOrRephrase(
   }
 }
 
-async function waitForSchedulableCapacity(
+export async function waitForSchedulableCapacity(
   runner: SandboxProvider,
 ): Promise<void> {
   const deadline = Date.now() + CAPACITY_WAIT_MS;

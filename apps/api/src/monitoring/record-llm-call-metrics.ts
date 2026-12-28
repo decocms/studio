@@ -25,6 +25,12 @@ export function recordLlmCallMetrics(params: {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /**
+   * The monitoring source this call is attributed to. Defaults to Decopilot;
+   * the Plan engine's AI service passes `AI_SERVICE_CONNECTION_ID` so its spend
+   * is differentiated from Decopilot and MCP tool calls in the same dashboards.
+   */
+  connectionId?: string;
 }): void {
   const {
     ctx,
@@ -36,12 +42,13 @@ export function recordLlmCallMetrics(params: {
     outputTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    connectionId = DECOPILOT_CONNECTION_ID,
   } = params;
 
   if (!organizationId || !modelId) return;
 
   const attributes = {
-    "connection.id": DECOPILOT_CONNECTION_ID,
+    "connection.id": connectionId,
     "tool.name": modelId,
     "organization.id": organizationId,
     status: isError ? "error" : "success",

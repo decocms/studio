@@ -118,7 +118,7 @@ The suite uses `fullyParallel`. CI caps Playwright at four workers because each
 worker opens a Postgres client alongside the application pool. Treat the worker
 count as part of the database connection budget.
 
-Email domain is the one shared namespace used by auto-domain-join behavior, so
+Email domain is the one shared namespace used by domain request-to-join behavior, so
 those tests generate a unique domain for every run.
 
 CI supplies PostgreSQL, NATS with JetStream, and MinIO. For local runs, use
@@ -136,4 +136,4 @@ that this suite owns.
 
 - [Testing policy](../../TESTING.md)
 - [Repository guidelines](../../AGENTS.md)
-- [E2E workflow](../../.github/workflows/e2e.yml)
+- [CI workflow](../../.github/workflows/test.yml) (the `e2e` jobs run in the merge queue)

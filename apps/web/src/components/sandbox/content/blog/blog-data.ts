@@ -11,7 +11,15 @@
  * shared `useSaveBlock`/`useDeleteBlock`, whose `decoBlockFilePath` already
  * reproduces that encoding.
  */
+import { localDay, normalizePostDates } from "./post-dates";
 import { sanitizeSiteUrl } from "@decocms/shared/deco-site-production-url";
+import {
+  isPlanningPostKey,
+  livePostKey,
+  PLANNING_POST_KEY_PREFIX,
+  planningPostKey,
+  postIdOfKey,
+} from "./blog-post-id";
 import {
   CAMPAIGN_OBJECTIVES,
   CAMPAIGN_STATUSES,
@@ -28,6 +36,8 @@ import { BRAND_EVIDENCE_MAX_BLOCKS } from "@decocms/shared/blog-brand-evidence";
 import type { TFunction, TranslationKey } from "@/i18n/use-t.ts";
 import type { LiveMeta } from "@/components/sections-editor/resolve-schema";
 import { resolveBlockSchemaMetadata } from "@/components/sections-editor/resolve-schema";
+import { shouldSkipSectionResolveType } from "@/components/sections-editor/section-catalog";
+import { z } from "zod";
 import { writeProductListIds } from "./blocks/product-loader-utils";
 import type { PageEntry } from "@/components/sections-editor/page-list";
 import {
@@ -55,6 +65,16 @@ export const BLOG_SINGULAR: Record<BlogKind, string> = {
   posts: "post",
   authors: "author",
   categories: "category",
+};
+
+/**
+ * The name a freshly created record is stored with (`emptyBlogPayload`) — a
+ * stand-in until someone names it, never a name two records can clash on.
+ */
+const PLACEHOLDER_NAME: Record<BlogKind, string> = {
+  posts: "Untitled post",
+  authors: "New author",
+  categories: "New category",
 };
 
 export function isBlogKind(id: string): id is BlogKind {
@@ -105,6 +125,11 @@ function kindOfResolveType(resolveType: unknown): BlogKind | null {
     : null;
 }
 
+/** A post, author or category block's type. */
+export function isBlogRecordType(type: string): boolean {
+  return kindOfResolveType(type) !== null;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -122,7 +147,7 @@ function entryLabelAndSubtitle(
   switch (kind) {
     case "posts":
       return {
-        label: str(payload.title) || "Untitled post",
+        label: str(payload.title) || PLACEHOLDER_NAME.posts,
         subtitle: str(payload.slug),
         missing: missingPostFields(payload),
       };
@@ -175,7 +200,10 @@ export function scanBlogEntries(
     // The RAW name, not the label: two untitled records share its fallback.
     nameKeys.push({
       entry,
-      key: normalizeTitleKey(str(payload[kind === "posts" ? "title" : "name"])),
+      key: duplicateNameKey(
+        kind,
+        str(payload[kind === "posts" ? "title" : "name"]),
+      ),
     });
   }
   markDuplicateNames(nameKeys);
@@ -550,17 +578,9 @@ export function postStatus(payload: Record<string, unknown>): PostStatus {
   }
 }
 
-/**
- * Whether this post may be deleted outright.
- *
- * Archived only. Every other status still resolves somewhere — a published
- * post is on the site, a scheduled one is about to be, and a draft is work
- * someone has not abandoned yet — so archiving is the one state where
- * dropping the block cannot break a live page. It also keeps a deliberate
- * step between "I'm done with this" and "it's gone".
- */
-export function canDeletePost(payload: Record<string, unknown>): boolean {
-  return postStatus(payload) === "archived";
+/** Every status but Generating, whose landing draft would rewrite a deleted card. */
+export function canDeletePost(status: PostStatus): boolean {
+  return status !== "generating";
 }
 
 /**
@@ -620,7 +640,7 @@ export function listPostsWithMeta(
   return listBlogPayloads(decofile, "posts").map(({ key, payload }) => ({
     key,
     duplicateTitle: duplicates.has(key),
-    title: str(payload.title) || "Untitled post",
+    title: str(payload.title) || PLACEHOLDER_NAME.posts,
     slug: str(payload.slug),
     date: str(payload.date),
     scheduledDatetime: str(payload.scheduledDatetime),
@@ -636,32 +656,10 @@ export function listPostsWithMeta(
 
 // ------------------ Lifecycle posts (idea → published) -----------------------
 
-/**
- * Planning posts (draft / generating / awaiting_review / archived) live one
- * block each under this
- * prefix, carrying NO `__resolveType` — exactly like themes, so the site's blog
- * app never resolves an unfinished draft. Only when a post is scheduled is it
- * promoted to a real `collections/blog/posts/<id>` block the site renders.
- */
-export const PLANNING_POST_KEY_PREFIX = "blog-manager/posts/";
-
-/** True when a key points at a planning post — anything but scheduled/published. */
-function isPlanningPostKey(key: string): boolean {
-  return key.startsWith(PLANNING_POST_KEY_PREFIX);
-}
-
-/** The `<id>` shared by a post's planning and live forms — the last path segment. */
-export function postIdOfKey(key: string): string {
-  return key.split("/").pop() ?? key;
-}
-
-export function planningPostKey(id: string): string {
-  return `${PLANNING_POST_KEY_PREFIX}${id}`;
-}
-
-export function livePostKey(id: string): string {
-  return `collections/blog/posts/${id}`;
-}
+/** Re-exported so `blog-data` stays the one import site for the data layer.
+ *  `isPlanningPostKey` stays private here: its callers outside this module are
+ *  about ROUTING, and take it from `blog-post-id` directly. */
+export { livePostKey, PLANNING_POST_KEY_PREFIX, planningPostKey, postIdOfKey };
 
 /** A fresh id for a new lifecycle post, unique enough for a per-site decofile. */
 export function newPostId(): string {
@@ -693,22 +691,32 @@ export function planningMeta(payload: Record<string, unknown>): PlanningMeta {
   };
 }
 
+/**
+ * A new post's empty body, in the format the project edits: blocks in
+ * `sections`, or one HTML document in `content` for a project on the legacy
+ * format, whose templates read `content` as a string.
+ */
+function emptyPostBody(legacyContent = false): Record<string, unknown> {
+  return legacyContent ? { content: "" } : { sections: [] };
+}
+
 /** Payload for a post started by hand: a briefing, no body yet. */
 export function emptyDraftPostPayload(args: {
   title: string;
   planning?: PlanningMeta;
   now: Date;
+  legacyContent?: boolean;
 }): Record<string, unknown> {
   return {
     title: args.title,
     slug: "",
     excerpt: "",
-    date: args.now.toISOString().slice(0, 10),
+    date: localDay(args.now),
     image: "",
     alt: "",
     authors: [],
     categories: [],
-    sections: [],
+    ...emptyPostBody(args.legacyContent),
     status: "draft",
     planning: (args.planning ?? {}) as Record<string, unknown>,
   };
@@ -778,7 +786,7 @@ export function listAllPostsWithMeta(
     ({ key, payload }) => ({
       key,
       duplicateTitle: duplicates.has(key),
-      title: str(payload.title) || "Untitled post",
+      title: str(payload.title) || PLACEHOLDER_NAME.posts,
       slug: str(payload.slug),
       date: str(payload.date),
       scheduledDatetime: str(payload.scheduledDatetime),
@@ -938,12 +946,13 @@ export function reparentCategory(
 }
 
 /**
- * Stamp a post payload as modified now (full ISO date-time). Apply on every
- * write that changes an existing post — editor autosave, category cascades,
- * bulk updates — but NOT on create/duplicate, where `dateModified` would just
- * echo the creation date. Pure: returns a new payload.
+ * A post payload as it is written back: legacy status names renamed, and
+ * `date`/`dateModified` stored as bare days. Apply on every write that
+ * changes an existing post — editor autosave, category cascades, bulk
+ * updates. `dateModified` is editorial: only a person changes it, in the
+ * post's settings, so a save never stamps it. Pure: returns a new payload.
  */
-export function stampPostModified(
+export function preparePostWrite(
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
   // Only the legacy names: an absent status already means published.
@@ -952,7 +961,7 @@ export function stampPostModified(
     stored === "idea" || stored === "in_review"
       ? { status: postStatus(payload) }
       : {};
-  return { ...payload, ...normalized, dateModified: new Date().toISOString() };
+  return normalizePostDates({ ...payload, ...normalized });
 }
 
 function randomHex(length: number): string {
@@ -974,23 +983,26 @@ export function generateBlogKey(
 }
 
 /** Default payload for a freshly created record. */
-export function emptyBlogPayload(kind: BlogKind): Record<string, unknown> {
+export function emptyBlogPayload(
+  kind: BlogKind,
+  { legacyContent = false }: { legacyContent?: boolean } = {},
+): Record<string, unknown> {
   switch (kind) {
     case "posts":
       return {
-        title: "Untitled post",
+        title: PLACEHOLDER_NAME.posts,
         excerpt: "",
         slug: `untitled-${randomHex(8)}`,
-        date: new Date().toISOString().slice(0, 10),
+        date: localDay(new Date()),
         image: "",
         alt: "",
         authors: [],
         categories: [],
-        sections: [],
+        ...emptyPostBody(legacyContent),
       };
     case "authors":
       return {
-        name: "New author",
+        name: PLACEHOLDER_NAME.authors,
         type: "Person",
         email: "",
         jobTitle: "",
@@ -1000,7 +1012,7 @@ export function emptyBlogPayload(kind: BlogKind): Record<string, unknown> {
       };
     case "categories":
       return {
-        name: "New category",
+        name: PLACEHOLDER_NAME.categories,
         slug: `category-${randomHex(8)}`,
         description: "",
         sections: [],
@@ -1022,14 +1034,19 @@ export interface BlogBlockType {
   iconName: string;
   /** URL when the section declares `@icon` as an image (http(s)/data/absolute). */
   iconUrl?: string;
-  /** "app" = deco-cms/blog built-ins; "site" = section defined by this site. */
+  /**
+   * "app" = the deco-cms/blog app's own blocks (`blog/*`); "site" = any other
+   * section — the site's own, or another app's under `customSectionPaths`.
+   */
   source: BlogBlockSource;
 }
 
 /** How a caller narrows the blocks a post may be written with. */
 export interface BlogBlockDiscoveryOptions {
-  /** Drop the `deco-cms/blog` built-ins — the `hide_default_blog_blocks` flag. */
+  /** Drop the blog app's own blocks — the `hide_default_blog_blocks` flag. */
   hideDefaults?: boolean;
+  /** Extra section folders, lowercased as {@link customBlogSectionPaths} returns them. */
+  customPaths?: readonly string[];
 }
 
 /**
@@ -1040,10 +1057,10 @@ export interface BlogBlockDiscoveryOptions {
  * schema metadata — built-in schemas typically just echo the class name
  * (e.g. "BlockImage"), and we want the friendly label ("Image") instead.
  *
- * For **site blocks** (`site/sections/Blog/Post/*`) the schema's `@title`
- * / `@description` / `@icon` win — site authors should be in control of
- * their own block presentation. The catalog only fills in when the schema
- * omits a field.
+ * For **site blocks** — everything else: `site/sections/Blog/Post/*` and
+ * sections under the blog app's `customSectionPaths` — the schema's `@title`
+ * / `@description` / `@icon` win, so their authors control their own block
+ * presentation. The catalog only fills in when the schema omits a field.
  */
 const KNOWN_BLOG_BLOCK_CATALOG: Record<
   string,
@@ -1088,6 +1105,11 @@ const KNOWN_BLOG_BLOCK_CATALOG: Record<
     title: "Divider",
     description: "Horizontal divider",
     iconName: "Divider",
+  },
+  FAQ: {
+    title: "FAQ",
+    description: "Expandable questions and answers",
+    iconName: "MessageQuestionSquare",
   },
   Cta: {
     title: "Call to action",
@@ -1149,7 +1171,7 @@ const KNOWN_BLOG_BLOCK_CATALOG: Record<
 const FALLBACK_BLOG_BLOCK_ICON = "Box";
 
 function blogBlockSource(resolveType: string): BlogBlockSource {
-  return resolveType.startsWith("site/") ? "site" : "app";
+  return resolveType.startsWith("blog/") ? "app" : "site";
 }
 
 /**
@@ -1241,20 +1263,26 @@ export function blogBlockTypeFor(
  * manifest, with title/icon metadata for the inserter UI. Recognizes both
  * the `deco-cms/blog` app blocks (`blog/sections/blocks/*`) and
  * site-defined blog blocks (`site/sections/Blog/Post/*`), matching the
- * same set that `isBlogPostBlockResolveType` accepts everywhere else.
+ * same set that `isBlogPostBlockResolveType` accepts everywhere else, plus
+ * the sections under `customPaths`.
  */
 export function discoverBlogBlockTypes(
   meta: LiveMeta,
-  { hideDefaults = false }: BlogBlockDiscoveryOptions = {},
+  { hideDefaults = false, customPaths = [] }: BlogBlockDiscoveryOptions = {},
 ): BlogBlockType[] {
   const seen = new Set<string>();
   const out: BlogBlockType[] = [];
   const groups = meta.manifest?.blocks ?? {};
-  for (const group of Object.values(groups)) {
+  for (const [groupName, group] of Object.entries(groups)) {
     for (const resolveType of Object.keys(group)) {
-      if (!isBlogPostBlockResolveType(resolveType) || seen.has(resolveType)) {
-        continue;
-      }
+      if (seen.has(resolveType)) continue;
+      // A broad path (`acme-ui`, `website`) must not offer loaders, actions,
+      // or the sections every picker hides (Lazy, Theme, previews).
+      const custom =
+        groupName === "sections" &&
+        isInSectionPaths(resolveType, customPaths) &&
+        !shouldSkipSectionResolveType(resolveType, meta);
+      if (!custom && !isBlogPostBlockResolveType(resolveType)) continue;
       if (hideDefaults && blogBlockSource(resolveType) === "app") continue;
       seen.add(resolveType);
       out.push(blogBlockTypeFor(resolveType, meta));
@@ -1269,16 +1297,86 @@ export function blockComponentName(resolveType: string): string {
   return base.replace(/\.(tsx?|jsx?)$/, "");
 }
 
+const SITE_POST_BLOCK_PREFIX = "site/sections/Blog/Post/";
+
 const BLOG_POST_BLOCK_PREFIXES = [
   "blog/sections/blocks/",
-  "site/sections/Blog/Post/",
+  SITE_POST_BLOCK_PREFIX,
 ] as const;
 
-/** True when resolveType points at a blog post content block editor. */
-export function isBlogPostBlockResolveType(resolveType: string): boolean {
-  return BLOG_POST_BLOCK_PREFIXES.some((prefix) =>
-    resolveType.startsWith(prefix),
+/**
+ * True when resolveType points at a blog post content block, which gets a
+ * built-in editor picked by file name. Sections under `customPaths` count
+ * too, like `site/sections/Blog/Post/*`: a `Paragraph.tsx` there takes the
+ * blog Paragraph's props and edits as one.
+ */
+export function isBlogPostBlockResolveType(
+  resolveType: string,
+  customPaths: readonly string[] = [],
+): boolean {
+  return (
+    BLOG_POST_BLOCK_PREFIXES.some((prefix) => resolveType.startsWith(prefix)) ||
+    isInSectionPaths(resolveType, customPaths)
   );
+}
+
+/**
+ * Whole path segments only (`…/blog` holds `…/Blog/Hero.tsx`, not
+ * `…/Blogger/X.tsx`), ignoring case. `paths` are already lowercased.
+ */
+function isInSectionPaths(
+  resolveType: string,
+  paths: readonly string[],
+): boolean {
+  if (paths.length === 0) return false;
+  const rt = resolveType.toLowerCase();
+  return paths.some((p) => rt === p || rt.startsWith(`${p}/`));
+}
+
+/** The blog app block's resolveType (`site/apps/<vendor>/blog.ts`). */
+const BLOG_APP_RESOLVE_TYPE = /\/blog\.tsx?$/;
+
+/** The top-level decofile blocks that configure the blog app, normally one. */
+export function blogAppBlocks(
+  decofile: Record<string, unknown>,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const [key, val] of Object.entries(decofile)) {
+    if (key.includes("/")) continue;
+    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.__resolveType !== "string") continue;
+    if (BLOG_APP_RESOLVE_TYPE.test(obj.__resolveType)) out.push(obj);
+  }
+  return out;
+}
+
+/** The blog app's `customSectionPaths`, as its `string[]` prop declares. */
+const CustomSectionPathsSchema = z.array(z.string());
+
+/**
+ * The section folders the blog app's `customSectionPaths` opens to posts and
+ * categories (e.g. `acme-ui/sections/Blog`), trimmed, lowercased and without
+ * leading or trailing `/`. A value that isn't a list of strings is ignored,
+ * and blank entries are dropped, so a hand-edited decofile can't widen the
+ * picker to every section.
+ */
+export function customBlogSectionPaths(
+  decofile: Record<string, unknown>,
+): string[] {
+  const out = new Set<string>();
+  for (const block of blogAppBlocks(decofile)) {
+    const parsed = CustomSectionPathsSchema.safeParse(block.customSectionPaths);
+    if (!parsed.success) continue;
+    for (const path of parsed.data) {
+      const normalized = path
+        .trim()
+        .replace(/^\/+|\/+$/g, "")
+        .toLowerCase();
+      if (normalized) out.add(normalized);
+    }
+  }
+  return [...out];
 }
 
 // ------------------ Brand rules (dos / guardrails / values / competitors) ----
@@ -2280,9 +2378,15 @@ export function normalizeTitleKey(title: string): string {
     .trim();
 }
 
+/** What two records clash on, or "" for an empty or placeholder name. */
+function duplicateNameKey(kind: BlogKind, name: string): string {
+  const key = normalizeTitleKey(name);
+  return key === normalizeTitleKey(PLACEHOLDER_NAME[kind]) ? "" : key;
+}
+
 /**
  * Whether another record of `kind` already carries `name`, comparing on
- * {@link normalizeTitleKey} so casing, accents and spacing don't hide a clash.
+ * {@link duplicateNameKey} so casing, accents and spacing don't hide a clash.
  * An empty name is never a duplicate — that is the "missing field" guard's job.
  *
  * Takes the name separately from the decofile so an editor can ask about the
@@ -2294,11 +2398,11 @@ export function hasDuplicateName(
   blockKey: string,
   name: string,
 ): boolean {
-  const key = normalizeTitleKey(name);
+  const key = duplicateNameKey(kind, name);
   if (!key) return false;
   return namedRecords(decofile, kind).some(
     (record) =>
-      record.key !== blockKey && normalizeTitleKey(record.name) === key,
+      record.key !== blockKey && duplicateNameKey(kind, record.name) === key,
   );
 }
 
@@ -2325,13 +2429,13 @@ function namedRecords(
   }));
 }
 
-/** Block keys of posts whose non-empty title collides with another post's. */
+/** Block keys of posts whose title collides with another post's ({@link duplicateNameKey}). */
 export function duplicateTitleKeys(
   decofile: Record<string, unknown>,
 ): Set<string> {
   const byKey = new Map<string, string[]>();
   for (const { key, name } of namedRecords(decofile, "posts")) {
-    const normalized = normalizeTitleKey(name);
+    const normalized = duplicateNameKey("posts", name);
     if (!normalized) continue;
     const keys = byKey.get(normalized);
     keys ? keys.push(key) : byKey.set(normalized, [key]);
@@ -2495,6 +2599,26 @@ export function rawBlockSchema(
   return JSON.stringify(trimmed).length > MAX_BLOCK_SCHEMA_CHARS
     ? withoutPlumbing(rest, true)
     : trimmed;
+}
+
+/**
+ * The values a block's schema limits a prop to, or none when it names none. A
+ * union of literals reaches the meta as an `enum` on a TanStack site and as an
+ * `anyOf` of `const`s on a Deno one.
+ */
+export function blockPropChoices(
+  resolveType: string,
+  prop: string,
+  meta: LiveMeta,
+): string[] {
+  const properties = asRecord(rawBlockSchema(resolveType, meta).properties);
+  const { enum: values, anyOf } = asRecord(properties?.[prop]) ?? {};
+  const choices = Array.isArray(values)
+    ? values
+    : Array.isArray(anyOf)
+      ? anyOf.map((option) => asRecord(option)?.const)
+      : [];
+  return choices.filter((value): value is string => typeof value === "string");
 }
 
 /** `__resolveType` is the caller's to stamp, so it never reaches the writer. */
@@ -2720,9 +2844,9 @@ export function blockExample(
  * loosely written format must not leave a post with nothing to be made of.
  *
  * Several blocks can share a component name (a site's override of an app
- * block). The writer only ever sees the name, so the first wins here the same
- * way it does in {@link sectionResolveTypes} — the two must agree, or a section
- * would be written against one schema and saved as another.
+ * block). The writer only ever sees the name, so the one
+ * {@link sectionResolveTypes} picks is the one offered here — the two must
+ * agree, or a section would be written against one schema and saved as another.
  */
 export function blocksForFormat(
   format: { value: string },
@@ -2733,15 +2857,21 @@ export function blocksForFormat(
   const available = mentionableSections(meta, options);
   const byName = sectionResolveTypes(meta, options);
   const cited = new Set(citedSections(format.value, byName));
-  const wanted = available.filter((section) => cited.has(section.resolveType));
-  const chosen = wanted.length > 0 ? wanted : available;
+  // A brief can link the block that used to answer to a name. The citation is
+  // to the name, so it follows whichever block answers to it now.
+  const citedNames = new Set(
+    available
+      .filter((section) => cited.has(section.resolveType))
+      .map((section) => section.name),
+  );
+  const offered = available.filter(
+    (section) => byName[section.name] === section.resolveType,
+  );
+  const wanted = offered.filter((section) => citedNames.has(section.name));
+  const chosen = wanted.length > 0 ? wanted : offered;
 
-  const seen = new Set<string>();
   const blocks: GenerationBlock[] = [];
   for (const section of chosen) {
-    if (seen.has(section.name)) continue;
-    if (byName[section.name] !== section.resolveType) continue;
-    seen.add(section.name);
     const example =
       blockExample(section.resolveType, decofile) ??
       KNOWN_BLOG_BLOCK_EXAMPLES[section.name];
@@ -2766,17 +2896,48 @@ export function blocksForFormat(
  * that is `blog/sections/blocks/Heading.tsx` or its own
  * `site/sections/Blog/Post/Heading.tsx`. Keeping the mapping here means the
  * model never sees a resolveType and so can never invent one.
+ *
+ * When several folders define the same name the most specific wins: a section
+ * under the blog app's `customSectionPaths`, then the site's own
+ * `sections/Blog/Post`, then the app's built-in. Each name is settled on its
+ * own, so a post can mix the site's Paragraph with the app's Table.
  */
 export function sectionResolveTypes(
   meta: LiveMeta,
   options?: BlogBlockDiscoveryOptions,
 ): Record<string, string> {
+  const customPaths = options?.customPaths ?? [];
+  const candidates = discoverBlogBlockTypes(meta, options)
+    .map((block) => block.resolveType)
+    .sort(
+      (a, b) =>
+        blogBlockRank(a, customPaths) - blogBlockRank(b, customPaths) ||
+        a.localeCompare(b),
+    );
   const byName: Record<string, string> = {};
-  for (const block of discoverBlogBlockTypes(meta, options)) {
-    const name = blockComponentName(block.resolveType);
-    if (!(name in byName)) byName[name] = block.resolveType;
+  for (const resolveType of candidates) {
+    const name = blockComponentName(resolveType);
+    if (!(name in byName)) byName[name] = resolveType;
   }
   return byName;
+}
+
+/**
+ * Lower wins. Custom paths rank in the order the blog app lists them, ahead of
+ * the site's post sections, which are ahead of the app's own blocks.
+ */
+function blogBlockRank(
+  resolveType: string,
+  customPaths: readonly string[],
+): number {
+  const rt = resolveType.toLowerCase();
+  const custom = customPaths.findIndex(
+    (path) => rt === path || rt.startsWith(`${path}/`),
+  );
+  if (custom >= 0) return custom;
+  return resolveType.startsWith(SITE_POST_BLOCK_PREFIX)
+    ? customPaths.length
+    : customPaths.length + 1;
 }
 
 type DraftSection =
@@ -2947,7 +3108,7 @@ export function buildGeneratedPostPayload({
   const payload: Record<string, unknown> = {
     title: draft.title,
     slug: uniquePostSlug(draft.title, takenSlugs),
-    date: now.toISOString().slice(0, 10),
+    date: localDay(now),
     excerpt: draft.excerpt,
     image: draft.cover.url,
     alt: draft.cover.alt,

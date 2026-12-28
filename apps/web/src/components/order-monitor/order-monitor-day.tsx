@@ -7,7 +7,7 @@
  */
 
 import { useState } from "react";
-import { Calendar } from "@untitledui/icons";
+import { Calendar, ChevronDown } from "@untitledui/icons";
 import {
   Area,
   CartesianGrid,
@@ -39,11 +39,11 @@ import {
 } from "@decocms/ui/components/tooltip.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import {
-  ORDER_MONITOR_RULES,
   type OrderMonitorChannel,
   type OrderMonitorDay,
   type OrderMonitorPushes,
   type OrderMonitorRule,
+  orderMonitorRules,
   type OrderMonitorStatus,
 } from "@decocms/shared/order-monitor";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
@@ -102,6 +102,10 @@ export function ruleLabel(rule: OrderMonitorRule, t: TFunction): string {
       return t("orderMonitor.rule.deniedSpike");
     case "cancel_spike":
       return t("orderMonitor.rule.cancelSpike");
+    case "checkout_failures":
+      return t("orderMonitor.rule.checkoutFailures");
+    case "card_failures":
+      return t("orderMonitor.rule.cardFailures");
   }
 }
 
@@ -205,9 +209,6 @@ function Headline({ day }: { day: OrderMonitorDay }) {
       ))}
       <div className="flex items-center gap-2">
         <OrderMonitorStatusBadge status={drop.status} />
-        {drop.ingestIncident && (
-          <Badge variant="muted">{t("orderMonitor.ingestIncident")}</Badge>
-        )}
       </div>
     </div>
   );
@@ -539,30 +540,35 @@ export function CancellationsChart({
           : null,
     };
   });
+  // A store not judged by payment denials has none in the lake to draw.
   const kinds = [
     { id: "canceled" as const, label: t("orderMonitor.canceled") },
-    { id: "denied" as const, label: t("orderMonitor.denied") },
+    ...(orderMonitorRules(day.platform).includes("denied_spike")
+      ? [{ id: "denied" as const, label: t("orderMonitor.denied") }]
+      : []),
   ];
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-0.5 self-start rounded-lg border border-border p-0.5">
-        {kinds.map((k) => (
-          <button
-            key={k.id}
-            type="button"
-            aria-pressed={kind === k.id}
-            onClick={() => setKind(k.id)}
-            className={cn(
-              "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
-              kind === k.id
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {k.label}
-          </button>
-        ))}
-      </div>
+      {kinds.length > 1 && (
+        <div className="flex items-center gap-0.5 self-start rounded-lg border border-border p-0.5">
+          {kinds.map((k) => (
+            <button
+              key={k.id}
+              type="button"
+              aria-pressed={kind === k.id}
+              onClick={() => setKind(k.id)}
+              className={cn(
+                "rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                kind === k.id
+                  ? "bg-muted text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
       <ChartContainer
         config={{
           today: { label: t("orderMonitor.series.today"), color: COLOR_TODAY },
@@ -853,6 +859,10 @@ export function DayInput({
     month: "short",
     year: "numeric",
   });
+  const short = date.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+  });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -860,10 +870,20 @@ export function DayInput({
           variant="outline"
           size="sm"
           aria-label={t("orderMonitor.pickDay")}
-          className="tnum font-normal"
+          className="tnum gap-1 font-normal"
         >
           <Calendar size={14} />
-          {value === max ? `${t("orderMonitor.today")} · ${label}` : label}
+          {/* A phone's top bar has room for the day alone. */}
+          <span className="sm:hidden">
+            {value === max ? t("orderMonitor.today") : short}
+          </span>
+          <span className="hidden sm:inline">
+            {value === max ? `${t("orderMonitor.today")} · ${label}` : label}
+          </span>
+          <ChevronDown
+            size={14}
+            className="hidden text-muted-foreground sm:block"
+          />
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-auto p-0">
@@ -986,8 +1006,8 @@ export function OrderMonitorDayView({
         <CancellationsChart day={day} pushes={pushes} />
         <PushStrips pushes={pushes} />
       </Section>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {ORDER_MONITOR_RULES.map((rule) => {
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+        {orderMonitorRules(day.platform).map((rule) => {
           const verdict = verdicts[rule];
           return (
             <div
@@ -1001,12 +1021,19 @@ export function OrderMonitorDayView({
                 <OrderMonitorStatusBadge status={verdict.status} />
               </div>
               <span className="text-xs tabular-nums text-muted-foreground">
-                {t("orderMonitor.observedVsExpected", {
-                  observed: verdict.observed,
-                  expected: Math.round(verdict.expected),
-                  from: bucketTime(verdict.from),
-                  to: bucketTime(verdict.to),
-                })}
+                {rule === "card_failures"
+                  ? t("orderMonitor.cardsThrough", {
+                      observed: verdict.observed,
+                      tried: verdict.expected,
+                      from: bucketTime(verdict.from),
+                      to: bucketTime(verdict.to),
+                    })
+                  : t("orderMonitor.observedVsExpected", {
+                      observed: verdict.observed,
+                      expected: Math.round(verdict.expected),
+                      from: bucketTime(verdict.from),
+                      to: bucketTime(verdict.to),
+                    })}
               </span>
             </div>
           );

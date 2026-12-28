@@ -68,7 +68,8 @@ test("catalog reads require authentication", async ({ playwright }) => {
       `/api/${owner.orgSlug}/tools/COLLECTION_REGISTRY_APP_LIST`,
       { data: {} },
     );
-    expect(response.status()).toBe(403);
+    // Anonymous: rejected by resolveOrgFromPath before the tool runs.
+    expect(response.status()).toBe(401);
   } finally {
     await ownerApi.dispose();
     await api.dispose();
@@ -86,6 +87,7 @@ test("Connections shows the Deco catalog without Store settings", async ({
   expect(response.status()).toBe(200);
   const { items } = await response.json();
   await page.goto(`/${orgSlug}/settings/connections?tab=all`);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
   const search = page.getByPlaceholder("Search for a connection");
   await expect(search).toBeVisible();
   await search.fill(items[0].title);

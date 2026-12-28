@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { getStudioMcpMetadata } from "@decocms/shared/registry/metadata";
+import { OAuthConfigSchema } from "@decocms/shared/sdk/types";
 import {
   catalogFilters,
   findCatalogItem,
@@ -150,15 +152,34 @@ describe("Deco JSON catalog", () => {
   });
 
   test("adds Studio's built-in items unless the registry already lists them", () => {
-    const withFigma = withBuiltInItems(items);
-    expect(withFigma.map((item) => item.id)).toEqual([
+    const withBuiltIns = withBuiltInItems(items);
+    expect(withBuiltIns.map((item) => item.id)).toEqual([
       "deco/zeta",
       "deco/alpha",
       "figma/mcp",
+      "meta/ads-mcp",
     ]);
-    expect(withFigma[2]?.server.remotes?.[0]?.url).toBe(
+    expect(withBuiltIns[2]?.server.remotes?.[0]?.url).toBe(
       "https://mcp.figma.com/mcp",
     );
-    expect(withBuiltInItems(withFigma)).toHaveLength(3);
+    expect(withBuiltInItems(withBuiltIns)).toHaveLength(4);
+  });
+
+  test("ships Meta Ads with deco's Meta app as a public OAuth client", () => {
+    const meta = withBuiltInItems([]).find(
+      (item) => item.id === "meta/ads-mcp",
+    );
+    expect(meta?.server.remotes).toEqual([
+      { type: "http", url: "https://mcp.facebook.com/ads" },
+    ]);
+    // Parsed with the same schema the store uses to copy it into a connection.
+    const oauthConfig = OAuthConfigSchema.parse(
+      getStudioMcpMetadata(meta?._meta)?.oauth_config,
+    );
+    expect(oauthConfig.clientId).toBe("945529330788181");
+    expect(oauthConfig.clientSecret).toBeUndefined();
+    expect(oauthConfig.grantType).toBe("authorization_code");
+    // Built-ins skip CatalogSchema, so check they still fit the item schema.
+    expect(parseCatalog(withBuiltInItems([]))).toHaveLength(2);
   });
 });

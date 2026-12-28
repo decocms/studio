@@ -164,7 +164,7 @@ describe("the publish panel's Code tab", () => {
 });
 
 describe("the review frames (publish review)", () => {
-  const draft = { kind: "pointer", pointer: "drafts/x.json" } as const;
+  const draft = { kind: "pointer", pointer: "drafts/x/index.json" } as const;
   const pane = (props: { v8: boolean; onReady?: () => void }) => (
     <PublishCompare
       change={page}
@@ -244,9 +244,9 @@ describe("the review frames (publish review)", () => {
   });
 
   test("v8: Open draft carries the frame's __draft; the panes the bare pointer, the before side off", () => {
-    const pointer = "delivery.decocms.com/sites/acme/drafts/s1.json@e3";
+    const pointer = "delivery.decocms.com/sites/acme/drafts/s1/index.json@e3";
     const link =
-      "delivery.decocms.com/sites/acme/drafts/s1.json?__variant=pages-home%40sections%3D1@e3";
+      "delivery.decocms.com/sites/acme/drafts/s1/index.json?__variant=pages-home%40sections%3D1@e3";
     const view = render(
       <PublishCompare
         change={page}
@@ -267,6 +267,48 @@ describe("the review frames (publish review)", () => {
     view.unmount();
   });
 
+  test("v7: a changed loader compares on the page that shows it; on / when none does", () => {
+    const loader: PublishChange = {
+      ...experiments,
+      blockKey: "Posts",
+      name: "Posts",
+      entry: undefined,
+      fromJson: { __resolveType: "site/loaders/posts.ts", slug: "a" },
+      toJson: { __resolveType: "site/loaders/posts.ts", slug: "b" },
+    };
+    const blocks = {
+      Posts: loader.toJson,
+      "pages-blog": {
+        __resolveType: "website/pages/Page.tsx",
+        path: "/blog",
+        sections: [
+          {
+            __resolveType: "site/sections/Featured.tsx",
+            posts: { __resolveType: "Posts" },
+          },
+        ],
+      },
+    };
+    const paths = (shown: Record<string, unknown>) => {
+      const view = render(
+        <PublishCompare
+          change={loader}
+          diff={null}
+          bodyPending={false}
+          previewServerUrl="https://site.example"
+          draft={{ kind: "pointer", pointer: "p@1" }}
+          lastPage={null}
+          blocks={shown}
+        />,
+      );
+      const result = frames(view.container).map((f) => new URL(f.src).pathname);
+      view.unmount();
+      return result;
+    };
+    expect(paths(blocks)).toEqual(["/blog", "/blog"]);
+    expect(paths({ Posts: loader.toJson })).toEqual(["/", "/"]);
+  });
+
   test("v8: a pane with no page to load is ready at once", () => {
     const onReady = mock(() => {});
     const view = render(
@@ -283,6 +325,40 @@ describe("the review frames (publish review)", () => {
         />
       </PublishCodeTab>,
     );
+    expect(onReady).toHaveBeenCalled();
+    view.unmount();
+  });
+
+  test("a mobile app: no published-site frame before; opens on mobile", () => {
+    const pointer = "delivery.decocms.com/sites/acme/drafts/s1/index.json@e3";
+    const onReady = mock(() => {});
+    const view = render(
+      <PublishCompare
+        change={page}
+        diff={null}
+        bodyPending={false}
+        previewServerUrl="https://site.example"
+        draft={{ kind: "pointer", pointer, link: pointer }}
+        lastPage={null}
+        v8={{ blocks: {} }}
+        mobileApp
+        onReady={onReady}
+      />,
+    );
+    const body = within(view.container);
+    expect(body.getByText("The published app isn't shown here")).toBeTruthy();
+    const [only, ...rest] = frames(view.container);
+    expect(rest).toEqual([]);
+    const after = new URL(only!.src);
+    expect(after.searchParams.get("__draft")).toBe(pointer);
+    expect(after.searchParams.get("deviceHint")).toBe("mobile");
+    expect(
+      body.getByRole("button", { name: "Mobile" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    // Ready once the one page it shows has loaded.
+    act(() => {
+      fireEvent.load(only!);
+    });
     expect(onReady).toHaveBeenCalled();
     view.unmount();
   });

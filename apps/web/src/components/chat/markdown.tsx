@@ -1,20 +1,29 @@
 /* eslint-disable ban-memoization/ban-memoization */
 import { marked, type Token } from "marked";
 import React, { memo, useCallback, useContext, useMemo, useRef } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkFileReferences } from "./remark-file-references";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useCopy } from "@decocms/ui/hooks/use-copy.ts";
-import { markdownComponents as sharedMarkdownComponents } from "@decocms/ui/components/markdown.tsx";
-import { Check, Copy01 } from "@untitledui/icons";
+import {
+  markdownComponents as sharedMarkdownComponents,
+  markdownLinkClassName,
+} from "@decocms/ui/components/markdown.tsx";
+import { Check, Copy01, File06 } from "@untitledui/icons";
 import { ImageLightbox } from "./image-lightbox.tsx";
 import { groupImageRuns } from "./markdown-image-runs.ts";
 import { resolveOrgFileBrowsePath } from "./org-file-ref.ts";
 import { OrgFileOpenContext } from "./org-file-open-context.tsx";
+import { fsUrl } from "@/hooks/use-org-fs.ts";
 import { useT } from "@/i18n/use-t.ts";
-import { mentionIdFromHref } from "@decocms/shared/mentions";
+import {
+  MENTION_HREF_PREFIX,
+  mentionIdFromHref,
+} from "@decocms/shared/mentions";
+import { mentionChipClassName } from "@/components/markdown-editor/mention-chip";
 import { AttachmentChip } from "@/components/markdown-editor/attachment-chip";
 import { isEditorFileUrl } from "@/components/markdown-editor/uploads";
 // @ts-ignore - correct
@@ -125,7 +134,19 @@ function Table(props: React.HTMLAttributes<HTMLTableElement>) {
 
 function MarkdownImage(props: React.ImgHTMLAttributes<HTMLImageElement>) {
   const t = useT();
-  const { src, alt, ...rest } = props;
+  const ctx = useContext(OrgFileOpenContext);
+  const { alt, ...rest } = props;
+  // An agent's image in its sandbox (`/app/org/output/x.png`) is read from
+  // the org filesystem; the browser can't load the sandbox path.
+  const browsePath =
+    ctx?.orgSlug && typeof props.src === "string"
+      ? resolveOrgFileBrowsePath(props.src, ctx.orgSlug, ctx.threadId)
+      : null;
+  const [volume, ...path] = browsePath?.split("/") ?? [];
+  const src =
+    ctx?.orgSlug && volume
+      ? fsUrl(ctx.orgSlug, volume, "read", { path: path.join("/") })
+      : props.src;
   if (!src) return <img {...props} />;
   const resolvedAlt = alt || t("chat.markdown.image");
   return (
@@ -255,12 +276,9 @@ function MarkdownAnchor({
   const label = animate ? animateText(children) : children;
   // A mention is a link only so the body stays plain markdown — it doesn't
   // navigate anywhere, so it must not render as something you can click.
-  if (href && mentionIdFromHref(href)) {
-    return (
-      <span className="rounded bg-primary/10 px-1 font-medium text-primary">
-        {label}
-      </span>
-    );
+  const mentionId = href ? mentionIdFromHref(href) : null;
+  if (mentionId) {
+    return <span className={cn(mentionChipClassName(mentionId))}>{label}</span>;
   }
   // An editor upload reads as the chip it was when attached, not a bare link.
   if (href && isEditorFileUrl(href)) {
@@ -276,8 +294,12 @@ function MarkdownAnchor({
       <button
         type="button"
         onClick={() => ctx.open(browsePath)}
-        className="text-primary-dark hover:underline break-all font-medium cursor-pointer"
+        className={cn(
+          INLINE_CODE_CLASS,
+          "inline-flex items-center gap-1 text-primary-dark hover:underline cursor-pointer align-baseline",
+        )}
       >
+        <File06 size={14} aria-hidden="true" className="shrink-0" />
         {label}
       </button>
     );
@@ -287,7 +309,7 @@ function MarkdownAnchor({
       {...p}
       target="_blank"
       rel="noopener noreferrer"
-      className="text-primary-dark hover:underline break-all font-medium"
+      className={markdownLinkClassName}
     >
       {label}
     </a>
@@ -341,11 +363,25 @@ const animatedComponents = {
   a: (props: MdProps) => <MarkdownAnchor {...props} animate />,
 } as typeof markdownComponents;
 
+/** The default drops unknown schemes, which blanked every `mention:` href. */
+function urlTransform(url: string): string {
+  return url.startsWith(MENTION_HREF_PREFIX) ? url : defaultUrlTransform(url);
+}
+
 const MemoizedMarkdownBlock = memo(
   ({ content, animate }: { content: string; animate?: boolean }) => {
+    const fileContext = useContext(OrgFileOpenContext);
     return (
       <ReactMarkdown
-        remarkPlugins={remarkPluginsMemo}
+        remarkPlugins={
+          fileContext?.outputFiles
+            ? [
+                ...remarkPluginsMemo,
+                [remarkFileReferences, fileContext.outputFiles],
+              ]
+            : remarkPluginsMemo
+        }
+        urlTransform={urlTransform}
         components={animate ? animatedComponents : markdownComponents}
       >
         {content}

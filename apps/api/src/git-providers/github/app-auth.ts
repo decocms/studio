@@ -24,13 +24,13 @@ import type { GitProviderCapability } from "../types";
 import { GitProviderError } from "../types";
 import {
   CHOICE_PAGE_SIZE,
-  delegableRepositories,
   FlowAccessCache,
+  type InstallationAccess,
+  installationAccess,
   type InstallationRepositoriesPage,
   InstallationRepositoriesPageSchema,
   provesNothingDelegable,
   remainingPages,
-  type RepositoryChoice,
 } from "./connect-access";
 import {
   githubApiBaseUrl,
@@ -494,7 +494,7 @@ export class GithubAppAuth {
         this.flowAccess.rememberRepositories(
           flowId,
           item.installationId,
-          delegableRepositories(first),
+          installationAccess([first]),
         );
       }
       return provesNothingDelegable(first) ? null : item;
@@ -532,12 +532,12 @@ export class GithubAppAuth {
    * repositories`. `fresh` skips the cache: the connect itself must judge
    * current GitHub state, not what the chooser saw minutes ago.
    */
-  async delegableRepositories(
+  async repositoryAccess(
     flowId: string,
     userToken: string,
     installationId: number,
     opts: { fresh?: boolean } = {},
-  ): Promise<RepositoryChoice[]> {
+  ): Promise<InstallationAccess> {
     if (!opts.fresh) {
       const cached = this.flowAccess.repositories(flowId, installationId);
       if (cached) return cached;
@@ -562,9 +562,9 @@ export class GithubAppAuth {
         pages.push(await this.repositoryPage(userToken, installationId, page));
       }
     }
-    const repositories = pages.flatMap(delegableRepositories);
-    this.flowAccess.rememberRepositories(flowId, installationId, repositories);
-    return repositories;
+    const access = installationAccess(pages);
+    this.flowAccess.rememberRepositories(flowId, installationId, access);
+    return access;
   }
 
   /** The flow ended; nothing it learned is worth keeping. */

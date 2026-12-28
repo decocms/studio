@@ -1,33 +1,11 @@
 export const settings = {
-  "settings.subscriptionUsage.title": "Plan usage",
   "settings.subscriptionUsage.refresh": "Refresh",
-  "settings.subscriptionUsage.loading": "Loading usage limits…",
-  "settings.subscriptionUsage.fiveHour": "5-hour window",
-  "settings.subscriptionUsage.weekly": "Weekly limit",
-  "settings.subscriptionUsage.sonnet": "Sonnet · weekly",
-  "settings.subscriptionUsage.opus": "Opus · weekly",
   "settings.subscriptionUsage.codeReview": "Code review",
-  "settings.subscriptionUsage.hours": "{hours}-hour window",
   "settings.subscriptionUsage.primary": "Primary limit",
   "settings.subscriptionUsage.secondary": "Secondary limit",
-  "settings.subscriptionUsage.used": "{percent}% used",
   "settings.subscriptionUsage.resets": "Resets {date}",
-  "settings.subscriptionUsage.resetUnknown": "Reset time not provided",
   "settings.subscriptionUsage.limitReached": "Limit reached",
-  "settings.subscriptionUsage.permission":
-    "This token cannot read usage limits. Check usage on the provider’s website.",
-  "settings.subscriptionUsage.authorization":
-    "The provider could not authorize this usage request. Relink your subscription to refresh its credentials.",
-  "settings.subscriptionUsage.rateLimited":
-    "The provider is limiting usage checks. Try again after the time below.",
-  "settings.subscriptionUsage.disconnected":
-    "Link your subscription to view usage limits.",
-  "settings.subscriptionUsage.unavailable":
-    "Usage limits are unavailable right now. Check the provider for the latest status.",
-  "settings.subscriptionUsage.retryAt": "Try again {date}",
-  "settings.subscriptionUsage.checkedAt": "Checked {date}",
-  "settings.subscriptionUsage.sharedUsage":
-    "Includes usage outside Studio. These limits belong to your personal plan.",
+  "settings.subscriptionUsage.viewUsage": "View usage",
   "settings.subscriptionUsage.openProvider": "View on provider",
 
   "settings.voice.title": "Voice mode",
@@ -50,93 +28,6 @@ export const settings = {
   "settings.subnav.ariaLabel": "Settings sections",
   "settings.subnav.infrastructure": "Infrastructure",
   "settings.nav.tasks": "Board",
-  "settings.jira.sectionTitle": "Jira",
-  "settings.jira.connectTitle": "Connect Jira",
-  "settings.jira.connectDescription":
-    "Use a Jira Cloud site and an API token, ideally from a service account with access to the project.",
-  "settings.jira.siteLabel": "Jira site",
-  "settings.jira.sitePlaceholder": "yourcompany.atlassian.net",
-  "settings.jira.emailLabel": "Atlassian account email",
-  "settings.jira.emailPlaceholder": "you@company.com",
-  "settings.jira.tokenLabel": "API token",
-  "settings.jira.tokenPlaceholder": "Paste your token",
-  "settings.jira.connect": "Connect",
-  "settings.jira.connecting": "Connecting…",
-  "settings.jira.connected": "Jira connected",
-  "settings.jira.connectFailed": "Could not connect to Jira",
-  "settings.jira.disconnect": "Disconnect",
-  "settings.jira.disconnected": "Jira disconnected",
-  "settings.jira.disconnectTitle": "Disconnect Jira?",
-  "settings.jira.disconnectDescription":
-    "The sync stops and the credentials are deleted. Cards already on the board stay, but stop updating.",
-  "settings.jira.cancel": "Cancel",
-  "settings.jira.boardLabel": "Jira board",
-  "settings.jira.boardDescription":
-    "Studio acts when a card enters one of this board's columns.",
-  "settings.jira.boardPlaceholder": "Select a board",
-  "settings.jira.boardSearchPlaceholder": "Search boards…",
-  "settings.jira.noBoardsMatch": "No board matches that search",
-  "settings.jira.loadingBoards": "Loading boards…",
-  "settings.jira.enabledLabel": "Integration enabled",
-  "settings.jira.enabledDescription":
-    "While off, cards moving on the board are ignored.",
-  "settings.jira.enableRequirements":
-    "Pick a board before enabling the integration",
-  "settings.jira.saveFailed": "Could not save the Jira settings",
-  "settings.jira.createTokenLink": "Create an API token",
-  "settings.jira.webhookTitle": "Instant updates (webhook)",
-  "settings.jira.webhookDescription":
-    "Optional. Without it, an issue entering an automated status is picked up on the next 5-minute check; with it, the run starts once the card has stayed put for 20 seconds.",
-  "settings.jira.webhookCopy": "Copy",
-  "settings.jira.webhookCopied": "Webhook URL copied",
-  "settings.jira.webhookStep1":
-    "In Jira, open Settings (gear icon) → System → Webhooks. This requires a Jira admin.",
-  "settings.jira.webhookStep2":
-    "Click “Create a webhook” and paste the URL above.",
-  "settings.jira.webhookStep3":
-    "Under Events, check Issue: created and Issue: updated.",
-  "settings.jira.webhookStep4":
-    "Optionally scope it with a JQL filter, e.g. project = <your project key>.",
-  "settings.jira.webhookStep5":
-    "Save. An issue entering an automated status now starts its run once it has stayed there for 20 seconds.",
-  "settings.jira.automationsLabel": "Run the agent when an issue enters…",
-  "settings.jira.automationsDescription":
-    "The automations that run when an issue enters one of these statuses and stays there for 20 seconds. Open one to change its prompt, or give any automation a “When a Jira issue enters a status” starter. A card dragged through a status, or into the wrong one and straight back, starts nothing. An issue that links an open pull request has it continued. The agent reads the issue and updates it in Jira; nothing is copied to the board.",
-  "settings.jira.toggleAutomation": "Turn {name} on or off",
-  "settings.jira.addAutomation": "Add automation",
-  "settings.jira.fromAny": "From any column",
-  "settings.jira.fromEarlier": "From an earlier column",
-  "settings.jira.fromLater": "From a later column (sent back)",
-  "settings.jira.fromStatuses": "From {statuses}",
-  "settings.jira.originLabel": "When the card comes from",
-  "settings.jira.originStatusesPlaceholder": "Pick statuses",
-  "settings.jira.originHelp":
-    "A move starts one rule: the one naming where the card came from, else the one for its direction on the board, else the one for any column. Where it came from is the status it last stayed in, not one it was dragged through.",
-  "settings.jira.createRule": "Create automation",
-  "settings.jira.cancelRule": "Cancel",
-  "settings.jira.noColumnsYet": "No columns on this board yet",
-  "settings.jira.columnsFailed": "Could not load this board's columns",
-  "settings.jira.testRunLabel": "Run it by hand",
-  "settings.jira.testRunDescription":
-    "Run an automation on one issue or a batch now, without enabling the integration, to see what its prompt does.",
-  "settings.jira.issueKeysPlaceholder":
-    "ABC-123 or a link, one per line or comma-separated",
-  "settings.jira.issueKeysCount": "{count} issue(s)",
-  "settings.jira.issueKeysUnreadable": "could not read: {items}",
-  "settings.jira.testRunIssueAriaLabel": "Jira issue key or link",
-  "settings.jira.testRun": "Run agent {count}",
-  "settings.jira.testRunRunning": "Starting\u2026",
-  "settings.jira.testRunStarted": "Started on",
-  "settings.jira.testRunFailed": "Could not start the run",
-  "settings.jira.testRunHelp":
-    "This is a real run: the agent reads the actual issue, comments on it, and may move it. Running it again stops whatever run is still working that issue, and an issue that links an open pull request has it continued.",
-  "settings.jira.testRunAutomation": "Automation to run",
-  "settings.jira.testRunNoAutomations":
-    "Add an automation above first: running by hand fires one of them.",
-  "settings.jira.together":
-    "One run for all of them, so the agent works the issues as a batch",
-  "settings.jira.togetherStarted": "Started one run on",
-  "settings.jira.testRunWatch": "Watch runs in Monitor",
   "settings.syncedRepos.addRepo": "Add repo",
   "settings.syncedRepos.cancel": "Cancel",
   "settings.syncedRepos.create": "Create",
@@ -183,6 +74,8 @@ export const settings = {
   "settings.repositories.githubFilterRepos": "Search repositories",
   "settings.repositories.githubNoRepos":
     "No repositories available to authorize.",
+  "settings.repositories.githubNoAdminRepos":
+    "You can see repositories in {account}, but you are not an admin of any of them, and GitHub only lets repository admins share access. Ask an owner of {account} or an admin of the repository to connect it, or to make you an admin of the repository.",
   "settings.repositories.githubSearchNoMatches":
     "No repositories match your search.",
   "settings.repositories.githubAccessChanged":
@@ -351,7 +244,6 @@ export const settings = {
   "settings.repositories.cancel": "Cancel",
   "settings.repositories.failed": "Something went wrong",
   "settings.nav.connections": "Connections",
-  "settings.nav.agents": "Projects",
   "settings.nav.automations": "Automations",
   "settings.nav.skills": "Skills",
   "settings.nav.memory": "Memory",
@@ -376,8 +268,43 @@ export const settings = {
   "settings.profile.avatarUploadError": "Failed to update the picture",
   "settings.profile.updateSuccess": "Profile updated successfully",
   "settings.profile.updateError": "Failed to update profile",
+  "settings.passkeys.title": "Passkeys",
+  "settings.passkeys.description":
+    "Sign in with your fingerprint, face or device screen lock instead of an emailed code.",
+  "settings.passkeys.add": "Add passkey",
+  "settings.passkeys.added": "Passkey added",
+  "settings.passkeys.addError": "Failed to add passkey",
+  "settings.passkeys.alreadyRegistered":
+    "This device already has a passkey for your account",
+  "settings.passkeys.empty": "No passkeys yet.",
+  "settings.passkeys.unsupported": "This browser does not support passkeys.",
+  "settings.passkeys.unnamed": "Passkey",
+  "settings.passkeys.createdAt": "Added {date}",
+  "settings.passkeys.delete": "Remove passkey",
+  "settings.passkeys.deleted": "Passkey removed",
+  "settings.passkeys.deleteError": "Failed to remove passkey",
+  "settings.passkeys.deleteTitle": "Remove {name}?",
+  "settings.passkeys.deleteDescription":
+    "You will no longer be able to sign in with this passkey. The credential stays on your device until you delete it there.",
+  "settings.passkeys.cancel": "Cancel",
+  "settings.channelAccounts.title": "Connected channel accounts",
+  "settings.channelAccounts.description":
+    "When one of these accounts writes to a bot, the bot talks to Studio as you.",
+  "settings.channelAccounts.disconnect": "Disconnect",
+  "settings.channelAccounts.disconnected": "Account disconnected",
+  "settings.channelAccounts.disconnectTitle": "Disconnect {name} ({channel})?",
+  "settings.channelAccounts.disconnectDescription":
+    "Bots stop talking to Studio as you from this account. Writing to a bot again sends a new link to connect.",
+  "settings.channelAccounts.cancel": "Cancel",
   "settings.preferences.title": "Preferences",
+  "settings.plan.sectionTitle": "Plan",
+  "settings.plan.goalsTitle": "Plan goals",
+  "settings.plan.goalsDescription":
+    "Let each member add goals and pick the one they work toward, instead of one store goal for everyone.",
   "settings.blog.sectionTitle": "Blog",
+  "settings.blogView.title": "Blog view",
+  "settings.blogView.description":
+    "Blog as its own project view, with each post beside the site's render of it. When off, the blog is edited in the Site Editor's Content tab.",
   "settings.blog.aiTitle": "AI blog",
   "settings.blog.aiDescription":
     "Brand context, campaigns and post generation. When off, posts are written by hand.",
@@ -387,12 +314,18 @@ export const settings = {
   "settings.blocksEditor.title": "New blocks editor",
   "settings.blocksEditor.description":
     "Applies to everyone in this organization. The rest of Studio always uses the new layout.",
+  "settings.siteAppsInstall.title": "Install apps from the catalogue",
+  "settings.siteAppsInstall.description":
+    "Let the Apps tab install an app into the site: it writes the app's module and its registration to the branch, adds the dependency, and restarts the sandbox's dev server so the app's settings form appears. With it off the catalogue stays browsable and nothing is installable.",
   "settings.multiAppPreview.title": "Preview several apps of a monorepo",
   "settings.multiAppPreview.description":
     "Add other apps of a project's repository and view them side by side in the preview. Each one runs its own dev server in the sandbox.",
-  "settings.preferences.projectFirstNav": "Project-first navigation",
-  "settings.preferences.projectFirstNavDescription":
-    "Try the org rail, project launcher and the Today/Agents home.",
+  "settings.editorV8.title": "Editor v8",
+  "settings.editorV8.description":
+    "For this project: show connection apps, such as the site editor, in chat when an agent calls them, and open the project's apps with its organization and site.",
+  "settings.cmsAutoCommit.title": "Commit each save to the branch",
+  "settings.cmsAutoCommit.description":
+    "In Fast Preview, every save becomes a commit on the branch being edited. Turned off, saves stay in Studio: the editor and the preview show them, but they reach the branch only when someone publishes or submits for review, as a single commit. Until then they are not in the repository, so a pull request, a deploy preview, or anyone working on the branch outside Studio won't see them.",
   "settings.preferences.theme": "Theme",
   "settings.preferences.themeLight": "Light theme",
   "settings.preferences.themeDark": "Dark theme",
@@ -427,7 +360,6 @@ export const settings = {
   "settings.automations.noResultsTitle": "No automations found",
   "settings.automations.pageTitle": "Automations",
   "settings.automations.searchPlaceholder": "Search automations...",
-  "settings.skills.pageTitle": "Skills",
   "settings.skills.importButton": "Import skill",
   "settings.skills.importing": "Importing…",
   "settings.skills.importSuccess": 'Imported "{name}"',
@@ -459,15 +391,10 @@ export const settings = {
   "settings.skills.errorDescription":
     "The skill catalog could not be loaded. You may not have access to this org's files.",
   "settings.skills.retry": "Try again",
-  "settings.memory.pageTitle": "Memory",
   "settings.memory.tabOrg": "Organization",
   "settings.memory.tabUser": "Just you",
   "settings.memory.orgHeading": "Shared with everyone in {org}",
-  "settings.memory.orgDescription":
-    "Deco reads this at the start of every chat and adds to it as it learns. Fix anything wrong or out of date.",
   "settings.memory.userHeading": "Your personal memory",
-  "settings.memory.userDescription":
-    "Loaded only into your chats. Good for how you like to work, what you own and what to skip.",
   "settings.memory.orgPlaceholder":
     "Facts everyone's chats should know. For example: we ship on Thursdays, prices are in BRL, the brand voice is informal.",
   "settings.memory.userPlaceholder":
@@ -563,29 +490,9 @@ export const settings = {
     "Stores only a refresh endpoint + API key; short-lived credentials are fetched on demand and refreshed automatically.",
   "settings.buckets.temporarySessionOption":
     "Temporary session (STS, auto-refreshed)",
-  "settings.connectClients.anyOtherClientDescription":
-    "Any other MCP client: paste this endpoint into it to give that runtime every connection enabled in this org, governed by your Decopilot rules.",
-  "settings.connectClients.apiKeyOption": "API key",
   "settings.connectClients.copy": "Copy",
-  "settings.connectClients.doneHideKey": "Done, hide key",
-  "settings.connectClients.generateKey": "Generate key",
-  "settings.connectClients.generateKeyFor": "Generate key for {client}",
-  "settings.connectClients.generatingKey": "Generating…",
-  "settings.connectClients.headlessKeyHint":
-    "For CI, Conductor, or headless agents that can't open a browser.",
-  "settings.connectClients.installMethod": "Installation method",
-  "settings.connectClients.keyCreated": "Key created",
-  "settings.connectClients.mcpDescription":
-    "For clients without a shell. Sharing Library files and messaging agents need the CLI + skill.",
-  "settings.connectClients.oauthDiscoveryDetails": "OAuth discovery details",
-  "settings.connectClients.oauthKeyHint":
-    "Recommended for your laptop. A browser opens on first use to sign in, with no token to manage.",
-  "settings.connectClients.oauthMetadataHint":
-    "OAuth 2.1 Protected Resource Metadata is advertised on 401:",
-  "settings.connectClients.oauthOption": "OAuth",
   "settings.connectClients.otherClient": "Other",
   "settings.connectClients.pageTitle": "Connect",
-  "settings.connectClients.recommended": "Recommended",
   "settings.connectClients.skillDescription":
     "Install the Studio skill and log in once. Your agent can then use this org's chats, agents, tasks and Library files through the decocms CLI.",
   "settings.connectClients.skillInstallStep": "1. Install the skill",
@@ -595,10 +502,7 @@ export const settings = {
   "settings.connectClients.skillNeedsBun": "Needs Bun.",
   "settings.connectClients.skillOtherAgentsHint":
     "The installer asks which agents to add the skill to.",
-  "settings.connectClients.skillTab": "CLI + skill",
   "settings.connectClients.skillTitle": "Connect your agent",
-  "settings.connectClients.snippetOneTimeWarning":
-    "Copy this snippet now. The key won't be shown again, and you can revoke it from the list below.",
   "settings.connectForms.apiKeyField": "API Key",
   "settings.connectForms.apiKeyRequired": "API key is required",
   "settings.connectForms.baseUrlField": "Base URL",
@@ -630,9 +534,7 @@ export const settings = {
   "settings.connectProviderDialog.connectionTimedOutMessage":
     "Connection timed out",
   "settings.connectProviderDialog.defaultProviderName": "Provider",
-  "settings.connectProviderDialog.defaultTitle": "Connect an AI provider",
-  "settings.connectProviderDialog.gridDescription":
-    "Pick a provider — we'll handle the rest.",
+  "settings.connectProviderDialog.defaultTitle": "Add API key",
   "settings.connectProviderDialog.oauthFailedMessage":
     "OAuth connection failed: {error}",
   "settings.connectProviderDialog.oauthPendingMessage":
@@ -647,61 +549,51 @@ export const settings = {
     "Security check failed: State token mismatch",
   "settings.connectProviderDialog.startOAuthFailedMessage":
     "Failed to start OAuth: {error}",
-  "settings.connectedProvidersSection.connectButton": "Connect provider",
-  "settings.connectedProvidersSection.emptyState":
-    "Bring your own keys to use specific models alongside Deco's gateway.",
-  "settings.connectedProvidersSection.sectionTitle": "Connected providers",
   "settings.agentTools.chatHarnessCodexTitle":
     "Use Codex for new sandbox chats",
   "settings.agentTools.chatHarnessCodexDescription":
-    "Runs new sandbox chats with Codex. Link your ChatGPT subscription in AI Providers or connect a Responses API provider. Existing chats keep their runtime.",
-  "settings.codexSubscription.setupHeading": "Connect Codex",
-  "settings.codexSubscription.setupDescription":
-    "Link your ChatGPT subscription in Settings → AI Providers, or connect a provider with an OpenAI Responses API endpoint.",
-  "settings.codexSubscription.active":
-    "Your Codex runs use your ChatGPT subscription. Credentials refresh automatically.",
+    "New chats run with Codex for members who link their ChatGPT subscription in AI Providers, or for everyone when a Responses API provider is connected. With this off, members who link ChatGPT and no Claude or Copilot plan still get Codex. Other chats use Claude Code. Existing chats keep their runtime.",
   "settings.codexSubscription.connect": "Link",
   "settings.codexSubscription.connected": "ChatGPT subscription linked",
-  "settings.codexSubscription.description":
-    "Use your ChatGPT subscription for Codex sandbox chats. Credentials belong to you and are stored encrypted.",
   "settings.codexSubscription.disconnect": "Disconnect",
   "settings.codexSubscription.disconnected": "ChatGPT subscription unlinked",
   "settings.codexSubscription.howTo":
     "Run this command locally, sign in with ChatGPT, then paste the contents of ~/.codex/auth.json:",
-  "settings.codexSubscription.title": "Your ChatGPT subscription for Codex",
+  "settings.codexSubscription.title": "ChatGPT for Codex",
   "settings.codexSubscription.tokenPlaceholder":
     "Paste the contents of auth.json",
-  "settings.claudeSubscription.active":
-    "Your Claude plan is running these coding tasks.",
   "settings.claudeSubscription.connect": "Link",
   "settings.claudeSubscription.connected": "Claude subscription linked",
-  "settings.claudeSubscription.description":
-    "Run coding tasks on your own Claude Pro or Max plan instead of the organization's AI credit.",
   "settings.claudeSubscription.disconnect": "Disconnect",
   "settings.claudeSubscription.disconnected": "Claude subscription unlinked",
-  "settings.claudeSubscription.expired":
-    "Anthropic no longer accepts your token. Generate a new one to keep using your plan.",
   "settings.claudeSubscription.howTo":
     "Generate a token on your own machine with",
-  "settings.claudeSubscription.title": "Your Claude subscription",
+  "settings.claudeSubscription.title": "Claude Pro or Max",
   "settings.claudeSubscription.tokenPlaceholder": "Paste your token",
-  "settings.githubCopilot.active":
-    "Your GitHub Copilot plan is running these coding tasks.",
   "settings.githubCopilot.connect": "Link",
   "settings.githubCopilot.connected": "GitHub Copilot linked",
-  "settings.githubCopilot.description":
-    "Run coding tasks on Claude through your own GitHub Copilot plan instead of the organization's AI credit.",
   "settings.githubCopilot.disconnect": "Disconnect",
   "settings.githubCopilot.disconnected": "GitHub Copilot unlinked",
   "settings.githubCopilot.howTo":
     "Create a fine-grained GitHub token with the Copilot Requests permission",
   "settings.githubCopilot.sharedBy":
-    "Every run in this organization uses {name}'s shared GitHub Copilot plan.",
-  "settings.githubCopilot.shareTitle": "Share with the organization",
+    "You're using the organization's GitHub Copilot plan, shared by {name}.",
+  "settings.githubCopilot.ownPlanUsed":
+    "Your runs use your own plan. {name}'s shared plan only covers members who haven't linked one.",
+  "settings.githubCopilot.shareTitle": "Share with org",
   "settings.githubCopilot.shareDescription":
-    "Every chat and task in this organization runs on your Copilot plan, ahead of members' own plans and the organization's AI providers.",
-  "settings.githubCopilot.title": "Your GitHub Copilot plan",
+    "Sharing only applies to members of this organization who haven't linked their own GitHub Copilot plan.",
+  "settings.githubCopilot.shareTaken":
+    "{name} already shares a plan. To share yours, ask {name} to stop sharing first.",
+  "settings.githubCopilot.title": "GitHub Copilot",
   "settings.githubCopilot.tokenPlaceholder": "Paste your github_pat_… token",
+  "settings.ownAccounts.more": "More actions",
+  "settings.providerKeyRow.edit": "Edit",
+  "settings.ownAccounts.title": "Your own accounts",
+  "settings.ownAccounts.cancel": "Cancel",
+  "settings.ownAccounts.addApiKey": "Add API key",
+  "settings.ownAccounts.linked": "Linked",
+  "settings.ownAccounts.expired": "Expired",
   "settings.decoCreditsHero.add": "Add",
   "settings.decoCreditsHero.addCredits": "Add credits",
   "settings.decoCreditsHero.amountPlaceholder": "50",
@@ -729,15 +621,13 @@ export const settings = {
   "settings.planUsage.periodHint":
     "Resets at the start of each billing period.",
   "settings.planUsage.noAiIncluded": "No AI usage included.",
-  "settings.planUsage.noPlan": "No active plan",
-  "settings.planUsage.noPlanDescription":
-    "This organization has no active plan. Pick one below — Starter's first month is free.",
-  "settings.planUsage.creditsLeft": "left",
+  "settings.planUsage.included": "Included in plan",
+  "settings.planUsage.credits": "Added credits",
+  "settings.planUsage.creditsInUse": "In use",
   "settings.planUsage.manageBilling": "Manage billing",
   "settings.planUsage.portalFailed": "Couldn't open billing: {message}",
   "settings.planUsage.subscribe": "Subscribe",
   "settings.planUsage.changePlan": "Change plan",
-  "settings.planUsage.changed": "Plan updated",
   "settings.planUsage.changeFailed": "Couldn't change plan: {message}",
   "settings.planUsage.feature.cms": "CMS",
   "settings.planUsage.feature.chat": "Superagent chat",
@@ -758,10 +648,20 @@ export const settings = {
   "settings.plans.custom.cta": "Talk to us",
   "settings.plans.managed": "Your plan: {plan}. Contact us to change it.",
   "settings.plans.invoice.cta": "Add to my invoice",
+  "settings.plans.invoice.hint": "Starts today · billed on your deco invoice",
+  "settings.plans.invoice.payByCard": "Pay by card instead",
+  "settings.plans.invoice.trialByCard": "Or try it free by card",
+  "settings.plans.invoice.title": "Add {plan} to your invoice?",
   "settings.plans.invoice.confirm":
-    "{plan} will be added to your next invoice. Switch now?",
+    "{plan} starts now and goes on your next deco invoice. No card needed.",
+  "settings.plans.invoice.confirmPrice":
+    "{plan} starts now, and {price} a month goes on your next deco invoice. No card needed.",
   "settings.plans.invoice.cancel": "Cancel",
-  "settings.plans.invoice.switch": "Switch plan",
+  "settings.plans.invoice.switch": "Add {plan}",
+  "settings.plans.invoice.added": "{plan} is on. It goes on your next invoice.",
+  "settings.plans.invoice.current": "Billed on your deco invoice",
+  "settings.plans.invoice.changeByContact":
+    "Your plan is on your invoice, so deco makes this change.",
   "settings.paywall.bullets.kanban.1":
     "Agents that do the work and move the cards",
   "settings.paywall.bullets.kanban.2": "A board the whole team shares",
@@ -792,12 +692,6 @@ export const settings = {
     "This organization has used its monthly AI allowance. Chat and tasks pause until you upgrade or top up.",
 
   "settings.decoCreditsHero.topUpFailed": "Top-up failed: {message}",
-  "settings.decoNudgeCard.connectDeco": "Connect Deco",
-  "settings.decoNudgeCard.connecting": "Connecting…",
-  "settings.decoNudgeCard.decoAiGateway": "Deco AI Gateway",
-  "settings.decoNudgeCard.description":
-    "100+ models, one connection — pay as you go, no API keys to juggle.",
-  "settings.decoNudgeCard.recommended": "Recommended",
   "settings.deleteOrganizationSection.cancel": "Cancel",
   "settings.deleteOrganizationSection.dangerZone": "Danger zone",
   "settings.deleteOrganizationSection.deleteButton": "Delete",
@@ -837,9 +731,6 @@ export const settings = {
   "settings.domainSettings.failedUpdate": "Failed to update",
   "settings.domainSettings.failedVerify": "Failed to verify",
   "settings.domainSettings.joinMode": "Join mode",
-  "settings.domainSettings.joinModeAuto": "Auto-join",
-  "settings.domainSettings.joinModeHelpAuto":
-    "Anyone with a verified @{domain} email joins automatically.",
   "settings.domainSettings.joinModeHelpOff":
     "Not discoverable — no one can find or join through this domain.",
   "settings.domainSettings.joinModeHelpRequest":
@@ -934,14 +825,6 @@ export const settings = {
   "settings.agentTools.orgMcpsPickSaved":
     "Saved which connections runs can reach",
   "settings.agentTools.chatRuntimeSection": "Chats",
-  "settings.agentTools.chatHarnessSandboxOnlyTitle":
-    "Run chats with Claude Code in a sandbox",
-  "settings.agentTools.chatHarnessSandboxOnlyDescription":
-    "Each chat gets its own sandbox instead of running on Decopilot. The first message waits for the sandbox to start. Needs an Anthropic, OpenRouter or deco AI gateway key, or a Claude subscription.",
-  "settings.agentTools.codingAgentsClaudeCodeTitle":
-    "Run Code Agent chats with Claude Code",
-  "settings.agentTools.codingAgentsClaudeCodeDescription":
-    "Chats on an agent imported from GitHub run in that agent's sandbox, next to the code. Replies arrive a whole turn at a time. Applies to new chats only.",
   "settings.orgRoleDetail.addMember": "Add Member",
   "settings.orgRoleDetail.addMembersToGrantPermissions":
     "Add members to grant them the configured permissions.",
@@ -961,6 +844,10 @@ export const settings = {
   "settings.orgRoleDetail.cancel": "Cancel",
   "settings.orgRoleDetail.createRole": "Create role",
   "settings.orgRoleDetail.enabledCount": "{enabledCount}/{total} enabled",
+  "settings.orgRoleDetail.excluded": "Excluded",
+  "settings.orgRoleDetail.excludedTools": "Excluded tools",
+  "settings.orgRoleDetail.excludedToolsDescription":
+    "Denied to this role even where a grant covers them: {tools}",
   "settings.orgRoleDetail.failedToSaveRole": "Failed to save role",
   "settings.orgRoleDetail.general": "General",
   "settings.orgRoleDetail.grantFullAccessToAllFeaturesBelow":
@@ -990,6 +877,8 @@ export const settings = {
   "settings.orgRoleDetail.roleCreatedSuccessfully":
     "Role created successfully!",
   "settings.orgRoleDetail.roleName": "Role name",
+  "settings.orgRoleDetail.removedUnknownTools":
+    "Removed tools Studio no longer has: {tools}",
   "settings.orgRoleDetail.roleNameIsRequired": "Role name is required",
   "settings.orgRoleDetail.roleUpdatedSuccessfully":
     "Role updated successfully!",
@@ -1077,8 +966,6 @@ export const settings = {
   "settings.providerKeyRow.codex": "Codex",
   "settings.providerKeyRow.delete": "Delete",
   "settings.providerKeyRow.deleteApiKey": "Delete API key",
-  "settings.providerKeyRow.deleteProviderKey": "Delete provider key",
-  "settings.providerKeyRow.editProviderKey": "Edit provider key",
   "settings.providerKeyRow.failedToDeleteKey": "Failed to delete key: {error}",
   "settings.providerKeyRow.keyDeleted": "Key deleted",
   "settings.roles.allConnections": "All connections",
@@ -1090,6 +977,59 @@ export const settings = {
   "settings.roles.columnRole": "Role",
   "settings.roles.columnType": "Type",
   "settings.roles.connectionCount": "{count} connection(s)",
+  "settings.permissionRequests.tab": "Permission requests",
+  "settings.permissionRequests.title": "Waiting for you",
+  "settings.permissionRequests.description":
+    "Ask for permissions you don't have and send the link to someone who has them. Agents make the same requests and send you links like these.",
+  "settings.permissionRequests.new": "New request",
+  "settings.permissionRequests.waitingTitle": "Nothing waiting for you",
+  "settings.permissionRequests.waitingEmpty":
+    "Requests you can approve show up here.",
+  "settings.permissionRequests.mineTitle": "Your requests",
+  "settings.permissionRequests.mineEmpty":
+    "You haven't asked for anything yet.",
+  "settings.permissionRequests.rowTitle": "{count} permissions",
+  "settings.permissionRequests.rowTitleOne": "1 permission",
+  "settings.permissionRequests.rowTitleFromOne": "{name} asks for 1 permission",
+  "settings.permissionRequests.rowTitleFrom":
+    "{name} asks for {count} permissions",
+  "settings.permissionRequests.badgeTemporary": "Temporary · {duration}",
+  "settings.permissionRequests.badgeRole": "Role {role} · permanent",
+  "settings.permissionRequests.durationMinutes": "{count} minutes",
+  "settings.permissionRequests.filter.all": "All",
+  "settings.permissionRequests.filter.temporary_grant": "Temporary access",
+  "settings.permissionRequests.filter.role_grant": "Role changes",
+  "settings.permissionRequests.open": "Open",
+  "settings.permissionRequests.newTitle": "Ask for permissions",
+  "settings.permissionRequests.newDescription":
+    "Pick what you need and say why. You'll get a link to send to someone who has these permissions.",
+  "settings.permissionRequests.kindLabel": "What you're asking for",
+  "settings.permissionRequests.kind.temporary_grant": "Temporary access",
+  "settings.permissionRequests.kind.role_grant": "Add to my role",
+  "settings.permissionRequests.kindHint.temporary_grant":
+    "A key with just these permissions, for a limited time. You take it once.",
+  "settings.permissionRequests.kindHint.role_grant":
+    "Adds them to your custom role for good. An owner or admin approves.",
+  "settings.permissionRequests.toolsLabel": "Permissions",
+  "settings.permissionRequests.reasonLabel": "Why",
+  "settings.permissionRequests.reasonPlaceholder":
+    "What you'll do with it, so the approver can decide.",
+  "settings.permissionRequests.durationLabel": "For how long",
+  "settings.permissionRequests.duration.30": "30 minutes",
+  "settings.permissionRequests.duration.60": "1 hour",
+  "settings.permissionRequests.duration.1440": "1 day",
+  "settings.permissionRequests.duration.10080": "7 days",
+  "settings.permissionRequests.create": "Create link",
+  "settings.permissionRequests.creating": "Creating…",
+  "settings.permissionRequests.cancel": "Cancel",
+  "settings.permissionRequests.done": "Done",
+  "settings.permissionRequests.linkReady":
+    "Send this link to someone who has these permissions. It works for 7 days.",
+  "settings.permissionRequests.linkLabel": "Request link",
+  "settings.permissionRequests.status.pending": "Pending",
+  "settings.permissionRequests.status.approved": "Approved",
+  "settings.permissionRequests.status.denied": "Denied",
+  "settings.permissionRequests.status.expired": "Expired",
   "settings.roles.createRole": "New role",
   "settings.roles.createRoleGetStarted": "Create a role to get started.",
   "settings.roles.custom": "Custom",
@@ -1111,6 +1051,34 @@ export const settings = {
   "settings.roles.roleOwner": "Owner",
   "settings.roles.roleUser": "User",
   "settings.roles.searchPlaceholder": "Search roles...",
+  "settings.apiKeys.accessLabel": "Access",
+  "settings.apiKeys.accessReadOnly": "Read only",
+  "settings.apiKeys.accessReadOnlyDescription":
+    "The {count} Studio tools that never change data. Tools added later stay out.",
+  "settings.apiKeys.accessCustom": "Choose tools",
+  "settings.apiKeys.accessCustomDescription":
+    "Only the Studio and connection tools you pick. Tools added later stay out.",
+  "settings.apiKeys.accessFull": "Full access",
+  "settings.apiKeys.accessFullDescription":
+    "Every tool, including ones that delete data and ones added later.",
+  "settings.apiKeys.expired": "Expired",
+  "settings.apiKeys.expiredOn": "Expired {date}",
+  "settings.apiKeys.expiresOn": "Expires {date}",
+  "settings.apiKeys.expiryDays": "{days} days",
+  "settings.apiKeys.expiryLabel": "Expires after",
+  "settings.apiKeys.expiryNever": "Never",
+  "settings.apiKeys.expiryYear": "1 year",
+  "settings.apiKeys.neverExpires": "Never expires",
+  "settings.apiKeys.readOnlyBadge": "Read only",
+  "settings.apiKeys.toolCount": "{count} tools",
+  "settings.apiKeys.studioTools": "Studio",
+  "settings.apiKeys.toolsGroupCount": "{count}/{total}",
+  "settings.apiKeys.toolsNone": "No tools",
+  "settings.apiKeys.toolsSelectGroup": "Select every tool in {name}",
+  "settings.apiKeys.toolsSelected": "{count} selected",
+  "settings.apiKeys.toolsLoadFailed":
+    "Couldn't load the tool list. Close and try again.",
+  "settings.apiKeys.toolsSearch": "Search tools…",
   "settings.apiKeys.cancelButton": "Cancel",
   "settings.apiKeys.copied": "Copied to clipboard",
   "settings.apiKeys.copyKey": "Copy key",
@@ -1137,7 +1105,7 @@ export const settings = {
   "settings.apiKeys.namePlaceholder": "My integration",
   "settings.apiKeys.newKey": "New key",
   "settings.apiKeys.newKeyDescription":
-    "Give the key a name so you can recognize it later.",
+    "Give the key only the tools it needs. Whoever holds the key can use them, even if it leaks.",
   "settings.apiKeys.newKeyTitle": "New API key",
   "settings.apiKeys.sectionDescription":
     "For scripts and clients that can't sign in through a browser.",
@@ -1145,12 +1113,17 @@ export const settings = {
   "settings.secrets.cancelButton": "Cancel",
   "settings.secrets.createButton": "Create secret",
   "settings.secrets.creatingButton": "Creating…",
+  "settings.secrets.deleteButton": "Delete secret",
+  "settings.secrets.deleteDescription":
+    "Anything that still uses this secret by name will stop receiving its value. This can't be undone.",
+  "settings.secrets.deleteTitle": 'Delete "{name}"?',
   "settings.secrets.descriptionLabel": "Description (optional)",
   "settings.secrets.descriptionPlaceholder": "What is this secret used for?",
   "settings.secrets.emptyDescription":
     "Store API keys, tokens, and other sensitive values. Values are encrypted at rest and never returned over the API.",
   "settings.secrets.emptyTitle": "No secrets yet",
   "settings.secrets.failedToCreateSecret": "Failed to create secret",
+  "settings.secrets.failedToDeleteSecret": "Failed to delete secret",
   "settings.secrets.failedToLoadError": "Failed to load secrets: {error}",
   "settings.secrets.nameHelp":
     "Letters, digits, underscore, dot, hyphen. Case-insensitive within its scope.",
@@ -1167,47 +1140,36 @@ export const settings = {
   "settings.secrets.scopePrivate": "Private",
   "settings.secrets.scopePrivateDescription": "Private — only visible to me",
   "settings.secrets.secretCreated": 'Secret "{name}" created',
+  "settings.secrets.secretDeleted": 'Secret "{name}" deleted',
   "settings.secrets.secretsCountSingular": "{count} secret stored",
   "settings.secrets.secretsCountPlural": "{count} secrets stored",
   "settings.secrets.sectionOrganization": "Organization",
   "settings.secrets.sectionPrivate": "Private to me",
   "settings.secrets.valueLabel": "Value",
+  "settings.secrets.showValue": "Show value",
+  "settings.secrets.hideValue": "Hide value",
+  "settings.simpleModeSection.defaultBadge": "Default",
   "settings.simpleModeSection.defaultModels": "Default models",
+  "settings.simpleModeSection.description":
+    "Models marked Default are the recommended picks and change when the recommendation does. Pick a model to keep it.",
   "settings.simpleModeSection.failedToSave": "Failed to save: {error}",
-  "settings.simpleModeSection.modelsPowerDescription":
-    "These models power chat, automations, and tools across your organization.",
   "settings.simpleModeSection.notAvailableWithCurrentProvider":
     "Not available with current provider",
   "settings.simpleModeSection.pickModel": "Pick model",
   "settings.simpleModeSection.saved": "Saved",
   "settings.simpleModeSection.saving": "Saving…",
   "settings.simpleModeSection.tierDeepResearch": "Deep research",
-  "settings.simpleModeSection.tierDeepResearchDesc":
-    "In-depth, multi-source research reports",
   "settings.simpleModeSection.tierFast": "Fast",
-  "settings.simpleModeSection.tierFastDesc":
-    "Fastest responses, best for quick tasks",
   "settings.simpleModeSection.tierImage": "Image",
-  "settings.simpleModeSection.tierImageDesc": "Image generation",
   "settings.simpleModeSection.tierSmart": "Smart",
-  "settings.simpleModeSection.tierSmartDesc": "Balanced speed and capability",
   "settings.simpleModeSection.tierThinking": "Thinking",
-  "settings.simpleModeSection.tierThinkingDesc":
-    "Most capable, best for complex tasks",
   "settings.simpleModeSection.tierWebSearch": "Web search",
-  "settings.simpleModeSection.tierWebSearchDesc":
-    "Quick, up-to-date answers from the web",
-  "settings.aiProviders.recommended":
-    "Recommended — 100+ models, pay as you go",
+  "settings.simpleModeSection.useDefault": "Use default",
+  "settings.aiProviders.groupChat": "Chat and tasks",
+  "settings.aiProviders.groupMedia": "Images and web search only",
   "settings.aiProviders.customOpenAiCompatible": "Custom OpenAI-compatible",
   "settings.aiProviders.customOpenAiDescription":
     "Bring your own model server (advanced)",
-  "settings.aiProviders.moreProvidersSingular": "{count} more provider",
-  "settings.aiProviders.moreProvidersPlural": "{count} more providers",
-  "settings.aiProviders.decoConnectSuccess":
-    "Deco AI Gateway connected successfully",
-  "settings.aiProviders.decoConnectError":
-    "Failed to connect Deco AI Gateway: {error}",
 
   "settings.infraBilling.noSites":
     "This organization doesn't own any deco.cx site yet.",
@@ -1215,8 +1177,6 @@ export const settings = {
   "settings.infraBilling.pickASite": "Select at least one site.",
   "settings.infraBilling.tooManySites":
     "Showing the first {count} sites. Select specific sites to see the rest.",
-  "settings.infraBilling.multipleTeams":
-    "These sites are billed by {count} legacy teams. Each team's plan and invoices are listed under Invoices.",
   "settings.infraBilling.noTeam":
     "These sites aren't linked to a legacy billing team.",
   "settings.infraBilling.partialTeam":
@@ -1227,15 +1187,21 @@ export const settings = {
   "settings.infraBilling.warehouseUnavailable":
     "Usage data couldn't be read, so the figures below are incomplete.",
   "settings.infraBilling.summaryTitle": "Summary",
+  "settings.infraBilling.billingTitle": "Billing",
+  "settings.infraBilling.openBalance": "Open balance",
+  "settings.infraBilling.nextDue": "Next due date",
+  "settings.infraBilling.nothingOpen": "Nothing due",
+  "settings.infraBilling.overdueCount": "{count} overdue",
+  "settings.infraBilling.showAllInvoices": "Show all {count} invoices",
+  "settings.infraBilling.showFewerInvoices": "Show fewer",
+  "settings.infraBilling.requestsDescriptionWithRatio":
+    "CDN and shared infrastructure requests. {ratio} per pageview.",
   "settings.infraBilling.metricsTitle": "Metrics",
-  "settings.infraBilling.invoicesTitle": "Invoices",
-  "settings.infraBilling.detailsTitle": "Billing details",
   "settings.infraBilling.currentPlan": "Current plan",
   "settings.infraBilling.nextBilling": "Next billing",
   "settings.infraBilling.manageButton": "Manage",
   "settings.infraBilling.portalError":
     "Couldn't open billing portal: {message}",
-  "settings.infraBilling.requestsPerPageview": "Requests per pageview",
   "settings.infraBilling.plan.free": "Free",
   "settings.infraBilling.plan.pro": "Pro",
   "settings.infraBilling.plan.enterprise": "Enterprise",

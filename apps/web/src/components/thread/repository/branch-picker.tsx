@@ -42,11 +42,14 @@ import {
   CommandItem,
   CommandList,
 } from "@decocms/ui/components/command.tsx";
+import { SearchInput } from "@decocms/ui/components/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "@decocms/ui/components/tabs.tsx";
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Code01,
+  CpuChip01,
   DotsVertical,
   Edit01,
   GitBranch01,
@@ -54,38 +57,65 @@ import {
   Plus,
   Trash01,
 } from "@untitledui/icons";
-import { generateBranchName } from "@decocms/shared/branch-name";
-import { RELEASES_MAX, type Release } from "@decocms/shared/sdk/types";
+import { nextDraftName } from "@decocms/shared/draft-name";
+import {
+  branchDraftKind,
+  type DraftKind,
+  draftNameKey,
+  siblingDraft,
+} from "@/lib/draft-kind";
 import type { SandboxMap } from "@/sdk";
 import { useMembersQuery } from "@/hooks/use-members";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useDecoServeConnection } from "@/hooks/use-deco-serve-connection";
+import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import { useBlogView } from "@/hooks/use-blog-view";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useT } from "@/i18n/use-t.ts";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
+import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { pickerCurrent } from "./branch-picker-current.ts";
+import { isCodeDraft, pickerRows } from "./branch-picker-rows.ts";
 import { decodeHtmlEntities } from "./decode-html-entities.ts";
 import { LocalUrlForm } from "./local-url-form.tsx";
 import { V8LocalhostRow } from "./localhost-row.tsx";
 import { matchesBranchSearch, useBranches } from "./use-branches";
-import { useOpenPrs } from "./use-pr-data.ts";
+import { pullRequestHasPreview, useOpenPrs } from "./use-pr-data.ts";
+import { draftDotClass, draftIconClass } from "./draft-colors";
 import {
-  nextDraftName,
-  nextReleaseColor,
-  releaseDotClass,
-  useReleases,
-} from "./use-releases";
+  type CmsDraft,
+  type ProjectDraft,
+  useProjectDraft,
+  useProjectDraftActions,
+  useProjectDraftPages,
+} from "./use-project-drafts";
+import { useStartDraft } from "./use-start-draft";
+import { storeDraftVia, useDiscardStoreDraft } from "./cms-store-drafts";
+
+/** A coding draft's icon in place of its dot; the negative margin keeps the
+ *  dot's 8px footprint so names stay aligned with every other row. */
+const CODE_ICON_CLASS = "-mx-[3px] h-3.5 w-3.5 shrink-0";
+
+/** A list with more drafts than this can be searched. */
+const SEARCH_ABOVE = 8;
+
+/** The selected row's ref: brings it into view once, when it is drawn. */
+const scrollToSelected = (row: HTMLDivElement | null) =>
+  row?.scrollIntoView({ block: "nearest" });
 
 interface Props {
   virtualMcpId: string;
-  /** A Blocks v8 site (the server's `blocksMajor` marker). v7 keeps main's
+  /** A Blocks v8 site (its "Blocks v8 site" switch). v7 keeps main's
    *  Local tunnel exactly; only v8 connects a `deco serve`. */
   isV8?: boolean;
   /** Human-readable creator label used to seed the generated branch name. */
   userLabel: string | null | undefined;
-  /** The current branch (a release's branch, or the base). */
+  /** The current branch (a draft's branch, or the base). */
   value: string | null | undefined;
   /** The project's production branch. Not listed (read-only); used only for the
-   *  current-version label and as the fallback when the active draft is deleted. */
+   *  current-version label. */
   baseBranch?: string | null;
   /** The base branch holds an editor draft (a hosted Blocks v8 CMS session):
    *  shown as that draft, not as "Production". v7 never sets it. */
@@ -98,26 +128,35 @@ interface Props {
   owner: string;
   repo: string;
   sandboxMap: SandboxMap | undefined;
-  onChange: (branch: string) => void;
-  /** Called instead of `onChange` when a brand-new release is created, so CMS
+  /** `draft` is the picked stored draft; absent for any other branch. */
+  onChange: (branch: string, draft?: Pick<ProjectDraft, "runtime">) => void;
+  /** Called instead of `onChange` when a brand-new draft is created, so CMS
    *  projects can start a fresh thread on the new branch. Falls back to
    *  `onChange`. */
   onCreateBranch?: (branch: string) => void;
   /** Adopting an existing branch/PR (the Advanced tabs) means "I want this
    *  branch's CODE" → a sandbox coding session, not a Fast Preview against
    *  production. When provided, the Advanced adopt uses this (a
-   *  `createTask({ runtime: "sandbox" })`) instead of `onChange` + a release. */
+   *  `createTask({ runtime: "sandbox" })`) instead of `onChange` + a draft. */
   onAdoptBranch?: (branch: string) => void;
+  /** Set where an open pull request opens as a pull request draft: a CMS
+   *  session on its branch, rendered on its deploy preview, so nothing boots.
+   *  The PRs tab names the draft, then hands the branch here. */
+  onOpenPullRequestDraft?: (branch: string) => void;
   disabled?: boolean;
   /** When true, picking/creating opens a *new* chat on the branch rather than
    *  switching in place (the current thread's branch is fixed). */
   spawnsNewChat?: boolean;
   /** Chat input collapses the label responsively; header always shows it. */
   placement?: "chat" | "header";
+  /** Which drafts the view works on: Blog lists and creates Blog drafts
+   *  (`blog-draft-` branches); every other view, the site's. */
+  draftKind?: DraftKind;
 }
 
-/** Version switcher over {@link useReleases}: the curated list of named,
- *  color-coded drafts (releases) plus an inline "New draft" create. It is NOT a
+/** Version switcher over {@link useProjectDraftPages}: the curated list of
+ *  named, color-coded drafts, the newest first and more as it scrolls, plus an
+ *  inline "New draft" create. It is NOT a
  *  branch list — only versions people named appear here; each is backed by a git
  *  branch under the hood. Production (the published base) is deliberately absent
  *  from the list: it is read-only, so the picker only offers editable drafts.
@@ -139,24 +178,42 @@ export function BranchPicker({
   onChange,
   onCreateBranch,
   onAdoptBranch,
+  onOpenPullRequestDraft,
   disabled = false,
   spawnsNewChat = false,
   placement = "chat",
+  draftKind: viewKind = "site",
 }: Props) {
   const t = useT();
+  // Drafts have kinds only while the org has the Blog view on; otherwise a
+  // `blog-draft-` branch is listed and picked like any other, as before.
+  const blogView = useBlogView();
+  const draftKind = blogView ? viewKind : null;
   const isHeader = placement === "header";
-  const [open, setOpen] = useState(false);
+  const [open, setIsOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const setOpen = (next: boolean) => {
+    setIsOpen(next);
+    if (!next) setSearch("");
+  };
   const [advanced, setAdvanced] = useState(false);
   const [advancedTab, setAdvancedTab] = useState<"branches" | "prs" | "local">(
     "branches",
   );
   const [editing, setEditing] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<Release | null>(null);
-  // Scroll the selected row into view when the popover opens.
-  const selectedRowRef = useRef<HTMLDivElement>(null);
-  const { releases, createRelease, renameRelease, deleteRelease } =
-    useReleases(virtualMcpId);
+  const [pendingDelete, setPendingDelete] = useState<ProjectDraft | null>(null);
+  // A CMS draft (`deco push --draft`) to discard, after a confirm.
+  const [pendingDiscard, setPendingDiscard] = useState<CmsDraft | null>(null);
+  const { addDraft, updateDraft, removeDraft } =
+    useProjectDraftActions(virtualMcpId);
+  const startDraft = useStartDraft({
+    virtualMcpId,
+    userLabel,
+    kind: draftKind ?? undefined,
+  });
+  const { projectDefault } = useSessionRuntime(virtualMcpId);
+  const discardStoreDraft = useDiscardStoreDraft(virtualMcpId);
   /**
    * "Local" mode, per-browser and orthogonal to the branch `value` — picking
    * any branch/draft clears it (see `pick`/`create`/`adoptBranch`). v7: a
@@ -178,7 +235,7 @@ export function BranchPicker({
   };
   // Non-suspense + deferred to `open`: the trigger renders before members load.
   const { data: membersData } = useMembersQuery({ enabled: open });
-  const creatorName = (id: string | undefined): string | undefined =>
+  const creatorName = (id: string | null): string | undefined =>
     id
       ? (membersData?.data?.members?.find(
           (m: { userId: string; user?: { name?: string | null } }) =>
@@ -186,22 +243,51 @@ export function BranchPicker({
         )?.user?.name ?? undefined)
       : undefined;
 
-  // At RELEASES_MAX the server rejects another create, so gate it in the UI.
-  const atReleaseCap = releases.length >= RELEASES_MAX;
-  const capReachedMessage = t("thread.branchPicker.capReached", {
-    max: RELEASES_MAX,
-  });
-
-  const { isBase, current, unlisted } = pickerCurrent({
+  const found = useProjectDraft(virtualMcpId, value);
+  const { isBase, current, cmsDraft, unlisted } = pickerCurrent({
     value,
     baseBranch,
-    releases,
     baseIsDraft,
+    found,
   });
+  /** The view's own drafts, plus the current one whatever its kind. Which one
+   *  can be deleted, and where to go after it, comes from here, not a search. */
+  const list = useProjectDraftPages(virtualMcpId, draftKind, open);
+  const all = pickerRows({
+    pages: list.pages,
+    current: isBase ? undefined : found,
+    projectDefault,
+  });
+  const canSearch =
+    !!search ||
+    (list.pages.length > 0 && list.hasMore) ||
+    all.drafts.length + all.cmsDrafts.length > SEARCH_ABOVE;
+  // The tool takes 100 characters. Clearing the field doesn't wait.
+  const typed = search.trim().slice(0, 100);
+  const settled = useDebouncedValue(typed, 300);
+  const term = typed && settled;
+  /** What is on screen: `list`, or with a term only what it finds. */
+  const shown = useProjectDraftPages(virtualMcpId, draftKind, open, term);
+  const rows = term
+    ? pickerRows({ pages: shown.pages, current: undefined, projectDefault })
+    : all;
+  const listRef = useRef<HTMLDivElement>(null);
+  const moreRef = useInfiniteScroll(
+    shown.loadMore,
+    shown.hasMore,
+    shown.isFetching,
+    listRef,
+  );
+
+  // The view's last draft stays: a draft goes only while another of the
+  // view's kind remains to move to. Without one, the session would fall back
+  // to production, where a Fast Preview save commits to the live site.
+  const canDeleteRelease = (r: ProjectDraft) =>
+    !!siblingDraft(all.drafts, r.branch, projectDefault);
 
   const currentLabel = isBase
     ? t("thread.branchPicker.live")
-    : (current?.name ?? t("thread.branchPicker.defaultVersionName"));
+    : (current?.name ?? cmsDraft?.name ?? t(draftNameKey(value)));
   const label = localhostActive
     ? t("thread.branchPicker.localhost.label")
     : localActive
@@ -216,16 +302,29 @@ export function BranchPicker({
       ? "bg-special"
       : isBase
         ? "bg-success"
-        : releaseDotClass(current?.color ?? "orange");
+        : draftDotClass(current?.color ?? (unlisted ? "orange" : undefined));
+  const currentIsCode =
+    !localhostActive &&
+    !localActive &&
+    !isBase &&
+    !!current &&
+    isCodeDraft(current, projectDefault);
 
-  const pick = (branch: string) => {
+  const pick = (
+    branch: string,
+    draft?: Pick<ProjectDraft, "runtime" | "preview">,
+  ) => {
     // Picking a branch/draft turns Local mode off.
     clearLocal();
-    onChange(branch);
+    if (onOpenPullRequestDraft && draft?.preview === "pull-request") {
+      onOpenPullRequestDraft(branch);
+    } else {
+      onChange(branch, draft && { runtime: draft.runtime });
+    }
     setOpen(false);
   };
 
-  // A failed release write reverts the row silently otherwise — surface it.
+  // A failed write reverts the row silently otherwise — surface it.
   const reportReleaseError = (err: unknown) => {
     toast.error(t("thread.branchPicker.saveError"), {
       description: errorDetailsDescription(t, errorDetail(err)),
@@ -249,41 +348,49 @@ export function BranchPicker({
       setOpen(false);
       return;
     }
-    if (!releases.some((r) => r.branch === branch)) {
-      if (atReleaseCap) {
-        toast.error(capReachedMessage);
-        return;
-      }
-      createRelease({
-        branch,
-        name: name.trim() || branch,
-        color: nextReleaseColor(releases.length),
-        createdBy: userId,
-        createdAt: new Date().toISOString(),
-      }).catch(reportReleaseError);
-    }
+    addDraft({ branch, name: name.trim() || branch }).catch(reportReleaseError);
     onChange(branch);
     setAdvanced(false);
     setOpen(false);
   };
 
-  const create = () => {
-    if (atReleaseCap) {
-      toast.error(capReachedMessage);
+  // PRs tab: a pull request draft when it has a preview, else its code.
+  const queryClient = useQueryClient();
+  const [checkingPr, setCheckingPr] = useState<string | null>(null);
+  const adoptPullRequest = async (branch: string, name: string) => {
+    if (!onOpenPullRequestDraft) {
+      adoptBranch(branch, name);
+      return;
+    }
+    if (checkingPr) return;
+    setCheckingPr(branch);
+    const hasPreview = await pullRequestHasPreview(queryClient, {
+      orgId,
+      orgSlug,
+      target,
+      owner,
+      repo,
+      branch,
+    });
+    setCheckingPr(null);
+    if (!hasPreview) {
+      adoptBranch(branch, name);
       return;
     }
     clearLocal();
-    const branch = generateBranchName(userLabel);
-    createRelease({
+    addDraft({
       branch,
-      name: nextDraftName(
-        releases,
-        t("thread.branchPicker.defaultVersionName"),
-      ),
-      color: nextReleaseColor(releases.length),
-      createdBy: userId,
-      createdAt: new Date().toISOString(),
+      name: name.trim() || branch,
+      preview: "pull-request",
     }).catch(reportReleaseError);
+    onOpenPullRequestDraft(branch);
+    setAdvanced(false);
+    setOpen(false);
+  };
+
+  const create = () => {
+    const branch = startDraft();
+    clearLocal();
     (onCreateBranch ?? onChange)(branch);
     setOpen(false);
   };
@@ -300,35 +407,24 @@ export function BranchPicker({
     setAdvanced(true);
   };
 
-  const startRename = (r: Release) => {
+  const startRename = (r: ProjectDraft) => {
     setEditing(r.branch);
     setEditName(r.name);
   };
 
   const saveRename = (branch: string) => {
     const next = editName.trim();
-    if (next) renameRelease(branch, next).catch(reportReleaseError);
+    if (next) updateDraft(branch, { name: next }).catch(reportReleaseError);
     setEditing(null);
     setEditName("");
   };
 
-  // Naming the current unlisted branch adopts it as a release (a named version).
-  const saveUnlistedName = () => {
+  // Naming the current unlisted branch adopts it as a draft (a named
+  // version); so does naming a CMS draft (`branch`, its name).
+  const saveUnlistedName = (branch: string | null | undefined = value) => {
     const next = editName.trim();
-    if (next && value) {
-      if (atReleaseCap) {
-        toast.error(capReachedMessage);
-        setEditing(null);
-        setEditName("");
-        return;
-      }
-      createRelease({
-        branch: value,
-        name: next,
-        color: nextReleaseColor(releases.length),
-        createdBy: userId,
-        createdAt: new Date().toISOString(),
-      }).catch(reportReleaseError);
+    if (next && branch) {
+      addDraft({ branch, name: next }).catch(reportReleaseError);
     }
     setEditing(null);
     setEditName("");
@@ -342,16 +438,111 @@ export function BranchPicker({
   const confirmDelete = () => {
     const r = pendingDelete;
     setPendingDelete(null);
-    if (!r) return;
-    // Deleting the active draft: switch to a sibling draft, else read-only production.
+    // Checked again: the other draft may have gone while the dialog was open.
+    if (!r || !canDeleteRelease(r)) return;
+    // Deleting the active draft: switch to a sibling draft of the view's kind
+    // (non-`sandbox` first, so a CMS chat stays put) — never to production,
+    // where a Fast Preview save commits to the live site.
     if (r.branch === value) {
-      const sibling = releases.find((x) => x.branch !== r.branch);
-      if (sibling) pick(sibling.branch);
-      else if (baseBranch) pick(baseBranch);
+      const sibling = siblingDraft(all.drafts, r.branch, projectDefault);
+      if (sibling) pick(sibling.branch, sibling);
       else setOpen(false);
     } else setOpen(false);
-    deleteRelease(r.branch).catch(reportReleaseError);
+    removeDraft(r.branch).catch(reportReleaseError);
   };
+
+  // Headers only when both kinds exist; a single kind stays a plain list.
+  const groupByRuntime =
+    (rows.content.length > 0 || rows.cmsDrafts.length > 0) &&
+    rows.code.length > 0;
+  const releaseRow = (r: ProjectDraft) =>
+    editing === r.branch ? (
+      <RenameInput
+        key={r.branch}
+        value={editName}
+        onChange={setEditName}
+        onSave={() => saveRename(r.branch)}
+        onCancel={cancelRename}
+      />
+    ) : (
+      <ReleaseRow
+        key={r.branch}
+        rowRef={
+          !term && !localActive && r.branch === value
+            ? scrollToSelected
+            : undefined
+        }
+        dot={draftDotClass(r.color)}
+        codeIcon={
+          isCodeDraft(r, projectDefault) ? draftIconClass(r.color) : undefined
+        }
+        label={r.name}
+        creator={creatorName(r.createdBy)}
+        originTooltip={isV8 ? t("thread.branchPicker.viaStudioUi") : undefined}
+        branch={!isV8 || isCodeDraft(r, projectDefault) ? r.branch : undefined}
+        selected={!localActive && r.branch === value}
+        onSelect={() => pick(r.branch, r)}
+        onRename={() => startRename(r)}
+        onDelete={() => setPendingDelete(r)}
+        deleteBlocked={!canDeleteRelease(r)}
+      />
+    );
+  // Discarding a CMS draft drops its row and its unpublished changes, as
+  // `deco drafts discard` does — published or abandoned ones otherwise stay
+  // listed forever. Off the active one first, to a draft of the view's kind;
+  // never to production.
+  const confirmDiscard = () => {
+    const d = pendingDiscard;
+    setPendingDiscard(null);
+    if (!d) return;
+    if (d.name === value) {
+      const sibling = siblingDraft(all.drafts, d.name, projectDefault);
+      if (!sibling) return;
+      pick(sibling.branch, sibling);
+    }
+    discardStoreDraft.mutateAsync(d.name).catch((err: unknown) => {
+      toast.error(t("thread.branchPicker.discardStoreDraftError"), {
+        description: err instanceof Error ? err.message : undefined,
+      });
+    });
+  };
+
+  const cmsDraftRow = (d: CmsDraft) =>
+    editing === d.name ? (
+      <RenameInput
+        key={`store:${d.name}`}
+        value={editName}
+        onChange={setEditName}
+        onSave={() => saveUnlistedName(d.name)}
+        onCancel={cancelRename}
+      />
+    ) : (
+      <ReleaseRow
+        key={`store:${d.name}`}
+        rowRef={
+          !term && !localActive && d.name === value
+            ? scrollToSelected
+            : undefined
+        }
+        dot={draftDotClass(undefined)}
+        label={d.name}
+        creator={creatorName(d.createdBy)}
+        agentIcon={draftIconClass(d.color)}
+        originTooltip={t("thread.branchPicker.storeDraftVia", {
+          via: storeDraftVia(d.via),
+        })}
+        selected={!localActive && d.name === value}
+        onSelect={() => pick(d.name, { runtime: "cms", preview: null })}
+        onRename={() => {
+          setEditing(d.name);
+          setEditName(d.name);
+        }}
+        onDelete={() => setPendingDiscard(d)}
+        deleteBlocked={
+          d.name === value && !siblingDraft(all.drafts, d.name, projectDefault)
+        }
+      />
+    );
 
   const popover = (
     <Popover
@@ -361,6 +552,7 @@ export function BranchPicker({
           ? undefined
           : (next) => {
               if (!next) resetTransient();
+              else list.keepFirstPage();
               setOpen(next);
             }
       }
@@ -388,12 +580,28 @@ export function BranchPicker({
                   INSET_FOCUS_RING,
                 )}
               >
-                <span
-                  className={cn(
-                    "h-2 w-2 shrink-0 rounded-full",
-                    value || localActive ? currentDot : "bg-muted-foreground",
-                  )}
-                />
+                {currentIsCode ? (
+                  <Code01
+                    className={cn(
+                      CODE_ICON_CLASS,
+                      draftIconClass(current?.color),
+                    )}
+                  />
+                ) : cmsDraft && !localActive ? (
+                  <CpuChip01
+                    className={cn(
+                      CODE_ICON_CLASS,
+                      draftIconClass(cmsDraft.color),
+                    )}
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      "h-2 w-2 shrink-0 rounded-full",
+                      value || localActive ? currentDot : "bg-muted-foreground",
+                    )}
+                  />
+                )}
                 <span className="min-w-0 truncate @max-3xl/panel-header:hidden">
                   {label}
                 </span>
@@ -410,10 +618,7 @@ export function BranchPicker({
         className="w-[min(300px,calc(100vw-2rem))] p-1.5"
         align="start"
         // Don't steal focus onto the first row: it fires that row's branch tooltip.
-        onOpenAutoFocus={(e) => {
-          e.preventDefault();
-          selectedRowRef.current?.scrollIntoView({ block: "nearest" });
-        }}
+        onOpenAutoFocus={(e) => e.preventDefault()}
       >
         {spawnsNewChat && (
           <p className="px-2 pb-1.5 pt-1 text-xs text-muted-foreground">
@@ -437,109 +642,144 @@ export function BranchPicker({
             onSaveLocal={activateLocal}
             onBack={() => setAdvanced(false)}
             onAdopt={adoptBranch}
+            onAdoptPullRequest={(branch, name) =>
+              void adoptPullRequest(branch, name)
+            }
+            checkingPr={checkingPr}
+            draftKind={draftKind}
           />
         ) : (
           <>
+            {canSearch && (
+              <SearchInput
+                className="mb-1.5"
+                value={search}
+                onChange={(next) => {
+                  setSearch(next);
+                  listRef.current?.scrollTo({ top: 0 });
+                }}
+                placeholder={t("thread.branchPicker.searchDrafts")}
+                isSearching={!!term && shown.isFetching}
+                // To just type. On touch it would open the keyboard.
+                autoFocus={!window.matchMedia("(pointer: coarse)").matches}
+              />
+            )}
             {/* Scroll the list, not the popover: the rows below must stay reachable. */}
             <div
+              ref={listRef}
               className={cn(
                 "always-scrollbar flex max-h-[min(50vh,20rem)] flex-col overflow-y-auto",
                 // v8: a small gap between drafts and Localhost (v7 unchanged).
                 isV8 && "gap-1",
               )}
             >
-              {!isV8 && localActive && localUrl && (
+              {!term && !isV8 && localActive && localUrl && (
                 <LocalRow
-                  rowRef={selectedRowRef}
+                  rowRef={scrollToSelected}
                   url={localUrl}
                   onSelect={() => openAdvanced("local")}
                   onEdit={() => openAdvanced("local")}
                   onTurnOff={() => clearLocal()}
                 />
               )}
-              {unlisted &&
+              {!term &&
+                unlisted &&
                 value &&
                 (editing === value ? (
                   <RenameInput
                     value={editName}
                     onChange={setEditName}
-                    onSave={saveUnlistedName}
+                    onSave={() => saveUnlistedName()}
                     onCancel={cancelRename}
                   />
                 ) : (
                   <ReleaseRow
-                    rowRef={localActive ? undefined : selectedRowRef}
-                    dot={releaseDotClass("orange")}
-                    label={t("thread.branchPicker.defaultVersionName")}
-                    branch={value}
+                    rowRef={localActive ? undefined : scrollToSelected}
+                    dot={draftDotClass("orange")}
+                    label={t(draftNameKey(value))}
+                    branch={isV8 ? undefined : value}
+                    originTooltip={
+                      isV8 ? t("thread.branchPicker.viaStudioUi") : undefined
+                    }
                     selected={!localActive}
                     onSelect={() => pick(value)}
                     onRename={() => {
                       setEditing(value);
                       setEditName(
                         nextDraftName(
-                          releases,
-                          t("thread.branchPicker.defaultVersionName"),
+                          all.drafts.map((d) => d.name),
+                          t(draftNameKey(value)),
                         ),
                       );
                     }}
                   />
                 ))}
-              {releases.map((r) =>
-                editing === r.branch ? (
-                  <RenameInput
-                    key={r.branch}
-                    value={editName}
-                    onChange={setEditName}
-                    onSave={() => saveRename(r.branch)}
-                    onCancel={cancelRename}
-                  />
-                ) : (
-                  <ReleaseRow
-                    key={r.branch}
-                    rowRef={
-                      !localActive && r.branch === value
-                        ? selectedRowRef
-                        : undefined
-                    }
-                    dot={releaseDotClass(r.color)}
-                    label={r.name}
-                    creator={creatorName(r.createdBy)}
-                    branch={r.branch}
-                    selected={!localActive && r.branch === value}
-                    onSelect={() => pick(r.branch)}
-                    onRename={() => startRename(r)}
-                    onDelete={() => setPendingDelete(r)}
-                  />
-                ),
+              {rows.top.draft && releaseRow(rows.top.draft)}
+              {rows.top.cmsDraft && cmsDraftRow(rows.top.cmsDraft)}
+              {groupByRuntime && (
+                <ReleaseGroupHeader>
+                  {t("thread.branchPicker.groupContent")}
+                </ReleaseGroupHeader>
               )}
-              {isV8 && (
+              {rows.content.map(releaseRow)}
+              {rows.cmsDrafts.map(cmsDraftRow)}
+              {groupByRuntime && (
+                <ReleaseGroupHeader divided>
+                  {t("thread.branchPicker.groupCode")}
+                </ReleaseGroupHeader>
+              )}
+              {rows.code.map(releaseRow)}
+              {shown.isError ? (
+                <button
+                  type="button"
+                  onClick={shown.retry}
+                  className="p-2 text-left text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("thread.branchPicker.loadError")}
+                </button>
+              ) : shown.hasMore ? (
+                <p
+                  // Drawn again after each page, to load the next one when
+                  // this is still in view.
+                  key={String(shown.isFetching)}
+                  ref={moreRef}
+                  className="p-2 text-xs text-muted-foreground"
+                >
+                  {t("thread.branchPicker.loadingMore")}
+                </p>
+              ) : (
+                term &&
+                rows.drafts.length + rows.cmsDrafts.length === 0 && (
+                  <p className="p-2 text-xs text-muted-foreground">
+                    {t("thread.branchPicker.noDraftsFound")}
+                  </p>
+                )
+              )}
+              {!term && isV8 && (
                 <V8LocalhostRow
                   virtualMcpId={virtualMcpId}
                   branch={value}
                   serve={serve}
-                  rowRef={localhostActive ? selectedRowRef : undefined}
+                  rowRef={localhostActive ? scrollToSelected : undefined}
                   onPicked={() => setOpen(false)}
                 />
               )}
             </div>
-            {(unlisted || releases.length > 0 || isV8) && (
-              <div className="my-1 border-t" />
-            )}
+            {(term ||
+              unlisted ||
+              rows.drafts.length > 0 ||
+              rows.cmsDrafts.length > 0 ||
+              rows.top.draft ||
+              rows.top.cmsDraft ||
+              isV8) && <div className="my-1 border-t" />}
             <button
               type="button"
               onClick={() => void create()}
-              disabled={atReleaseCap}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Plus className="h-4 w-4 shrink-0" />
               {t("thread.branchPicker.newVersion")}
             </button>
-            {atReleaseCap && (
-              <p className="px-2 pb-1 pt-0.5 text-xs text-warning">
-                {capReachedMessage}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => openAdvanced("branches")}
@@ -588,11 +828,39 @@ export function BranchPicker({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <AlertDialog
+        open={pendingDiscard !== null}
+        onOpenChange={(next) => {
+          if (!next) setPendingDiscard(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("thread.branchPicker.deleteTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDiscard &&
+                t("thread.branchPicker.discardStoreDraftConfirm", {
+                  name: pendingDiscard.name,
+                })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>
+              {t("thread.branchPicker.cancel")}
+            </AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDiscard} variant="destructive">
+              {t("thread.branchPicker.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
 
-/** Inline name editor shared by rename (a release) and adopt (an unlisted branch). */
+/** Inline name editor shared by rename (a draft) and adopt (an unlisted branch). */
 function RenameInput({
   value,
   onChange,
@@ -631,11 +899,33 @@ function RenameInput({
   );
 }
 
+function ReleaseGroupHeader({
+  divided = false,
+  children,
+}: {
+  divided?: boolean;
+  children: string;
+}) {
+  return (
+    <p
+      className={cn(
+        "px-2 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground",
+        divided && "mt-1 border-t",
+      )}
+    >
+      {children}
+    </p>
+  );
+}
+
 /** A version row: click to switch, with a ⋯ menu to rename (always) and discard
- *  (only a stored release — an unlisted branch has nothing to discard). */
+ *  (only a listed draft — an unlisted branch has nothing to discard). */
 function ReleaseRow({
   rowRef,
   dot,
+  codeIcon,
+  agentIcon,
+  originTooltip,
   label,
   creator,
   branch,
@@ -643,19 +933,51 @@ function ReleaseRow({
   onSelect,
   onRename,
   onDelete,
+  deleteBlocked = false,
 }: {
   rowRef?: Ref<HTMLDivElement>;
   dot: string;
+  /** A coding draft's icon color; the icon replaces the dot. */
+  codeIcon?: string;
+  /** An externally created CMS draft uses an agent icon instead of a dot. */
+  agentIcon?: string;
+  originTooltip?: string;
   label: string;
   /** Display name of who created the draft, shown after the label. */
   creator?: string;
-  branch: string;
+  branch?: string;
   selected: boolean;
   onSelect: () => void;
   onRename: () => void;
   onDelete?: () => void;
+  /** It's the last draft: Delete shows, disabled, saying why. */
+  deleteBlocked?: boolean;
 }) {
   const t = useT();
+  const selectButton = (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2 text-left text-sm"
+    >
+      {codeIcon ? (
+        <Code01 className={cn(CODE_ICON_CLASS, codeIcon)} />
+      ) : agentIcon ? (
+        <CpuChip01 className={cn(CODE_ICON_CLASS, agentIcon)} />
+      ) : (
+        <span className={cn("h-2 w-2 shrink-0 rounded-full", dot)} />
+      )}
+      <span className="min-w-0 flex-1 truncate">
+        {label}
+        {creator && (
+          <span className="ml-1.5 text-xs font-normal text-muted-foreground/70">
+            {creator}
+          </span>
+        )}
+      </span>
+    </button>
+  );
   return (
     <div
       ref={rowRef}
@@ -664,29 +986,26 @@ function ReleaseRow({
         selected ? "bg-accent" : "hover:bg-accent",
       )}
     >
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-pressed={selected}
-            onClick={onSelect}
-            className="flex min-w-0 flex-1 items-center gap-2.5 px-2 py-2 text-left text-sm"
-          >
-            <span className={cn("h-2 w-2 shrink-0 rounded-full", dot)} />
-            <span className="min-w-0 flex-1 truncate">
-              {label}
-              {creator && (
-                <span className="ml-1.5 text-xs font-normal text-muted-foreground/70">
-                  {creator}
-                </span>
-              )}
-            </span>
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" className="font-mono text-xs">
-          {t("thread.branchPicker.branchTooltip", { branch })}
-        </TooltipContent>
-      </Tooltip>
+      {branch || originTooltip ? (
+        <Tooltip>
+          <TooltipTrigger asChild>{selectButton}</TooltipTrigger>
+          <TooltipContent side="bottom" className="text-xs">
+            {codeIcon && (
+              <p className="font-medium">
+                {t("thread.branchPicker.codeDraftTooltip")}
+              </p>
+            )}
+            {originTooltip && <p>{originTooltip}</p>}
+            {branch && (
+              <p className="font-mono">
+                {t("thread.branchPicker.branchTooltip", { branch })}
+              </p>
+            )}
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        selectButton
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -706,11 +1025,17 @@ function ReleaseRow({
           {onDelete && (
             <DropdownMenuItem
               onSelect={onDelete}
+              disabled={deleteBlocked}
               className="text-destructive focus:text-destructive"
             >
               <Trash01 className="h-4 w-4" />
               {t("thread.branchPicker.delete")}
             </DropdownMenuItem>
+          )}
+          {onDelete && deleteBlocked && (
+            <p className="max-w-48 px-2 pb-1.5 text-xs text-muted-foreground">
+              {t("thread.branchPicker.keepOneDraft")}
+            </p>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -805,8 +1130,11 @@ function AdvancedPicker({
   onSaveLocal,
   onBack,
   onAdopt,
+  onAdoptPullRequest,
+  checkingPr,
+  draftKind,
 }: {
-  /** A Blocks v8 site (the server's marker): no Local tab, Localhost is in
+  /** A Blocks v8 site (its "Blocks v8 site" switch): no Local tab, Localhost is in
    *  the drafts list instead. v7 gets main's Local tab. */
   isV8: boolean;
   orgId: string;
@@ -825,6 +1153,12 @@ function AdvancedPicker({
   onSaveLocal: (url: string | null) => void;
   onBack: () => void;
   onAdopt: (branch: string, name: string) => void;
+  onAdoptPullRequest: (branch: string, name: string) => void;
+  /** The pull request whose preview is being looked up before it opens. */
+  checkingPr: string | null;
+  /** The site's views don't offer Blog drafts: adopting one there would be
+   *  sent straight back to the site's own draft. */
+  draftKind: DraftKind | null;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
@@ -865,7 +1199,7 @@ function AdvancedPicker({
   const branches = [...recent, ...yours, ...others].filter((b) => {
     if (seen.has(b.name)) return false;
     seen.add(b.name);
-    return true;
+    return draftKind !== "site" || branchDraftKind(b.name) === "site";
   });
 
   return (
@@ -995,11 +1329,19 @@ function AdvancedPicker({
                         key={pr.number}
                         value={`#${pr.number} ${pr.title} ${pr.head}`}
                         className="cursor-pointer"
+                        disabled={checkingPr !== null}
                         onSelect={() =>
-                          onAdopt(pr.head, decodeHtmlEntities(pr.title))
+                          onAdoptPullRequest(
+                            pr.head,
+                            decodeHtmlEntities(pr.title),
+                          )
                         }
                       >
-                        <GitPullRequest className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
+                        {checkingPr === pr.head ? (
+                          <Spinner className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <GitPullRequest className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
+                        )}
                         <div className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate">
                             {decodeHtmlEntities(pr.title)}

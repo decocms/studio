@@ -25,6 +25,26 @@ describe("org assurance policy", () => {
     expect(isCorporateEmailDomain("")).toBe(false);
   });
 
+  test("excludes regional public and disposable providers", () => {
+    for (const domain of ["uol.com.br", "yahoo.com.br", "qq.com", "web.de"]) {
+      expect(isCorporateEmailDomain(domain)).toBe(false);
+    }
+    for (const domain of [
+      "yopmail.com",
+      "10minutemail.com",
+      "trashmail.com",
+      "inbox.yopmail.com",
+    ]) {
+      expect(isCorporateEmailDomain(domain)).toBe(false);
+      expect(
+        isVerifiedCorporateUser({ email: `a@${domain}`, emailVerified: true }),
+      ).toBe(false);
+    }
+    expect(
+      isVerifiedCorporateUser({ email: "a@acme.com", emailVerified: true }),
+    ).toBe(true);
+  });
+
   test("builds unique full-domain organization slugs", () => {
     expect(domainToOrgSlug("deco.cx")).toBe("deco-cx");
     expect(domainToOrgSlug("shop.example.com")).toBe("shop-example-com");
@@ -87,13 +107,7 @@ describe("org assurance policy", () => {
     ).toBe("no-name");
   });
 
-  test("only treats verified auto and request domain records as discoverable", () => {
-    expect(
-      isDiscoverableDomainRecord({
-        verificationStatus: "verified",
-        joinMode: "auto",
-      }),
-    ).toBe(true);
+  test("only treats verified request domain records as discoverable", () => {
     expect(
       isDiscoverableDomainRecord({
         verificationStatus: "verified",
@@ -109,7 +123,7 @@ describe("org assurance policy", () => {
     expect(
       isDiscoverableDomainRecord({
         verificationStatus: "pending",
-        joinMode: "auto",
+        joinMode: "request",
       }),
     ).toBe(false);
   });

@@ -8,8 +8,8 @@
  * content protocol: `changes.discard` drops the entries back to the source's
  * base (main on GitHub, the last commit in a sandbox), in the editor's own
  * write queue, guarded by the versions the list showed. On a hosted v8 site
- * a publish or "Try again" refreshes the editor, the preview and the
- * releases the same way an edit does. v7 sites keep their git paths.
+ * a publish refreshes the editor, the preview and the releases the same way
+ * an edit does. v7 sites keep their git paths.
  */
 
 import type { MutableRefObject } from "react";
@@ -27,10 +27,8 @@ import {
   discardContentChanges,
   isChangedMeanwhile,
   isOutdatedServerError,
-} from "@/components/sections-editor/content-changes.ts";
+} from "@/cms/content-changes.ts";
 import { KEYS } from "@/lib/query-keys.ts";
-import { MAIN_SCHEMA_CHANGED } from "@decocms/shared/blocks-major";
-import { resetMainSchemaAnswer } from "@/hooks/main-schema-changed";
 import type { PublishChange } from "./publish-change-summary.ts";
 import {
   describePublishFailure,
@@ -40,18 +38,19 @@ import {
   runSubmitForReviewFlow,
   type PublishTarget,
 } from "./publish-flow.ts";
-import { discardGitFiles } from "./sandbox-git-api.ts";
 import {
-  HostedPublishError,
+  type BlockDeletedOnBase,
+  BlocksDeletedOnBaseError,
+  type DeletedBlockResolution,
+  discardGitFiles,
+} from "./sandbox-git-api.ts";
+import {
   type HostedPublishResult,
-  keptDraftOf,
   publishHostedDraft,
-  retryRelease,
 } from "./hosted-publish-api.ts";
 import {
   hostedPublishFailure,
   notifyHostedPublish,
-  notifySavedNotPublished,
 } from "./hosted-publish-feedback.ts";
 import {
   errorDetail,
@@ -108,6 +107,13 @@ interface CmsPublishActions {
   submit: () => Promise<boolean | void>;
   discardChange: (change: PublishChange) => Promise<void>;
   discardAll: () => Promise<void>;
+  /** Blocks the base deleted that this draft edited: the publish waits on a choice per block. */
+  deletedBlocks: BlockDeletedOnBase[] | null;
+  /** Publish again, with whether each deleted block comes back. */
+  publishWithResolutions: (
+    resolutions: Record<string, DeletedBlockResolution>,
+  ) => Promise<void>;
+  dismissDeletedBlocks: () => void;
 }
 
 /**
@@ -191,7 +197,6 @@ export function useCmsPublishActions(
     protocol,
   } = args;
   const t = useT();
-  const queryClient = useQueryClient();
   const [isPublishing, setIsPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string>();
   const [publishErrorDetail, setPublishErrorDetail] = useState<string | null>(
@@ -225,30 +230,9 @@ export function useCmsPublishActions(
     branch: target.branch,
   });
 
-  /**
-   * "Try again": release the saved changes (main's head), same toast. The
-   * draft Publish kept is emptied once they are live.
-   */
-  const retryPublish = async (
-    keptDraft: { branch: string; draftEtag: string } | null,
-  ) => {
-    try {
-      await runContentChange(content, {
-        kind: "publish",
-        reread: !!keptDraft,
-        refreshOnError: true,
-        write: () => retryRelease(target, keptDraft),
-      });
-      toastPublished(t);
-    } catch (error) {
-      notifySavedNotPublished(t, error, () => void retryPublish(keptDraft));
-    }
-  };
-
-  /** Saved on main is done: the popover closes with one toast. */
+  /** Published: the popover closes with one toast. */
   const settleHosted = async (result: HostedPublishResult) => {
-    const keptDraft = keptDraftOf(result, target.branch);
-    notifyHostedPublish(t, result, () => void retryPublish(keptDraft));
+    notifyHostedPublish(t, result);
     onOpenChange(false);
     await quietly(onPublished);
   };
@@ -265,19 +249,25 @@ export function useCmsPublishActions(
         kind: "publish",
         reread: true,
         refreshOnError: true,
-        write: () => publishHostedDraft(target, noteParts().message),
+        // The editor's preview shows the new revision until the next change.
+        shownRevision: (published) =>
+          published.result === "merged" ? published.sha : null,
+        // The hosted CMS publishes the site's draft named after the branch.
+        write: () =>
+          publishHostedDraft(
+            {
+              ...target,
+              site:
+                content?.backend?.kind === "protocol"
+                  ? (content.backend.site ?? null)
+                  : null,
+            },
+            noteParts().message,
+          ),
       });
       await settleHosted(result);
       return true;
     } catch (error) {
-      // Main is no longer v8: the editor goes back to waiting and decides
-      // again on main's new answer.
-      if (
-        error instanceof HostedPublishError &&
-        error.code === MAIN_SCHEMA_CHANGED
-      ) {
-        resetMainSchemaAnswer(queryClient, target.orgSlug, target.virtualMcpId);
-      }
       const failure = hostedPublishFailure(t, error);
       setPublishError(failure.message);
       setPublishErrorDetail(failure.detail);
@@ -288,19 +278,31 @@ export function useCmsPublishActions(
     }
   };
 
-  const publish = async () => {
+  const [deletedBlocks, setDeletedBlocks] = useState<
+    BlockDeletedOnBase[] | null
+  >(null);
+
+  const publish = async (
+    resolutions?: Record<string, DeletedBlockResolution>,
+  ) => {
     publishLockRef.current = true;
     setIsPublishing(true);
     setPublishError(undefined);
     setPublishErrorDetail(null);
     try {
-      await runPublishFlow(target, noteParts(), t);
+      await runPublishFlow(target, noteParts(), t, resolutions);
+      setDeletedBlocks(null);
 
       toastPublished(t, destinationHost);
       onOpenChange(false);
       // Together: awaiting the PR re-read first let the stale open PR render.
       await Promise.all([quietly(onPullRequestChanged), quietly(onPublished)]);
     } catch (error) {
+      if (error instanceof BlocksDeletedOnBaseError) {
+        setDeletedBlocks(error.blocks);
+        return;
+      }
+      setDeletedBlocks(null);
       // One message in the dialog, in plain words (no toast on top of it);
       // the step's own error, and the pull request a failed merge left
       // open, go behind Details.
@@ -391,7 +393,14 @@ export function useCmsPublishActions(
     publishErrorDetail,
     // Hosted callers never pass review mode (no pull request to open).
     submit:
-      mode === "review" ? submitForReview : hosted ? publishHosted : publish,
+      mode === "review"
+        ? submitForReview
+        : hosted
+          ? publishHosted
+          : () => publish(),
+    deletedBlocks,
+    publishWithResolutions: (resolutions) => publish(resolutions),
+    dismissDeletedBlocks: () => setDeletedBlocks(null),
     discardChange: (change) => {
       const success = t("thread.publishPopover.discarded", {
         name: change.name,

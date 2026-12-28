@@ -10,28 +10,25 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@decocms/ui/components/popover.tsx";
-import {
-  Command,
-  CommandInput,
-  CommandList,
-  CommandGroup,
-  CommandItem,
-  CommandEmpty,
-} from "@decocms/ui/components/command.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useEffectEvent } from "react";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useChatTask, useOptionalChatStream } from "@/components/chat/context";
 import { useProjectContext } from "@/sdk";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
 import { useVirtualMCPNonBlocking } from "@/sdk";
 import { resolvePreviewDisplay } from "./preview-display";
+import { PullRequestPreviewPill } from "./pull-request-preview-pill";
 import { useIframeLoadRecovery } from "./preview-iframe-recovery";
+import { PreviewProgressBar } from "./preview-progress-bar";
+import { PagePickerList } from "./page-picker-list";
+import { OtherChatNotice } from "./other-chat-notice";
 import { watchServeContentReload } from "./serve-content-reload";
-import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
+import { guardFrameFocus } from "./preview-focus-guard";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useLocalStorage } from "@/hooks/use-local-storage";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { resolveCmsMode } from "@decocms/shared/sdk/types";
 import { useIsMobile } from "@decocms/ui/hooks/use-mobile.ts";
@@ -50,6 +47,7 @@ import {
   Tablet01,
 } from "@untitledui/icons";
 import { cn } from "@decocms/ui/lib/utils.ts";
+import { INSET_FOCUS_RING } from "@decocms/ui/lib/focus-ring.ts";
 import {
   Tooltip,
   TooltipContent,
@@ -60,6 +58,8 @@ import { Panel } from "@/components/panel";
 import {
   useDecofile,
   useDecofileCacheKey,
+  useEnsureDecofileBlocks,
+  useLoadDecofileBlock,
 } from "@/components/sections-editor/use-decofile";
 import {
   inlinePageOverrideParams,
@@ -74,7 +74,7 @@ import { useLiveMeta } from "@/components/sections-editor/use-live-meta";
 import {
   extractGlobalSections,
   extractPages,
-  findPageForPath,
+  findPageForPathOrFirst,
   previewPageForBlock,
   type GlobalSectionEntry,
 } from "@/components/sections-editor/page-list";
@@ -89,6 +89,7 @@ import {
   buildGlobalSectionPreviewUrl,
   buildPageRenderRequest,
   DRAFT_OFF,
+  draftPointerOf,
   resolveSectionPreviewBase,
   withDraftPointer,
 } from "@/components/sections-editor/section-preview-url";
@@ -107,6 +108,7 @@ import {
   type VisualEditorPayload,
 } from "./visual-editor-script";
 import { CMS_EDITOR_SCRIPT, CmsEditorPayloadSchema } from "./cms-editor-script";
+import { StudioChannelHost } from "./studio-channel-host";
 import { parseSections } from "@/components/sections-editor/parse-sections";
 import { resolveSectionCandidates } from "./section-candidates";
 import { getPageVariantSectionsAt } from "@/components/sections-editor/page-variants";
@@ -134,8 +136,15 @@ import {
   PathParamPickerChip,
 } from "./path-param-picker-chip";
 import { PathParamInput } from "./path-param-input";
+import { blogPathOptions } from "./blog-path-options";
+import { BlogPathParamChip } from "./blog-path-param-chip";
 import { buildPreviewLabel } from "./preview-label";
-import { showCmsPageSelector, showPreviewToolbarFor } from "./cms-controls";
+import {
+  cmsEditorActivation,
+  showPageSelector,
+  showPreviewToolbarFor,
+  visualEditorActivation,
+} from "./cms-controls";
 import {
   PageSchemaNotReadyError,
   useCreatePage,
@@ -173,16 +182,25 @@ import {
   isProtocolProject,
   servePreviewUrl,
 } from "@/components/sections-editor/content-backend";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
-import { useMainSchemaV8 } from "@/hooks/use-main-schema-v8";
+import { useContentBackend } from "@/cms/use-content-backend";
+import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import {
   useContentRevision,
   useProtocolDraftRead,
-} from "@/components/sections-editor/content-protocol-api";
-import { publishPreviewDraft } from "@/components/sections-editor/preview-draft-link";
+} from "@/cms/content-protocol-api";
+import {
+  publishPreviewDraft,
+  useHeldPreviewRevision,
+} from "@/components/sections-editor/preview-draft-link";
 import { hostedPreviewUrls } from "./hosted-preview-urls";
 import { isContentEditingEnabled } from "@/layouts/main-panel-tabs/content-editing-gate";
-import { type PreviewDeviceSize, withDeviceHint } from "./device-hint";
+import {
+  type PreviewDeviceSize,
+  defaultPreviewDeviceSize,
+  withDeviceHint,
+} from "./device-hint";
+import { MobileAppPreviewButton } from "./mobile-app-preview-button";
+import { mobileAppConfig } from "@decocms/shared/mobile-app";
 import { PreviewAsControl } from "./preview-as-control";
 import {
   hasPreviewOptions,
@@ -193,14 +211,19 @@ import {
 import {
   NAMED_RULE_KINDS,
   namedRuleSupport,
+  NAMED_RULE_BLOCKS,
   readNamedRuleValues,
 } from "@/components/sections-editor/named-rules";
 import {
+  type FrameSwap,
   frameNavigationLoaded,
   HELD_NAVIGATION_RELEASE_MS,
   type HeldFrameNavigation,
   nextFrameNavigation,
+  nextFrameSwap,
 } from "./frame-navigation";
+import { useFrameworkRoutes } from "./use-framework-routes";
+import { usePackagePath } from "@/components/sections-editor/use-package-path";
 
 /** Delay before navigating to a newly created page, giving the dev server time to route it. */
 const DEV_SERVER_SETTLE_MS = 500;
@@ -344,34 +367,6 @@ export function shouldInPlaceRender(
 }
 
 /**
- * Relevance score for a page-picker hit against a lowercased query `q`.
- * Higher is better; `0` means no match. Ranks closer/more-specific matches
- * first so `/masculino` beats `/joias/colares/masculino` for the query
- * "masculino", instead of falling back to alphabetical order by title.
- */
-function pageMatchScore(name: string, path: string, q: string): number {
-  const n = name.toLowerCase();
-  const p = path.toLowerCase();
-  const segments = p.split("/").filter(Boolean);
-  const textScore = (text: string): number => {
-    if (text === q) return 100;
-    const idx = text.indexOf(q);
-    if (idx === -1) return 0;
-    let s = 40;
-    if (idx === 0)
-      s += 30; // starts with the query
-    else if (/[\s/-]/.test(text[idx - 1] ?? "")) s += 20; // segment boundary
-    s += Math.round((q.length / text.length) * 20); // query covers more = closer
-    return s;
-  };
-  let score = Math.max(textScore(n), textScore(p));
-  if (segments.at(-1) === q)
-    score = Math.max(score, 95); // query is the path's leaf segment
-  else if (segments.includes(q)) score = Math.max(score, 90); // whole segment
-  return score;
-}
-
-/**
  * Reload the iframe in place; falls back to reassigning `src` when the
  * iframe's live location is cross-origin (sandbox preview domain) and
  * `.reload()` throws.
@@ -435,12 +430,20 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
         existing && EDITING_MODES.includes(existing) ? existing : null,
     );
   const editingMode = storedEditingMode ?? defaultEditingMode;
-  const [previewDeviceSize, setPreviewDeviceSize] =
-    useLocalStorage<PreviewDeviceSize>(
-      LOCALSTORAGE_KEYS.previewDeviceSize(virtualMcpId),
+  /** Settings › Preview › Mobile app: the canvas only approximates the app. */
+  const mobileApp = mobileAppConfig(agent?.metadata);
+  /** `null` until the user picks a size, like the editing mode above, so the
+   *  default follows the project (a mobile app opens on mobile). A mobile
+   *  app keeps its own key: the old initializer stored `desktop` for every
+   *  canvas opened before, which would otherwise win over that default. */
+  const [storedDeviceSize, setPreviewDeviceSize] =
+    useLocalStorage<PreviewDeviceSize | null>(
+      LOCALSTORAGE_KEYS.previewDeviceSize(virtualMcpId, !!mobileApp),
       (existing) =>
-        existing && DEVICE_CYCLE.includes(existing) ? existing : "desktop",
+        existing && DEVICE_CYCLE.includes(existing) ? existing : null,
     );
+  const previewDeviceSize =
+    storedDeviceSize ?? defaultPreviewDeviceSize(!!mobileApp);
   const [visualElement, setVisualElement] =
     useState<VisualEditorPayload | null>(null);
   /**
@@ -472,10 +475,11 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
 
   // Pages dropdown in URL bar
   const [pagesOpen, setPagesOpen] = useState(false);
+  // Keys the picker's list so each opening starts with an empty search: the
+  // popover keeps the list mounted through its close animation.
+  const [pagesOpenCount, setPagesOpenCount] = useState(0);
   // "Preview as": a moment and forced A/B tests, for this preview only.
   const [previewOptions, setPreviewOptions] = useState<PreviewOptions>({});
-  const [pagesSearch, setPagesSearch] = useState("");
-  const pagesListRef = useRef<HTMLDivElement>(null);
   const [createPageDialogOpen, setCreatePageDialogOpen] = useState(false);
   const [createPageError, setCreatePageError] = useState<string | undefined>();
   const [activeGlobalSection, setActiveGlobalSection] =
@@ -505,6 +509,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const beginNavigation = () => {
     setNavigating(true);
+    // The page about to load may take focus from the field being edited.
+    if (previewIframeRef.current) guardFrameFocus(previewIframeRef.current);
     if (navTimerRef.current) clearTimeout(navTimerRef.current);
     // Safety net: clear the indicator even if onLoad never fires (network
     // failure, cross-origin redirect) so it can't get stuck on forever.
@@ -532,8 +538,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
    * iframe, and the editor bridge all target it — and the boot gating is
    * bypassed (the tunnel is already up), so no pod ever boots.
    */
-  const { url: tunnelUrl, undecided: tunnelUndecided } =
-    useLocalPreviewUrl(virtualMcpId);
+  const { url: tunnelUrl } = useLocalPreviewUrl(virtualMcpId);
   /**
    * A connected `deco serve` (content protocol) stands in the same way: its
    * app preview is the dev server on this machine. The protocol never runs
@@ -541,27 +546,15 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
    */
   const contentBackend = useContentBackend(virtualMcpId, branch);
   const { connection: serveConnection } = useDecoServeConnection(virtualMcpId);
-  const mainSchema = useMainSchemaV8(virtualMcpId);
+  const v8 = useBlocksV8Project(virtualMcpId);
   const previewMode = contentMode({
     hasServeConnection: !!serveConnection,
     runtime: session.runtime,
   });
-  /**
-   * v7 or v8 isn't known yet: GitHub mode while main's answer loads (or is
-   * retried), or a saved Local tunnel waiting for it. The canvas holds a
-   * neutral loader and no site-code path runs, so neither generation's
-   * surface shows first and then switches.
-   */
-  const deciding =
-    tunnelUndecided ||
-    (previewMode === "github" &&
-      (mainSchema === "loading" || mainSchema === "error"));
-  // The protocol never runs site code; nor does anything before the GitHub
-  // mode decision (a v8 site must never arm the v7 render paths first).
+  // The protocol never runs site code; nor does a v8 project whose backend
+  // hasn't answered yet (only a v8 project is ever `pending`).
   const runsSiteCode =
-    !isProtocolProject(contentBackend) &&
-    !deciding &&
-    !(previewMode === "github" && contentBackend.kind === "pending");
+    !isProtocolProject(contentBackend) && contentBackend.kind !== "pending";
   const localPreviewUrl = servePreviewUrl(contentBackend) ?? tunnelUrl;
   const previewUrl = localPreviewUrl ?? lifecycle.previewUrl;
   const devServerReady = !!localPreviewUrl || lifecyclePhase === "running";
@@ -573,12 +566,9 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   // of a blank overlay. `null` (no field, or a site imported before this was
   // persisted) → the original blocking overlay is kept.
   const previewServerUrl =
-    agent?.id === virtualMcpId ? resolvePreviewServerUrl(agent.metadata) : null;
+    agent?.id === virtualMcpId ? session.previewServerUrl : null;
   const fastPreviewEnabled =
-    !localPreviewUrl &&
-    !tunnelUndecided &&
-    agent?.id === virtualMcpId &&
-    session.runtime === "cms";
+    !localPreviewUrl && agent?.id === virtualMcpId && session.runtime === "cms";
   /** This project defaults to CMS — the question `fastPreviewEnabled` answers for the SESSION. */
   const projectDefaultsToCms = session.projectDefault === "cms";
 
@@ -620,48 +610,14 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const createPageParams =
     virtualMcpId && branch ? { orgSlug: org.slug, virtualMcpId, branch } : null;
   const createPage = useCreatePage(createPageParams);
+  const loadBlock = useLoadDecofileBlock(createPageParams);
   const globalSections =
     decofile && meta ? extractGlobalSections(decofile, meta) : [];
   const globalLoaders =
     runsSiteCode && decofile && meta
       ? listSavedRunnables(meta, decofile, "loaders")
       : [];
-  const filteredPages = !pagesSearch
-    ? pages
-    : (() => {
-        const q = pagesSearch.toLowerCase();
-        // Stable sort keeps `pages`' alpha order as tie-break; shorter path wins.
-        return pages
-          .map((page) => ({
-            page,
-            score: pageMatchScore(page.name, page.path, q),
-          }))
-          .filter(({ score }) => score > 0)
-          .sort(
-            (a, b) =>
-              b.score - a.score || a.page.path.length - b.page.path.length,
-          )
-          .map(({ page }) => page);
-      })();
-  const filteredGlobalSections = globalSections.filter((section) => {
-    if (!pagesSearch) return true;
-    const q = pagesSearch.toLowerCase();
-    return (
-      section.name.toLowerCase().includes(q) ||
-      section.key.toLowerCase().includes(q) ||
-      section.resolveType.toLowerCase().includes(q)
-    );
-  });
   const visibleGlobalLoaders = blocksEditingEnabled ? globalLoaders : [];
-  const filteredGlobalLoaders = visibleGlobalLoaders.filter((loader) => {
-    if (!pagesSearch) return true;
-    const q = pagesSearch.toLowerCase();
-    return (
-      loader.title.toLowerCase().includes(q) ||
-      loader.key.toLowerCase().includes(q) ||
-      loader.resolveType.toLowerCase().includes(q)
-    );
-  });
   const activeLoader = activeLoaderKey
     ? (globalLoaders.find((loader) => loader.key === activeLoaderKey) ?? null)
     : null;
@@ -670,7 +626,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const currentPage =
     activeGlobalSection || activeLoaderKey
       ? null
-      : findPageForPath(pages, currentPath, pinnedPageKey);
+      : findPageForPathOrFirst(pages, currentPath, pinnedPageKey);
 
   const currentPageKey = currentPage?.key ?? null;
   /**
@@ -686,10 +642,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
 
   // Path templates: pages like `/blog/:slug` expose inputs in the page popover. `currentPath` keeps the template (so the page stays matched); the
   // iframe navigates to the template with the user's values filled in.
-  const pathParamValues =
-    (currentPageKey ? pathParamsByPage[currentPageKey] : undefined) ?? {};
-  const resolvedPath = fillPathTemplate(currentPath, pathParamValues);
-
   // Special selectors for path params: each `:param`/`*` is classified from the
   // loaders the current page uses (product/category, app-agnostic) and bound to
   // whatever product-search / category loader the running site actually ships.
@@ -713,6 +665,16 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       if (sources.length > 0) pathParamSources[token.name] = sources;
     }
   }
+  // Blog routes have no store loader to pick from: offer the blog's own posts,
+  // categories and authors, and open on the newest post until one is picked.
+  const blogPathOptionsFor = (path: string) =>
+    decofile ? blogPathOptions(decofile, path, meta) : [];
+  const blogOptions = currentPageKey ? blogPathOptionsFor(currentPath) : [];
+  const pathParamValues =
+    (currentPageKey ? pathParamsByPage[currentPageKey] : undefined) ??
+    blogOptions[0]?.values ??
+    {};
+  const resolvedPath = fillPathTemplate(currentPath, pathParamValues);
   const pickerSandboxRef =
     virtualMcpId && branch
       ? {
@@ -809,11 +771,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const codingSession = projectDefaultsToCms && session.runtime === "sandbox";
   // A v8 site's hosted draft: nothing boots, and a draft always exists while
   // the editor is open (created empty on open; Publish empties it in place).
-  const hostedDraft = hostedDraftSession(
-    contentBackend,
-    previewMode,
-    mainSchema,
-  );
+  const hostedDraft = hostedDraftSession(contentBackend, previewMode, v8);
   // Its pointer, from the same read `useFastPreviewDraftUrl` makes.
   const hostedPointerRead = useProtocolDraftRead(
     hostedDraft &&
@@ -837,7 +795,6 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     hostedPointerPending:
       hostedDraft &&
       (contentBackend.kind === "pending" || hostedPointerRead.pending),
-    deciding,
   });
   /**
    * The frame shows the published site: nothing to draft-render yet. A
@@ -915,21 +872,38 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     previewAsAvailable && decofile
       ? Object.keys(readNamedRuleValues(decofile).experiments)
       : [];
+  // A hosted draft holds only the index's stubs of the tests and campaigns
+  // blocks until a view loads them: "Preview as" loads them when it first
+  // opens (as the rule picker does), so it lists the tests that exist.
+  const [previewAsOpened, setPreviewAsOpened] = useState(false);
+  const previewAsBlocks = useEnsureDecofileBlocks(
+    createPageParams,
+    previewAsAvailable && previewAsOpened ? NAMED_RULE_BLOCKS : [],
+  );
+  const previewAsLoad = {
+    ...previewAsBlocks,
+    ready:
+      !(contentBackend.kind === "protocol" && contentBackend.hosted) ||
+      (previewAsOpened && previewAsBlocks.ready),
+  };
   // A hosted draft's `__draft`: its pointer with the forced variants and the
   // "Preview as" options. The frame and every link (new tab, publish dialog,
   // compare) send exactly this value (preview-draft-link.ts).
+  const previewDraftScope = virtualMcpId
+    ? contentSyncScope(org.slug, virtualMcpId)
+    : null;
+  // Right after a Publish or "Make current": that revision, by its id.
+  const heldRevision = useHeldPreviewRevision(previewDraftScope);
   const hostedUrls = hostedDraft
     ? hostedPreviewUrls({
         display,
         path: resolvedPath,
         pointer: hostedPointer,
+        heldRevision,
         device: previewDeviceSize,
         forcedVariants,
         previewOptions: appliedPreviewOptions,
       })
-    : null;
-  const previewDraftScope = virtualMcpId
-    ? contentSyncScope(org.slug, virtualMcpId)
     : null;
   const previewDraftModifiersKey = JSON.stringify([
     forcedVariants,
@@ -1180,9 +1154,27 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     src: iframeSrc ?? undefined,
     loading: false,
   });
+  /**
+   * A Blocks v8 page shows a new URL of itself (a save's moved draft pointer,
+   * a Preview as option) by swapping its HTML in place, not by loading it
+   * (`nextFrameSwap`; the swap effect below asks the page's HTML swap): the
+   * frame keeps the src it loaded. Another page, a page without HTML swap,
+   * or a frame still loading loads as before.
+   */
+  const [htmlSwapReady, setHtmlSwapReady] = useState(false);
+  const [loadedFrameSrc, setLoadedFrameSrc] = useState<string | undefined>();
+  const [frameSwap, setFrameSwap] = useState<FrameSwap | null>(null);
+  const swap = nextFrameSwap(frameSwap, {
+    base: display.iframeBase ?? "",
+    frameSrc: frameNavigation.src,
+    loadedSrc: loadedFrameSrc,
+    wanted: iframeSrc ?? undefined,
+    canSwap: v8 && htmlSwapReady && !frameNavigation.loading,
+  });
+  if (swap !== frameSwap) setFrameSwap(swap);
   const nextNavigation = nextFrameNavigation(
     frameNavigation,
-    iframeSrc ?? undefined,
+    swap ? swap.src : (iframeSrc ?? undefined),
     holdFrameNavigation,
   );
   if (nextNavigation !== frameNavigation) setFrameNavigation(nextNavigation);
@@ -1245,6 +1237,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       decofile: decofile as Record<string, unknown>,
       path: resolvedPath,
       pathTemplate: currentPath,
+      draftPointer: draftPointerOf(iframeSrc),
     });
     if (!req) return;
     // Carry the selected variant like the reload-based `iframeSrc` does; else the runtime renders the variant live right now.
@@ -1342,6 +1335,23 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     !appPaused &&
     (claimPhase?.kind === "ready" || lifecyclePhase !== "idle");
 
+  // Routes the site's own router declares (Next.js, TanStack Router): a site
+  // with no deco pages can still navigate, and a deco site reaches its
+  // code-only routes. A path already listed as a page shows only as the page.
+  const showsFrameworkRoutes = !isProtocolProject(contentBackend);
+  const packagePath = usePackagePath(virtualMcpId ?? undefined);
+  const frameworkRoutes = useFrameworkRoutes(
+    pickerSandboxRef,
+    packagePath,
+    showsFrameworkRoutes && daemonReady,
+  );
+  const pagePaths = new Set(
+    contentEditingEnabled ? pages.map((page) => normPath(page.path)) : [],
+  );
+  const visibleFrameworkRoutes = showsFrameworkRoutes
+    ? frameworkRoutes.filter((route) => !pagePaths.has(normPath(route)))
+    : [];
+
   // Visual mode requires the live sandbox iframe — the production fallback is a
   // different origin we can't inject into. Blocks can stay open while the
   // sandbox restarts (or wakes) so its loading/error state remains actionable
@@ -1394,34 +1404,66 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   // Target origin is pinned to the preview site itself: with "*" the parent
   // would still hand the editor script and page-structure metadata to
   // whatever origin currently occupies the iframe if it cross-navigated away.
+  // A Blocks v8 page hears nothing of the visual mode: it evaluates no script
+  // Studio sends.
   const injectVisualEditor = () => {
     const win = previewIframeRef.current?.contentWindow;
     const origin = previewOrigin(previewUrl);
-    if (!win || !origin) return;
-    win.postMessage(
-      { type: "visual-editor::activate", script: VISUAL_EDITOR_SCRIPT },
-      origin,
-    );
+    const activation = visualEditorActivation({
+      v8,
+      script: VISUAL_EDITOR_SCRIPT,
+    });
+    if (!win || !origin || !activation) return;
+    win.postMessage(activation, origin);
   };
 
   const deactivateVisualEditor = () => {
+    if (v8) return;
     const win = previewIframeRef.current?.contentWindow;
     const origin = previewOrigin(previewUrl);
     if (!win || !origin) return;
     win.postMessage({ type: "visual-editor::deactivate" }, origin);
   };
 
+  /**
+   * A Blocks v8 site's page outlines its sections with Studio's wireframe
+   * module (studio-channel-host.ts): the page's sections and whether the
+   * Blocks panel edits it, sent once it's loaded and on every change.
+   */
+  const syncWireframe = () => {
+    const host = channelRef.current;
+    if (!host?.has("wireframe")) return;
+    host.wireframe({
+      type: "wireframe:sections",
+      labels: cmsSectionLabels,
+      kinds: cmsSectionKinds,
+      keys: cmsSectionKeys,
+    });
+    host.wireframe({
+      type:
+        effectiveEditingMode === "blocks"
+          ? "wireframe:activate"
+          : "wireframe:deactivate",
+    });
+  };
+
   const injectCmsEditor = () => {
+    // v8: the wireframe module, never the injected script.
+    if (v8) {
+      syncWireframe();
+      return;
+    }
     const win = previewIframeRef.current?.contentWindow;
     const origin = editorBridgeOrigin;
-    if (!win || !origin) return;
-    // Daemon-proxied sandbox speaks `visual-editor::activate`; a Fast Preview production frame and a Local tunnel (a raw deco runtime) speak the framework's `editor::inject`.
-    win.postMessage(
-      display.mode === "production" || localPreviewUrl
-        ? { type: "editor::inject", args: { script: CMS_EDITOR_SCRIPT } }
-        : { type: "visual-editor::activate", script: CMS_EDITOR_SCRIPT },
-      origin,
-    );
+    // Daemon-proxied sandbox speaks `visual-editor::activate`; a Fast Preview production frame and a Local tunnel (a raw deco runtime) speak the framework's `editor::inject`; a v8 page takes neither.
+    const activation = cmsEditorActivation({
+      v8,
+      production: display.mode === "production",
+      localPreview: !!localPreviewUrl,
+      script: CMS_EDITOR_SCRIPT,
+    });
+    if (!win || !origin || !activation) return;
+    win.postMessage(activation, origin);
     // Ordered after activate, so the script's listener is registered by the
     // time this arrives. Re-sent on every (re)injection (mode switch, page
     // navigation, save-reload) so labels track the current page.
@@ -1437,14 +1479,33 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   };
 
   const deactivateCmsEditor = () => {
+    if (v8) {
+      channelRef.current?.wireframe({ type: "wireframe:deactivate" });
+      return;
+    }
     const win = previewIframeRef.current?.contentWindow;
     const origin = editorBridgeOrigin;
     if (!win || !origin) return;
     win.postMessage({ type: "cms-editor::deactivate" }, origin);
   };
 
+  /** v8: the wireframe scrolls a section picked in the list into view. */
+  const scrollToSection = (sectionIndex: number) => {
+    channelRef.current?.wireframe({
+      type: "wireframe:scroll-to",
+      sectionIndex,
+    });
+  };
+  // Stable for the Blocks panel: this component is not compiled, and a new
+  // handler on each of its renders re-rendered the whole Blocks editor.
+  const onBlocksSectionPicked = useStableCallback(scrollToSection);
+  const onBlocksViewJson = useStableCallback(toggleJsonPanel);
+
   // Parent-driven clear: the cross-origin iframe can't self-detect a frame exit.
   const clearEditorHover = () => {
+    channelRef.current?.wireframe({ type: "wireframe:clear-hover" });
+    // v8: the wireframe alone; the page has neither injected script.
+    if (v8) return;
     const win = previewIframeRef.current?.contentWindow;
     const origin = editorBridgeOrigin;
     if (!win || !origin) return;
@@ -1522,6 +1583,117 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   useSandboxReloadHandler(reloadPreviewPreservingScroll);
 
   /**
+   * A Blocks v8 site's page carries the Studio channel's bootstrap: Studio
+   * loads its wireframe and HTML swap modules into it (studio-channel-host.ts).
+   * One host per frame document base; v7 keeps the injected script.
+   */
+  const channelRef = useRef<StudioChannelHost | null>(null);
+  const syncWireframeLatest = useEffectEvent(syncWireframe);
+  const selectFromWireframe = useEffectEvent(
+    (sectionIndex: number, clickSeq: number) => {
+      setCmsSelectedSection({ index: sectionIndex, seq: clickSeq });
+    },
+  );
+  /** The swap is in the page: what a reload's load would have ended. */
+  const swapEnded = useEffectEvent(() => {
+    endNavigation();
+    if (previewIframeRef.current) guardFrameFocus(previewIframeRef.current);
+    // The page shows the swapped URL as a load of it would.
+    // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- read by the content reload effect
+    if (swap) loadedSrcRef.current = swap.shown;
+    if (confirmsContentReloads) confirmPreviewReloaded(contentScope);
+  });
+  /**
+   * HTML swap failed, or never started: the frame loads the URL to show (a
+   * new src), or reloads the one it keeps. It swaps again in its next document.
+   */
+  const swapFailed = useEffectEvent(() => {
+    setHtmlSwapReady(false);
+    if (swap) setFrameSwap(null);
+    if (swap && swap.src !== iframeSrcRef.current) {
+      beginNavigation();
+      return;
+    }
+    reloadPreviewPreservingScroll();
+  });
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- listens to the frame's Studio channel for the frame's lifetime
+  useEffect(() => {
+    if (!v8) return;
+    const host = new StudioChannelHost({
+      studioOrigin: window.location.origin,
+      build: __STUDIO_VERSION__,
+      frame: () => previewIframeRef.current?.contentWindow ?? null,
+      onWireframeReady: () => syncWireframeLatest(),
+      onWireframe: (message) => {
+        if (message.type === "wireframe:select") {
+          selectFromWireframe(message.sectionIndex, message.clickSeq);
+        }
+      },
+      onModulesChange: () => setHtmlSwapReady(host.has("html-swap")),
+      onSwapEnd: () => swapEnded(),
+      onSwapFailed: () => swapFailed(),
+    });
+    channelRef.current = host;
+    const onMessage = (event: MessageEvent) => {
+      host.handle(event);
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      host.dispose();
+      setHtmlSwapReady(false);
+      if (channelRef.current === host) channelRef.current = null;
+    };
+  }, [v8, display.iframeBase]);
+  // The page's sections and the panel's mode reach the wireframe as they change.
+  const wireframeState = v8
+    ? JSON.stringify([
+        cmsSectionLabels,
+        cmsSectionKinds,
+        cmsSectionKeys,
+        effectiveEditingMode,
+      ])
+    : "";
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- posts the editor's state to the frame's wireframe module when it changes
+  useEffect(() => {
+    if (wireframeState) syncWireframeLatest();
+  }, [wireframeState]);
+
+  /** Asks the page's HTML swap for a new URL of the page (`swap` above). */
+  const lastSwapRef = useRef<FrameSwap | null>(null);
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- posts the swap to the frame's HTML swap module when the URL to show moves
+  useEffect(() => {
+    const previous = lastSwapRef.current;
+    lastSwapRef.current = swap;
+    if (swap && swap !== previous) {
+      if (channelRef.current?.refresh(swap.shown)) beginNavigation();
+      else swapFailed();
+      return;
+    }
+    // Dropped while the page shows another URL than the src it keeps, and
+    // that src is the one to show again: nothing loads it, so reload.
+    if (
+      !swap &&
+      previous &&
+      previous.shown !== previous.src &&
+      previous.src === iframeSrcRef.current
+    ) {
+      reloadPreviewPreservingScroll();
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs when the swap moves; the rest is read from refs and effect events
+  }, [swap]);
+
+  /**
+   * Shows a save in the frame: a Blocks v8 page swaps its HTML in place (the
+   * swap's end ends the progress bar); any other page, or a swap that fails,
+   * reloads.
+   */
+  const refreshPreviewContent = () => {
+    if (channelRef.current?.refresh()) return;
+    reloadPreviewPreservingScroll();
+  };
+
+  /**
    * A hosted v8 frame shows every content change (content-sync.ts): when a
    * change's refresh is done it loads the new content, by navigating to a
    * moved draft pointer or by reloading the page it shows, and its load ends
@@ -1554,7 +1726,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       confirmPreviewReloaded(contentScope);
       return;
     }
-    reloadPreviewPreservingScroll();
+    refreshPreviewContent();
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- runs once per reload request; the reload reads refs
   }, [contentReload.seq]);
 
@@ -1580,7 +1752,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     if (!iframe) return;
     return watchServeContentReload({
       iframe,
-      reload: reloadPreviewPreservingScroll,
+      reload: refreshPreviewContent,
     });
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- reload on a revision change only; the reload reads refs
   }, [contentRevision]);
@@ -1590,10 +1762,12 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     setPreviewDeviceSize(DEVICE_CYCLE[(idx + 1) % DEVICE_CYCLE.length]!);
   };
 
-  const setPathParamValue = (name: string, value: string) => {
+  const setPathParamValue = (name: string, value: string) =>
+    setPathParamValues({ ...pathParamValues, [name]: value });
+
+  const setPathParamValues = (nextValues: Record<string, string>) => {
     if (!currentPageKey) return;
     const pageKey = currentPageKey;
-    const nextValues = { ...pathParamValues, [name]: value };
     // Guard against a stale onLoad from the previous URL resetting currentPath.
     intendedPathRef.current = fillPathTemplate(currentPath, nextValues);
     setPathParamsByPage((prev) => ({ ...prev, [pageKey]: nextValues }));
@@ -1616,7 +1790,12 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
   const navigatePreviewToPage = (page: PageEntry) => {
     // The iframe loads the template with any stored param values filled in.
     const params = pathParamsByPage[page.key] ?? {};
-    const target = fillPathTemplate(page.path, params);
+    const target = fillPathTemplate(
+      page.path,
+      pathParamsByPage[page.key] ??
+        blogPathOptionsFor(page.path)[0]?.values ??
+        {},
+    );
     // Show the loading indicator only when the iframe will actually reload —
     // re-selecting the current page leaves `iframeSrc` unchanged (no onLoad).
     if (activeGlobalSection || normPath(target) !== normPath(resolvedPath)) {
@@ -1721,16 +1900,16 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
       );
       return;
     }
-    let template: Record<string, unknown> | undefined;
-    if (templateKey) {
-      template = decofile?.[templateKey] as Record<string, unknown> | undefined;
-      if (!template) {
+    setCreatePageError(undefined);
+    try {
+      // On the hosted CMS a page not opened yet is listed without its body.
+      const template = templateKey
+        ? await loadBlock(decofile, templateKey)
+        : undefined;
+      if (templateKey && !template) {
         setCreatePageError(t("sandbox.preview.templateNoLongerExists"));
         return;
       }
-    }
-    setCreatePageError(undefined);
-    try {
       const result = await createPage.mutateAsync({
         name,
         path: trimmedPath,
@@ -1771,21 +1950,21 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     servePreviewUrl: servePreviewUrl(contentBackend),
   });
 
-  /** The page selector shares the exact project-level gate used by Content and
-   *  Blocks. Session runtime and metadata readiness do not change the topbar's
-   *  shape; the selector can expose setup/creation flows while data loads. */
-  const pageSelectorVisible = showCmsPageSelector({
+  /** CMS entries share the project-level gate used by Content and Blocks;
+   *  router routes show without it. Session runtime and metadata readiness do
+   *  not change the topbar's shape for a CMS project; the selector can expose
+   *  setup/creation flows while data loads. */
+  const pageSelectorVisible = showPageSelector({
     showPreviewToolbar,
     contentEditingEnabled,
+    hasFrameworkRoutes: visibleFrameworkRoutes.length > 0,
   });
-
-  const closePagePicker = () => {
-    setPagesOpen(false);
-    setPagesSearch("");
-  };
-  const pageName =
-    activeGlobalSection?.name ?? activeLoader?.title ?? currentPage?.name;
-  const blocksLoading = decofileQuery.isPending || metaQuery.isPending;
+  const closePagePicker = () => setPagesOpen(false);
+  const pageName = contentEditingEnabled
+    ? (activeGlobalSection?.name ?? activeLoader?.title ?? currentPage?.name)
+    : undefined;
+  const blocksLoading =
+    contentEditingEnabled && (decofileQuery.isPending || metaQuery.isPending);
   const pagePickerLabel = blocksLoading
     ? previewOrigin(display.iframeBase)
     : pageName;
@@ -1793,208 +1972,206 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
     ? `section:${activeGlobalSection.key}`
     : activeLoaderKey
       ? `loader:${activeLoaderKey}`
-      : currentPageKey
+      : contentEditingEnabled && currentPageKey
         ? `page:${currentPageKey}`
-        : undefined;
+        : visibleFrameworkRoutes.includes(normPath(currentPath))
+          ? `route:${normPath(currentPath)}`
+          : undefined;
+  const deviceLabel = t(DEVICE_LABEL_KEYS[previewDeviceSize]);
+  const deviceIcon =
+    previewDeviceSize === "mobile" ? (
+      <Phone02 size={16} />
+    ) : previewDeviceSize === "tablet" ? (
+      <Tablet01 size={16} />
+    ) : (
+      <Monitor04 size={16} />
+    );
   const urlControls = showPreviewToolbar ? (
     pageSelectorVisible ? (
-      <Popover
-        open={pagesOpen}
-        onOpenChange={(open) => {
-          setPagesOpen(open);
-          if (!open) setPagesSearch("");
-        }}
-      >
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label={t("sandbox.preview.choosePage")}
-            data-testid="preview-page-picker"
-            title={
-              blocksLoading
-                ? (pagePickerLabel ?? undefined)
-                : activeGlobalSection || activeLoader
-                  ? pageName
-                  : [pageName, currentPath].filter(Boolean).join(" · ")
-            }
-            className="group/page-picker flex h-7 w-fit min-w-[320px] items-stretch overflow-hidden whitespace-nowrap rounded-[var(--studio-button-radius,calc(var(--radius)*1.333))] border border-border/60 bg-background text-left text-xs text-muted-foreground transition-colors hover:border-border focus-ring"
-          >
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 px-2 transition-colors group-hover/page-picker:bg-accent/50 group-data-[state=open]/page-picker:bg-accent/50">
-              {activeGlobalSection && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-global-section/14 px-1.5 py-0.5 text-2xs font-medium text-global-section-fg dark:text-global-section-fg-dark">
-                  <Globe01 size={11} />
-                  {t("sandbox.preview.globalBadge")}
-                </span>
+      <div className="flex h-7 min-w-36 flex-1 items-stretch overflow-hidden rounded-[var(--studio-button-radius,calc(var(--radius)*1.333))] border border-border/60 bg-background transition-colors hover:border-border">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={handleDeviceToggle}
+              aria-label={deviceLabel}
+              className={cn(
+                "flex w-7 shrink-0 items-center justify-center border-r border-border/60 text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground",
+                INSET_FOCUS_RING,
               )}
-              {activeLoader && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                  <Database01 size={11} />
-                  {t("sandbox.preview.loaderBadge")}
-                </span>
-              )}
-              {pagePickerLabel && (
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                  {pagePickerLabel}
-                </span>
-              )}
-              {!blocksLoading && !activeGlobalSection && !activeLoader && (
-                <span
-                  data-testid="preview-page-path"
-                  className="ml-auto min-w-0 truncate text-right font-mono text-muted-foreground"
-                >
-                  {currentPath}
-                </span>
-              )}
-              <ChevronDown
-                size={12}
-                className={cn(
-                  "shrink-0 transition-transform",
-                  pagesOpen && "rotate-180",
-                )}
-              />
-            </span>
-          </button>
-        </PopoverTrigger>
-        <PopoverContent
-          className="w-112 max-w-[calc(100vw-2rem)] p-0"
-          align="center"
-          sideOffset={8}
+            >
+              {deviceIcon}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{deviceLabel}</TooltipContent>
+        </Tooltip>
+        <Popover
+          open={pagesOpen}
+          onOpenChange={(open) => {
+            if (open) setPagesOpenCount((count) => count + 1);
+            setPagesOpen(open);
+          }}
         >
-          <Command shouldFilter={false} defaultValue={currentPickerValue}>
-            <CommandInput
-              value={pagesSearch}
-              onValueChange={(value) => {
-                setPagesSearch(value);
-                // cmdk skips scrolling when the highlighted item is unchanged.
-                pagesListRef.current?.scrollTo({ top: 0 });
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label={t("sandbox.preview.choosePage")}
+              data-testid="preview-page-picker"
+              title={
+                blocksLoading
+                  ? (pagePickerLabel ?? undefined)
+                  : activeGlobalSection || activeLoader
+                    ? pageName
+                    : [pageName, currentPath].filter(Boolean).join(" · ")
+              }
+              className={cn(
+                "group/page-picker flex min-w-0 flex-1 items-stretch whitespace-nowrap text-left text-xs text-muted-foreground",
+                INSET_FOCUS_RING,
+              )}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 px-2 transition-colors group-hover/page-picker:bg-accent/50 group-data-[state=open]/page-picker:bg-accent/50">
+                {activeGlobalSection && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-global-section/14 px-1.5 py-0.5 text-2xs font-medium text-global-section-fg dark:text-global-section-fg-dark">
+                    <Globe01 size={11} />
+                    {t("sandbox.preview.globalBadge")}
+                  </span>
+                )}
+                {activeLoader && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                    <Database01 size={11} />
+                    {t("sandbox.preview.loaderBadge")}
+                  </span>
+                )}
+                {pagePickerLabel && (
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    {pagePickerLabel}
+                  </span>
+                )}
+                {!blocksLoading && !activeGlobalSection && !activeLoader && (
+                  <span
+                    data-testid="preview-page-path"
+                    // The end of a path tells pages apart, so it truncates from the left.
+                    className={cn(
+                      "min-w-0 truncate font-mono [direction:rtl]",
+                      pagePickerLabel
+                        ? "ml-auto shrink-[2] text-right text-muted-foreground md:@max-[40rem]/panel-toolbar:hidden"
+                        : "flex-1 text-left text-foreground",
+                    )}
+                  >
+                    <bdi dir="ltr">{currentPath}</bdi>
+                  </span>
+                )}
+                <ChevronDown
+                  size={12}
+                  className={cn(
+                    "shrink-0 transition-transform",
+                    pagesOpen && "rotate-180",
+                  )}
+                />
+              </span>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            className="w-112 max-w-[calc(100vw-2rem)] p-0"
+            align="center"
+            sideOffset={8}
+          >
+            <PagePickerList
+              key={pagesOpenCount}
+              entries={{
+                pages: contentEditingEnabled ? pages : [],
+                routes: visibleFrameworkRoutes,
+                globalSections: contentEditingEnabled ? globalSections : [],
+                globalLoaders: visibleGlobalLoaders,
               }}
-              placeholder={t("sandbox.preview.searchPagesAndComponents")}
+              currentValue={currentPickerValue}
+              onSelectPage={(page) => {
+                closePagePicker();
+                navigatePreviewToPage(page);
+              }}
+              onSelectRoute={(route) => {
+                closePagePicker();
+                navigatePreviewToAgentPath(route);
+              }}
+              onSelectSection={(section) => {
+                closePagePicker();
+                navigatePreviewToGlobalSection(section);
+              }}
+              onSelectLoader={(loader) => {
+                closePagePicker();
+                navigatePreviewToLoader(loader);
+              }}
             />
-            <CommandList ref={pagesListRef} className="max-h-80">
-              <CommandEmpty>
-                {pages.length === 0 &&
-                globalSections.length === 0 &&
-                visibleGlobalLoaders.length === 0
-                  ? t("sandbox.preview.noPagesFound")
-                  : t("sandbox.preview.noSearchResults")}
-              </CommandEmpty>
-              {filteredPages.length > 0 && (
-                <CommandGroup>
-                  {filteredPages.map((page) => (
-                    <CommandItem
-                      key={page.key}
-                      value={`page:${page.key}`}
-                      aria-current={
-                        currentPickerValue === `page:${page.key}` || undefined
-                      }
-                      title={`${page.name} · ${page.path}`}
-                      onSelect={() => {
-                        closePagePicker();
-                        navigatePreviewToPage(page);
-                      }}
-                      className="gap-3 px-3 py-2.5 aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                    >
-                      <span className="min-w-0 flex-1 truncate text-sm">
-                        {page.name}
-                      </span>
-                      <span className="min-w-0 max-w-1/2 truncate text-right font-mono text-xs text-muted-foreground">
-                        {page.path}
-                      </span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
+            {contentEditingEnabled &&
+              !activeGlobalSection &&
+              !activeLoaderKey &&
+              splitPathTemplate(currentPath).some(
+                (token) => token.type !== "text",
+              ) && (
+                <div className="flex flex-wrap items-center gap-1 border-t px-3 py-3 text-xs text-muted-foreground">
+                  {splitPathTemplate(currentPath).map((token, i) => {
+                    if (token.type === "text")
+                      return <span key={`text-${i}`}>{token.text}</span>;
+                    const sources = pathParamSources[token.name];
+                    if (!sources && blogOptions.length > 0) {
+                      return (
+                        <BlogPathParamChip
+                          key={`${currentPageKey}:${token.name}`}
+                          paramName={token.name}
+                          template={currentPath}
+                          value={pathParamValues[token.name] ?? ""}
+                          options={blogOptions}
+                          onPick={setPathParamValues}
+                          onCommit={(value) =>
+                            setPathParamValue(token.name, value)
+                          }
+                        />
+                      );
+                    }
+                    return sources && pickerSandboxRef ? (
+                      <PathParamPickerChip
+                        key={`${currentPageKey}:${token.name}`}
+                        sources={sources}
+                        template={currentPath}
+                        paramName={token.name}
+                        value={pathParamValues[token.name] ?? ""}
+                        sandboxRef={pickerSandboxRef}
+                        onCommit={(value) =>
+                          setPathParamValue(token.name, value)
+                        }
+                      />
+                    ) : (
+                      <PathParamInput
+                        key={`${currentPageKey}:${token.name}`}
+                        name={token.name}
+                        value={pathParamValues[token.name] ?? ""}
+                        onCommit={(value) =>
+                          setPathParamValue(token.name, value)
+                        }
+                      />
+                    );
+                  })}
+                </div>
               )}
-              {filteredGlobalSections.length > 0 && (
-                <CommandGroup heading={t("sandbox.preview.globalComponents")}>
-                  {filteredGlobalSections.map((section) => (
-                    <CommandItem
-                      key={section.key}
-                      value={`section:${section.key}`}
-                      aria-current={
-                        currentPickerValue === `section:${section.key}` ||
-                        undefined
-                      }
-                      className="aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                      onSelect={() => {
-                        closePagePicker();
-                        navigatePreviewToGlobalSection(section);
-                      }}
-                    >
-                      <span className="truncate">{section.name}</span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              )}
-              {filteredGlobalLoaders.length > 0 && (
-                <CommandGroup heading={t("sandbox.preview.globalLoaders")}>
-                  {filteredGlobalLoaders.map((loader) => (
-                    <CommandItem
-                      key={loader.key}
-                      value={`loader:${loader.key}`}
-                      aria-current={
-                        currentPickerValue === `loader:${loader.key}` ||
-                        undefined
-                      }
-                      className="aria-[current=true]:bg-accent aria-[current=true]:text-accent-foreground"
-                      onSelect={() => {
-                        closePagePicker();
-                        navigatePreviewToLoader(loader);
-                      }}
-                    >
-                      <span className="truncate">{loader.title}</span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              )}
-            </CommandList>
-          </Command>
-          {!activeGlobalSection &&
-            !activeLoaderKey &&
-            splitPathTemplate(currentPath).some(
-              (token) => token.type !== "text",
-            ) && (
-              <div className="flex flex-wrap items-center gap-1 border-t px-3 py-3 text-xs text-muted-foreground">
-                {splitPathTemplate(currentPath).map((token, i) => {
-                  if (token.type === "text")
-                    return <span key={`text-${i}`}>{token.text}</span>;
-                  const sources = pathParamSources[token.name];
-                  return sources && pickerSandboxRef ? (
-                    <PathParamPickerChip
-                      key={`${currentPageKey}:${token.name}`}
-                      sources={sources}
-                      template={currentPath}
-                      paramName={token.name}
-                      value={pathParamValues[token.name] ?? ""}
-                      sandboxRef={pickerSandboxRef}
-                      onCommit={(value) => setPathParamValue(token.name, value)}
-                    />
-                  ) : (
-                    <PathParamInput
-                      key={`${currentPageKey}:${token.name}`}
-                      name={token.name}
-                      value={pathParamValues[token.name] ?? ""}
-                      onCommit={(value) => setPathParamValue(token.name, value)}
-                    />
-                  );
-                })}
+            {contentEditingEnabled && (
+              <div className="border-t p-1.5">
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start"
+                  onClick={() => {
+                    closePagePicker();
+                    setCreatePageError(undefined);
+                    setCreatePageDialogOpen(true);
+                  }}
+                >
+                  <Plus size={16} />
+                  {t("sandbox.preview.createNewPage")}
+                </Button>
               </div>
             )}
-          <div className="border-t p-1.5">
-            <Button
-              variant="ghost"
-              className="w-full justify-start"
-              onClick={() => {
-                closePagePicker();
-                setCreatePageError(undefined);
-                setCreatePageDialogOpen(true);
-              }}
-            >
-              <Plus size={16} />
-              {t("sandbox.preview.createNewPage")}
-            </Button>
-          </div>
-        </PopoverContent>
-      </Popover>
+          </PopoverContent>
+        </Popover>
+      </div>
     ) : (
       <span className="min-w-0 truncate text-xs text-muted-foreground">
         {previewLabel}
@@ -2004,36 +2181,46 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
 
   const previewNavigation =
     showPreviewToolbar || contentEditingEnabled ? (
-      <div className="flex min-w-0 items-center gap-1">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <ToolbarIconButton
-              onClick={handleDeviceToggle}
-              aria-label={t(DEVICE_LABEL_KEYS[previewDeviceSize])}
-            >
-              {previewDeviceSize === "mobile" ? (
-                <Phone02 size={16} />
-              ) : previewDeviceSize === "tablet" ? (
-                <Tablet01 size={16} />
-              ) : (
-                <Monitor04 size={16} />
-              )}
-            </ToolbarIconButton>
-          </TooltipTrigger>
-          <TooltipContent>
-            {t(DEVICE_LABEL_KEYS[previewDeviceSize])}
-          </TooltipContent>
-        </Tooltip>
+      <div className="flex min-w-0 max-w-[24rem] flex-1 items-center justify-center gap-1">
+        {/* With the page picker, the device toggle sits inside its pill. */}
+        {!(showPreviewToolbar && pageSelectorVisible) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <ToolbarIconButton
+                onClick={handleDeviceToggle}
+                aria-label={deviceLabel}
+              >
+                {deviceIcon}
+              </ToolbarIconButton>
+            </TooltipTrigger>
+            <TooltipContent>{deviceLabel}</TooltipContent>
+          </Tooltip>
+        )}
         {urlControls}
         <div className="flex shrink-0 items-center gap-1">
           {previewAsAvailable && (
             <PreviewAsControl
               tests={previewTests}
+              load={previewAsLoad}
+              onOpen={() => setPreviewAsOpened(true)}
               options={previewOptions}
-              onChange={setPreviewOptions}
+              onChange={(next) => {
+                setPreviewOptions(next);
+                // A pinned variant would hide what "Preview as" asks for.
+                workspace.previewAsChanged();
+              }}
               available={
                 !!servePointerBase || !showsPublished || !previewOptionsActive
               }
+            />
+          )}
+          {mobileApp && (
+            <MobileAppPreviewButton
+              virtualMcpId={virtualMcpId}
+              config={mobileApp}
+              draftPointer={hostedPointer}
+              path={resolvedPath}
+              at={appliedPreviewOptions.at}
             />
           )}
           <ToolbarIconButton
@@ -2163,6 +2350,7 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
           {previewTools}
         </Panel.Toolbar.Right.Portal>
       </>
+      <OtherChatNotice />
 
       <div className="flex-1 overflow-hidden relative">
         {blocksFullWidth ? (
@@ -2170,11 +2358,17 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
             <BlocksPanel
               virtualMcpId={virtualMcpId}
               externalSelection={cmsSelectedSection}
-              onViewJsonFile={toggleJsonPanel}
+              onSectionPicked={onBlocksSectionPicked}
+              onViewJsonFile={onBlocksViewJson}
             />
             {jsonPanelOpen && jsonBlockKey && (
               <div className="absolute inset-0 z-10">
                 <PageJsonPanel
+                  key={
+                    contentBackend.kind === "legacy"
+                      ? undefined
+                      : JSON.stringify([contentCacheKey, v8])
+                  }
                   ref={jsonPanelHandleRef}
                   virtualMcpId={virtualMcpId}
                   pageKey={jsonBlockKey}
@@ -2202,7 +2396,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                 <BlocksPanel
                   virtualMcpId={virtualMcpId}
                   externalSelection={cmsSelectedSection}
-                  onViewJsonFile={toggleJsonPanel}
+                  onSectionPicked={onBlocksSectionPicked}
+                  onViewJsonFile={onBlocksViewJson}
                 />
               )}
             </ResizablePanel>
@@ -2248,16 +2443,8 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                       previewSurfaceActive && !previewFluid && "bg-muted/30",
                     )}
                   >
-                    {/* Asymptotic "commit ramp" progress: brand lime fill over a
-                    transparent track — no strip across the site, just the
-                    moving edge itself, with a soft same-color glow for
-                    presence on busy content. */}
                     {(navigating || contentSyncBusy) &&
-                      previewSurfaceActive && (
-                        <div className="absolute inset-x-0 top-0 z-40 h-1 overflow-hidden">
-                          <div className="absolute inset-y-0 left-0 rounded-r-full bg-brand shadow-[0_0_6px] shadow-brand/60 animate-preview-ramp" />
-                        </div>
-                      )}
+                      previewSurfaceActive && <PreviewProgressBar />}
 
                     {display.showDecidingLoader && (
                       <div
@@ -2279,29 +2466,25 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                     )}
 
                     {/* Local mode stands in for the managed sandbox, so its lifecycle cards never own the canvas. */}
-                    {!localPreviewUrl &&
-                      !deciding &&
-                      previewState.kind === "suspended" && (
-                        <div className="absolute inset-0 z-30">
-                          <SandboxStateCard
-                            kind="suspended"
-                            onResume={lifecycle.resume}
-                          />
-                        </div>
-                      )}
+                    {!localPreviewUrl && previewState.kind === "suspended" && (
+                      <div className="absolute inset-0 z-30">
+                        <SandboxStateCard
+                          kind="suspended"
+                          onResume={lifecycle.resume}
+                        />
+                      </div>
+                    )}
 
-                    {!localPreviewUrl &&
-                      !deciding &&
-                      previewState.kind === "errored" && (
-                        <div className="absolute inset-0 z-30">
-                          <SandboxStateCard
-                            kind="errored"
-                            error={previewState.error}
-                            onRetry={lifecycle.retry}
-                            connectionsHref={`/${org.slug}/settings/connections`}
-                          />
-                        </div>
-                      )}
+                    {!localPreviewUrl && previewState.kind === "errored" && (
+                      <div className="absolute inset-0 z-30">
+                        <SandboxStateCard
+                          kind="errored"
+                          error={previewState.error}
+                          onRetry={lifecycle.retry}
+                          connectionsHref={`/${org.slug}/settings/connections`}
+                        />
+                      </div>
+                    )}
 
                     {display.showWakingPill && (
                       <div className="absolute top-4 left-1/2 z-20 flex max-w-md -translate-x-1/2 items-start gap-3 rounded-xl bg-muted px-4 py-3 shadow-soft pointer-events-none select-none">
@@ -2316,6 +2499,14 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                         </div>
                       </div>
                     )}
+
+                    {!display.showWakingPill &&
+                      previewSurfaceActive &&
+                      session.pullRequestDraft && (
+                        <PullRequestPreviewPill
+                          preview={session.pullRequestDraft}
+                        />
+                      )}
 
                     {effectiveEditingMode === "visual" && !visualElement && (
                       <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full border border-special/40 bg-special/90 px-3 py-1 text-xs font-medium text-special-foreground shadow-soft backdrop-blur-sm pointer-events-none select-none">
@@ -2356,9 +2547,13 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                           className="w-full h-full border-0"
                           title={t("sandbox.preview.devServerPreviewTitle")}
                           onError={iframeRecovery.handleError}
-                          onLoad={() => {
+                          onLoad={(event) => {
+                            // The site's scripts run now and may take focus.
+                            guardFrameFocus(event.currentTarget);
                             // A held Fast Preview pointer may go in now.
                             setFrameNavigation(frameNavigationLoaded);
+                            // A Blocks v8 page may now swap a new URL of itself in.
+                            setLoadedFrameSrc(frameSrc);
                             // A load reached the frame — cancel the recovery watchdog
                             // and reset its backoff before anything else.
                             iframeRecovery.handleLoad();
@@ -2449,6 +2644,11 @@ export function PreviewContent({ virtualMcpId }: { virtualMcpId: string }) {
                       className="min-w-0 overflow-hidden"
                     >
                       <PageJsonPanel
+                        key={
+                          contentBackend.kind === "legacy"
+                            ? undefined
+                            : JSON.stringify([contentCacheKey, v8])
+                        }
                         ref={jsonPanelHandleRef}
                         virtualMcpId={virtualMcpId}
                         pageKey={jsonBlockKey}

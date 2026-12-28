@@ -11,7 +11,11 @@
  */
 
 import { type Kysely, sql } from "kysely";
+import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
+import { DEX_SYSTEM_KEY } from "@/automations/builtin";
+import { triggerWatchesRepo } from "@/automations/github-pull-request";
+import { ISSUE_TRANSITIONED_EVENT } from "@/jira/transition-trigger";
 import type {
   Automation,
   AutomationTrigger,
@@ -25,6 +29,9 @@ import type { HostedHarnessId } from "@/api/routes/decopilot/dispatch-run";
 // Input Types
 // ============================================================================
 
+/** Thread metadata key naming the automation that created the thread; a manual Run has no trigger id to tell it by. */
+export const AUTOMATION_THREAD_KEY = "automation_id";
+
 export interface CreateAutomationInput {
   organization_id: string;
   name: string;
@@ -36,6 +43,7 @@ export interface CreateAutomationInput {
   temperature?: number;
   max_agent_steps?: number | null; // null = PARENT_STEP_LIMIT default
   virtual_mcp_id: string;
+  tool_call?: string | null; // JSON; set = a fire calls this tool, no agent
 }
 
 export interface UpdateAutomationInput {
@@ -46,6 +54,20 @@ export interface UpdateAutomationInput {
   tools?: string | null;
   temperature?: number;
   max_agent_steps?: number | null;
+  tool_call?: string | null;
+}
+
+/** The channel conversation a run belongs to, as thread metadata keeps it
+ *  (`channel_origin`): a channel connection id and one of its conversations. */
+export interface RunChannelOrigin {
+  connection: string;
+  conversation: string;
+}
+
+/** What a run's thread is created with besides the automation. */
+export interface RunThreadOptions {
+  channelOrigin?: RunChannelOrigin;
+  title?: string;
 }
 
 export interface CreateTriggerInput {
@@ -114,6 +136,26 @@ export interface AutomationsStorage {
   listActiveByEventTriggerConnectionId(
     connectionId: string,
   ): Promise<Pick<Automation, "id" | "name">[]>;
+  /** Active `github_pull_request` triggers on `eventType`, in the orgs that
+   *  linked the repository at `host`/`repo` through a GitHub account (their
+   *  `repositories` row holds GitHub's id for it, `repoId`). */
+  findActiveGithubPullRequestTriggers(
+    host: string,
+    repo: string,
+    repoId: string,
+    eventType: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]>;
+  /** Active `alert_opened` triggers of the org's automations. */
+  findActiveAlertOpenedTriggers(
+    organizationId: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]>;
+  /** Active `channel_trigger`s of the org's automations on one of
+   *  `eventTypes`, conversation on or off; never a built-in's. One
+   *  organization's, or several organizations' in one query. */
+  findActiveChannelTriggers(
+    organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   // Includes inactive automations: reconciler pauses (not deletes) their schedules.
   findActiveBoardColumnTriggers(): Promise<
     (AutomationTrigger & { automation: Automation })[]
@@ -122,11 +164,23 @@ export interface AutomationsStorage {
     taskBoardItemId: string,
     columnKey: string,
   ): Promise<boolean>;
-  listJiraTransitionTriggers(
+  /** The org's `channel_trigger`s on Jira's `issue_transitioned` with
+   *  their automations, oldest first; on one connection when
+   *  `connectionId` is given. */
+  listIssueTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: { connectionId?: string; activeOnly?: boolean },
   ): Promise<(AutomationTrigger & { automation: Automation })[]>;
   claimTriggerFire(triggerId: string, eventKey: string): Promise<boolean>;
+  /** Whether `claimTriggerFire` took this key for the trigger already. */
+  triggerFired(triggerId: string, eventKey: string): Promise<boolean>;
+  /** How many keys starting with `keyPrefix` `claimTriggerFire` took for
+   *  the trigger since then. */
+  countTriggerFires(
+    triggerId: string,
+    keyPrefix: string,
+    since: Date,
+  ): Promise<number>;
   findBuiltinTrigger(
     organizationId: string,
     systemKey: string,
@@ -135,6 +189,10 @@ export interface AutomationsStorage {
     organizationId: string,
     systemKey: string,
   ): Promise<boolean | null>;
+  memberIdByEmail(
+    organizationId: string,
+    email: string,
+  ): Promise<string | null>;
   findAllCronTriggers(): Promise<
     (AutomationTrigger & { automation: Automation })[]
   >;
@@ -143,6 +201,7 @@ export interface AutomationsStorage {
     automation: Automation,
     triggerId: string | null,
     harnessId: HostedHarnessId,
+    opts?: RunThreadOptions,
   ): Promise<string>;
   markRunFailed(taskId: string, reason?: string, kind?: string): Promise<void>;
   markRunCompleted(taskId: string): Promise<void>;
@@ -197,6 +256,7 @@ function automationFromDbRow(row: {
   temperature: number;
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  tool_call: string | null;
   system_key: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -213,6 +273,7 @@ function automationFromDbRow(row: {
     temperature: row.temperature,
     max_agent_steps: row.max_agent_steps ?? null,
     virtual_mcp_id: row.virtual_mcp_id,
+    tool_call: row.tool_call ?? null,
     system_key: row.system_key ?? null,
     created_at: toIsoString(row.created_at),
     updated_at: toIsoString(row.updated_at),
@@ -269,6 +330,7 @@ const TRIGGER_JOIN_AUTOMATION_COLUMNS = [
   "a.temperature as a_temperature",
   "a.max_agent_steps as a_max_agent_steps",
   "a.virtual_mcp_id as a_virtual_mcp_id",
+  "a.tool_call as a_tool_call",
   "a.system_key as a_system_key",
   "a.created_at as a_created_at",
   "a.updated_at as a_updated_at",
@@ -286,6 +348,7 @@ function automationFromAliasedRow(row: {
   a_temperature: number;
   a_max_agent_steps: number | null;
   a_virtual_mcp_id: string;
+  a_tool_call: string | null;
   a_system_key: string | null;
   a_created_at: Date | string;
   a_updated_at: Date | string;
@@ -302,6 +365,7 @@ function automationFromAliasedRow(row: {
     temperature: row.a_temperature,
     max_agent_steps: row.a_max_agent_steps,
     virtual_mcp_id: row.a_virtual_mcp_id,
+    tool_call: row.a_tool_call,
     system_key: row.a_system_key,
     created_at: row.a_created_at,
     updated_at: row.a_updated_at,
@@ -335,6 +399,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       temperature: input.temperature ?? 0.5,
       max_agent_steps: input.max_agent_steps ?? null,
       virtual_mcp_id: input.virtual_mcp_id,
+      tool_call: input.tool_call ?? null,
       created_at: now,
       updated_at: now,
     };
@@ -392,6 +457,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "a.temperature",
         "a.max_agent_steps",
         "a.virtual_mcp_id",
+        "a.tool_call",
         "a.system_key",
         "a.created_at",
         "a.updated_at",
@@ -423,6 +489,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "a.temperature",
         "a.max_agent_steps",
         "a.virtual_mcp_id",
+        "a.tool_call",
         "a.system_key",
         "a.created_at",
         "a.updated_at",
@@ -457,6 +524,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       updateData.temperature = input.temperature;
     if (input.max_agent_steps !== undefined)
       updateData.max_agent_steps = input.max_agent_steps;
+    if (input.tool_call !== undefined) updateData.tool_call = input.tool_call;
 
     await this.db
       .updateTable("automations")
@@ -520,13 +588,13 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     triggerId: string,
     automationId: string,
   ): Promise<{ success: boolean }> {
-    const result = await this.db
+    const removed = await this.db
       .deleteFrom("automation_triggers")
       .where("id", "=", triggerId)
       .where("automation_id", "=", automationId)
+      .returning("id")
       .executeTakeFirst();
-
-    return { success: (result.numDeletedRows ?? 0n) > 0n };
+    return { success: !!removed };
   }
 
   async listTriggers(automationId: string): Promise<AutomationTrigger[]> {
@@ -603,6 +671,124 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("a.active", "=", true)
       .execute();
 
+    return rows.map((row) => ({
+      ...triggerFromDbRow(row),
+      automation: automationFromAliasedRow(row),
+    }));
+  }
+
+  async findActiveGithubPullRequestTriggers(
+    host: string,
+    repo: string,
+    repoId: string,
+    eventType: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.automation_id",
+        "t.type",
+        "t.cron_expression",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+        "t.last_run_at",
+        "t.api_key_id",
+        "t.created_at",
+        ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
+      ])
+      .where("t.type", "=", "github_pull_request")
+      .where("t.event_type", "=", eventType)
+      .where("a.active", "=", true)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("repositories as r")
+            .select("r.id")
+            .whereRef("r.organization_id", "=", "a.organization_id")
+            .where("r.host", "=", host.toLowerCase())
+            .where(sql`lower(r.path)`, "=", repo.toLowerCase())
+            // Only a link verified through an account stores GitHub's id: a
+            // link by URL alone must not receive a private repository's events.
+            .where("r.external_id", "=", repoId),
+        ),
+      )
+      .execute();
+
+    // `params` is JSON text; the repository is matched here, not in SQL.
+    return rows
+      .filter((row) => triggerWatchesRepo(row.params, repo))
+      .map((row) => ({
+        ...triggerFromDbRow(row),
+        automation: automationFromAliasedRow(row),
+      }));
+  }
+
+  async findActiveAlertOpenedTriggers(
+    organizationId: string,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.automation_id",
+        "t.type",
+        "t.cron_expression",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+        "t.last_run_at",
+        "t.api_key_id",
+        "t.created_at",
+        ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
+      ])
+      .where("t.type", "=", "alert_opened")
+      .where("a.organization_id", "=", organizationId)
+      .where("a.active", "=", true)
+      .execute();
+    return rows.map((row) => ({
+      ...triggerFromDbRow(row),
+      automation: automationFromAliasedRow(row),
+    }));
+  }
+
+  async findActiveChannelTriggers(
+    organizationId: string | string[],
+    eventTypes: ReadonlySet<string>,
+  ): Promise<(AutomationTrigger & { automation: Automation })[]> {
+    const orgs =
+      typeof organizationId === "string" ? [organizationId] : organizationId;
+    if (orgs.length === 0 || eventTypes.size === 0) return [];
+    const rows = await this.db
+      .selectFrom("automation_triggers as t")
+      .innerJoin("automations as a", "a.id", "t.automation_id")
+      .select([
+        "t.id",
+        "t.automation_id",
+        "t.type",
+        "t.cron_expression",
+        "t.connection_id",
+        "t.event_type",
+        "t.params",
+        "t.last_run_at",
+        "t.api_key_id",
+        "t.created_at",
+        ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
+      ])
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "in", [...eventTypes])
+      .where("a.organization_id", "in", orgs)
+      .where("a.active", "=", true)
+      // People's, and the one built-in that takes channel messages.
+      .where((eb) =>
+        eb.or([
+          eb("a.system_key", "is", null),
+          eb("a.system_key", "=", DEX_SYSTEM_KEY),
+        ]),
+      )
+      .execute();
     return rows.map((row) => ({
       ...triggerFromDbRow(row),
       automation: automationFromAliasedRow(row),
@@ -709,13 +895,9 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     return row ?? null;
   }
 
-  /**
-   * The org's `jira_transition` triggers with their automations, oldest
-   * first; on one status when `jiraStatus` is given (`column_key` holds it).
-   */
-  async listJiraTransitionTriggers(
+  async listIssueTransitionTriggers(
     organizationId: string,
-    opts?: { jiraStatus?: string; activeOnly?: boolean },
+    opts?: { connectionId?: string; activeOnly?: boolean },
   ): Promise<(AutomationTrigger & { automation: Automation })[]> {
     let query = this.db
       .selectFrom("automation_triggers as t")
@@ -730,16 +912,14 @@ class KyselyAutomationsStorage implements AutomationsStorage {
         "t.params",
         "t.last_run_at",
         "t.api_key_id",
-        "t.column_key",
-        "t.from_kind",
-        "t.from_statuses",
         "t.created_at",
         ...TRIGGER_JOIN_AUTOMATION_COLUMNS,
       ])
-      .where("t.type", "=", "jira_transition")
+      .where("t.type", "=", CHANNEL_TRIGGER)
+      .where("t.event_type", "=", ISSUE_TRANSITIONED_EVENT)
       .where("a.organization_id", "=", organizationId);
-    if (opts?.jiraStatus !== undefined) {
-      query = query.where("t.column_key", "=", opts.jiraStatus);
+    if (opts?.connectionId !== undefined) {
+      query = query.where("t.connection_id", "=", opts.connectionId);
     }
     if (opts?.activeOnly) query = query.where("a.active", "=", true);
     const rows = await query
@@ -765,6 +945,23 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .where("system_key", "=", systemKey)
       .executeTakeFirst();
     return row?.active ?? null;
+  }
+
+  async memberIdByEmail(
+    organizationId: string,
+    email: string,
+  ): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("member as m")
+      .innerJoin("user as u", "u.id", "m.userId")
+      .select("m.userId")
+      .where("m.organizationId", "=", organizationId)
+      .where(sql<boolean>`lower(u.email) = ${email.toLowerCase()}`)
+      // An unverified email names nobody: no one becomes Dex by signing up
+      // with its address.
+      .where(sql<boolean>`u."emailVerified" is true`)
+      .executeTakeFirst();
+    return row?.userId ?? null;
   }
 
   /**
@@ -794,6 +991,31 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .returning("trigger_id")
       .executeTakeFirst();
     return row !== undefined;
+  }
+
+  async triggerFired(triggerId: string, eventKey: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("automation_trigger_fires")
+      .select("trigger_id")
+      .where("trigger_id", "=", triggerId)
+      .where("event_key", "=", eventKey)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
+  async countTriggerFires(
+    triggerId: string,
+    keyPrefix: string,
+    since: Date,
+  ): Promise<number> {
+    const row = await this.db
+      .selectFrom("automation_trigger_fires")
+      .select((eb) => eb.fn.countAll<string>().as("n"))
+      .where("trigger_id", "=", triggerId)
+      .where("created_at", ">=", since)
+      .where(sql<boolean>`starts_with(event_key, ${keyPrefix})`)
+      .executeTakeFirst();
+    return Number(row?.n ?? 0);
   }
 
   async findAllCronTriggers(): Promise<
@@ -839,6 +1061,7 @@ class KyselyAutomationsStorage implements AutomationsStorage {
     automation: Automation,
     triggerId: string | null,
     harnessId: HostedHarnessId,
+    opts: RunThreadOptions = {},
   ): Promise<string> {
     const taskId = generatePrefixedId("thrd");
     const now = new Date().toISOString();
@@ -847,14 +1070,18 @@ class KyselyAutomationsStorage implements AutomationsStorage {
       .values({
         id: taskId,
         organization_id: automation.organization_id,
-        title: `Automation: ${automation.name}`,
+        title: opts.title ?? `Automation: ${automation.name}`,
         description: null,
         status: "in_progress",
         trigger_id: triggerId,
         virtual_mcp_id: automation.virtual_mcp_id,
         harness_id: harnessId,
         // A headless agent run needs a pod, so it is a sandbox session whatever the project defaults to.
-        metadata: JSON.stringify({ runtime: "sandbox" }),
+        metadata: JSON.stringify({
+          runtime: "sandbox",
+          [AUTOMATION_THREAD_KEY]: automation.id,
+          ...(opts.channelOrigin ? { channel_origin: opts.channelOrigin } : {}),
+        }),
         hidden: false,
         // Pin v2 (the only write path). Automation runs don't go through the
         // routes.ts first-message site that pins user-message threads v2, so

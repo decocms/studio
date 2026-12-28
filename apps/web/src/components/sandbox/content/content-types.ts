@@ -22,7 +22,12 @@ import { normalizePagePath } from "@/components/sections-editor/page-path-utils"
 import { getPageVariantSectionsAt } from "@/components/sections-editor/page-variants";
 import { underlyingSectionResolveType } from "@/components/sections-editor/section-catalog";
 import { CMS_SETTINGS_RESOLVE_TYPE } from "./cms-settings";
-import { getRedirectPayload, type RedirectType } from "./redirect-data";
+import {
+  getRedirectPayload,
+  REDIRECTS_RESOLVE_TYPE,
+  redirectRuleBlocks,
+  type RedirectType,
+} from "./redirect-data";
 
 export type EntryStatus = "published" | "changed" | "new" | "deleted";
 
@@ -295,11 +300,16 @@ export function buildContentTypes(input: {
     if (!type) continue;
     const spelling = spellingKey(key);
     seen.add(spelling);
-    const entry: ContentEntry = {
-      key,
-      block: value,
-      status: entryStatus(bySpelling.get(spelling)?.change),
-    };
+    const status = entryStatus(bySpelling.get(spelling)?.change);
+    // The redirects block (hosted v8): one entry per rule, keyed
+    // `<name>#<position>` (`Redirects#0`, …), each with the block's status.
+    if (value.__resolveType === REDIRECTS_RESOLVE_TYPE) {
+      for (const [ruleKey, rule] of redirectRuleBlocks(key, value)) {
+        add(type, { key: ruleKey, block: rule, status });
+      }
+      continue;
+    }
+    const entry: ContentEntry = { key, block: value, status };
     typed.set(spelling, { type, entry });
     add(type, entry);
   }
@@ -445,6 +455,24 @@ export function visibleTypes(
     : undefined;
   if (active) shown.push(active);
   return { shown, hidden: types.length - shown.length };
+}
+
+/**
+ * The entry a content link's `contentItem` names, with no collection: a saved
+ * block the sidebar opens in its own editor (a singleton, an entry of any
+ * type but pages and redirects, which have links of their own). `null` for a
+ * key no listed type holds.
+ */
+export function findLinkedEntry(
+  tree: ContentTypeTree,
+  key: string,
+): { type: ContentType; entry: ContentEntry } | null {
+  for (const type of tree.all) {
+    if (type.group === "pages" || type.group === "redirects") continue;
+    const entry = type.entries.find((e) => e.key === key && !e.orphan);
+    if (entry) return { type, entry };
+  }
+  return null;
 }
 
 function decodeName(key: string): string {

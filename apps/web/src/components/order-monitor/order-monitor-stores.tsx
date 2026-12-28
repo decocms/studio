@@ -4,7 +4,6 @@
  * store's day once one is picked.
  */
 
-import { Link } from "@tanstack/react-router";
 import { ArrowLeft } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
@@ -18,13 +17,15 @@ import {
   TableRow,
 } from "@decocms/ui/components/table.tsx";
 import {
-  ORDER_MONITOR_RULES,
+  type OrderMonitorRule,
+  orderMonitorPlatformNames,
+  orderMonitorRulesOfAny,
   type OrderMonitorStore,
 } from "@decocms/shared/order-monitor";
-import { taskKey } from "@decocms/shared/task-key";
 import { formatTimeAgo } from "@/lib/format-time";
 import { useT } from "@/i18n/use-t.ts";
 import { useOrderMonitorStores } from "@/hooks/use-order-monitor";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
 import {
   OrderMonitorDayView,
   OrderMonitorStatusBadge,
@@ -33,15 +34,15 @@ import {
 
 function StoreRow({
   store,
-  orgSlug,
+  rules,
   onSelect,
 }: {
   store: OrderMonitorStore;
-  orgSlug: string;
+  /** The table's columns; a rule this store isn't judged by shows a dash. */
+  rules: readonly OrderMonitorRule[];
   onSelect: () => void;
 }) {
   const t = useT();
-  const openTasks = store.rules.flatMap((r) => (r.task ? [r.task] : []));
   return (
     <TableRow
       className="cursor-pointer"
@@ -58,7 +59,7 @@ function StoreRow({
       <TableCell className="font-medium text-foreground">
         {store.title}
       </TableCell>
-      {ORDER_MONITOR_RULES.map((rule) => {
+      {rules.map((rule) => {
         const state = store.rules.find((r) => r.rule === rule);
         return (
           <TableCell key={rule}>
@@ -73,10 +74,15 @@ function StoreRow({
                   </span>
                 </div>
                 <span className="text-xs tabular-nums text-muted-foreground">
-                  {t("orderMonitor.observedOfExpected", {
-                    observed: state.verdict.observed,
-                    expected: Math.round(state.verdict.expected),
-                  })}
+                  {rule === "card_failures"
+                    ? t("orderMonitor.cardsThroughShort", {
+                        observed: state.verdict.observed,
+                        tried: state.verdict.expected,
+                      })
+                    : t("orderMonitor.observedOfExpected", {
+                        observed: state.verdict.observed,
+                        expected: Math.round(state.verdict.expected),
+                      })}
                 </span>
               </div>
             ) : (
@@ -85,28 +91,6 @@ function StoreRow({
           </TableCell>
         );
       })}
-      <TableCell>
-        {openTasks.length === 0 ? (
-          <span className="text-xs text-muted-foreground">—</span>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {openTasks.map((task) => {
-              const key = taskKey(orgSlug, task.keySeq);
-              return key ? (
-                <Link
-                  key={task.id}
-                  to="/$org/t/$taskKey"
-                  params={{ org: orgSlug, taskKey: key }}
-                  onClick={(e) => e.stopPropagation()}
-                  className="text-xs font-medium text-foreground underline-offset-2 hover:underline"
-                >
-                  {key}
-                </Link>
-              ) : null;
-            })}
-          </div>
-        )}
-      </TableCell>
     </TableRow>
   );
 }
@@ -124,8 +108,12 @@ export function OrderMonitorStoresTab({
   onSelect: (selection: { store?: string; at?: string }) => void;
 }) {
   const t = useT();
+  const shopifyMonitor = useOrgFlag("order_monitor_shopify");
+  const wakeMonitor = useOrgFlag("order_monitor_wake");
   const storesQuery = useOrderMonitorStores(orgSlug, true);
   const stores = storesQuery.data ?? [];
+  // A rule no store here is judged by has no column.
+  const rules = orderMonitorRulesOfAny(stores.map((s) => s.platform));
 
   if (storesQuery.isLoading) {
     return <Skeleton className="m-4 h-40" />;
@@ -173,7 +161,17 @@ export function OrderMonitorStoresTab({
     return (
       <EmptyState
         title={t("orderMonitor.noStoresTitle")}
-        description={t("orderMonitor.noStoresBody")}
+        description={
+          shopifyMonitor || wakeMonitor
+            ? t("orderMonitor.noStoresBodyAnyPlatform", {
+                platforms: orderMonitorPlatformNames([
+                  "vtex",
+                  ...(shopifyMonitor ? (["shopify"] as const) : []),
+                  ...(wakeMonitor ? (["wake"] as const) : []),
+                ]),
+              })
+            : t("orderMonitor.noStoresBody")
+        }
       />
     );
   }
@@ -184,10 +182,9 @@ export function OrderMonitorStoresTab({
         <TableHeader>
           <TableRow>
             <TableHead>{t("orderMonitor.store")}</TableHead>
-            {ORDER_MONITOR_RULES.map((rule) => (
+            {rules.map((rule) => (
               <TableHead key={rule}>{ruleLabel(rule, t)}</TableHead>
             ))}
-            <TableHead>{t("orderMonitor.openTask")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -195,7 +192,7 @@ export function OrderMonitorStoresTab({
             <StoreRow
               key={s.connectionId}
               store={s}
-              orgSlug={orgSlug}
+              rules={rules}
               onSelect={() => onSelect({ store: s.connectionId })}
             />
           ))}

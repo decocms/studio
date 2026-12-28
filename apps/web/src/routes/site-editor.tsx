@@ -2,9 +2,7 @@
  * `/site-editor#endpoint=…` — the site editor over the `deco serve`
  * on this machine (the link the Blocks CLI prints), without a project.
  *
- * It is not gated, and it always renders in the New Layout, whatever this
- * person's preference says (`ForceProjectFirstNav`, scoped to this route). It
- * is the Site Editor APP, the same one a project launches
+ * It is not gated. It is the Site Editor APP, the same one a project launches
  * (`routes/workspace/agent-site-editor.tsx` and its Preview/Content tabs), in
  * the same app takeover: the org rail (signed in
  * only, as there are no orgs to list otherwise), no sidebar, the app full
@@ -53,12 +51,11 @@ import {
   LocalServeSwitch,
 } from "@/components/sections-editor/site-editor-guide";
 import { ServeConnectState } from "@/components/sections-editor/serve-connect-state";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
+import { useContentBackend } from "@/cms/use-content-backend";
 import {
   TabDecoServeConnectionContext,
   useDecoServeConnection,
 } from "@/hooks/use-deco-serve-connection";
-import { ForceProjectFirstNav } from "@/hooks/use-preferences";
 import { useT } from "@/i18n/use-t.ts";
 import { ContentTab } from "@/layouts/main-panel-tabs/content-tab";
 import { PreviewTab } from "@/layouts/main-panel-tabs/preview-tab";
@@ -83,7 +80,7 @@ const LOCAL_TASK: ChatTaskContextValue = {
   taskId: null,
   openTask: () => {},
   createTask: () => "",
-  createTaskWithMessage: () => {},
+  createTaskWithMessage: async () => false,
   activeTask: null,
   isThreadLocked: false,
   lockedHarness: null,
@@ -217,8 +214,7 @@ function ServeLostWatcher({ onLost }: { onLost: () => void }) {
 const NO_CHAT = {
   threadOpen: false,
   contentOpen: true,
-  threadVisibilityExplicit: false,
-  toggleThread: () => {},
+  toggleFullscreen: () => {},
   toggleContent: () => {},
 };
 
@@ -237,8 +233,8 @@ function LocalSiteEditor() {
           contentKey={view ?? "preview"}
           contentNavigation={<SiteEditorTabs />}
         >
-          <ChatLayout.Thread>{null}</ChatLayout.Thread>
           <SiteEditorApp />
+          <ChatLayout.Thread>{null}</ChatLayout.Thread>
         </ChatLayout>
       </Layout.Content>
     </Layout>
@@ -252,8 +248,8 @@ function LocalSiteEditorGuide({ children }: { children: ReactNode }) {
     <Layout outsideOrg={{ rail: !!session?.user }}>
       <Layout.Content>
         <ChatLayout {...NO_CHAT} threadless contentKey="guide">
-          <ChatLayout.Thread>{null}</ChatLayout.Thread>
           <ChatLayout.Content>{children}</ChatLayout.Content>
+          <ChatLayout.Thread>{null}</ChatLayout.Thread>
         </ChatLayout>
       </Layout.Content>
     </Layout>
@@ -267,31 +263,29 @@ const NOT_CONNECTED = { connection: null, set: noop, clear: noop };
 export default function SiteEditorRoute() {
   const [start] = useState(takeStartFromUrl);
   return (
-    <ForceProjectFirstNav value>
-      <ProjectContextProvider org={NO_ORG} project={LOCAL_PROJECT}>
-        <LocalServeSwitch
-          candidates={start.candidates}
-          invalidLink={start.invalidLink}
-          shell={(guide) => (
-            <TabDecoServeConnectionContext.Provider value={NOT_CONNECTED}>
-              <LocalSiteEditorGuide>{guide}</LocalSiteEditorGuide>
-            </TabDecoServeConnectionContext.Provider>
-          )}
-          editor={(connection, onLost) => (
-            <TabDecoServeConnectionContext.Provider
-              value={{ connection, set: noop, clear: noop }}
-            >
-              <ServeLostWatcher onLost={onLost} />
-              <ChatTaskValueProvider value={LOCAL_TASK}>
-                <BlocksPreviewWorkspaceProvider>
-                  <LocalSiteEditor />
-                </BlocksPreviewWorkspaceProvider>
-              </ChatTaskValueProvider>
-            </TabDecoServeConnectionContext.Provider>
-          )}
-        />
-      </ProjectContextProvider>
-    </ForceProjectFirstNav>
+    <ProjectContextProvider org={NO_ORG} project={LOCAL_PROJECT}>
+      <LocalServeSwitch
+        candidates={start.candidates}
+        invalidLink={start.invalidLink}
+        shell={(guide) => (
+          <TabDecoServeConnectionContext.Provider value={NOT_CONNECTED}>
+            <LocalSiteEditorGuide>{guide}</LocalSiteEditorGuide>
+          </TabDecoServeConnectionContext.Provider>
+        )}
+        editor={(connection, onLost) => (
+          <TabDecoServeConnectionContext.Provider
+            value={{ connection, set: noop, clear: noop }}
+          >
+            <ServeLostWatcher onLost={onLost} />
+            <ChatTaskValueProvider value={LOCAL_TASK}>
+              <BlocksPreviewWorkspaceProvider>
+                <LocalSiteEditor />
+              </BlocksPreviewWorkspaceProvider>
+            </ChatTaskValueProvider>
+          </TabDecoServeConnectionContext.Provider>
+        )}
+      />
+    </ProjectContextProvider>
   );
 }
 

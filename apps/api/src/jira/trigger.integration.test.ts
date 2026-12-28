@@ -110,13 +110,17 @@ describe("Jira trigger storage (real Postgres)", () => {
     expect(card.source).toBeNull();
   });
 
-  it("lists an org's Jira triggers by status, and only its own", async () => {
+  it("lists an org's issue_transitioned triggers, by connection, and only its own", async () => {
     const automations = createAutomationsStorage(database.db);
-    const make = async (name: string, status: string, active = true) => {
+    const make = async (
+      name: string,
+      params: object,
+      opts: { active?: boolean; connection?: string; event?: string } = {},
+    ) => {
       const automation = await automations.create({
         organization_id: ORG,
         name,
-        active,
+        active: opts.active ?? true,
         created_by: USER,
         messages: "[]",
         models: "{}",
@@ -124,32 +128,50 @@ describe("Jira trigger storage (real Postgres)", () => {
       });
       await automations.addTrigger({
         automation_id: automation.id,
-        type: "jira_transition",
-        column_key: status,
-        from_kind: "statuses",
-        from_statuses: ["Backlog", "Client QA"],
+        type: "channel_trigger",
+        connection_id: opts.connection ?? "chan_jira",
+        event_type: opts.event ?? "issue_transitioned",
+        params: JSON.stringify(params),
       });
       return automation;
     };
-    const doing = await make("doing", "Doing");
-    await make("review", "Code Review");
-    const paused = await make("paused", "Doing", false);
-
-    const onDoing = await automations.listJiraTransitionTriggers(ORG, {
-      jiraStatus: "Doing",
+    const doing = await make("doing", {
+      to_status: "Doing",
+      from: { kind: "statuses", statuses: ["Backlog", "Client QA"] },
     });
-    expect(onDoing.map((t) => t.automation.name)).toEqual(["doing", "paused"]);
-    expect(onDoing[0]?.from_statuses).toEqual(["Backlog", "Client QA"]);
+    const paused = await make(
+      "paused",
+      { to_status: "Doing" },
+      {
+        active: false,
+      },
+    );
+    await make("other site", {}, { connection: "chan_other" });
+    // A comment trigger on the same connection is no transition trigger.
+    await make(
+      "comments",
+      { conversation: true },
+      { event: "comment_created" },
+    );
+
+    const listed = await automations.listIssueTransitionTriggers(ORG, {
+      connectionId: "chan_jira",
+    });
+    expect(listed.map((t) => t.automation.name)).toEqual(["doing", "paused"]);
+    expect(JSON.parse(listed[0]?.params ?? "{}")).toEqual({
+      to_status: "Doing",
+      from: { kind: "statuses", statuses: ["Backlog", "Client QA"] },
+    });
     expect(
       (
-        await automations.listJiraTransitionTriggers(ORG, {
-          jiraStatus: "Doing",
+        await automations.listIssueTransitionTriggers(ORG, {
+          connectionId: "chan_jira",
           activeOnly: true,
         })
       ).map((t) => t.automation_id),
     ).toEqual([doing.id]);
-    expect(await automations.listJiraTransitionTriggers(ORG)).toHaveLength(3);
-    expect(await automations.listJiraTransitionTriggers("org_other")).toEqual(
+    expect(await automations.listIssueTransitionTriggers(ORG)).toHaveLength(3);
+    expect(await automations.listIssueTransitionTriggers("org_other")).toEqual(
       [],
     );
     // A board trigger on a column named like a status is not a Jira trigger.
@@ -160,8 +182,8 @@ describe("Jira trigger storage (real Postgres)", () => {
       from_kind: "any",
     });
     expect(
-      await automations.listJiraTransitionTriggers(ORG, {
-        jiraStatus: "Doing",
+      await automations.listIssueTransitionTriggers(ORG, {
+        connectionId: "chan_jira",
       }),
     ).toHaveLength(2);
   });

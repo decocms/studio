@@ -27,6 +27,8 @@ export const chat = {
     "Não foi possível enviar ou concluir este pedido. Volte ao chat para conferir o estado dele.",
   "chat.input.openFileContext":
     "O agente vê {name}, o arquivo que você tem aberto",
+  "chat.input.viewContext": "O agente sabe que você está em {name}",
+  "chat.input.viewDismiss": "Deixar esta página de fora",
   "chat.input.openFileDismiss": "Deixar este arquivo de fora",
   "chat.input.taskMode": "Tarefa",
   "chat.input.startTask": "Iniciar tarefa",
@@ -81,6 +83,8 @@ export const chat = {
   "chat.chatContext.failedToQueueMessage": "Falha ao enfileirar mensagem",
   "chat.chatContext.failedToSendEditedMessage":
     "Falha ao enviar mensagem editada",
+  "chat.chatContext.messageTooLarge":
+    "Esta mensagem é grande demais para enviar. Os anexos de uma mensagem podem somar cerca de {limit} MB — remova um arquivo e tente de novo.",
   "chat.chatContext.stillSendingPreviousMessage":
     "Ainda enviando sua mensagem anterior — tente novamente em alguns momentos",
   "chat.chatContext.useChatPrefsMissingContext":
@@ -216,6 +220,8 @@ export const chat = {
     "Encontrei este erro: {error}. Você pode me ajudar a corrigi-lo?",
   "chat.highlight.hideTechnicalDetails": "Ocultar detalhes técnicos",
   "chat.highlight.implementPlanMessage": "Implemente este plano:\n\n{plan}",
+  "chat.highlight.planAuthRejected":
+    "O plano do GitHub Copilot ou do Claude vinculado que este chat usou foi recusado: o token expirou ou foi revogado. O Studio parou de usá-lo até que ele seja vinculado de novo em Configurações. Envie a mensagem de novo para continuar sem ele.",
   "chat.highlight.pleaseContinue": "Por favor, continue.",
   "chat.highlight.responseIncomplete": "Resposta incompleta",
   "chat.highlight.responseStoppedUnexpectedly":
@@ -227,15 +233,14 @@ export const chat = {
     "A resposta atingiu o limite de saída do modelo. Diferentes modelos têm limites diferentes. Tente trocar de modelo ou peça para continuar.",
   "chat.highlight.warningDescriptionToolCalls":
     "A resposta foi pausada após a execução da ferramenta para evitar loops infinitos e economizar custos. Clique continuar para continuar trabalhando.",
-  "chat.iceBreakers.allPromptsTitle": "Todos os prompts",
-  "chat.iceBreakers.failedToLoadPrompt":
-    "Falha ao carregar prompt. Tente novamente.",
-  "chat.iceBreakers.mcpClientNotAvailable": "Cliente MCP não disponível",
-  "chat.iceBreakers.moreButton": "+{count} mais",
-  "chat.iceBreakers.noPromptsMatch":
-    'Nenhum prompt correspondente a "{search}"',
-  "chat.iceBreakers.promptsLabel": "Prompts",
-  "chat.iceBreakers.searchPromptsPlaceholder": "Pesquisar prompts...",
+  "chat.draft.editing": "Editando",
+  "chat.draft.ready": "Pronto pra publicar",
+  "chat.draft.change": "{count} alteração",
+  "chat.draft.changes": "{count} alterações",
+  "chat.draft.open": "Abrir",
+  "chat.emptyState.draftPending": "Rascunho pendente",
+  "chat.emptyState.continue": "Continuar",
+  "chat.emptyState.start": "Pergunte qualquer coisa ou peça uma tarefa",
   "chat.imageLightbox.downloadImage": "Baixar imagem",
   "chat.imageLightbox.zoomIn": "Aumentar zoom",
   "chat.imageLightbox.zoomOut": "Diminuir zoom",
@@ -321,8 +326,6 @@ export const chat = {
   "chat.proposePlan.rejected": "Rejeitado",
   "chat.proposePlan.viewPlan": "Ver plano",
   "chat.queueTray.cancelFailed": "Falha ao cancelar",
-  "chat.queueTray.queuedMessage": "{count} mensagem na fila",
-  "chat.queueTray.queuedMessages": "{count} mensagens na fila",
   "chat.queueTray.removeFromQueue": "Remover da fila",
   "chat.queueTray.sendNow": "Enviar agora",
   "chat.runStatus.analyzingScopeDetail": "Descobrindo como responder",
@@ -434,6 +437,8 @@ export const chat = {
   "chat.tierTrigger.tierSmart": "Inteligente",
   "chat.tierTrigger.tierThinking": "Pensamento",
   "chat.threadsMenu.chats": "Chats",
+  "chat.threadsMenu.searchPlaceholder": "Buscar chats",
+  "chat.threadsMenu.searchEverywhere": "Buscar “{query}” em todos os chats",
   "chat.toolsPopover.addFile": "Adicionar arquivo",
   "chat.toolsPopover.approval": "Aprovação",
   "chat.toolsPopover.connections": "Conexões",
@@ -494,16 +499,6 @@ export const chat = {
   "chat.todoStatus.completed": "concluído",
   "chat.todoStatus.inProgress": "em progresso",
   "chat.todoStatus.pending": "pendente",
-  "chat.subscriptionLimit.trialLabel": "Assinatura necessária",
-  "chat.subscriptionLimit.trialTitle":
-    "Esta organização usou as 3 execuções grátis de auto tasks. Assine para continuar.",
-  "chat.subscriptionLimit.monthlyLabel": "Cota de auto tasks esgotada",
-  "chat.subscriptionLimit.monthlyTitle":
-    "Esta organização usou suas execuções de auto tasks deste ciclo de cobrança. Mais ficam disponíveis no próximo ciclo.",
-  "chat.subscriptionLimit.runsLabel": "Limite da task atingido",
-  "chat.subscriptionLimit.runsTitle":
-    "Esta task atingiu o limite de re-execuções. Crie uma nova task para continuar.",
-  "chat.subscriptionLimit.subscribeButton": "Assinar",
   "chat.planRefused.budgetLabel": "Limite de IA esgotado",
   "chat.planRefused.budgetTitle":
     "Esta organização usou 100% do seu limite de IA. Escolha um plano para continuar conversando.",

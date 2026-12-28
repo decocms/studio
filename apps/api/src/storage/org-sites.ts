@@ -1,6 +1,11 @@
 import { type Kysely, type Selectable, sql } from "kysely";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
-import type { Database, OrgSite, OrgSiteTable } from "./types";
+import type {
+  Database,
+  OrgSite,
+  OrgSiteTable,
+  OrgSiteWithProject,
+} from "./types";
 import type { OrgSiteStoragePort } from "./ports";
 
 /**
@@ -82,6 +87,21 @@ export class OrgSiteConflictError extends Error {
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : String(value);
+}
+
+/** A JSON column read as an object: a string is parsed; anything else is null. */
+function jsonObject(value: unknown): Record<string, unknown> | null {
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
 }
 
 function toEntity(row: Selectable<OrgSiteTable>): OrgSite {
@@ -323,6 +343,58 @@ export class OrgSiteStorage implements OrgSiteStoragePort {
       .orderBy("slug", "asc")
       .execute();
     return rows.map((row) => toEntity(row));
+  }
+
+  async listWithProjects(
+    organizationIds: string[],
+    slug?: string,
+    limit?: number,
+  ): Promise<OrgSiteWithProject[]> {
+    if (organizationIds.length === 0) return [];
+    let query = this.db
+      .selectFrom("org_sites")
+      // Only the org's own project counts, as the CMS gates read it.
+      .leftJoin("connections", (join) =>
+        join
+          .onRef("connections.id", "=", "org_sites.project_id")
+          .onRef(
+            "connections.organization_id",
+            "=",
+            "org_sites.organization_id",
+          )
+          .on("connections.connection_type", "=", "VIRTUAL"),
+      )
+      .select([
+        "org_sites.slug as slug",
+        "org_sites.organization_id as organization_id",
+        "org_sites.project_id as project_id",
+        "connections.id as connection_id",
+        "connections.title as project_title",
+        "connections.metadata as project_metadata",
+      ])
+      .where("org_sites.organization_id", "in", organizationIds);
+    if (slug !== undefined) query = query.where("org_sites.slug", "=", slug);
+    let ordered = query.orderBy("org_sites.slug", "asc");
+    if (limit !== undefined) ordered = ordered.limit(limit);
+    const rows = await ordered.execute();
+    return rows.flatMap((row) =>
+      row.organization_id === null
+        ? []
+        : [
+            {
+              slug: row.slug,
+              organizationId: row.organization_id,
+              projectId: row.project_id,
+              project: row.connection_id
+                ? {
+                    id: row.connection_id,
+                    title: row.project_title ?? row.connection_id,
+                    metadata: jsonObject(row.project_metadata),
+                  }
+                : null,
+            },
+          ],
+    );
   }
 
   async isOwnedBy(slug: string, organizationId: string): Promise<boolean> {

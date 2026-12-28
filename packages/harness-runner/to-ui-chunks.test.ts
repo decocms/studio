@@ -153,6 +153,25 @@ describe("UiChunkTranslator", () => {
   test("unknown message types and blocks are ignored", () => {
     const t = new UiChunkTranslator();
     expect(t.translate({ type: "system" })).toEqual([]);
+    // System events a newer CLI emits mid-turn (auto-compaction, a disk-full
+    // transcript) and top-level types this harness has never seen.
+    expect(
+      t.translate({
+        type: "system",
+        subtype: "compact_boundary",
+        compact_metadata: { trigger: "auto", pre_tokens: 380_000 },
+      }),
+    ).toEqual([]);
+    expect(
+      t.translate({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "ENOSPC",
+        lost: ["transcript"],
+      }),
+    ).toEqual([]);
+    expect(t.translate({ type: "keep_alive" })).toEqual([]);
+    expect(t.translate({ type: "future_message_kind" })).toEqual([]);
     // A stream_event with no `event` payload is still nothing to render — but a
     // populated one is NOT ignored any more; see the streaming tests below.
     expect(t.translate({ type: "stream_event" })).toEqual([]);
@@ -557,6 +576,33 @@ describe("turn framing", () => {
       { type: "finish-step" },
       { type: "finish", finishReason: "stop" },
     ]);
+  });
+
+  test("what the run was given rides on the finish chunk next to usage", () => {
+    const context = {
+      runner: { version: "0.0.0" },
+      tools: { count: 1, names: ["Bash"] },
+      skills: { count: 0, names: [] },
+      mcpServers: { count: 0, servers: [] },
+      agents: { count: 0, names: [] },
+      systemPromptAppendChars: 10,
+    };
+    const result = {
+      type: "result" as const,
+      subtype: "success",
+      is_error: false,
+      usage: { input_tokens: 1, output_tokens: 2 },
+    };
+    const [, finish] = turnFinishChunks(result, 0, undefined, false, context);
+    const metadata = (
+      finish as { messageMetadata?: { usage?: unknown; context?: unknown } }
+    ).messageMetadata;
+    expect(metadata?.context).toEqual(context);
+    expect(metadata?.usage).toMatchObject({ inputTokens: 1, outputTokens: 2 });
+    // A run whose context could not be built finishes exactly as before.
+    expect(turnFinishChunks(result, 0, undefined, false, null)).toEqual(
+      turnFinishChunks(result),
+    );
   });
 
   test("the running model's limits ride on the finish chunk for the context meter", () => {
@@ -1006,5 +1052,188 @@ describe("studioToolOutput", () => {
 
   test("keeps non-JSON text as text", () => {
     expect(studioToolOutput([{ type: "text", text: "shown" }])).toBe("shown");
+  });
+});
+
+describe("UiChunkTranslator with studioCli", () => {
+  const bash = (command: string, extra: Record<string, unknown> = {}) =>
+    assistant([
+      {
+        type: "tool_use",
+        id: "t1",
+        name: "Bash",
+        input: { command, description: "Search the web", ...extra },
+      },
+    ]);
+  const result = (content: unknown, isError = false) => ({
+    type: "user" as const,
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "t1",
+          content,
+          ...(isError ? { is_error: true } : {}),
+        },
+      ],
+    },
+  });
+  const call = `decocms tools call web_search --org example-org -d '{"query":"x"}'`;
+
+  test("one plain call renders as the tool, with its JSON result", () => {
+    const t = new UiChunkTranslator({ studioCli: true });
+    expect(t.translate(bash(call))).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "web_search",
+        input: { query: "x" },
+      },
+    ]);
+    expect(
+      t.translate(result('{"results":[{"url":"https://a.test"}]}')),
+    ).toEqual([
+      {
+        type: "tool-output-available",
+        toolCallId: "t1",
+        output: { results: [{ url: "https://a.test" }] },
+      },
+      {
+        type: "data-tool-metadata",
+        id: "t1",
+        data: { latencyMs: expect.any(Number) },
+      },
+    ]);
+  });
+
+  test("CONNECTION_TOOL_CALL stays as it is with editor v8 off", () => {
+    const t = new UiChunkTranslator({ studioCli: true });
+    const input = {
+      connectionId: "conn_1",
+      toolName: "open_site_editor",
+      arguments: { site: "s" },
+    };
+    expect(
+      t.translate(
+        bash(
+          `decocms tools call CONNECTION_TOOL_CALL --org example-org -d '${JSON.stringify(input)}'`,
+        ),
+      ),
+    ).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "CONNECTION_TOOL_CALL",
+        input,
+      },
+    ]);
+    expect(t.translate(result('{"content":[]}'))[1]).toEqual({
+      type: "data-tool-metadata",
+      id: "t1",
+      data: { latencyMs: expect.any(Number) },
+    });
+  });
+
+  test("CONNECTION_TOOL_CALL renders as the connection's tool with editor v8", () => {
+    const t = new UiChunkTranslator({ studioCli: true, connectionApps: true });
+    expect(
+      t.translate(
+        bash(
+          `decocms tools call CONNECTION_TOOL_CALL --org example-org -d '{"connectionId":"conn_1","toolName":"open_site_editor","arguments":{"site":"s"}}'`,
+        ),
+      ),
+    ).toEqual([
+      {
+        type: "tool-input-available",
+        toolCallId: "t1",
+        toolName: "open_site_editor",
+        input: { site: "s" },
+      },
+    ]);
+    expect(t.translate(result('{"content":[]}'))).toEqual([
+      {
+        type: "tool-output-available",
+        toolCallId: "t1",
+        output: { content: [] },
+      },
+      {
+        type: "data-tool-metadata",
+        id: "t1",
+        data: {
+          latencyMs: expect.any(Number),
+          _meta: { connectionId: "conn_1" },
+        },
+      },
+    ]);
+  });
+
+  test("CONNECTION_TOOL_CALL without a usable target stays as it is", () => {
+    for (const data of [
+      '{"toolName":"x"}',
+      '{"connectionId":"c","toolName":""}',
+      '{"connectionId":"c","toolName":"x","arguments":[1]}',
+    ]) {
+      const t = new UiChunkTranslator({
+        studioCli: true,
+        connectionApps: true,
+      });
+      expect(
+        t.translate(
+          bash(`decocms tools call CONNECTION_TOOL_CALL --org o -d '${data}'`),
+        )[0],
+      ).toMatchObject({ toolName: "CONNECTION_TOOL_CALL" });
+    }
+  });
+
+  test("a failed call is the tool's error, as on the MCP path", () => {
+    const t = new UiChunkTranslator({ studioCli: true });
+    t.translate(bash(call));
+    expect(
+      t.translate(
+        result(
+          'Exit code 1\nHTTP 400 Bad Request\n{"error":"Invalid input"}',
+          true,
+        ),
+      )[0],
+    ).toEqual({
+      type: "tool-output-error",
+      toolCallId: "t1",
+      errorText: 'HTTP 400 Bad Request\n{"error":"Invalid input"}',
+    });
+  });
+
+  test("output that is not JSON is kept as text", () => {
+    const t = new UiChunkTranslator({ studioCli: true });
+    t.translate(bash(call));
+    expect(t.translate(result("not json"))[0]).toMatchObject({
+      type: "tool-output-available",
+      output: "not json",
+    });
+  });
+
+  test("anything else stays bash", () => {
+    for (const command of [
+      `${call} | jq .`,
+      `${call} && echo ok`,
+      `decocms tools call web_search --org example-org -d @args.json`,
+      `decocms tools call web_search --org example-org -d '{bad'`,
+      `decocms tools call web_search --org example-org -d "{\\"q\\":\\"$Q\\"}"`,
+    ]) {
+      const t = new UiChunkTranslator({ studioCli: true });
+      expect(t.translate(bash(command))[0]).toMatchObject({ toolName: "bash" });
+      expect(t.translate(result("x"))[0]).toMatchObject({ output: "x" });
+    }
+    const background = new UiChunkTranslator({ studioCli: true });
+    expect(
+      background.translate(bash(call, { run_in_background: true }))[0],
+    ).toMatchObject({ toolName: "bash" });
+  });
+
+  test("without studioCli the call stays bash", () => {
+    const t = new UiChunkTranslator();
+    expect(t.translate(bash(call))[0]).toMatchObject({
+      toolName: "bash",
+      input: { command: call },
+    });
   });
 });

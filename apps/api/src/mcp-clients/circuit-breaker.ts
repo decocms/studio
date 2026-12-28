@@ -135,6 +135,16 @@ export function recordFailure(connectionId: string): void {
 }
 
 /**
+ * Give back a half-open probe slot without recording an outcome, for an
+ * attempt that never reached the downstream server (e.g. local outbound
+ * backpressure). The circuit keeps its state and the next request may probe.
+ */
+export function releaseProbe(connectionId: string): void {
+  const circuit = circuits.get(connectionId);
+  if (circuit?.state === "HALF_OPEN") circuit.halfOpenInFlight = false;
+}
+
+/**
  * Evict oldest entries when the map exceeds the max size.
  */
 function evictIfNeeded(): void {

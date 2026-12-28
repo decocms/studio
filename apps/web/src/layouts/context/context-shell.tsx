@@ -1,8 +1,8 @@
 /**
  * Context: what agents know, in one place. For the org, the Library's files
  * plus the brand, connections, repositories, skills and memory that used to
- * live in Settings; for a project, its folder plus what was its Settings.
- * Project-first nav only.
+ * live in Settings; for a project, its folder, instructions and connections.
+ * A project's settings use the same shell on their own page.
  */
 
 import type { ComponentType, ReactNode } from "react";
@@ -14,6 +14,7 @@ import {
   GitBranch01,
   Lightbulb02,
   MagicWand02,
+  MessageChatSquare,
   Stars01,
   ZapSquare,
 } from "@untitledui/icons";
@@ -22,17 +23,19 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { PAGE_INSET, Page } from "@/components/page";
 import { Panel } from "@/components/panel";
 import { RequireCapability } from "@/components/require-capability";
+import { useCapability } from "@/hooks/use-capability";
+import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { SettingsPage } from "@/components/settings/settings-section";
 import { useT } from "@/i18n/use-t.ts";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 import type { ContextSection } from "@/lib/legacy-workspace-search";
-import type { ProjectContextSection } from "@/views/virtual-mcp";
 import { PROJECT_SETTINGS_SECTIONS } from "@/views/virtual-mcp/settings/sections";
 import { BrandOverview } from "./brand-overview";
 
 const OrgMcps = lazy(() => import("@/routes/orgs/connections"));
 const SkillsPage = lazy(() => import("@/routes/orgs/settings/skills"));
 const MemoryPage = lazy(() => import("@/routes/orgs/settings/memory"));
+const ChannelsView = lazy(() => import("@/views/channels/channels-view"));
 const RepositoriesContent = lazy(() =>
   import("@/views/settings/repositories").then((m) => ({
     default: m.RepositoriesContent,
@@ -41,15 +44,26 @@ const RepositoriesContent = lazy(() =>
 
 type Icon = ComponentType<{ size?: number; className?: string }>;
 
-type OrgSection = Exclude<ContextSection, "instructions" | "general" | "site">;
-type ProjectSection = "files" | ProjectContextSection;
+type OrgSection = Exclude<
+  ContextSection,
+  "instructions" | "general" | "views" | "site" | "repository"
+>;
+type ProjectSection = "files" | "instructions" | "connections";
+/** A project's settings: what it is, not what its agents know. */
+export type ProjectSettingsSection =
+  | "general"
+  | "views"
+  | "repository"
+  | "site";
 
 /** The org's section in the URL; a project's sections fall back to the files. */
 export function orgSection(section: ContextSection | undefined): OrgSection {
   return section === undefined ||
     section === "instructions" ||
     section === "general" ||
-    section === "site"
+    section === "views" ||
+    section === "site" ||
+    section === "repository"
     ? "files"
     : section;
 }
@@ -58,12 +72,29 @@ export function orgSection(section: ContextSection | undefined): OrgSection {
 export function projectSection(
   section: ContextSection | undefined,
 ): ProjectSection {
-  return section === "instructions" ||
-    section === "general" ||
-    section === "connections" ||
-    section === "site"
+  return section === "instructions" || section === "connections"
     ? section
     : "files";
+}
+
+/** A settings section the project's Context used to hold, so an old
+ *  `?section=` link can be sent to the settings page. */
+export function movedToSettings(
+  section: ContextSection | undefined,
+): ProjectSettingsSection | null {
+  return section === "general" ||
+    section === "views" ||
+    section === "site" ||
+    section === "repository"
+    ? section
+    : null;
+}
+
+/** The settings page's section; unknown values open General. */
+export function projectSettingsSection(
+  section: ContextSection | undefined,
+): ProjectSettingsSection {
+  return movedToSettings(section) ?? "general";
 }
 
 type Group = {
@@ -81,6 +112,7 @@ const ORG_GROUPS: Group[] = [
         labelKey: "settings.nav.connections",
         Icon: ZapSquare,
       },
+      { id: "channels", labelKey: "channels.nav", Icon: MessageChatSquare },
       {
         id: "repositories",
         labelKey: "settings.nav.repositories",
@@ -111,12 +143,22 @@ const PROJECT_GROUPS: Group[] = [
         labelKey: "virtualMcp.virtualMcp.instructions",
         Icon: BookOpen01,
       },
-      ...(["connections", "site", "general"] as const).map((id) => ({
-        id,
-        labelKey: PROJECT_SETTINGS_SECTIONS[id].titleKey,
-        Icon: PROJECT_SETTINGS_SECTIONS[id].icon,
-      })),
+      {
+        id: "connections",
+        labelKey: PROJECT_SETTINGS_SECTIONS.connections.titleKey,
+        Icon: PROJECT_SETTINGS_SECTIONS.connections.icon,
+      },
     ],
+  },
+];
+
+const PROJECT_SETTINGS_GROUPS: Group[] = [
+  {
+    items: (["general", "views", "repository", "site"] as const).map((id) => ({
+      id,
+      labelKey: PROJECT_SETTINGS_SECTIONS[id].titleKey,
+      Icon: PROJECT_SETTINGS_SECTIONS[id].icon,
+    })),
   },
 ];
 
@@ -159,7 +201,7 @@ function ContextNav({
               ref={id === section ? revealInRow : undefined}
               to="."
               search={
-                id === "files"
+                id === "files" || id === "general"
                   ? { section: undefined, path: undefined }
                   : { section: id }
               }
@@ -185,15 +227,31 @@ export function ContextShell({
   section,
   children,
 }: {
-  scope?: "org" | "project";
+  scope?: "org" | "project" | "projectSettings";
   section: ContextSection;
   children: ReactNode;
 }) {
   const t = useT();
-  const groups = scope === "org" ? ORG_GROUPS : PROJECT_GROUPS;
+  // Channels shows with its org flag and to whoever may read it.
+  const channelsFlag = useOrgFlag("channels_enabled");
+  const channelsRead = useCapability("channels:read").granted;
+  const channelsEnabled = channelsFlag && channelsRead;
+  const groups =
+    scope === "org"
+      ? ORG_GROUPS
+      : scope === "project"
+        ? PROJECT_GROUPS
+        : PROJECT_SETTINGS_GROUPS;
   const label = groups
     .flatMap((group) => group.items)
     .find((item) => item.id === section)?.labelKey;
+  /** Channels is behind its org flag; the section itself says so when it's off. */
+  const navGroups = channelsEnabled
+    ? groups
+    : groups.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => item.id !== "channels"),
+      }));
   return (
     <div className="flex h-full min-h-0 flex-col md:flex-row">
       {/* Files trail their folders after the page crumb themselves. */}
@@ -204,7 +262,7 @@ export function ContextShell({
           items={[{ key: "context-section", label: t(label) }]}
         />
       )}
-      <ContextNav groups={groups} section={section} />
+      <ContextNav groups={navGroups} section={section} />
       {/* Each section's tabs and filters sit over its own column, so the menu never moves. */}
       <Panel.Toolbar.Scope>
         {/* Without a toolbar the page itself starts on the menu's first row. */}
@@ -219,7 +277,8 @@ export function ContextShell({
             </Panel.Toolbar.Right>
           </Panel.Toolbar>
           <Page.Container.Inset value>
-            {section === "files" ? (
+            {/* Files and Channels trail their own crumbs after the section's. */}
+            {section === "files" || section === "channels" ? (
               children
             ) : (
               <Page.Breadcrumbs.Detached>{children}</Page.Breadcrumbs.Detached>
@@ -261,6 +320,14 @@ export function ContextSectionBody({
         <Suspense fallback={<Loading />}>
           <OrgMcps />
         </Suspense>
+      );
+    case "channels":
+      return (
+        <RequireCapability capability="channels:read" area="channels">
+          <Suspense fallback={<Loading />}>
+            <ChannelsView />
+          </Suspense>
+        </RequireCapability>
       );
     case "repositories":
       return (

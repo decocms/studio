@@ -1,6 +1,6 @@
 /**
  * Linking a project to its site in `org_sites` (`link`), so the hosted
- * ownership check (`ownedProjectSite`, which reads the link) works for it.
+ * CMS (`/api/cms/:site`, resolved through `org_sites`) works for it.
  *
  * The site id is public and immutable: a project is linked once, and a slug
  * never leaves its org (a deleted org's slug stays reserved). After its
@@ -158,6 +158,36 @@ export async function linkProjectSite(
     }
     throw error;
   }
+}
+
+/**
+ * Whether `slug` could become a site of `organizationId` now: the same rules
+ * as {@link linkProjectSite}, for no project yet. Read-only.
+ */
+export async function siteSlugAvailability(
+  deps: SiteClaimDeps,
+  input: { slug: string; organizationId: string },
+): Promise<
+  { available: true } | { available: false; reason: SiteClaimRefusal }
+> {
+  const row = await deps.orgSites.getBySlug(input.slug);
+  if (row) {
+    if (row.organizationId === null)
+      return { available: false, reason: "reserved" };
+    if (row.organizationId !== input.organizationId) {
+      return { available: false, reason: "other-org" };
+    }
+    return row.projectId === null
+      ? { available: true }
+      : { available: false, reason: "linked-elsewhere" };
+  }
+  if (await deps.otherOrgNamingSlug?.(input.slug, input.organizationId)) {
+    return { available: false, reason: "other-org-project" };
+  }
+  if (await deps.isDecoSite(input.slug)) {
+    return { available: false, reason: "deco.cx" };
+  }
+  return { available: true };
 }
 
 /**

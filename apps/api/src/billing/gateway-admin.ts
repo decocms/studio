@@ -3,6 +3,7 @@
  * referenceId (unique ledger index), so callers may retry freely.
  */
 
+import z from "zod";
 import { getSettings } from "../settings";
 
 /** Whether this deployment can reach the gateway admin API at all
@@ -19,17 +20,36 @@ export class GatewayAdminPermanentError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The gateway's own `error` text, when it sent one — fit to show a user. */
+    readonly reason: string | null = null,
   ) {
     super(message);
     this.name = "GatewayAdminPermanentError";
   }
 }
 
+function errorReason(text: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "error" in parsed &&
+      typeof parsed.error === "string"
+    ) {
+      return parsed.error;
+    }
+  } catch {
+    // Not JSON: no reason to surface.
+  }
+  return null;
+}
+
 async function postGatewayAdmin(
   path: string,
   body: Record<string, unknown>,
   label: string,
-): Promise<void> {
+): Promise<string> {
   const settings = getSettings();
   const res = await fetch(`${settings.aiGatewayUrl}${path}`, {
     method: "POST",
@@ -58,9 +78,10 @@ async function postGatewayAdmin(
       res.status !== 429;
     const message = `${label} failed (${res.status}): ${text}`;
     throw permanent
-      ? new GatewayAdminPermanentError(res.status, message)
+      ? new GatewayAdminPermanentError(res.status, message, errorReason(text))
       : new Error(message);
   }
+  return text;
 }
 
 /**
@@ -115,6 +136,15 @@ export async function setGatewayOrgPlan(input: {
   );
 }
 
+/** What the buyer paid for a top-up: the price before tax, in the payment
+ *  currency's cents, and Studio's fee inside it. */
+export interface TopUpPayment {
+  paidCents: number;
+  currency: string;
+  feeCents: number;
+  feePercent: number | null;
+}
+
 /**
  * Credit purchased AI credits to the org's gateway ledger. The top-up webhook
  * THROWS on failure and lets Stripe's redelivery be the retry queue — the
@@ -124,6 +154,9 @@ export async function creditGatewayTopUp(input: {
   organizationId: string;
   amountCents: number;
   referenceId: string;
+  /** Kept beside the credit so the admin shows the fee. Absent for sessions
+   *  that cannot say what was paid. */
+  payment?: TopUpPayment | null;
 }): Promise<void> {
   if (!gatewayAdminConfigured()) {
     // The top-up tool only offers the mesh checkout when the gateway admin is
@@ -138,7 +171,201 @@ export async function creditGatewayTopUp(input: {
       amountCents: input.amountCents,
       description: "Studio credit top-up (Stripe)",
       referenceId: input.referenceId,
+      ...(input.payment ? { payment: input.payment } : {}),
     },
     "gateway top-up credit",
   );
+}
+
+const invoiceUpgradeResponseSchema = z.object({
+  replayed: z.boolean(),
+  upgrade: z.object({ id: z.string(), fromPlanId: z.string() }),
+});
+
+/**
+ * "Add to my invoice": the gateway moves the org and records the upgrade for
+ * finance in one call, and re-checks the rule itself. A refusal comes back as
+ * a GatewayAdminPermanentError whose `reason` is the gateway's own sentence.
+ * `replayed` means this upgrade was already placed — a retry, not a new one.
+ */
+export async function requestGatewayInvoiceUpgrade(input: {
+  organizationId: string;
+  planId: string;
+  requestedBy: string;
+}): Promise<z.infer<typeof invoiceUpgradeResponseSchema>> {
+  if (!gatewayAdminConfigured()) {
+    throw new Error("gateway admin not configured — cannot place the plan");
+  }
+  const text = await postGatewayAdmin(
+    "/api/admin/plans/invoice-upgrade",
+    {
+      orgId: input.organizationId,
+      planId: input.planId,
+      requestedBy: input.requestedBy,
+    },
+    "gateway invoice upgrade",
+  );
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  const parsed = invoiceUpgradeResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    // A gateway without this route answers 200 with its HTML app shell.
+    // Nothing was placed or recorded there.
+    throw new Error(
+      "Adding a plan to your invoice is unavailable right now. Nothing was changed.",
+    );
+  }
+  return parsed.data;
+}
+
+const invoiceCreditsResponseSchema = z.object({
+  credit: z.object({ id: z.string(), priceCents: z.number().int() }),
+});
+
+/**
+ * AI credits "on my invoice": the gateway credits the org now and records the
+ * price (credit + fee) for finance to bill on the next monthly invoice. It
+ * re-checks the flag, the cap and the one-pending rule itself; a refusal comes
+ * back as a GatewayAdminPermanentError whose `reason` is its sentence.
+ */
+export async function requestGatewayInvoiceCredits(input: {
+  organizationId: string;
+  creditCents: number;
+  feePercent: number;
+  requestedBy: string;
+}): Promise<{ id: string; priceCents: number }> {
+  if (!gatewayAdminConfigured()) {
+    throw new Error("gateway admin not configured — cannot add credits");
+  }
+  const text = await postGatewayAdmin(
+    "/api/admin/credits/invoice",
+    {
+      orgId: input.organizationId,
+      creditUsd: input.creditCents / 100,
+      feePercent: input.feePercent,
+      requestedBy: input.requestedBy,
+    },
+    "gateway invoice credits",
+  );
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  const parsed = invoiceCreditsResponseSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new Error(
+      "Adding credits to your invoice is unavailable right now. Nothing was charged.",
+    );
+  }
+  return {
+    id: parsed.data.credit.id,
+    priceCents: parsed.data.credit.priceCents,
+  };
+}
+
+const pendingChargesSchema = z.object({
+  charges: z.array(
+    z.object({
+      kind: z.string(),
+      usdCents: z.number(),
+      creditCents: z.number().optional(),
+      createdAt: z.string().optional(),
+    }),
+  ),
+});
+
+/**
+ * The org's credit purchases still waiting for its invoice, summed, or null. Throws
+ * when the gateway cannot answer: the caller must not offer the option on a
+ * guess.
+ */
+export async function getGatewayPendingInvoiceCredit(
+  organizationId: string,
+  now = new Date(),
+): Promise<{
+  priceCents: number;
+  creditCents: number;
+  createdAt: string;
+} | null> {
+  if (!gatewayAdminConfigured()) {
+    throw new Error("gateway admin not configured");
+  }
+  const settings = getSettings();
+  const month = now.toISOString().slice(0, 7);
+  const res = await fetch(
+    `${settings.aiGatewayUrl}/api/admin/invoice-charges?month=${month}&orgIds=${encodeURIComponent(organizationId)}`,
+    {
+      headers: { Authorization: `Bearer ${settings.aiGatewayAdminToken}` },
+      signal: AbortSignal.timeout(5_000),
+    },
+  );
+  const text = await res.text().catch(() => "");
+  if (!res.ok) throw new Error(`gateway invoice charges → ${res.status}`);
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {}
+  const parsed = pendingChargesSchema.safeParse(body);
+  if (!parsed.success)
+    throw new Error("gateway invoice charges: unexpected answer");
+  // Purchases stack until finance bills them, so the org may have several.
+  const credits = parsed.data.charges.filter((c) => c.kind === "credits");
+  if (credits.length === 0) return null;
+  return {
+    priceCents: credits.reduce((sum, c) => sum + c.usdCents, 0),
+    creditCents: credits.reduce((sum, c) => sum + (c.creditCents ?? 0), 0),
+    createdAt: credits
+      .map((c) => c.createdAt ?? "")
+      .reduce((a, b) => (b > a ? b : a), ""),
+  };
+}
+
+const TOPUP_FEE_TTL_MS = 60_000;
+let topUpFeeCache: { value: number | null; at: number } | null = null;
+
+/**
+ * The top-up fee finance set in the gateway admin, in percent. Null when it
+ * was never set there or the gateway cannot answer — the caller keeps its
+ * STUDIO_TOPUP_FEE_PERCENT default, so a gateway blip never blocks a
+ * checkout. Read on every checkout, so cached for a minute; a failed read
+ * keeps the last good value.
+ */
+export async function getGatewayTopUpFeePercent(
+  now = Date.now(),
+): Promise<number | null> {
+  if (!gatewayAdminConfigured()) return null;
+  if (topUpFeeCache && now - topUpFeeCache.at < TOPUP_FEE_TTL_MS) {
+    return topUpFeeCache.value;
+  }
+  const settings = getSettings();
+  try {
+    const res = await fetch(
+      `${settings.aiGatewayUrl}/api/admin/settings/topup-fee`,
+      {
+        headers: { Authorization: `Bearer ${settings.aiGatewayAdminToken}` },
+        signal: AbortSignal.timeout(3_000),
+      },
+    );
+    const text = await res.text().catch(() => "");
+    if (!res.ok) return topUpFeeCache?.value ?? null;
+    let body: unknown = null;
+    try {
+      body = JSON.parse(text);
+    } catch {}
+    const parsed = z
+      .object({ feePercent: z.number().min(0).max(100).nullable() })
+      .safeParse(body);
+    if (!parsed.success) return topUpFeeCache?.value ?? null;
+    topUpFeeCache = { value: parsed.data.feePercent, at: now };
+    return parsed.data.feePercent;
+  } catch {
+    return topUpFeeCache?.value ?? null;
+  }
+}
+
+/** Tests only: forget the cached fee. */
+export function forgetGatewayTopUpFee(): void {
+  topUpFeeCache = null;
 }

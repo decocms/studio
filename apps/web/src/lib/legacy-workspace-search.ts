@@ -43,11 +43,14 @@ const CONTEXT_SECTIONS = [
   "files",
   "brand",
   "connections",
+  "channels",
   "repositories",
   "skills",
   "memory",
   "instructions",
   "general",
+  "views",
+  "repository",
   "site",
 ] as const;
 export type ContextSection = (typeof CONTEXT_SECTIONS)[number];
@@ -67,11 +70,15 @@ export const librarySearchShape = {
   expanded: z.coerce.boolean().optional().catch(undefined),
   skill: z.string().optional(),
   brand: z.string().optional(),
-  /** Context's menu (project-first nav), and the state of the settings pages
-   *  it hosts: Memory's scope and the Connections create dialog. */
+  /** Context's menu, and the state of the settings pages it hosts: Memory's
+   *  scope, and the Connections create dialog and tab. */
   section: z.enum(CONTEXT_SECTIONS).catch("files").optional(),
   scope: z.enum(["user"]).optional().catch(undefined),
   action: z.enum(["create"]).optional().catch(undefined),
+  tab: z.enum(["all", "connected"]).optional().catch(undefined),
+  /** Channels: the open connection, and the conversation inside it. */
+  connection: z.string().optional(),
+  conversation: z.string().optional(),
 };
 
 /** Exact payload accepted by the retired `/agents/{-$panel}` route. */

@@ -1,0 +1,52 @@
+import {
+  blogDraftBranchName,
+  generateBranchName,
+} from "@decocms/shared/branch-name";
+import { defaultThreadRuntime } from "@decocms/shared/thread/session-runtime";
+import { toast } from "sonner";
+import {
+  errorDetail,
+  errorDetailsDescription,
+} from "@/components/sections-editor/site-editor-toast.tsx";
+import { useT } from "@/i18n/use-t.ts";
+import { type DraftKind, draftNameKey } from "@/lib/draft-kind";
+import { useVirtualMCP } from "@/sdk";
+import { useProjectDraftActions } from "./use-project-drafts";
+
+/**
+ * Starts a new draft the way the version switcher's "New draft" does: a fresh
+ * branch, listed as the next "Draft N" (a Blog draft, as the next "Blog Draft
+ * N"). Returns the branch for the caller to open.
+ *
+ * Stamped with the project's default runtime, which an unstamped draft would
+ * read as anyway, so turning Fast Preview on or off later can't move it
+ * between the switcher's content and code groups.
+ */
+export function useStartDraft(params: {
+  virtualMcpId: string;
+  userLabel: string | null | undefined;
+  /** The view's kind of draft; the site's when not given. */
+  kind?: DraftKind;
+}): () => string {
+  const t = useT();
+  const { addDraft } = useProjectDraftActions(params.virtualMcpId);
+  const project = useVirtualMCP(params.virtualMcpId);
+  return () => {
+    const branch =
+      params.kind === "blog"
+        ? blogDraftBranchName(params.userLabel)
+        : generateBranchName(params.userLabel);
+    addDraft({
+      branch,
+      autoName: t(draftNameKey(branch)),
+      // Unloaded project: leave it unstamped rather than guess.
+      runtime: project ? defaultThreadRuntime(project.metadata) : undefined,
+    }).catch((err: unknown) => {
+      // A failed write leaves the draft out of the list silently otherwise.
+      toast.error(t("thread.branchPicker.saveError"), {
+        description: errorDetailsDescription(t, errorDetail(err)),
+      });
+    });
+    return branch;
+  };
+}

@@ -35,9 +35,7 @@ import {
   RefreshCw01,
 } from "@untitledui/icons";
 import { Suspense, useRef, useState, type ReactNode } from "react";
-import { QueryErrorResetBoundary, useQuery } from "@tanstack/react-query";
-import { KEYS } from "@/lib/query-keys";
-import { readHostedPublishReview } from "./hosted-publish-api";
+import { QueryErrorResetBoundary } from "@tanstack/react-query";
 import { publishBodyShown, usePublishHold } from "./publish-hold";
 import { ErrorBoundary } from "@/components/error-boundary.tsx";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
@@ -85,15 +83,19 @@ import { useCmsPublishState } from "./use-cms-publish-state.ts";
 import {
   type ContentPublishState,
   useContentPublishState,
+  useCurrentBlocks,
 } from "./use-content-publish-state.ts";
 import { useResolvedPublishGate } from "@/components/sandbox/hooks/use-publish-gate.ts";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend.ts";
+import { useContentBackend } from "@/cms/use-content-backend.ts";
+import { useVirtualMCP } from "@/sdk";
+import { mobileAppConfig } from "@decocms/shared/mobile-app";
 import { useDecofileCacheKey } from "@/components/sections-editor/use-decofile.ts";
 import type { ProtocolBackend } from "@/components/sections-editor/content-backend.ts";
 import { useContentSyncState } from "@/components/sections-editor/content-sync.ts";
 import { ErrorDetails } from "@/components/sections-editor/site-editor-toast.tsx";
 import { publishTitle } from "./publish-title.ts";
+import { DeletedBlocksDialog } from "./deleted-blocks-dialog.tsx";
 import { REVIEW_PANE_READY_MS, shownReviewPane } from "./review-pane-swap.ts";
 
 export type { CmsPublishMode };
@@ -121,6 +123,12 @@ export interface PublishDialogProps {
   destinationHost: string | null;
   /** Live site origin the review pane renders each changed page against. */
   previewServerUrl: string | null;
+  /** A pull request draft's deploy preview: the review pane's draft side
+   *  renders on it, so the pull request's code shows with the changes. */
+  draftServerUrl?: string | null;
+  /** The draft is a pull request someone opened (`Release.preview`): Publish
+   *  merges that whole pull request, not only the content edited here. */
+  pullRequestDraft?: boolean;
   /** Where the review pane renders the changes; see {@link CompareDraft}. */
   compareDraft: CompareDraft | null;
   /** The last publish, warmed by the header — never blocks this surface. */
@@ -131,12 +139,6 @@ export interface PublishDialogProps {
   openPullRequest?: PrSummary | null;
   onPullRequestChanged?: () => void | Promise<void>;
   onPublished?: () => void | Promise<void>;
-  /**
-   * A hosted v8 site whose visitors see an older release than main's (a
-   * Publish whose release failed): with nothing listed, Publish still makes
-   * the saved changes live.
-   */
-  notLive?: boolean;
 }
 
 export function PublishDialog(props: PublishDialogProps) {
@@ -433,11 +435,6 @@ interface PublishSource {
   expectedDiffSignature?: string;
   /** A hosted v8 draft: no pull request, Publish goes through the CDN draft. */
   hosted: boolean;
-  /**
-   * Hosted v8: the draft's blocks a developer also changed on main since the
-   * live release. Publish keeps the draft's version; the cards say so.
-   */
-  alsoChanged?: ReadonlySet<string>;
   /** v8: discards go through `changes.discard` on this backend. */
   protocol?: {
     backend: ProtocolBackend;
@@ -448,6 +445,9 @@ interface PublishSource {
   /** A Blocks v8 site, with its current blocks: the compare never uses v7's
    *  isolated-section route there. Absent on v7. */
   v8?: { blocks: Record<string, unknown> | null };
+  /** v7: the editor's blocks, so a changed loader or setting compares on a
+   *  page that shows it. */
+  blocks?: Record<string, unknown>;
 }
 
 type CmsPublishContentProps = PublishDialogProps & {
@@ -507,6 +507,13 @@ function GitPublish(props: CmsPublishContentProps) {
     policy: props.publishPolicy,
     judgeEnabled: props.mode !== "review",
   });
+  const blocks = useCurrentBlocks(
+    useDecofileCacheKey({
+      orgSlug: props.orgSlug,
+      virtualMcpId: props.virtualMcpId,
+      branch: props.branch,
+    }),
+  );
   const discardable = state.discardablePaths;
   const canDiscardPaths = (paths: readonly string[]) =>
     discardable === null || paths.every((p) => discardable.has(p));
@@ -535,6 +542,7 @@ function GitPublish(props: CmsPublishContentProps) {
           : {}),
         hosted: false,
         otherWork: false,
+        blocks,
       }}
     />
   );
@@ -581,21 +589,6 @@ function ContentPublish({
     },
   });
   const hosted = backend.source === "github";
-  const review = useQuery({
-    queryKey: KEYS.hostedPublishReview(
-      props.orgSlug,
-      props.virtualMcpId,
-      props.branch,
-    ),
-    queryFn: () =>
-      readHostedPublishReview({
-        orgSlug: props.orgSlug,
-        virtualMcpId: props.virtualMcpId,
-        branch: props.branch,
-      }),
-    enabled: hosted,
-    staleTime: 0,
-  });
   return (
     <CmsPublishView
       {...props}
@@ -604,7 +597,6 @@ function ContentPublish({
         gate: { allowed: true, reason: null },
         headBranch: props.branch,
         hosted,
-        alsoChanged: new Set(review.data?.alsoChanged ?? []),
         otherWork: false,
       }}
     />
@@ -697,15 +689,18 @@ function CmsPublishView({
   draftPreviewUrl,
   destinationHost,
   previewServerUrl,
+  draftServerUrl = null,
+  pullRequestDraft = false,
   compareDraft: liveCompareDraft,
   lastPublishedPr = null,
   onRequestApproval,
   openPullRequest = null,
   onPullRequestChanged,
   onPublished,
-  notLive: releaseBehind = false,
 }: CmsPublishContentProps & { source: PublishSource }) {
   const t = useT();
+  /** A mobile-app project: the compare can't show the app as published. */
+  const mobileApp = !!mobileAppConfig(useVirtualMCP(virtualMcpId)?.metadata);
   const [{ language }] = usePreferences();
   /** The session publishing — the git routes resolve their runtime from it. */
   const threadId = useOptionalChatTask()?.taskId ?? null;
@@ -776,6 +771,11 @@ function CmsPublishView({
 
   const note = resolveVersionNote(editedNote, buildAutoNote(summary));
   const changes = [...summary.pages, ...summary.blocks, ...summary.other];
+  const newPages = new Set(
+    summary.pages.flatMap((page) =>
+      page.status === "new" && page.blockKey ? [page.blockKey] : [],
+    ),
+  );
   /** Falls back to the first change, so a discard never leaves the pane blank. */
   const selected =
     changes.find((change) => changeId(change) === activeId) ??
@@ -838,6 +838,9 @@ function CmsPublishView({
     submit,
     discardChange,
     discardAll,
+    deletedBlocks,
+    publishWithResolutions,
+    dismissDeletedBlocks,
   } = useCmsPublishActions({
     mode: isReview ? "review" : "publish",
     target,
@@ -858,11 +861,8 @@ function CmsPublishView({
   const isDiscarding =
     useContentSyncState(orgSlug, virtualMcpId).phase === "saving";
 
-  /** Saved, nothing listed, but not live yet: Publish makes main live. */
-  const notLive = hosted && releaseBehind && summary.count === 0;
-  /** Changes to publish: the listed ones, a v8 sandbox's other work, or a
-   *  hosted site's saved changes that aren't live yet. */
-  const hasWork = summary.count > 0 || otherWork || notLive;
+  /** Changes to publish: the listed ones, or a v8 sandbox's other work. */
+  const hasWork = summary.count > 0 || otherWork;
   const canSubmit = !isPublishing && hasWork && (isReview || gate.allowed);
 
   const headerTitle = isReview
@@ -873,14 +873,18 @@ function CmsPublishView({
         : t("thread.publishPopover.submitCountForReview", {
             count: summary.count,
           })
-    : notLive
-      ? t("thread.publishPopover.notLive")
-      : publishTitle(summary.count, baseBranch, !!source.v8, t);
+    : publishTitle(summary.count, baseBranch, !!source.v8, t);
 
-  /** Review mode names the PR it will update; publish mode, the last release. */
+  /** Review mode names the PR it will update; publish mode, the last release —
+   *  or, on a pull request draft, the pull request it merges. */
   const subLine = (() => {
     if (isReview && commitToOpenPr) {
       return t("thread.publishPopover.updatesPullRequest", {
+        number: openPullRequest.number,
+      });
+    }
+    if (pullRequestDraft && commitToOpenPr) {
+      return t("thread.publishPopover.mergesPullRequest", {
         number: openPullRequest.number,
       });
     }
@@ -929,12 +933,6 @@ function CmsPublishView({
               isPublishing={isPublishing}
               isDiscarding={isDiscarding}
               v8={!!source.v8}
-              alsoChangedOnMain={
-                !!source.alsoChanged &&
-                source.alsoChanged.has(
-                  change.entry?.name ?? change.blockKey ?? "",
-                )
-              }
             />
           );
         })}
@@ -1016,16 +1014,6 @@ function CmsPublishView({
     <p className="px-4 py-6 text-xs text-muted-foreground">
       {t("thread.publishPopover.onlyOtherWork")}
     </p>
-  ) : notLive ? (
-    <div className="flex flex-col items-center gap-1 py-10 text-center">
-      <Globe01 className="mb-1 size-5 text-muted-foreground" />
-      <p className="text-sm font-medium">
-        {t("thread.publishPopover.notLiveBody")}
-      </p>
-      <p className="text-xs text-muted-foreground">
-        {t("thread.publishPopover.notLiveHint")}
-      </p>
-    </div>
   ) : summary.count === 0 ? (
     <div className="flex flex-col items-center gap-1 py-10 text-center">
       <CheckCircle className="mb-1 size-5 text-success" />
@@ -1093,9 +1081,13 @@ function CmsPublishView({
               diff={gitDiff}
               bodyPending={bodiesPending}
               previewServerUrl={previewServerUrl}
+              draftServerUrl={draftServerUrl}
               draft={compareDraft}
               lastPage={lastPreviewPage}
               v8={source.v8}
+              blocks={source.blocks}
+              newPages={newPages}
+              mobileApp={mobileApp}
               onReady={
                 smoothPanes ? () => markReady(changeId(change)) : undefined
               }
@@ -1200,6 +1192,18 @@ function CmsPublishView({
                     />
                   ) : null}
                 </div>
+              ) : null}
+              {deletedBlocks ? (
+                <DeletedBlocksDialog
+                  key={deletedBlocks.map((block) => block.path).join("\n")}
+                  blocks={deletedBlocks}
+                  base={baseBranch}
+                  pending={isPublishing}
+                  onCancel={dismissDeletedBlocks}
+                  onConfirm={(resolutions) =>
+                    void publishWithResolutions(resolutions)
+                  }
+                />
               ) : null}
             </>
           }

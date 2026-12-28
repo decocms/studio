@@ -10,6 +10,7 @@ import {
   verifyStripeSignature,
   type HandledStripeEvent,
   type StripeEvent,
+  topUpPaymentFromSession,
 } from "./stripe-webhook";
 
 const SECRET = "whsec_test_secret";
@@ -146,7 +147,11 @@ describe("subscriptionFunnelEvent", () => {
   test("topUp wins over the type mapping and carries the amount", () => {
     const r = subscriptionFunnelEvent(evt("checkout.session.completed"), {
       ...handled,
-      topUp: { creditCents: 5000, referenceId: "stripe-topup:cs_1" },
+      topUp: {
+        creditCents: 5000,
+        referenceId: "stripe-topup:cs_1",
+        payment: null,
+      },
     });
     expect(r).toEqual({
       name: "credits_topup_succeeded",
@@ -247,8 +252,7 @@ describe("planIdForStripe", () => {
     expect(planIdForStripe("canceled", {}, MAP)).toBe("free");
   });
 
-  /** Dunning grace, matching task-quota.ts — the two must not disagree about
-   *  what a delinquent org can do. `undefined` means "leave the plan alone". */
+  /** Dunning grace. `undefined` means "leave the plan alone". */
   test("past_due changes nothing while Stripe is still retrying the card", () => {
     expect(
       planIdForStripe("past_due", sub("price_ultra"), MAP),
@@ -354,8 +358,7 @@ describe("planIdForStripe", () => {
     // Real shape from a Pro -> Ultra upgrade: the invoice's own period_end is
     // ~now (it gathered items over [last invoice, now]), while the lines carry
     // the period actually paid for. Writing the former as current_period_end
-    // moves the renewal date into the past AND re-keys the task-quota bucket,
-    // handing out a fresh month of executions on every tier change.
+    // moves the renewal date into the past on every tier change.
     const gatherWindowEnd = 1789495282; // 2026-09-15T18:01:22Z
     const periodBought = 1792087280; // 2026-10-15T18:01:20Z
     const invoice = {
@@ -391,5 +394,64 @@ describe("planIdForStripe", () => {
     // The guard must not break the customer.subscription.updated path, whose
     // items have a price and no `amount` field.
     expect(planIdForPrices(sub("price_ultra"), MAP)).toBe("ultra");
+  });
+});
+
+describe("topUpPaymentFromSession", () => {
+  test("reads the price before tax and the fee from the metadata", () => {
+    expect(
+      topUpPaymentFromSession(
+        {
+          amount_subtotal: 11500,
+          amount_total: 12100,
+          currency: "brl",
+          metadata: { amountCents: "10000", feePercent: "15" },
+        },
+        1873,
+      ),
+    ).toEqual({
+      paidCents: 11500,
+      currency: "brl",
+      feeCents: 1500,
+      feePercent: 15,
+    });
+  });
+
+  test("an older USD session uses the credit as the pre-fee price", () => {
+    expect(
+      topUpPaymentFromSession(
+        { amount_subtotal: 2300, currency: "usd", metadata: {} },
+        2000,
+      ),
+    ).toEqual({
+      paidCents: 2300,
+      currency: "usd",
+      feeCents: 300,
+      feePercent: null,
+    });
+  });
+
+  test("an older BRL session cannot say what the fee was", () => {
+    expect(
+      topUpPaymentFromSession(
+        { amount_subtotal: 11500, currency: "brl", metadata: {} },
+        1873,
+      ),
+    ).toBe(null);
+  });
+
+  test("no amount or currency, or a price under the base, is null", () => {
+    expect(topUpPaymentFromSession({ currency: "usd" }, 2000)).toBe(null);
+    expect(topUpPaymentFromSession({ amount_subtotal: 2300 }, 2000)).toBe(null);
+    expect(
+      topUpPaymentFromSession(
+        {
+          amount_subtotal: 1000,
+          currency: "usd",
+          metadata: { amountCents: "2000" },
+        },
+        2000,
+      ),
+    ).toBe(null);
   });
 });

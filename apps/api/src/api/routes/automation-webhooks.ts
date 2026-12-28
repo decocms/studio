@@ -17,17 +17,19 @@
  * (treated as untrusted input). Empty bodies are allowed.
  */
 
-import { sanitizeClientRunMetadata } from "@/billing/subsidized-runs";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { auth } from "@/auth";
-import { type ContextMessage, enqueueAutomationFire } from "@/automations";
+import {
+  type ContextMessage,
+  enqueueAutomationFire,
+  MAX_TRIGGER_PAYLOAD_CHARS,
+} from "@/automations";
 import type { StudioContext } from "@/core/studio-context";
 import { webhookPermissionResource } from "@/tools/automations/webhook-trigger";
 import type { Env } from "../hono-env";
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
-const MAX_PAYLOAD_BYTES = 1_048_576;
 
 interface VerifyOk {
   ok: true;
@@ -106,11 +108,7 @@ function extractRunMetadata(
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof v === "string") out[k] = v;
   }
-  // Strip the server-owned `srv.*` namespace: those keys assert facts the
-  // platform decides (e.g. that a run is subscription-billed, which spends
-  // deco's money). A caller must never be able to set one.
-  const safe = sanitizeClientRunMetadata(out);
-  return Object.keys(safe).length > 0 ? safe : undefined;
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -131,8 +129,8 @@ function stripRunMetadata(payload: unknown): unknown {
 
 function truncatedJsonPayload(value: unknown): string {
   let s = JSON.stringify(value, null, 2) ?? "null";
-  if (s.length > MAX_PAYLOAD_BYTES) {
-    s = s.slice(0, MAX_PAYLOAD_BYTES) + "\n[TRUNCATED]";
+  if (s.length > MAX_TRIGGER_PAYLOAD_CHARS) {
+    s = s.slice(0, MAX_TRIGGER_PAYLOAD_CHARS) + "\n[TRUNCATED]";
   }
   return s;
 }

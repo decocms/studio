@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { AutomationsStorage } from "@/storage/automations";
 import type { Automation, AutomationTrigger } from "@/storage/types";
-import { AutomationEventDispatcher } from "./automation-event-dispatcher";
+import {
+  AutomationEventDispatcher,
+  MAX_TRIGGER_PAYLOAD_CHARS,
+} from "./automation-event-dispatcher";
 import type { ContextMessage } from "./dbos-workflow";
 
 const automation = { id: "auto-1", name: "Test" } as unknown as Automation;
@@ -68,6 +71,91 @@ describe("AutomationEventDispatcher.buildContextMessages", () => {
     expect(textPart?.type).toBe("text");
     if (textPart?.type === "text") {
       expect(textPart.text).toContain("[TRUNCATED]");
+      expect(textPart.text.length).toBeLessThan(
+        MAX_TRIGGER_PAYLOAD_CHARS + 1024,
+      );
     }
+  });
+});
+
+describe("AutomationEventDispatcher.dispatchGithubPullRequest", () => {
+  const prTrigger = {
+    ...trigger,
+    id: "trig-pr",
+    type: "github_pull_request" as const,
+    connection_id: null,
+    event_type: "github.pull_request.merged",
+    params: '{"repo":"acme/storefront"}',
+  };
+
+  it("looks up each event of the delivery and fires its triggers once per delivery", async () => {
+    const lookups: unknown[][] = [];
+    const fired: { triggerId: string; key?: string; type?: string }[] = [];
+    const storage = {
+      findActiveGithubPullRequestTriggers: async (...args: unknown[]) => {
+        lookups.push(args);
+        return args[3] === "github.pull_request.merged" ? [prTrigger] : [];
+      },
+    } as unknown as AutomationsStorage;
+    const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
+      trigger: AutomationTrigger;
+      idempotencyKey?: string;
+      contextMessages: ContextMessage[];
+    }) => {
+      const part = input.contextMessages[0]?.parts[0];
+      fired.push({
+        triggerId: input.trigger.id,
+        key: input.idempotencyKey,
+        type: part?.type === "data-trigger-event" ? part.data.type : undefined,
+      });
+    }) as never);
+
+    const count = await dispatcher.dispatchGithubPullRequest(
+      {
+        repo: "acme/storefront",
+        host: "github.com",
+        repoId: "4242",
+        events: [
+          { type: "github.pull_request.closed", data: {} },
+          { type: "github.pull_request.merged", data: {} },
+        ],
+      },
+      "delivery-1",
+    );
+
+    expect(lookups).toEqual([
+      ["github.com", "acme/storefront", "4242", "github.pull_request.closed"],
+      ["github.com", "acme/storefront", "4242", "github.pull_request.merged"],
+    ]);
+    expect(count).toBe(1);
+    expect(fired).toEqual([
+      {
+        triggerId: "trig-pr",
+        key: "evt:github:delivery-1:trig:trig-pr",
+        type: "github.pull_request.merged",
+      },
+    ]);
+  });
+
+  it("fires without an idempotency key when GitHub sent no delivery id", async () => {
+    const keys: (string | undefined)[] = [];
+    const storage = {
+      findActiveGithubPullRequestTriggers: async () => [prTrigger],
+    } as unknown as AutomationsStorage;
+    const dispatcher = new AutomationEventDispatcher(storage, (async (input: {
+      idempotencyKey?: string;
+    }) => {
+      keys.push(input.idempotencyKey);
+    }) as never);
+    await dispatcher.dispatchGithubPullRequest(
+      {
+        repo: "acme/storefront",
+        host: "github.com",
+        repoId: "4242",
+        events: [{ type: "github.pull_request.merged", data: {} }],
+      },
+      undefined,
+    );
+    expect(keys).toEqual([undefined]);
   });
 });

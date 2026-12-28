@@ -22,11 +22,26 @@ describe("stripServerManagedMetadata", () => {
     expect(stripServerManagedMetadata(undefined)).toBeUndefined();
   });
 
-  test("removes the Blocks v8 marker, so only the server writes it", () => {
+  test("removes the Blocks v8 site switch, so only its admin field writes it", () => {
     expect(
-      stripServerManagedMetadata({ fastPreview: true, blocksMajor: 8 }),
+      stripServerManagedMetadata({ fastPreview: true, blocksV8: true }),
     ).toEqual({ fastPreview: true });
   });
+
+  test("removes the Deco Analytics registration, so a client can't point it at another site", () => {
+    expect(
+      stripServerManagedMetadata({
+        fastPreview: true,
+        decoAnalytics: { id: "d-other-site", key: "dq_x" },
+      }),
+    ).toEqual({ fastPreview: true });
+  });
+});
+
+test("stripServerManagedMetadata removes the drafts an old tab sends", () => {
+  expect(
+    stripServerManagedMetadata({ fastPreview: true, releases: [] }),
+  ).toEqual({ fastPreview: true });
 });
 
 describe("metadataKeptOnClear", () => {
@@ -36,9 +51,9 @@ describe("metadataKeptOnClear", () => {
         instructions: "dropped",
         sandboxMap: { u: {} },
         siteSlug: "acme",
-        blocksMajor: 8,
+        blocksV8: true,
       }),
-    ).toEqual({ sandboxMap: { u: {} }, siteSlug: "acme", blocksMajor: 8 });
+    ).toEqual({ sandboxMap: { u: {} }, siteSlug: "acme", blocksV8: true });
   });
 
   test("is null when there is nothing to keep", () => {

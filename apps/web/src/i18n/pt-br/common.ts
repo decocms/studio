@@ -42,12 +42,6 @@ export const common = {
   "common.authEntry.autoLoginFailedWithError": "Falha no auto-login: {error}",
   "common.authEntry.noLoginOptions": "Nenhuma opção de login disponível",
   "common.authEntry.tryRestartingServer": "Tente reiniciar o servidor.",
-  "common.autoDomainJoinScreen.enterOrg": "Entrar em {orgName}",
-  "common.autoDomainJoinScreen.joinDescription":
-    "Qualquer pessoa com um e-mail @{domain} pode entrar nesta organização.",
-  "common.autoDomainJoinScreen.joinError": "Falha ao entrar na organização",
-  "common.autoDomainJoinScreen.joinPrompt": "Entrar em {orgName}?",
-  "common.autoDomainJoinScreen.joining": "Entrando…",
   "common.capabilityLoadError.description":
     "Algo deu errado ao verificar seu acesso. Isso geralmente é temporário.",
   "common.capabilityLoadError.title":
@@ -149,48 +143,243 @@ export const common = {
   "common.iconPicker.randomIcon": "Ícone aleatório",
   "common.iconPicker.uploadHint": "Clique para enviar uma imagem (máx 2MB)",
   "common.iconPicker.uploadTab": "Upload",
-  "common.importFromDecoDialog.cancel": "Cancelar",
-  "common.importFromDecoDialog.failedToConnectGithub":
-    "Falha ao conectar GitHub",
-  "common.importFromDecoDialog.failedToCreateAgent":
-    "Falha ao criar o projeto importado",
-  "common.importFromDecoDialog.failedToPrepareImport":
-    "Falha ao preparar a importação da deco.cx",
-  "common.importFromDecoDialog.githubNotConnected":
-    "GitHub não está conectado. Conclua a configuração do GitHub e tente novamente.",
-  "common.importFromDecoDialog.import": "Importar",
-  "common.importFromDecoDialog.importFailed": "Falha na importação: {error}",
-  "common.importFromDecoDialog.importSuccess": "Importado {slug} de deco.cx",
-  "common.importFromDecoDialog.importing": "Importando...",
-  "common.importFromDecoDialog.installGithubApp":
-    'Instale o aplicativo GitHub na organização "{owner}" para importar este site. {installUrl}',
   "common.loading": "Carregando",
-  "common.importFromDecoDialog.loadingSites": "Carregando sites...",
-  "common.importFromDecoDialog.noSitesFound":
-    "Nenhum site encontrado para esta conta.",
-  "common.importFromDecoDialog.noSitesMatch":
-    'Nenhum site corresponde a "{search}"',
-  "common.importFromDecoDialog.retryGithubSetup":
-    "Tentar configurar GitHub novamente",
-  "common.importFromDecoDialog.searchPlaceholder": "Procurar sites...",
-  "common.importFromDecoDialog.selectGithubConnection":
-    "Selecione uma conexão GitHub",
-  "common.importFromDecoDialog.settingUpGithub":
-    "Configurando conexão com GitHub...",
-  "common.importFromDecoDialog.siteNoLongerAvailable":
-    "O site selecionado não está mais disponível",
-  "common.importFromDecoDialog.title": "Importar de deco.cx",
-  "common.importFromDecoDialog.unknownError": "Erro desconhecido",
   "common.index.pageNotFound": "Página não encontrada",
   "common.index.pageNotFoundDescription":
     "A página que você está procurando não existe ou foi movida.",
+  "common.inviteLink.activeLinkMeta": "{count} entraram · expira {expiresAt}",
+  "common.inviteLink.activeLinks": "Links ativos",
+  "common.inviteLink.copied": "Link copiado",
+  "common.openApp.title": "Abrir no app Dev",
+  "common.openApp.description":
+    "Estamos abrindo suas alterações no app. Se nada acontecer, toque no botão abaixo.",
+  "common.openApp.open": "Abrir no app",
+  "common.openApp.install": "Instalar o app Dev",
+  "common.openApp.notOpened":
+    "O app não abriu? Instale o app Dev e escaneie o QR code de novo.",
+  "common.openApp.desktop":
+    "Abra esta página no celular que tem o app Dev: escaneie o QR code com a câmera dele.",
+  "common.openApp.invalidTitle": "Link inválido",
+  "common.openApp.invalidDescription":
+    "Não dá para abrir este link. Escaneie de novo o QR code no Studio.",
+  "common.inviteLink.copy": "Copiar link",
+  "common.inviteLink.create": "Criar link de convite (24h)",
+  "common.inviteLink.createFailed": "Não foi possível criar o link de convite",
+  "common.inviteLink.created": "Link de convite criado",
+  "common.inviteLink.createdAndCopied": "Link de convite copiado",
+  "common.inviteLink.creating": "Criando…",
+  "common.inviteLink.dialogDescription":
+    "Qualquer pessoa com o link pode entrar nas próximas 24 horas, sem convite por e-mail.",
+  "common.inviteLink.dialogTitle": "Ou compartilhe um link de convite",
+  "common.inviteLink.expiresAt": "Expira {expiresAt}",
+  "common.inviteLink.revoke": "Revogar",
+  "common.inviteLink.revokeFailed":
+    "Não foi possível revogar o link de convite",
+  "common.inviteLink.revoked": "Link de convite revogado",
+  "common.inviteLinkScreen.failedToJoin":
+    "Não foi possível entrar na organização",
+  "common.inviteLinkScreen.goHome": "Ir para o início",
+  "common.inviteLinkScreen.invalidDescription":
+    "Este link de convite expirou ou foi revogado. Peça um novo para quem compartilhou.",
+  "common.inviteLinkScreen.invalidTitle": "Link de convite indisponível",
+  "common.inviteLinkScreen.joinButton": "Entrar em {orgName}",
+  "common.inviteLinkScreen.joinDescription":
+    "Você vai entrar como {email} e ir direto para a página compartilhada.",
+  "common.inviteLinkScreen.joining": "Entrando…",
+  "common.inviteLinkScreen.signInButton": "Entrar para aceitar",
+  "common.inviteLinkScreen.signInDescription":
+    "Entre ou crie uma conta para participar e abrir a página compartilhada.",
+  "common.inviteLinkScreen.title": "Você foi convidado para {orgName}",
+  "common.permissionRequestScreen.temporaryEyebrow":
+    "Acesso temporário · expira {duration} depois de aprovar",
+  "common.permissionRequestScreen.temporaryTitle":
+    "Dar acesso temporário a {name}",
+  "common.permissionRequestScreen.temporaryConsequence":
+    "{name} poderá usar estas permissões por {duration}, até cerca de {until} se você aprovar agora. Depois o acesso acaba sozinho.",
+  "common.permissionRequestScreen.roleEyebrow": "Mudança permanente de função",
+  "common.permissionRequestScreen.roleTitle":
+    "Mudar a função {role} para sempre",
+  "common.permissionRequestScreen.roleConsequence":
+    "Todo mundo com a função {role}, inclusive {name}, passa a poder usar estas permissões, sem prazo. Para desfazer, edite em Configurações → Funções.",
+  "common.permissionRequestScreen.roleAdds": "Entra em {role}",
+  "common.permissionRequestScreen.roleHasToday": "{role} já pode",
+  "common.permissionRequestScreen.roleHasNothing": "Nada ainda",
+  "common.permissionRequestScreen.approveTemporary": "Liberar por {duration}",
+  "common.permissionRequestScreen.approveRole": "Adicionar à função {role}",
+  "common.permissionRequestScreen.approvedTemporary":
+    "Liberado por {name}. A chave vale pelo tempo pedido.",
+  "common.permissionRequestScreen.approvedRole":
+    "Adicionado à função {role} por {name}.",
+  "common.permissionRequestScreen.reason": "Motivo",
+  "common.permissionRequestScreen.permissions": "Permissões",
+  "common.permissionRequestScreen.onConnection": "Na conexão {id}",
+  "common.permissionRequestScreen.allTools":
+    "Todas as ferramentas desta conexão, inclusive as que forem adicionadas depois",
+  "common.permissionRequestScreen.deny": "Recusar",
+  "common.permissionRequestScreen.deciding": "Salvando…",
+  "common.permissionRequestScreen.cannotDecide":
+    "Você não pode aprovar: precisa ter estas permissões e, para mudar uma função, ser owner ou admin.",
+  "common.permissionRequestScreen.cannotDecideOwn":
+    "Este pedido é seu. Mande este link para um owner ou admin aprovar: você só aprova o próprio pedido de acesso temporário a permissões que já tem, e se puder criar API keys.",
+  "common.permissionRequestScreen.denied": "Recusado por {name}.",
+  "common.permissionRequestScreen.expired":
+    "Este pedido venceu. Peça um link novo.",
+  "common.permissionRequestScreen.approvedToast": "Aprovado",
+  "common.permissionRequestScreen.deniedToast": "Recusado",
+  "common.permissionRequestScreen.signInTitle": "Alguém está pedindo acesso",
+  "common.permissionRequestScreen.signInDescription":
+    "Entre para ver quem está pedindo o quê.",
+  "common.permissionRequestScreen.signInButton": "Entrar para continuar",
+  "common.permissionRequestScreen.invalidTitle": "Pedido indisponível",
+  "common.permissionRequestScreen.invalidDescription":
+    "Este pedido não existe nesta organização.",
+  "common.permissionRequestScreen.notMemberDescription":
+    "Você não pode abrir pedidos nesta organização: não é membro, ou sua função não permite.",
+  "common.permissionRequestScreen.goHome": "Ir para o início",
+  "common.permissionRequestScreen.loadError":
+    "Não conseguimos carregar este pedido. Tente de novo.",
+  "common.permissionRequestScreen.retry": "Tentar de novo",
+  "common.permissionRequestScreen.minutes": "{count} minutos",
+  "common.permissionRequestScreen.hour": "1 hora",
+  "common.permissionRequestScreen.day": "1 dia",
+  "common.permissionRequestScreen.hours": "{count} horas",
+  "common.permissionRequestScreen.days": "{count} dias",
+  "common.connectScreen.for": "Para {who}",
+  "common.connectLink.title": "Conectar {name}",
+  "common.connectLink.connect": "Conectar {name}",
+  "common.connectLink.connected": "{name} conectado",
+  "common.connectLink.connectedNote":
+    "Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.connectedGranted":
+    "{bot} já pode usar {name}. Você pode fechar esta página e voltar para a conversa.",
+  "common.connectLink.continueWithAccount": "Continuar com esta conta",
+  "common.connectLink.connectAnother": "Conectar outra conta",
+  "common.connectLink.opening": "Abrindo {name}…",
+  "common.connectLink.finishing": "Finalizando…",
+  "common.connectLink.tryAgain": "Tentar de novo",
+  "common.connectLink.failed": "Não funcionou: {error}",
+  "common.connectLink.noToken": "Nenhum token foi recebido.",
+  "common.connectLink.notOAuthTitle": "{name} não pode ser conectado aqui",
+  "common.connectLink.notOAuth":
+    "Esta conexão não usa login OAuth. Configure-a no Studio.",
+  "common.connectLink.openInStudio": "Abrir no Studio",
+  "common.connectLink.claimNote":
+    "Ao conectar, {account} no {channel} também fica vinculado à sua conta.",
+  "common.connectLink.signInTitle": "Continuar como {account}",
+  "common.connectLink.signInNote":
+    "Você vai usar o Studio como {account}, o seu número no {channel}.",
+  "common.connectLink.signInReplaces": "Isso encerra a sessão de {email}.",
+  "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
+  "common.connectLink.signedInAs": "Você está conectado como {account}.",
+  "common.connectLink.unavailableTitle": "Link indisponível",
+  "common.connectLink.unavailable":
+    "Este link não aponta para nada que você possa conectar. Peça um novo na conversa.",
+  "common.connectLink.expired":
+    "Este link expirou ou já foi usado. Peça um novo na conversa.",
+  "common.connectLink.expiredSignedOut":
+    "Este link expirou ou já foi usado. Peça um novo na conversa, ou entre no Studio se você é membro desta organização.",
+  "common.connectLink.signInInstead": "Entrar no Studio",
+  "common.connectLink.notMember":
+    "Você não é membro da organização deste link.",
+  "common.connectLink.chooseRepository": "Escolha um repositório do {name}",
+  "common.connectLink.chooseAccount": "Contas",
+  "common.connectLink.anotherAccount": "Usar outra conta do {name}",
+  "common.connectLink.gitUnavailable":
+    "O login com {name} não está configurado neste Studio.",
+  "common.connectLink.gitFailed":
+    "O {name} não terminou de conectar. Tente de novo.",
+  "common.connectWp.title": "Conectar seu site WordPress",
+  "common.connectWp.description":
+    "Digite o endereço do seu site. O WordPress vai pedir que você aprove o Dex, e então o Dex consegue editar as páginas e os posts do seu site.",
+  "common.connectWp.siteLabel": "Endereço do site",
+  "common.connectWp.sitePlaceholder": "https://seusite.com.br",
+  "common.connectWp.connect": "Continuar no WordPress",
+  "common.connectWp.opening": "Abrindo o WordPress…",
+  "common.connectWp.continueAnyway": "Abrir o WordPress mesmo assim",
+  "common.connectWp.connected": "Pronto, o Dex já consegue editar seu site",
+  "common.connectWp.dexNeedsAccess":
+    "O Dex ainda precisa de acesso a ele: um dono ou admin desta organização pode liberar quando o Dex pedir.",
+  "common.connectWp.backToWhatsapp": "Voltar ao WhatsApp",
+  "common.connectWp.problemTitle": "O WordPress não foi conectado",
+  "common.connectWp.tryAgain": "Tentar de novo",
+  "common.connectWp.unavailableTitle":
+    "O WordPress não pode ser conectado aqui",
+  "common.connectWp.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.invalid_url":
+    "Isso não parece o endereço público do seu site. Use um como https://seusite.com.br.",
+  "common.connectWp.error.not_https":
+    "Seu site precisa usar https (o endereço começa com https://). O WordPress só deixa apps se conectarem por uma conexão segura.",
+  "common.connectWp.error.unreachable":
+    "Não conseguimos acessar seu site. Confira o endereço e tente de novo.",
+  "common.connectWp.error.not_wordpress":
+    "Não encontramos um site WordPress (5.6 ou mais novo) neste endereço. Confira o endereço e tente de novo.",
+  "common.connectWp.error.rest_blocked":
+    "Seu site está bloqueando a API REST do WordPress, geralmente por um plugin de segurança ou um firewall. Sem ela, o botão de aprovar no WordPress não funciona. Libere a API REST, pelo menos para usuários logados, ou abra o WordPress mesmo assim se ela já estiver liberada para você.",
+  "common.connectWp.error.no_app_passwords":
+    "Seu WordPress não está oferecendo senhas de aplicativo. Isso acontece quando o WordPress não vê o site como https: atrás do Cloudflare ou de outro proxy, o proxy precisa repassar o cabeçalho X-Forwarded-Proto. Um plugin de segurança também pode desligar as senhas de aplicativo.",
+  "common.connectWp.error.rejected":
+    "Você recusou a conexão no WordPress. Pode tentar de novo quando quiser.",
+  "common.connectWp.error.expired":
+    "Esta tentativa expirou ou já foi usada. Comece de novo.",
+  "common.connectWp.error.site_mismatch":
+    "O WordPress respondeu por um endereço diferente do que você digitou. Tente de novo com o endereço exato do seu site.",
+  "common.connectWp.error.forbidden":
+    "Seu papel nesta organização não permite adicionar conexões. Peça a um dono ou admin.",
+  "common.connectWp.error.unavailable":
+    "Este Studio ainda não está configurado para conectar sites WordPress.",
+  "common.connectWp.error.failed":
+    "Algo deu errado ao salvar a conexão. Tente de novo.",
+  "common.channelTakeover.title": "Vincular {account} à sua conta",
+  "common.channelTakeover.actsAsYou":
+    "Quando {account} escrever para o bot no {channel}, ele age como você ({email}) em todas as suas organizações.",
+  "common.channelTakeover.becomeOwner":
+    "Você passa a ser dono de {org}, a organização que o Studio criou para este número.",
+  "common.channelTakeover.warning":
+    "Só continue se este número for seu. Se alguém te mandou este link, feche esta página.",
+  "common.channelTakeover.sendCode": "Enviar um código para {account}",
+  "common.channelTakeover.codeSent":
+    "Digite o código que enviamos para {account} no {channel}.",
+  "common.channelTakeover.codeLabel": "Código",
+  "common.channelTakeover.confirm": "Confirmar",
+  "common.channelTakeover.resend": "Enviar outro código",
+  "common.channelTakeover.notMine": "Este número não é meu",
+  "common.channelTakeover.noDelivery":
+    "O Studio não consegue enviar um código para este número, então este link não pode passar a organização para você. Peça ajuda na conversa.",
+  "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
+  "common.connectChannelScreen.description":
+    "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",
+  "common.connectChannelScreen.warning":
+    "Só continue se esta conta for sua. Se alguém te mandou este link, feche esta página.",
+  "common.connectChannelScreen.connectButton": "Conectar",
+  "common.connectChannelScreen.connecting": "Conectando…",
+  "common.connectChannelScreen.notMine": "Esta conta não é minha",
+  "common.connectChannelScreen.signInTitle": "Conectar um canal ao Studio",
+  "common.connectChannelScreen.signInDescription":
+    "Entre para ver qual conta quer falar com o Studio como você.",
+  "common.connectChannelScreen.signInButton": "Entrar para continuar",
+  "common.connectChannelScreen.invalidTitle": "Link indisponível",
+  "common.connectChannelScreen.invalidDescription":
+    "Este link já foi usado ou expirou. Mande uma mensagem de novo para receber outro.",
+  "common.connectChannelScreen.notMemberDescription":
+    "Você não é membro da organização deste link.",
+  "common.connectChannelScreen.goHome": "Ir para o início",
+  "common.connectChannelScreen.loadError":
+    "Não conseguimos carregar este link. Tente de novo.",
+  "common.connectChannelScreen.retry": "Tentar de novo",
   "common.inviteMemberDialog.cancelButton": "Cancelar",
   "common.inviteMemberDialog.emailLabel": "Endereços de e-mail",
   "common.inviteMemberDialog.emailPlaceholder":
     "Digite os endereços de e-mail separados por vírgulas ou quebras de linha\ne.g. usuario1@example.com, usuario2@example.com\nou um por linha",
+  "common.inviteMemberDialog.errorAlreadyInvited":
+    "{email} já tem um convite pendente. Peça para aceitar o convite ou gerencie-o em Membros.",
+  "common.inviteMemberDialog.errorAlreadyMember":
+    "{email} já é membro desta organização",
   "common.inviteMemberDialog.errorFailedInvite":
     "Falha ao convidar {count} membro(s)",
   "common.inviteMemberDialog.errorGeneric": "Falha ao convidar membros",
+  "common.inviteMemberDialog.errorInviteEmail":
+    "Não foi possível convidar {email}",
   "common.inviteMemberDialog.errorNoValidEmail":
     "Digite pelo menos um endereço de e-mail válido",
   "common.inviteMemberDialog.errorSelectRole": "Selecione uma função",
@@ -210,6 +399,10 @@ export const common = {
   "common.keyboardShortcutsDialog.title": "Atalhos de teclado",
   "common.noAccessScreen.askAdminToInvite":
     "Peça a um administrador que o convide.",
+  "common.noAccessScreen.adminJoin": "Entrar como admin",
+  "common.noAccessScreen.adminJoinFailed":
+    "Não foi possível entrar na organização",
+  "common.noAccessScreen.adminJoining": "Entrando…",
   "common.noAccessScreen.couldNotFind":
     "Não conseguimos encontrar uma organização chamada",
   "common.noAccessScreen.noAccess": "Sem acesso",
@@ -234,6 +427,14 @@ export const common = {
   "common.requestToJoinScreen.requestButton": "Solicitar acesso",
   "common.requestToJoinScreen.requesting": "Solicitando…",
   "common.requestToJoinScreen.title": "Solicitar acesso a {orgName}?",
+  "common.sharePage.button": "Compartilhar",
+  "common.sharePage.description":
+    "Qualquer pessoa com o link pode entrar em {orgName} nas próximas 24 horas e abre esta página.",
+  "common.sharePage.title": "Convidar para esta página",
+  "common.sharePage.linkTitle": "Link desta página",
+  "common.sharePage.linkDescription":
+    "Abre esta página como você está vendo agora, para quem tem acesso a ela.",
+  "common.sharePage.linkFailed": "Não foi possível criar o link",
   "common.ssoRequiredScreen.orgRequiresSsoAuth":
     "Esta organização requer autenticação SSO para acessar.",
   "common.ssoRequiredScreen.requiresSsoAuth": "requer autenticação SSO",
@@ -259,9 +460,6 @@ export const common = {
   "common.toolSetSelector.searchPlaceholder": "Pesquisar servidores MCP...",
   "common.toolSetSelector.selectConnection":
     "Selecione uma conexão para visualizar suas ferramentas",
-  "common.createAgentDropdown.createFromScratch": "Criar do zero",
-  "common.createAgentDropdown.importFromGitHub": "Importar repositório",
-  "common.createAgentDropdown.importFromDeco": "Importar do deco.cx",
   "common.mainPanelTabs.preview": "Visualização",
   "common.mainPanelTabs.code": "Código",
   "common.mainPanelTabs.content": "Conteúdo",
@@ -269,10 +467,8 @@ export const common = {
   "common.mainPanelTabs.releases": "Releases",
   "common.mainPanelTabs.hosting": "Hospedagem",
   "common.mainPanelTabs.e2e": "E2E",
-  "common.mainPanelTabs.analytics": "Analytics",
-  "common.mainPanelTabs.experiments": "Experimentos",
   "common.mainPanelTabs.calendar": "Calendário",
-  "common.mainPanelTabs.cdn": "Monitor",
+  "common.mainPanelTabs.experiments": "Experimentos",
   "common.taskBoard.listView": "Lista",
   "common.taskBoard.boardView": "Quadro",
   "common.taskBoard.feedView": "Feed",

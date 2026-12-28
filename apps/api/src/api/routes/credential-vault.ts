@@ -1,6 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
+import { connectionProofKey, verifyStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
+import { configurationStateHash } from "@/mcp-clients/outbound/headers";
+import { ingestionConsented } from "@/monitoring/order-ingest-install";
+import { orderIngestUrls } from "@/monitoring/order-platforms";
 import { getValidDownstreamAccessToken } from "@/oauth/token-refresh";
 import {
   CREDENTIAL_ACCESS_TOKEN_READ_SCOPE,
@@ -63,7 +67,7 @@ async function authorizeVaultRequest(
   targetConnectionId: string,
   scope: string,
 ): Promise<
-  | { ok: true; ctx: StudioContext; organizationId: string }
+  | { ok: true; ctx: StudioContext; organizationId: string; self?: true }
   | { ok: false; response: Response }
 > {
   const token = bearerToken(c.req.header("authorization"));
@@ -87,6 +91,23 @@ async function authorizeVaultRequest(
     return { ok: true, ctx, organizationId };
   }
 
+  // An MCP reading its own configuration with the token Studio called it with.
+  const studioToken =
+    scope === CREDENTIAL_CONFIGURATION_READ_SCOPE
+      ? await verifyStudioToken(token)
+      : undefined;
+  if (studioToken) {
+    const issuedFor = studioToken.metadata;
+    if (
+      studioToken.aud !== undefined ||
+      issuedFor?.connectionId !== targetConnectionId ||
+      issuedFor.organizationId !== organizationId
+    ) {
+      return { ok: false, response: c.json({ error: "Forbidden" }, 403) };
+    }
+    return { ok: true, ctx, organizationId, self: true };
+  }
+
   const workloadToken =
     await ctx.storage.connectionCredentialVault.authenticateWorkloadToken(
       token,
@@ -101,6 +122,19 @@ async function authorizeVaultRequest(
   );
   if (!subject || subject.status !== "active") {
     return { ok: false, response: c.json({ error: "Unauthorized" }, 401) };
+  }
+
+  // The ingest worker reads a store only while the org consents, however the
+  // ingest was installed. Refused, it pauses the store.
+  const ingestUrl = orderIngestUrls()?.vtex;
+  if (
+    ingestUrl &&
+    subject.connection_url &&
+    URL.parse(subject.connection_url)?.origin ===
+      URL.parse(ingestUrl)?.origin &&
+    !(await ingestionConsented(ctx, organizationId))
+  ) {
+    return { ok: false, response: c.json({ error: "Forbidden" }, 403) };
   }
 
   const hasGrant = await ctx.storage.connectionCredentialVault.hasGrant({
@@ -343,7 +377,7 @@ export const createCredentialVaultRoutes = () => {
       return authz.response;
     }
 
-    const { ctx, organizationId } = authz;
+    const { ctx, organizationId, self } = authz;
     const target = await ctx.db
       .selectFrom("connections")
       .select(["status", "configuration_state", "configuration_scopes"])
@@ -383,6 +417,12 @@ export const createCredentialVaultRoutes = () => {
       type: "mcp_configuration",
       state: configurationState,
       scopes: parseConfigurationScopes(target.configuration_scopes),
+      ...(self
+        ? {
+            proofKey: connectionProofKey(targetConnectionId),
+            stateHash: configurationStateHash(configurationState),
+          }
+        : {}),
     });
   });
 

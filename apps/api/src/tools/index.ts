@@ -20,19 +20,28 @@ import * as OrganizationTools from "./organization";
 import * as TaskBoardTools from "./task-board";
 import * as DemoBoardTools from "./demo-board";
 import * as NotificationTools from "./notifications";
+import * as AlertTools from "./alerts";
+import * as PlanGoalTools from "./plan-goals";
+import * as PlanDiagnosisTools from "./plan-diagnosis";
+import * as PlanEngineTools from "./plan-engine";
 import * as TagTools from "./tags";
 import * as ExperimentTools from "./experiments";
 import * as ThreadTools from "./thread";
 import * as AutomationTools from "./automations";
 import * as UserTools from "./user";
+import * as ProjectDraftTools from "./project-drafts";
 import * as ProjectSidebarTools from "./project-sidebar";
 import * as AiProvidersTools from "./ai-providers";
+import * as ChannelAccountTools from "./channel-accounts";
+import * as ChannelsTools from "./channels";
+import * as PermissionRequestTools from "./permission-requests";
 import * as CodexSubscriptionTools from "./codex-subscription";
 import * as ClaudeSubscriptionTools from "./claude-subscription";
 import * as GithubCopilotTools from "./github-copilot";
 import * as SecretsTools from "./secrets";
 import * as FileConfigTools from "./file-configs";
 import * as InfraBillingTools from "./infra-billing";
+import * as AnalyticsTools from "./analytics";
 import * as CustomerLakeTools from "./customer-lake";
 import * as SubscriptionUsageTools from "./subscription-usage";
 import { ORG_FS_PUBLIC_SETS_SYNC } from "./org-fs/sync-public-sets";
@@ -64,11 +73,66 @@ export const CORE_TOOLS = [
   OrganizationTools.ORGANIZATION_SETTINGS_GET,
   OrganizationTools.ORGANIZATION_SETTINGS_UPDATE,
   OrganizationTools.ORGANIZATION_BLOCKS_EDITOR_SET,
+  OrganizationTools.ORGANIZATION_PLAN_OBJECTIVE_SET,
+  OrganizationTools.ORGANIZATION_PLAN_OBJECTIVE_FIND,
+  OrganizationTools.ORGANIZATION_INGESTION_CONSENT_GET,
+  OrganizationTools.ORGANIZATION_INGESTION_CONSENT_SET,
+  OrganizationTools.PLAN_CASE_NEXT_QUESTION,
+  PlanGoalTools.PLAN_GOAL_LIST,
+  PlanGoalTools.PLAN_GOAL_CREATE,
+  PlanGoalTools.PLAN_GOAL_UPDATE,
+  PlanGoalTools.PLAN_GOAL_ARCHIVE,
+  PlanGoalTools.PLAN_ACTIVE_GOAL_SET,
+  PlanGoalTools.PLAN_GOAL_CASE_RECORD,
+  PlanGoalTools.PLAN_GOAL_CASES,
+  PlanGoalTools.PLAN_GOAL_SUGGEST,
   OrganizationTools.ORGANIZATION_HAS_SITE,
+  OrganizationTools.SITE_SLUG_CHECK,
   NotificationTools.NOTIFICATION_LIST,
   NotificationTools.NOTIFICATION_MARK_READ,
   NotificationTools.NOTIFICATION_SUBSCRIPTION_SET,
   NotificationTools.NOTIFICATION_SUBSCRIPTION_LIST,
+  AlertTools.ALERTS_LIST,
+  AlertTools.ALERT_ACK,
+  AlertTools.ALERT_RULES_LIST,
+  AlertTools.ALERT_RULE_UPDATE,
+  PermissionRequestTools.PERMISSION_REQUEST_CREATE,
+  PermissionRequestTools.PERMISSION_REQUEST_GET,
+  PermissionRequestTools.PERMISSION_REQUEST_LIST,
+  PermissionRequestTools.PERMISSION_REQUEST_DECIDE,
+  PermissionRequestTools.PERMISSION_REQUEST_CLAIM_KEY,
+  PermissionRequestTools.PERMISSION_REQUEST_GRANT_CONNECTION,
+  PermissionRequestTools.PERMISSION_REQUEST_CONNECTION_GRANTEE,
+  PermissionRequestTools.PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
+  ChannelAccountTools.CHANNEL_ACCOUNT_CLAIM_GET,
+  ChannelAccountTools.CHANNEL_ACCOUNT_CONNECT,
+  ChannelAccountTools.CHANNEL_ACCOUNT_LIST,
+  ChannelAccountTools.CHANNEL_ACCOUNT_DISCONNECT,
+  ChannelsTools.CHANNELS_CONNECTION_CREATE,
+  ChannelsTools.CHANNELS_CONNECTION_ADD,
+  ChannelsTools.CHANNELS_CONNECTION_ROTATE_TOKEN,
+  ChannelsTools.CHANNELS_CONNECTION_LIST,
+  ChannelsTools.CHANNELS_CONNECTION_GET,
+  ChannelsTools.CHANNELS_CONNECTION_DELETE,
+  ChannelsTools.CHANNELS_CONVERSATION_LIST,
+  ChannelsTools.CHANNELS_MESSAGE_LIST,
+  ChannelsTools.CHANNELS_MESSAGE_SEARCH,
+  ChannelsTools.CHANNELS_MESSAGE_FEED,
+  ChannelsTools.CHANNELS_ACTION_LIST,
+  ChannelsTools.CHANNELS_EVENT_LIST,
+  ChannelsTools.CHANNELS_ACTION_CALL,
+  ChannelsTools.CHANNELS_ACTION_SEND,
+  ChannelsTools.CHANNELS_FOLLOW_UP_SCHEDULE,
+  ChannelsTools.CHANNELS_LABEL_LIST,
+  ChannelsTools.CHANNELS_LABEL_CREATE,
+  ChannelsTools.CHANNELS_LABEL_DELETE,
+  ChannelsTools.CHANNELS_CONVERSATION_LABEL,
+  ChannelsTools.CHANNELS_CONVERSATION_DISPATCHER_SET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_GET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_SET,
+  ChannelsTools.CHANNELS_SHARE_KEY_CREATE,
+  ChannelsTools.CHANNELS_SHARE_KEY_LIST,
+  ChannelsTools.CHANNELS_SHARE_KEY_REVOKE,
   TaskBoardTools.TASK_BOARD_ITEM_CREATE,
   // The cross-org `org` param is applied at each tool's own definition, NOT
   // here — the Super Agent imports these tools directly (see
@@ -105,6 +169,7 @@ export const CORE_TOOLS = [
   DemoBoardTools.DEMO_BOARD_STATUS,
   // Decopilot's chat built-ins, for sandbox-hosted runs (thread-mcp.ts)
   ChatTools.GENERATE_IMAGE,
+  ChatTools.GENERATE_TEXT,
   ChatTools.WEB_SEARCH,
   ChatTools.DEEP_RESEARCH,
   ChatTools.SUGGEST_TASK,
@@ -139,20 +204,27 @@ export const CORE_TOOLS = [
   OrganizationTools.ORGANIZATION_JOIN_REQUEST_LIST,
   OrganizationTools.ORGANIZATION_JOIN_REQUEST_APPROVE,
   OrganizationTools.ORGANIZATION_JOIN_REQUEST_DENY,
+  OrganizationTools.ORGANIZATION_INVITE_LINK_CREATE,
+  OrganizationTools.ORGANIZATION_INVITE_LINK_LIST,
+  OrganizationTools.ORGANIZATION_INVITE_LINK_REVOKE,
   OrganizationTools.ORGANIZATION_MEMBER_ADD,
   OrganizationTools.ORGANIZATION_MEMBER_REMOVE,
   OrganizationTools.ORGANIZATION_MEMBER_LIST,
   OrganizationTools.ORGANIZATION_MEMBER_UPDATE_ROLE,
+  OrganizationTools.ORGANIZATION_ROLE_GET,
+  OrganizationTools.ORGANIZATION_ROLE_CREATE,
+  OrganizationTools.ORGANIZATION_ROLE_UPDATE,
   OrganizationTools.ORGANIZATION_BILLING_CHECKOUT_START,
+  OrganizationTools.ORGANIZATION_BILLING_GET,
   OrganizationTools.ORGANIZATION_BILLING_PLAN_PRICES,
   OrganizationTools.ORGANIZATION_BILLING_PORTAL,
-  OrganizationTools.ORGANIZATION_TASK_QUOTA_GET,
 
   // Legacy deco.cx infra billing
   InfraBillingTools.INFRA_BILLING_SITES_LIST,
   InfraBillingTools.INFRA_BILLING_GET,
   InfraBillingTools.INFRA_BILLING_PORTAL,
   CustomerLakeTools.CUSTOMER_LAKE_QUERY,
+  AnalyticsTools.ANALYTICS_INSTALL,
 
   // Connection collection tools
   ConnectionTools.COLLECTION_CONNECTIONS_CREATE,
@@ -168,6 +240,25 @@ export const CORE_TOOLS = [
   ReportsTools.REPORTS_BIND,
   ReportsTools.REPORTS_CONNECTION_STATUS,
   ReportsTools.REPORTS_SET_REPOSITORY,
+  PlanDiagnosisTools.PLAN_DIAGNOSIS_SETUP,
+  PlanDiagnosisTools.PLAN_DIAGNOSIS_STATUS,
+  PlanEngineTools.PLAN_UX_SITE_PROFILE_GET,
+  PlanEngineTools.PLAN_UX_SITE_PROFILE_UPDATE,
+  PlanEngineTools.PLAN_UX_SITE_SOURCES_DETECT,
+  PlanEngineTools.PLAN_UX_STORE_VIEW,
+  PlanEngineTools.PLAN_UX_SITE_RUN_LIST,
+  PlanEngineTools.PLAN_UX_SITE_RUN_GET,
+  PlanEngineTools.PLAN_UX_DIAGNOSIS_LIST,
+  PlanEngineTools.PLAN_UX_DIAGNOSIS_GET,
+  PlanEngineTools.PLAN_UX_OPPORTUNITY_GET,
+  PlanEngineTools.PLAN_UX_DOSSIER_GET,
+  PlanEngineTools.PLAN_UX_HYPOTHESIS_STATUS_UPDATE,
+  PlanEngineTools.PLAN_UX_QUEUE_LIST,
+  PlanEngineTools.PLAN_UX_KNOWLEDGE_LIST,
+  PlanEngineTools.PLAN_UX_KNOWLEDGE_UPSERT,
+  PlanEngineTools.PLAN_UX_KNOWLEDGE_ACTIVE_SET,
+  PlanEngineTools.PLAN_UX_DIAGNOSIS_START,
+  PlanEngineTools.PLAN_UX_HYPOTHESES_VERIFY,
 
   // Virtual MCP collection tools
   VirtualMCPTools.COLLECTION_VIRTUAL_MCP_CREATE,
@@ -193,6 +284,12 @@ export const CORE_TOOLS = [
   UserTools.USER_GET,
   UserTools.USER_MODEL_PREFERENCES_GET,
   UserTools.USER_MODEL_PREFERENCES_UPDATE,
+
+  // Project drafts: the versions in a project's version switcher
+  ProjectDraftTools.PROJECT_DRAFT_LIST,
+  ProjectDraftTools.PROJECT_DRAFT_ADD,
+  ProjectDraftTools.PROJECT_DRAFT_UPDATE,
+  ProjectDraftTools.PROJECT_DRAFT_REMOVE,
 
   // Project sidebar: org-wide folders, per-member pins and hides
   ProjectSidebarTools.SIDEBAR_GET,
@@ -239,6 +336,8 @@ export const CORE_TOOLS = [
   AutomationTools.AUTOMATION_TRIGGER_ROTATE_TOKEN,
   AutomationTools.AUTOMATION_RUN,
   AutomationTools.AUTOMATION_RUN_STATS,
+  AutomationTools.AUTOMATION_DEX_CHANNELS_GET,
+  AutomationTools.AUTOMATION_DEX_CHANNELS_SET,
 
   VirtualMCPTools.VIRTUAL_MCP_PINNED_VIEWS_UPDATE,
   VirtualMCPTools.VIRTUAL_MCP_LAST_USED_LIST,
@@ -262,6 +361,8 @@ export const CORE_TOOLS = [
   AiProvidersTools.AI_PLAN_LIST,
   AiProvidersTools.AI_PLAN_SET,
   AiProvidersTools.AI_PLAN_INVOICE_UPGRADE,
+  AiProvidersTools.AI_CREDITS_INVOICE_STATUS,
+  AiProvidersTools.AI_CREDITS_INVOICE_TOPUP,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_CONNECT,
   CodexSubscriptionTools.CODEX_SUBSCRIPTION_STATUS,
   SubscriptionUsageTools.SUBSCRIPTION_USAGE_GET,
@@ -279,6 +380,7 @@ export const CORE_TOOLS = [
   // Secrets tools
   SecretsTools.SECRET_CREATE,
   SecretsTools.SECRET_LIST,
+  SecretsTools.SECRET_DELETE,
 
   // File config tools (org-scoped S3 bucket configurations)
   FileConfigTools.FILE_CONFIG_CREATE,
@@ -286,6 +388,7 @@ export const CORE_TOOLS = [
   FileConfigTools.FILE_CONFIG_UPDATE,
   FileConfigTools.FILE_CONFIG_DELETE,
   FileConfigTools.FILE_OBJECTS_LIST,
+  FileConfigTools.FILE_VTEX_MEDIA_LIST,
   FileConfigTools.FILE_OBJECT_DELETE,
   FileConfigTools.FILE_OBJECT_UPLOAD,
 
@@ -299,16 +402,7 @@ export const CORE_TOOLS = [
   OrgRepoSyncTools.ORG_REPO_SYNC_DELETE,
   OrgRepoSyncTools.ORG_REPO_SYNC_RUN,
 
-  // Per-org Jira integration
-  JiraTools.JIRA_INTEGRATION_GET,
-  JiraTools.JIRA_INTEGRATION_UPSERT,
-  JiraTools.JIRA_INTEGRATION_DELETE,
-  JiraTools.JIRA_BOARDS_LIST,
-  JiraTools.JIRA_BOARD_COLUMNS_LIST,
-  JiraTools.JIRA_AUTOMATION_LIST,
-  JiraTools.JIRA_AUTOMATION_UPSERT,
-  JiraTools.JIRA_RUN_START,
-  // Served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
+  // Jira: served only on a Jira-triggered run's MCP endpoint (task-run-context.ts)
   JiraTools.JIRA_ISSUE_GET,
   JiraTools.JIRA_COMMENT_ADD,
   JiraTools.JIRA_ISSUE_TRANSITION,
@@ -331,6 +425,7 @@ export const CORE_TOOLS = [
   // VM tools (app-only)
   SandboxTools.SANDBOX_START,
   SandboxTools.SANDBOX_DELETE,
+  SandboxTools.THREAD_SANDBOX_START,
 
   // GitHub App installations (app-only) — the one surface that is GitHub's own
   GitHubTools.GITHUB_LIST_USER_ORGS,
@@ -348,11 +443,14 @@ export const CORE_TOOLS = [
   GitTools.REPOSITORY_DEPLOYS_LIST,
   GitTools.REPOSITORY_DELETE,
   GitTools.REPOSITORY_SEARCH_BRANCHES,
+  GitTools.REPOSITORY_READ_FILE,
+  GitTools.REPOSITORY_COMMIT_FILES,
 
   // Change requests — pull requests on GitHub, merge requests on GitLab (app-only)
   ChangeRequestTools.CHANGE_REQUEST_STATE,
   ChangeRequestTools.CHANGE_REQUEST_LAST_MERGED,
   ChangeRequestTools.CHANGE_REQUEST_LIST_OPEN,
+  ChangeRequestTools.CHANGE_REQUEST_DEPLOYMENT,
   ChangeRequestTools.CHANGE_REQUEST_CHECK_LOG,
   ChangeRequestTools.CHANGE_REQUEST_OPEN,
   ChangeRequestTools.CHANGE_REQUEST_MERGE,

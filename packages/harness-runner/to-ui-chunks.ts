@@ -24,6 +24,13 @@
  */
 
 import type { UIMessageChunk } from "ai";
+import type { RunContext } from "./run-context";
+import {
+  studioCliErrorText,
+  studioCliOutput,
+  studioToolCall,
+  studioUiToolCall,
+} from "./studio-cli";
 
 /**
  * The subset of the SDK's message union this translator reads. Narrowed
@@ -45,6 +52,8 @@ export interface SdkAssistantMessage {
      *  the only thing that measures context fill. */
     usage?: SdkUsage;
   };
+  /** Set only on the message the CLI writes for an API call that failed. */
+  error?: string;
 }
 
 interface SdkUsage {
@@ -233,7 +242,12 @@ export class UiChunkTranslator {
    *  seen this turn — guards the ordering contract above. */
   private readonly announcedToolCalls = new Map<
     string,
-    { name: string; announcedAt: number }
+    {
+      name: string;
+      announcedAt: number;
+      studioCli?: true;
+      connectionId?: string;
+    }
   >();
   /** Subagent text so far, keyed by the `Task` call that started it. */
   private readonly subtaskText = new Map<string, string>();
@@ -281,6 +295,15 @@ export class UiChunkTranslator {
    * stack up past the context window).
    */
   contextTokens = 0;
+
+  /** `studioCli`: a Bash call that is one `decocms tools call` renders as that tool. */
+  constructor(
+    private readonly options: {
+      studioCli?: boolean;
+      /** Editor v8: `CONNECTION_TOOL_CALL` renders as the connection's tool. */
+      connectionApps?: boolean;
+    } = {},
+  ) {}
 
   /**
    * Chunks for one SDK message, in emission order. Unknown message types and
@@ -484,6 +507,11 @@ export class UiChunkTranslator {
   }
 
   private translateAssistant(message: SdkAssistantMessage): UIMessageChunk[] {
+    // Its text is the provider's raw error, which can name the provider's key
+    // URL, and it would be saved as the model's reply. The turn's `result`
+    // reports the same failure, and Studio sanitizes that copy. Its usage is
+    // all zeros, so it must not reset the context size either.
+    if (message.error !== undefined) return this.closeOpenStreamBlocks();
     const usage = message.message.usage;
     if (usage) {
       this.contextTokens =
@@ -523,21 +551,44 @@ export class UiChunkTranslator {
         typeof block.id === "string" &&
         typeof block.name === "string"
       ) {
+        const cliCall = this.studioCliCall(block.name, block.input);
         this.announcedToolCalls.set(block.id, {
           name: block.name,
           announcedAt: Date.now(),
+          ...(cliCall ? { studioCli: true as const } : {}),
+          ...(cliCall?.connectionId
+            ? { connectionId: cliCall.connectionId }
+            : {}),
         });
         chunks.push({
           type: "tool-input-available",
           toolCallId: block.id,
-          toolName: canonicalToolName(block.name),
-          input: canonicalToolInput(block.name, block.input ?? {}),
+          toolName: cliCall?.name ?? canonicalToolName(block.name),
+          input:
+            cliCall?.input ?? canonicalToolInput(block.name, block.input ?? {}),
         });
       }
     }
     // These blocks are accounted for; the next message restates the ones after.
     this.restatedBlocks += message.message.content.length;
     return chunks;
+  }
+
+  private studioCliCall(
+    name: string,
+    input: unknown,
+  ): {
+    name: string;
+    input: Record<string, unknown>;
+    connectionId?: string;
+  } | null {
+    if (!this.options.studioCli || name !== "Bash" || !isRecord(input)) {
+      return null;
+    }
+    // A backgrounded command's result is a launch notice, not the tool's.
+    if (input.run_in_background === true) return null;
+    const call = studioToolCall(input.command);
+    return call && this.options.connectionApps ? studioUiToolCall(call) : call;
   }
 
   private translateToolResults(message: SdkUserMessage): UIMessageChunk[] {
@@ -557,23 +608,23 @@ export class UiChunkTranslator {
       const flattened = call.name.startsWith(STUDIO_MCP_PREFIX)
         ? studioToolOutput(block.content)
         : flattenToolResult(block.content);
+      const text = () =>
+        typeof flattened === "string" ? flattened : JSON.stringify(flattened);
       if (block.is_error === true) {
         chunks.push({
           type: "tool-output-error",
           toolCallId,
-          errorText:
-            typeof flattened === "string"
-              ? flattened
-              : JSON.stringify(flattened),
+          errorText: call.studioCli ? studioCliErrorText(text()) : text(),
         });
       } else {
         chunks.push({
           type: "tool-output-available",
           toolCallId,
           // The `subtask` renderer reads the subagent's report as `text`.
-          output:
-            canonicalToolName(call.name) === "subtask" &&
-            typeof flattened === "string"
+          output: call.studioCli
+            ? studioCliOutput(text())
+            : canonicalToolName(call.name) === "subtask" &&
+                typeof flattened === "string"
               ? { text: flattened }
               : flattened,
         });
@@ -581,7 +632,12 @@ export class UiChunkTranslator {
       chunks.push({
         type: "data-tool-metadata",
         id: toolCallId,
-        data: { latencyMs: Date.now() - call.announcedAt },
+        data: {
+          latencyMs: Date.now() - call.announcedAt,
+          ...(call.connectionId
+            ? { _meta: { connectionId: call.connectionId } }
+            : {}),
+        },
       });
     }
     return chunks;
@@ -613,6 +669,8 @@ export function turnFinishChunks(
   contextTokens = 0,
   model?: string,
   awaitingUser = false,
+  /** What the run was given (`run-context.ts`); Studio stores it next to `usage`. */
+  context?: RunContext | null,
 ): UIMessageChunk[] {
   const chunks: UIMessageChunk[] = [];
   const failed = result.is_error && !awaitingUser;
@@ -628,6 +686,7 @@ export function turnFinishChunks(
   const messageMetadata = {
     ...(usage ? { usage } : {}),
     ...(modelLimits ? { modelLimits } : {}),
+    ...(context ? { context } : {}),
   };
   chunks.push({
     type: "finish",

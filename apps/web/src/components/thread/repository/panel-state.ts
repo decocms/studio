@@ -59,7 +59,7 @@ export interface HeaderMenuItem {
 /**
  * Descriptor returned by selectHeaderButton. Mirrors the Fast Preview machine
  * (`cms-panel-state.ts`) in shape AND language: one split button whose
- * primary half is the next action ("Review & Publish", "Get latest",
+ * primary half is the next action ("Review changes", "Get latest",
  * "Waiting for review", …) and whose dropdown half carries the secondary
  * ones. The sandbox surface keeps its extra powers — lifecycle pills and
  * agent-driven states ("Fix checks", "Mark ready", "Address feedback").
@@ -67,7 +67,7 @@ export interface HeaderMenuItem {
  * `disabled: true` means the primary half renders as a status indicator, not
  * clickable — the menu half stays operable. `loading: true` adds a spinner;
  * reserve it for a genuine wait. `variant`: brand for the happy-path
- * Review & Publish, special for post-merge Continue, default for other
+ * Review changes, special for post-merge Continue, default for other
  * actionable states, outline for status pills.
  */
 export type HeaderButton = {
@@ -133,7 +133,7 @@ export interface SelectHeaderButtonInput {
    * Only ever narrows the publish gate. The SSE reads dirty on a pristine
    * checkout whenever its boot-dirty baseline has not armed yet (see
    * `ArmBaseline` in the daemon's branchstatus.go), which armed
-   * "Review & Publish" on a brand-new, empty thread.
+   * "Review changes" on a brand-new, empty thread.
    */
   noReviewableDiff?: boolean;
   t: TFunction;
@@ -342,7 +342,7 @@ export function selectHeaderButton(
 
   if (ready.workingTreeDirty || trulyUnpushed) {
     return {
-      label: t("thread.cmsActions.reviewAndPublish"),
+      label: t("thread.cmsActions.reviewChanges"),
       action: "publish",
       variant: "brand",
       menu: withGetLatest(
@@ -404,7 +404,7 @@ export function selectHeaderButton(
     }
     if (!pr) {
       return {
-        label: t("thread.cmsActions.reviewAndPublish"),
+        label: t("thread.cmsActions.reviewChanges"),
         action: "publish",
         variant: "brand",
         menu: withGetLatest([submitForReviewItem(t)], ready, t),
@@ -514,7 +514,7 @@ export function selectHeaderButton(
 
     return withRunningChecksTooltip(
       {
-        label: t("thread.cmsActions.reviewAndPublish"),
+        label: t("thread.cmsActions.reviewChanges"),
         action: "publish",
         variant: "brand",
         meta: { publishPolicyOverride: "open" },

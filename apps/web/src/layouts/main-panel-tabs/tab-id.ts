@@ -4,13 +4,14 @@
  * View id grammar:
  *   - Fixed system/destination: "overview" | "settings" | "automations" |
  *     "site-editor" | "content" | "code" | "assets" | "hosting" | "e2e" |
- *     "analytics" | "cdn"
+ *     "analytics" | "cdn" | "blog"
  *   - Legacy fixed system (redirected to "settings"): "instructions" | "connections" | "layout"
  *   - Agent-declared: "agent-view:<encoded agentTab.id>"
  *     (from virtualMcp.metadata.ui.layout.tabs)
  *   - Expanded-from-chat: <toolName> (from task.metadata.expanded_tools)
  *   - Pinned view: "app:<connectionId>:<toolName>" (from metadata.ui.pinnedViews)
  *   - Ephemeral automation: "automation:<id>"
+ *   - One blog post's editor: "blog-post:<post id>"
  *   - Ephemeral file preview: "file:<encoded output key>" (thread output viewer)
  *   - Ephemeral deck preview: "deck:<encoded home-volume path>" (slides skill)
  *   - Ephemeral Library file preview: "library-file:<encoded browse path>"
@@ -75,6 +76,36 @@ export function parseAutomationTabId(
   return { id };
 }
 
+export interface BlogPostTabParsed {
+  /** The post id shared by a post's planning and live block keys. */
+  id: string;
+}
+
+/**
+ * The Blog view's post editor, addressed by POST ID rather than decofile block
+ * key: a post's key moves between `blog-manager/posts/<id>` and
+ * `collections/blog/posts/<id>` as its status crosses the planning/live
+ * boundary, so a key in the tab id would break on a status change. The id is
+ * the one thing both forms share.
+ */
+export function formatBlogPostTabId(id: string): string {
+  return `blog-post:${encodeURIComponent(id)}`;
+}
+
+export function parseBlogPostTabId(
+  tabId: string | undefined,
+): BlogPostTabParsed | null {
+  if (!tabId?.startsWith("blog-post:")) return null;
+  const encoded = tabId.slice("blog-post:".length);
+  if (!encoded) return null;
+  try {
+    const id = decodeURIComponent(encoded);
+    return id ? { id } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface PinnedViewTabParsed {
   connectionId: string;
   toolName: string;
@@ -121,6 +152,29 @@ export function parseDeckTabId(
 ): DeckTabParsed | null {
   if (!tabId || !tabId.startsWith("deck:")) return null;
   const encoded = tabId.slice("deck:".length);
+  if (!encoded) return null;
+  try {
+    return { path: decodeURIComponent(encoded) };
+  } catch {
+    return null;
+  }
+}
+
+export interface CaseTabParsed {
+  /** Home-volume-relative case path, e.g. `plans/cases/<threadId>.json`. */
+  path: string;
+}
+
+/** The Plan page's business case canvas for one chat. */
+export function formatCaseTabId(path: string): string {
+  return `case:${encodeURIComponent(path)}`;
+}
+
+export function parseCaseTabId(
+  tabId: string | undefined,
+): CaseTabParsed | null {
+  if (!tabId || !tabId.startsWith("case:")) return null;
+  const encoded = tabId.slice("case:".length);
   if (!encoded) return null;
   try {
     return { path: decodeURIComponent(encoded) };
@@ -212,6 +266,7 @@ export const FIXED_SYSTEM_TABS = [
   "site-editor",
   "code",
   "content",
+  "blog",
   "assets",
   "hosting",
   "e2e",
@@ -253,6 +308,7 @@ export const OVERLAY_TABS = new Set([
  *   - "automation:<id>"               (ephemeral automation detail)
  *   - "file:<encoded key>"            (ephemeral thread-output file preview)
  *   - "deck:<encoded path>"           (ephemeral HTML-artifact preview/editor)
+ *   - "case:<encoded path>"           (the chat's business case canvas)
  *   - "library-file:<encoded path>"   (ephemeral org Library file preview)
  *   - "code:<encoded path>"           (open file in the Code tab's file explorer,
  *     scoped to the task's branch/sandbox — the bare "code" tab id is NOT
@@ -264,6 +320,7 @@ export function isPerThreadTab(tabId: string): boolean {
     tabId.startsWith("automation:") ||
     tabId.startsWith("file:") ||
     tabId.startsWith("deck:") ||
+    tabId.startsWith("case:") ||
     tabId.startsWith("library-file:") ||
     tabId.startsWith("code:")
   );
@@ -310,16 +367,6 @@ export function isLegacySettingsTab(tabId: string | undefined): boolean {
 }
 
 /**
- * The view a link to this agent should land on, or `undefined` when it names
- * none. `undefined` is meaningful: the caller sends those to Home rather than
- * to a bare agent URL with no view.
- *
- * `resolveDefaultTabId` cannot answer this — it falls back to `settings` for an
- * agent that named nothing, which is a sensible tab to RENDER but a wrong place
- * to SEND someone from a card they clicked.
- */
-
-/**
  * Org-level destinations an agent may name as its main view. They are not
  * `FIXED_SYSTEM_TABS` — they never appear on the tab bar — but the panel
  * machinery renders them, so they are legal places to land.
@@ -329,15 +376,6 @@ export const DESTINATION_MAIN_VIEWS: ReadonlySet<string> = new Set([
   "board",
   "reports",
 ]);
-
-export function landingTabIdFor(
-  metadata: EntityLayoutMetadata | null | undefined,
-): string | undefined {
-  const def = metadata?.defaultMainView ?? null;
-  /** `chat` is the retired "no main view" state; treat it as naming none. */
-  if (!def || def.type === "chat") return undefined;
-  return resolveDefaultTabId(metadata ?? null);
-}
 
 export function resolveDefaultTabId(
   metadata: EntityLayoutMetadata | null,
@@ -377,6 +415,66 @@ export function resolveDefaultTabId(
   return firstDeclaredTabId
     ? formatAgentViewTabId(firstDeclaredTabId)
     : "settings";
+}
+
+/** The router's own keys carry over; a previous visit's flag must not, or
+ *  Overview opened from the app reloads as the app's full-screen frame. */
+function withoutVisitFlags<T extends object>(prev: T): T {
+  const rest = { ...prev };
+  Reflect.deleteProperty(rest, "projectOverview");
+  Reflect.deleteProperty(rest, "appTakeover");
+  return rest;
+}
+
+/**
+ * The history state the project's Overview row navigates with: the one way to
+ * reach the Overview of a project whose main view is something else.
+ */
+export const withProjectOverviewState = <T extends object>(prev: T) => ({
+  ...withoutVisitFlags(prev),
+  projectOverview: true,
+});
+
+export function isProjectOverviewVisit(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "projectOverview" in state &&
+    state.projectOverview === true
+  );
+}
+
+/**
+ * The history state a project's landing navigates with when its main view is
+ * an MCP app: the project is that app, so the app takes the whole frame and
+ * the project's sidebar stays out of the way until asked for.
+ */
+export const withAppTakeoverState = <T extends object>(prev: T) => ({
+  ...withoutVisitFlags(prev),
+  appTakeover: true,
+});
+
+export function isAppTakeoverVisit(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "appTakeover" in state &&
+    state.appTakeover === true
+  );
+}
+
+/**
+ * Where entering a project lands: the view its settings name as the main
+ * view, or `null` to stay on the Overview. Unlike {@link resolveDefaultTabId},
+ * an unset or retired `chat` default means the Overview, not Settings.
+ */
+export function resolveProjectLandingTabId(
+  metadata: EntityLayoutMetadata | null,
+): string | null {
+  const type = metadata?.defaultMainView?.type;
+  if (!type || type === "chat") return null;
+  const tabId = resolveDefaultTabId(metadata);
+  return tabId === "overview" ? null : tabId;
 }
 
 /**

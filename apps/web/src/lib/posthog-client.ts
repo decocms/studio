@@ -26,8 +26,18 @@ const REPORT_LINK_TOKEN_PATH = "/api/_reports/link-token/";
 // attach someone's week-old LP browsing to an unrelated login.
 const LP_STASH_TTL_MS = 24 * 60 * 60 * 1000;
 
-/** Remove report credentials from URLs before they leave the browser in
- * analytics events, performance entries, or session replay metadata. */
+/** Path prefixes whose next segment is a credential. */
+const SECRET_PATH_SEGMENTS = [
+  REPORT_LINK_TOKEN_PATH,
+  // A connect link's channel claim.
+  "/api/_me/channel-claims/",
+];
+/** `/connect-channel/<org>/<claim>`: the claim is the third segment. */
+const CONNECT_CHANNEL_PATH = /^(\/connect-channel\/[^/]+\/)[^/]+/;
+
+/** Remove report credentials and connect-link claims from URLs before they
+ * leave the browser in analytics events, performance entries, or session
+ * replay metadata. A login's `next` is cleaned the same way. */
 export function sanitizeAnalyticsUrl(value: string): string {
   const base = "https://analytics.invalid";
   const isAbsolute = /^[a-z][a-z\d+.-]*:\/\//i.test(value);
@@ -37,18 +47,40 @@ export function sanitizeAnalyticsUrl(value: string): string {
     const url = new URL(value, base);
     let changed = false;
 
-    for (const parameter of ["key", "d"]) {
+    for (const parameter of ["key", "d", "claim"]) {
       if (url.searchParams.has(parameter)) {
         url.searchParams.delete(parameter);
         changed = true;
       }
     }
 
-    if (
-      url.pathname.startsWith(REPORT_LINK_TOKEN_PATH) &&
-      url.pathname !== REPORT_LINK_TOKEN_PATH
-    ) {
-      url.pathname = `${REPORT_LINK_TOKEN_PATH}redacted`;
+    const next = url.searchParams.get("next");
+    if (next) {
+      const cleaned = sanitizeAnalyticsUrl(next);
+      if (cleaned !== next) {
+        url.searchParams.set("next", cleaned);
+        changed = true;
+      }
+    }
+
+    for (const prefix of SECRET_PATH_SEGMENTS) {
+      if (url.pathname.startsWith(prefix) && url.pathname !== prefix) {
+        const rest = url.pathname.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        const redacted = `${prefix}redacted${slash === -1 ? "" : rest.slice(slash)}`;
+        if (redacted !== url.pathname) {
+          url.pathname = redacted;
+          changed = true;
+        }
+      }
+    }
+
+    const connectChannel = url.pathname.replace(
+      CONNECT_CHANNEL_PATH,
+      "$1redacted",
+    );
+    if (connectChannel !== url.pathname) {
+      url.pathname = connectChannel;
       changed = true;
     }
 

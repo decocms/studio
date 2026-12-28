@@ -1,7 +1,4 @@
 import type { ReactNode } from "react";
-import { LayoutLeft } from "@untitledui/icons";
-import { useSidebar } from "@decocms/ui/components/sidebar.tsx";
-import { ToolbarIconButton } from "@/components/toolbar-icon-button";
 /** Binds project and thread runtime to ChatLayout and its routed content. */
 
 import {
@@ -13,6 +10,14 @@ import {
 } from "react";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Chat, useChatTask } from "@/components/chat/index";
+import { ChatTaskValueProvider } from "@/components/chat/context";
+import type { Task } from "@/components/chat/task/types";
+import {
+  entryDraftBranches,
+  findAgentEntryThread,
+} from "@/lib/reusable-new-chat";
+import { defaultThreadRuntime } from "@decocms/shared/thread/session-runtime";
+import { useAgentEntryThreads } from "@/hooks/use-agent-entry-threads";
 import { ChatSidePanel } from "@/components/chat/side-panel-chat";
 import { ChatVoiceProvider } from "@/components/chat/voice";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -21,19 +26,20 @@ import { AlertCircle } from "@untitledui/icons";
 import { useProjectContext, useVirtualMCP, parseBranchMap } from "@/sdk";
 import type { SandboxMap } from "@decocms/shared/sdk/types";
 import { agentHasClonableSource } from "@/lib/agent-capabilities";
-import { generateBranchName } from "@decocms/shared/branch-name";
-import { defaultThreadRuntime } from "@decocms/shared/thread/session-runtime";
+import {
+  blogDraftBranchName,
+  branchUserLabel,
+  generateBranchName,
+} from "@decocms/shared/branch-name";
 import {
   useThreadActions,
   useThreadManager,
 } from "@/components/chat/store/hooks";
-import { findAgentEntryThread } from "@/lib/reusable-new-chat";
 import {
   Navigate,
   Outlet,
   useNavigate,
   useParams,
-  useSearch,
 } from "@tanstack/react-router";
 import { useIsSandboxStartPending } from "@/components/sandbox/hooks/use-sandbox-start";
 import { authClient } from "@/lib/auth-client";
@@ -44,19 +50,30 @@ import { useRefreshViewedThreadMetadata } from "@/hooks/use-refresh-viewed-threa
 import { getActiveRepository } from "@/lib/repository-binding";
 import { useBaseBranch } from "@/components/thread/repository/use-version-gate";
 import {
-  nextDraftName,
-  nextReleaseColor,
-  useReleases,
-} from "@/components/thread/repository/use-releases";
+  useCodeDraftBranches,
+  useProjectDraft,
+  useProjectDraftActions,
+} from "@/components/thread/repository/use-project-drafts";
 import { useT } from "@/i18n/use-t.ts";
 import { Panel } from "@/components/panel";
 
-import { ChatLayout } from "@/components/chat-layout";
+import {
+  ChatLayout,
+  ChatLayoutPending,
+  OpenMainPanelButton,
+  useOptionalChatLayout,
+} from "@/components/chat-layout";
+import { SidebarToggleButton } from "@/layouts/route-page-header";
 import { ThreadsMenu } from "@/components/chat/threads-menu";
 import { NewChatCrumb } from "@/components/header/shell-breadcrumb";
 import { MainPanelTabsBar } from "@/layouts/main-panel-tabs/main-panel-tabs-bar";
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import { resolveThreadSessionIdentity } from "./session-identity";
+import { projectPanelTaskValue } from "./project-panel-task";
+import {
+  isSeparateThreadSandbox,
+  PanelDraftThreadContext,
+} from "@/components/sandbox/preview/other-chat-notice";
 import { MobileMainPanelTabSelect } from "@/layouts/main-panel-tabs/mobile-main-panel-tab-select";
 import { SandboxEventsProvider } from "@/components/sandbox/hooks/sandbox-events-context.tsx";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
@@ -67,20 +84,18 @@ import {
   shouldAdoptBranch,
 } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
 import { useEnsureTask } from "@/hooks/use-ensure-task";
-import { useAgentEntryThreads } from "@/hooks/use-agent-entry-threads";
-import type { Task } from "@/components/chat/task/types";
-import { MainPanelBoundary, PanelLoading } from "@/layouts/main-panel-boundary";
-import { LegacyAgentWorkspaceRedirect } from "@/layouts/legacy-agent-workspace-redirect";
-import { canonicalThreadRouteTarget } from "@/layouts/main-panel-tabs/tab-route";
-import { getWellKnownDecopilotVirtualMCP } from "@/sdk";
+import { MainPanelBoundary } from "@/layouts/main-panel-boundary";
+import { useViewDraftKind } from "@/hooks/use-view-draft-kind";
 import {
-  LegacyCanonicalNavigate,
-  LegacyMainRedirect,
-} from "@/layouts/legacy-main-redirect";
+  draftNameKey,
+  isEntryCandidate,
+  viewAcceptsThread,
+} from "@/lib/draft-kind";
+import { LegacyAgentWorkspaceRedirect } from "@/layouts/legacy-agent-workspace-redirect";
+import { getWellKnownDecopilotVirtualMCP } from "@/sdk";
+import { LegacyMainRedirect } from "@/layouts/legacy-main-redirect";
 import { LegacyThreadRedirect } from "@/layouts/legacy-thread-redirect";
 import {
-  routeThreadMatchesAgent,
-  useRouteAgentId,
   useRouteThreadId,
   useRouteVirtualMcpId,
   useThreadNavigate,
@@ -178,7 +193,9 @@ function VmEventsBridge({
   children: ReactNode;
 }) {
   const t = useT();
-  const { currentBranch, activeTask, setCurrentTaskBranch } = useChatTask();
+  const { currentBranch, activeTask, setCurrentTaskBranch, isThreadLocked } =
+    useChatTask();
+  const draftKind = useViewDraftKind();
   const { data: session } = authClient.useSession();
   const userId = session?.user?.id;
   const executionEnabled = !shouldBlockHostedRuntime(activeTask?.harness_id);
@@ -222,53 +239,79 @@ function VmEventsBridge({
     if (!adoptBranchEligible || !activeTask) return;
     // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- record the thread so a re-render can't mint twice
     adoptedBranchForThreadRef.current = activeTask.id;
+    // TODO: swap for `branchUserLabel` once decocms/studio#5513 lands — `??`
+    // would let Better Auth's empty display name through and slug to "user".
+    const label = session?.user?.name || session?.user?.email?.split("@")[0];
     setCurrentTaskBranch(
-      generateBranchName(
-        // TODO: swap for `branchUserLabel` once decocms/studio#5513 lands — `??`
-        // would let Better Auth's empty display name through and slug to "user".
-        session?.user?.name || session?.user?.email?.split("@")[0],
-      ),
+      draftKind === "blog"
+        ? blogDraftBranchName(label)
+        : generateBranchName(label),
     );
-  }, [adoptBranchEligible, activeTask, session, setCurrentTaskBranch]);
+  }, [
+    adoptBranchEligible,
+    activeTask,
+    session,
+    setCurrentTaskBranch,
+    draftKind,
+  ]);
 
   const sessionState = useSessionRuntime(virtualMcpId);
+  /** `null` until the answer is real — never act on the project default. */
+  const sessionRuntime = sessionState.resolved ? sessionState.runtime : null;
 
-  // Auto-name a fresh draft as "Rascunho N"; one write per branch per tab, like the guards above.
+  // Auto-name a fresh draft "Draft N" (a Blog draft "Blog Draft N", by its
+  // branch); one write per branch per tab, like the guards above. A draft made
+  // outside Studio (`deco push --draft`) already has a name: the server leaves
+  // it as it is.
   const draftsVm = useVirtualMCP(virtualMcpId);
   const draftsBase = useBaseBranch(draftsVm, currentBranch);
-  const { releases: draftReleases, createRelease: createDraftRelease } =
-    useReleases(virtualMcpId);
+  const currentDraft = useProjectDraft(virtualMcpId, currentBranch)?.draft;
+  const { addDraft, updateDraft } = useProjectDraftActions(virtualMcpId);
   const isOwnDraftThread = !!userId && activeTask?.created_by === userId;
   const currentIsUnnamedDraft =
+    !!sessionRuntime &&
     isOwnDraftThread &&
     !!currentBranch &&
     currentBranch !== draftsBase &&
-    !draftReleases.some((r) => r.branch === currentBranch);
+    currentDraft === null;
   const namedDraftForBranchRef = useRef<string | null>(null);
-  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- one-shot release write for a fresh unnamed draft; no render-time equivalent
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect -- one-shot draft write for a fresh unnamed draft; no render-time equivalent
   useEffect(() => {
-    if (!currentIsUnnamedDraft || !currentBranch) return;
+    if (!currentIsUnnamedDraft || !currentBranch || !sessionRuntime) return;
     if (namedDraftForBranchRef.current === currentBranch) return;
     // oxlint-disable-next-line ban-ref-current-assignment/ban-ref-current-assignment -- record the branch so a re-render can't create twice
     namedDraftForBranchRef.current = currentBranch;
-    createDraftRelease({
+    addDraft({
       branch: currentBranch,
-      name: nextDraftName(
-        draftReleases,
-        t("thread.branchPicker.defaultVersionName"),
-      ),
-      color: nextReleaseColor(draftReleases.length),
-      createdBy: userId,
-      createdAt: new Date().toISOString(),
+      autoName: t(draftNameKey(currentBranch)),
+      runtime: sessionRuntime,
     }).catch(() => {});
-  }, [
-    currentIsUnnamedDraft,
-    currentBranch,
-    draftReleases,
-    createDraftRelease,
-    userId,
-    t,
-  ]);
+  }, [currentIsUnnamedDraft, currentBranch, sessionRuntime, addDraft, t]);
+
+  /** A CMS draft a coding chat has run on may now hold code: stamp it
+   *  `sandbox`. Only once the chat ran (locked): merely opening a draft in a
+   *  coding chat doesn't change its branch. */
+  const currentDraftNeedsSandboxStamp =
+    sessionRuntime === "sandbox" &&
+    isThreadLocked &&
+    isOwnDraftThread &&
+    !!currentDraft &&
+    currentDraft.runtime !== "sandbox" &&
+    !currentDraft.preview;
+  const [stampedSandboxBranch, setStampedSandboxBranch] = useState<
+    string | null
+  >(null);
+  if (
+    currentDraftNeedsSandboxStamp &&
+    currentBranch &&
+    stampedSandboxBranch !== currentBranch
+  ) {
+    setStampedSandboxBranch(currentBranch);
+    const branch = currentBranch;
+    queueMicrotask(() => {
+      updateDraft(branch, { runtime: "sandbox" }).catch(() => {});
+    });
+  }
 
   // Open the events stream only when a sandbox actually exists or a start is
   // in flight — NOT merely because the agent has a GitHub repo configured.
@@ -276,8 +319,6 @@ function VmEventsBridge({
   // SANDBOX_START (covers the booting window; SandboxLifecycleProvider's
   // auto-start shares this mutation key, so `useIsSandboxStartPending`
   // observes it).
-  /** `null` until the answer is real — never act on the project default. */
-  const sessionRuntime = sessionState.resolved ? sessionState.runtime : null;
   const isStartPending = useIsSandboxStartPending(
     virtualMcpId,
     currentBranch ?? undefined,
@@ -377,24 +418,208 @@ function VmEventsBridge({
 }
 
 // ---------------------------------------------------------------------------
+// The project's main panel keeps its own thread and sandbox when the chat
+// beside it belongs to another agent, so Site Editor, Content and Code edit the
+// project's draft instead of the chat's branch.
+// ---------------------------------------------------------------------------
+
+function ProjectPanelSession({
+  followProject,
+  children,
+}: {
+  followProject: boolean;
+  children: ReactNode;
+}) {
+  const { org } = useProjectContext();
+  const { virtualMcpId, activeTask } = useChatTask();
+  const entity = useVirtualMCP(virtualMcpId);
+  const draftKind = useViewDraftKind();
+  const isProject = virtualMcpId !== getWellKnownDecopilotVirtualMCP(org.id).id;
+  if (
+    !isProject ||
+    (activeTask?.virtual_mcp_id === virtualMcpId &&
+      viewAcceptsThread(draftKind, activeTask, entity?.metadata))
+  ) {
+    return children;
+  }
+  return (
+    <ProjectPanelThread
+      key={`${virtualMcpId}:${draftKind ?? ""}`}
+      draftKind={draftKind}
+      followProject={followProject}
+    >
+      {children}
+    </ProjectPanelThread>
+  );
+}
+
+/**
+ * The thread to resume among `threads` on entering a project: `null` when none
+ * fits, `undefined` while they, or which of their drafts hold code, are read.
+ */
+function useEntryThread(
+  threads: Task[] | undefined,
+  projectId: string,
+  userId: string | undefined,
+  draftKind: ReturnType<typeof useViewDraftKind>,
+): Task | null | undefined {
+  const entity = useVirtualMCP(projectId);
+  const baseBranch = useBaseBranch(entity, null);
+  const hasActiveRepository = !!(entity && getActiveRepository(entity));
+  const runtime = defaultThreadRuntime(entity?.metadata);
+  const candidates = (threads ?? []).filter((thread) =>
+    isEntryCandidate(draftKind, thread, entity?.metadata),
+  );
+  const codeDrafts = useCodeDraftBranches(
+    projectId,
+    hasActiveRepository && runtime === "cms"
+      ? entryDraftBranches(candidates, projectId, userId, baseBranch)
+      : [],
+  );
+  if (!threads || !codeDrafts) return undefined;
+  return (
+    findAgentEntryThread(
+      candidates,
+      projectId,
+      userId,
+      runtime,
+      hasActiveRepository,
+      { baseBranch, codeDrafts },
+    ) ?? null
+  );
+}
+
+function ProjectPanelThread({
+  draftKind,
+  followProject,
+  children,
+}: {
+  /** Blog keeps its own drafts, apart from the site's. */
+  draftKind: ReturnType<typeof useViewDraftKind>;
+  /** Entering a coding project moves the chat onto the panel's draft, so the
+   *  chat edits the sandbox the preview shows. */
+  followProject: boolean;
+  children: ReactNode;
+}) {
+  const chat = useChatTask();
+  const projectId = chat.virtualMcpId;
+  const entity = useVirtualMCP(projectId);
+  const hasActiveRepository = !!(entity && getActiveRepository(entity));
+  const { data: session } = authClient.useSession();
+  const userId = session?.user?.id;
+  const threadActions = useThreadActions();
+  const threadManager = useThreadManager();
+  const threads = useSyncExternalStore(
+    threadManager.threads.subscribe,
+    threadManager.threads.get,
+  );
+  const threadsLoading =
+    useSyncExternalStore(
+      threadManager.threadsStatus.subscribe,
+      threadManager.threadsStatus.get,
+    ).kind === "loading";
+
+  /** Resolved once per project: a chat started meanwhile must not move the open draft. */
+  const [panel, setPanel] = useState<{
+    threadId: string | null;
+    branch?: string;
+  } | null>(null);
+  const localEntry = useEntryThread(
+    panel || threadsLoading ? undefined : threads,
+    projectId,
+    userId,
+    draftKind,
+  );
+  // The shared feed is the org-wide latest page; read the project's own threads before minting a duplicate draft.
+  const scoped = useAgentEntryThreads(projectId, localEntry === null);
+  const scopedEntry = useEntryThread(
+    scoped.status === "loading"
+      ? undefined
+      : scoped.status === "ready"
+        ? scoped.threads
+        : [],
+    projectId,
+    userId,
+    draftKind,
+  );
+  const entry = localEntry === null ? scopedEntry : localEntry;
+  if (!panel && entry !== undefined) {
+    setPanel(
+      entry
+        ? { threadId: entry.id }
+        : hasActiveRepository
+          ? {
+              threadId: crypto.randomUUID(),
+              branch:
+                draftKind === "blog"
+                  ? blogDraftBranchName(branchUserLabel(session?.user))
+                  : generateBranchName(
+                      session?.user?.name ||
+                        session?.user?.email?.split("@")[0],
+                    ),
+            }
+          : { threadId: null },
+    );
+  }
+  // Drawn before its draft is known, a CMS project's content says there is
+  // none, then mounts again: the providers around it change with the thread.
+  const waitsForDraft =
+    !panel &&
+    hasActiveRepository &&
+    defaultThreadRuntime(entity?.metadata) === "cms";
+
+  const ensured = useEnsureTask(panel?.threadId ?? null, projectId, (id) =>
+    id === panel?.threadId ? panel.branch : undefined,
+  );
+  const task = ensured.status === "ready" ? ensured.task : null;
+  const value = projectPanelTaskValue(chat, task, threadActions.setBranch);
+  const separateSandbox =
+    task !== null &&
+    isSeparateThreadSandbox({
+      chatThread: chat.activeTask,
+      panelThreadId: task.id,
+      followProject,
+    });
+
+  return (
+    <ChatTaskValueProvider value={value}>
+      <VmEventsBridge
+        virtualMcpId={projectId}
+        hasActiveRepository={hasActiveRepository}
+        sandboxMap={entity?.metadata?.sandboxMap}
+      >
+        <PanelDraftThreadContext value={separateSandbox ? task.id : null}>
+          {waitsForDraft ? <ChatLayoutPending /> : children}
+        </PanelDraftThreadContext>
+        {followProject && task && (
+          <Navigate
+            to="."
+            replace
+            search={(prev: Record<string, unknown>) => ({
+              ...prev,
+              thread: task.id,
+            })}
+          />
+        )}
+      </VmEventsBridge>
+    </ChatTaskValueProvider>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Thread presentation stays under the selected runtime; layout state contains no
 // project entity or thread identity.
 // ---------------------------------------------------------------------------
 
 function ThreadTopbar() {
-  const t = useT();
-  const { toggleSidebar } = useSidebar();
   const { virtualMcpId, taskId } = useChatTask();
+  const mainPanelClosed = useOptionalChatLayout()?.contentOpen === false;
   return (
-    <Panel.Topbar className="border-b border-border/60 px-3">
+    <Panel.Topbar className="border-b border-border/60 pr-3 pl-1">
       <Panel.Topbar.Left>
-        <ToolbarIconButton
-          className="md:hidden"
-          onClick={toggleSidebar}
-          aria-label={t("layouts.shellControls.toggleSidebar")}
-        >
-          <LayoutLeft size={16} />
-        </ToolbarIconButton>
+        {/* With the main panel closed, the chat is the leftmost panel. */}
+        <SidebarToggleButton showOnDesktop={mainPanelClosed} />
+        <OpenMainPanelButton />
         <ThreadsMenu />
       </Panel.Topbar.Left>
       <div className="min-w-0 md:hidden">
@@ -409,26 +634,28 @@ function ThreadTopbar() {
 
 function ThreadSessionContent({
   layout,
+  followProject,
   onNewTaskRef,
   createNewTask,
 }: {
   layout: ReturnType<typeof useChatLayoutState>;
+  followProject: boolean;
   onNewTaskRef: React.MutableRefObject<(() => void) | null>;
   createNewTask: () => void;
 }) {
   const { virtualMcpId, taskId } = useChatTask();
 
   const contentKey = useActivePanelTabId() ?? "overview";
-  /** Takeover apps default the chat panel closed, in local state so
-   *  `?sidepanel` cannot reopen it on arrival. Keyed on the view, so opening
-   *  the chat in one app does not carry into the next one launched. */
+  /** Takeover apps open full screen, in local state so neither `?sidepanel`
+   *  nor the person's full-screen preference changes it. Keyed on the view,
+   *  so showing the chat in one app does not carry into the next one. */
   const takeover = useAppTakeover();
   const [threadOpenIn, setThreadOpenIn] = useState<string | null>(null);
   const takeoverThreadOpen = threadOpenIn === contentKey;
   const threadOpen = takeover ? takeoverThreadOpen : layout.threadOpen;
-  const toggleThread = takeover
+  const toggleFullscreen = takeover
     ? () => setThreadOpenIn(takeoverThreadOpen ? null : contentKey)
-    : layout.toggleThread;
+    : layout.toggleFullscreen;
 
   return (
     <>
@@ -439,17 +666,19 @@ function ThreadSessionContent({
       <ChatLayout
         {...layout}
         threadOpen={threadOpen}
-        toggleThread={toggleThread}
+        toggleFullscreen={toggleFullscreen}
         contentKey={contentKey}
         contentNavigation={
           <MainPanelTabsBar virtualMcpId={virtualMcpId} taskId={taskId} />
         }
       >
+        <ProjectPanelSession followProject={followProject}>
+          <Outlet />
+        </ProjectPanelSession>
         <ChatLayout.Thread topbar={<ThreadTopbar />}>
           {/* The conversation is per thread; the app beside it is not. */}
           <ActiveTaskBoundary key={taskId ?? "threadless"} />
         </ChatLayout.Thread>
-        <Outlet />
       </ChatLayout>
     </>
   );
@@ -468,28 +697,15 @@ function ThreadSessionProvider() {
 
   const params = useParams({ strict: false });
   const orgSlug = params.org ?? "";
-  const sessionSearch = useSearch({ strict: false });
 
   const routeThreadId = useRouteThreadId();
-  /** The canonical project path owns agent identity; organization routes use the Super Agent. */
+  /** The page's project: it sets the layout and is context for the chat, never the chat's owner. */
   const virtualMcpId = useRouteVirtualMcpId();
-  /** Truthy only when the route names a SCOPED agent; `undefined` at org level
-   *  (where `virtualMcpId` falls back to the Super Agent). Gates the threadless
-   *  entry-thread resolver so the org home keeps its fresh composer. */
-  const routeAgentId = useRouteAgentId();
-  /** A stable thread id to mint when a repo-backed editor arrives with none and
-   *  the user has no idle empty chat to reuse, so a re-render before the URL
-   *  catches up reuses it instead of looping through fresh ones. Generated once
-   *  per mount; only used by the redirect below. */
+  /** One chat follows the person across pages and projects, run by the org's assistant. */
+  const superAgentId = getWellKnownDecopilotVirtualMCP(org.id).id;
+  /** A stable id for the composer's next chat; generated once per mount. */
   const [generatedThreadId] = useState(() => crypto.randomUUID());
   const { data: session } = authClient.useSession();
-  /** Drafts-mode entry lands a fresh thread on an editable draft, never on
-   *  read-only production. Generated once per mount, like the thread id above. */
-  const [generatedDraftBranch] = useState(() =>
-    generateBranchName(
-      session?.user?.name || session?.user?.email?.split("@")[0],
-    ),
-  );
   const threadManager = useThreadManager();
   const threads = useSyncExternalStore(
     threadManager.threads.subscribe,
@@ -500,65 +716,43 @@ function ThreadSessionProvider() {
     threadManager.threadsStatus.get,
   );
 
-  // Fetch entity (Suspense-based — resolved before render)
   const entity = useVirtualMCP(virtualMcpId);
 
-  const hasActiveRepository = !!(entity && getActiveRepository(entity));
-  const baseBranch = useBaseBranch(entity, null);
-
-  /** Set once an arrival lands on the empty composer. A thread minted from that
-   *  composer reaches the store before the URL names it; resolving the entry
-   *  again then swapped the open app and the chat for a redirect. */
-  const [composerSettledFor, setComposerSettledFor] = useState<string | null>(
-    null,
-  );
-  if (routeThreadId !== null && composerSettledFor !== null) {
-    setComposerSettledFor(null);
+  /** Set once an arrival lands on the empty composer, so a chat minted from it
+   *  doesn't send the person back to their previous one. */
+  const [composerSettled, setComposerSettled] = useState(false);
+  if (routeThreadId !== null && composerSettled) {
+    setComposerSettled(false);
   }
-  const resolvingEntry =
-    routeThreadId === null &&
-    !!routeAgentId &&
-    !!entity &&
-    composerSettledFor !== virtualMcpId;
-  const findEntry = (candidates: Task[]) =>
-    findAgentEntryThread(
-      candidates,
-      virtualMcpId,
-      session?.user?.id,
-      defaultThreadRuntime(entity?.metadata),
-      hasActiveRepository,
-      { baseBranch },
-    );
-  const localEntry =
-    resolvingEntry && threadsStatus.kind !== "loading"
-      ? findEntry(threads)
-      : undefined;
-  // The shared feed is the user's latest page across the org, so this agent's
-  // last draft can be missing from it; read the agent's own threads before
-  // minting a duplicate draft.
-  const scopedEntryThreads = useAgentEntryThreads(
-    virtualMcpId,
-    resolvingEntry && threadsStatus.kind !== "loading" && !localEntry,
-  );
 
-  // Ensure the thread row exists for this URL before rendering the chat. On
-  // 404 the hook fires COLLECTION_THREADS_CREATE (idempotent) and surfaces a
-  // "Creating task…" state until the row is persisted. Without this the
-  // chat renders with branch=null because the thread never existed.
-  const ensureState = useEnsureTask(
-    routeThreadId,
-    virtualMcpId,
-    // A freshly minted thread lands on an editable draft, never production.
-    generatedDraftBranch,
-  );
+  // Ensure the thread row exists for this URL before rendering the chat.
+  const ensureState = useEnsureTask(routeThreadId, superAgentId);
 
-  // Read-only teammate threads: pull the current metadata (repository /
-  // sandboxMap bound by load_repo after the panel snapshot) so the preview
-  // doesn't render "no source" / miss the owner's sandbox. No-op for own
-  // threads. Must run before the early returns (Rules of Hooks).
+  // Read-only teammate threads: pull the current metadata before the early returns.
   useRefreshViewedThreadMetadata(
     ensureState.status === "ready" ? ensureState.task : null,
   );
+
+  /** The chat keeps the agent it started with; older project chats still open as that project. */
+  const chatAgentId =
+    (ensureState.status === "ready"
+      ? ensureState.task?.virtual_mcp_id
+      : undefined) ?? superAgentId;
+  const chatEntity = useVirtualMCP(chatAgentId);
+
+  /** The project the chat already settled on for this visit. Until then a
+   *  coding project takes the chat onto its draft; a chat picked on the page
+   *  afterwards stays. Leaving the project resets it. */
+  const [enteredProject, setEnteredProject] = useState<string | null>(null);
+  if (enteredProject !== null && enteredProject !== virtualMcpId) {
+    setEnteredProject(null);
+  } else if (
+    enteredProject === null &&
+    ensureState.status === "ready" &&
+    (chatAgentId === virtualMcpId || !(entity && getActiveRepository(entity)))
+  ) {
+    setEnteredProject(virtualMcpId);
+  }
 
   const layoutMetadata = entity?.metadata?.ui?.layout ?? null;
   const entityMetadata = layoutMetadata
@@ -576,14 +770,8 @@ function ThreadSessionProvider() {
 
   const createNewTask = async () => {
     const newTaskId = crypto.randomUUID();
-    const branch =
-      threads.find((thread) => thread.id === threadId)?.branch ?? null;
     try {
-      await create({
-        id: newTaskId,
-        virtual_mcp_id: virtualMcpId,
-        ...(branch ? { branch } : {}),
-      });
+      await create({ id: newTaskId, virtual_mcp_id: superAgentId });
     } catch {
       // The collection action reports errors; the route retries a missing row.
     }
@@ -604,73 +792,34 @@ function ThreadSessionProvider() {
     return () => document.removeEventListener("keydown", handler);
   }, []);
 
-  const ensuredTask = ensureState.status === "ready" ? ensureState.task : null;
-  const ensuredTaskAgentId = ensuredTask?.virtual_mcp_id;
+  // Every page resumes the person's latest chat; a new chat has its own id.
   if (
-    ensuredTask &&
-    ensuredTaskAgentId &&
-    !routeThreadMatchesAgent({
-      routeAgentId: virtualMcpId,
-      threadAgentId: ensuredTaskAgentId,
-    })
+    routeThreadId === null &&
+    !composerSettled &&
+    threadsStatus.kind !== "loading"
   ) {
-    const route = canonicalThreadRouteTarget({
-      org: orgSlug,
-      agentId: ensuredTaskAgentId,
-      superAgentId: getWellKnownDecopilotVirtualMCP(org.id).id,
-    });
-    return (
-      <LegacyCanonicalNavigate
-        target={{
-          route,
-          search: {
-            thread: ensuredTask.id,
-            sidepanel: sessionSearch.sidepanel,
-            mainpanel: sessionSearch.mainpanel,
-            autosend: sessionSearch.autosend,
-          },
-        }}
-      />
-    );
-  }
-
-  // Resolve a scoped agent's entry thread HERE, in project scope once loaded — useNavigateToAgent's cross-project manager can't see these threads (#6667); repo agents mint one if none resolves, branchless fall through to the lazy composer, org home (no routeAgentId) stays fresh.
-  if (resolvingEntry) {
-    // Wait for the thread lists: resolving against an empty list would mint a fresh thread and drop the user off their last version/conversation.
-    if (
-      threadsStatus.kind === "loading" ||
-      scopedEntryThreads.status === "loading"
-    ) {
-      // Reading, not creating: the panel's one loader, not "Creating task…".
-      return (
-        <div className="flex-1 min-h-0 pr-1.5 pb-1.5 overflow-hidden">
-          <div className="flex h-full bg-background shadow-edge rounded-[0.75rem]">
-            <PanelLoading />
-          </div>
-        </div>
-      );
-    }
-    // Resume the last version/conversation for this agent; a repo editor mints a fresh thread when none resolves, a branchless agent falls through to its lazy composer.
-    const entry =
-      localEntry ??
-      (scopedEntryThreads.status === "ready"
-        ? findEntry(scopedEntryThreads.threads)
-        : undefined);
-    const threadId =
-      entry?.id ?? (hasActiveRepository ? generatedThreadId : null);
-    if (threadId) {
+    const latest = threads
+      .filter(
+        (thread) =>
+          !thread.hidden &&
+          thread.virtual_mcp_id === superAgentId &&
+          thread.created_by === session?.user?.id,
+      )
+      .sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))
+      .at(0);
+    if (latest) {
       return (
         <Navigate
           to="."
           replace
           search={(prev: Record<string, unknown>) => ({
             ...prev,
-            thread: threadId,
+            thread: latest.id,
           })}
         />
       );
     }
-    setComposerSettledFor(virtualMcpId);
+    setComposerSettled(true);
   }
 
   if (ensureState.status === "creating" || ensureState.status === "loading") {
@@ -715,7 +864,9 @@ function ThreadSessionProvider() {
             title={t("agentShellLayout.agentShellLayout.agentNotFound")}
             description={t(
               "agentShellLayout.agentShellLayout.agentNotFoundDescription",
-              { virtualMcpId },
+              {
+                virtualMcpId,
+              },
             )}
             actions={
               <Button
@@ -736,15 +887,17 @@ function ThreadSessionProvider() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <Chat.Provider
-        key={virtualMcpId}
-        virtualMcpId={virtualMcpId}
+        key={chatAgentId}
+        virtualMcpId={chatAgentId}
         task={ensureState.status === "ready" ? ensureState.task : null}
       >
         <ChatVoiceProvider layout={layout}>
           <VmEventsBridge
-            virtualMcpId={virtualMcpId}
-            hasActiveRepository={hasActiveRepository}
-            sandboxMap={entity.metadata?.sandboxMap}
+            virtualMcpId={chatAgentId}
+            hasActiveRepository={
+              !!(chatEntity && getActiveRepository(chatEntity))
+            }
+            sandboxMap={chatEntity?.metadata?.sandboxMap}
           >
             <ActiveTaskRuntimeProvider
               threadId={threadId}
@@ -753,6 +906,7 @@ function ThreadSessionProvider() {
               <MainPanelBoundary>
                 <ThreadSessionContent
                   layout={layout}
+                  followProject={enteredProject !== virtualMcpId}
                   onNewTaskRef={onNewTask}
                   createNewTask={createNewTask}
                 />

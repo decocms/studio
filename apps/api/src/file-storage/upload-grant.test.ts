@@ -17,6 +17,18 @@ describe("org-fs upload grant", () => {
     ).toEqual(grant);
   });
 
+  it("carries what bounds the upload: a size limit and what decides the type", () => {
+    const bounded = {
+      ...grant,
+      userId: "system:channels-media",
+      maxBytes: 1024,
+      typeFrom: "name" as const,
+    };
+    expect(
+      verifyOrgFsUploadToken(mintOrgFsUploadToken(bounded), 1_000_000),
+    ).toEqual(bounded);
+  });
+
   it("refuses an expired grant", () => {
     expect(
       verifyOrgFsUploadToken(mintOrgFsUploadToken(grant), 2_000_000),

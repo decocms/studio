@@ -21,10 +21,6 @@ export const MAX_TASK_TITLE_LENGTH = 500;
  *  so nothing legitimate approaches this; same reasoning as the caps above. */
 export const MAX_TASK_REPO_LENGTH = 200;
 
-/** A column automation's prompt is an instruction, not the message body —
- *  same reasoning as MAX_TASK_DESCRIPTION_LENGTH. */
-export const MAX_AUTOMATION_PROMPT_LENGTH = 50_000;
-
 /** A card's column, by key. */
 export const TaskBoardItemStatusSchema = z.enum(CANONICAL_COLUMN_KEYS);
 
@@ -205,6 +201,10 @@ export const TaskBoardItemSchema = z.object({
    *  `TaskBoardItem`, so — like `retryAttempts` — it MUST be modeled here or
    *  Ajv-revalidating MCP clients reject every response with `-32602`. */
   previewRoutes: z.array(z.string()),
+  /** A preview URL the run recorded for a change request whose CI names none,
+   *  on the repository's preview host; the card's preview button falls back
+   *  to it. Present on every `TaskBoardItem` — see `previewRoutes`. */
+  previewUrl: z.string().nullable(),
   /** `jira` for the hidden anchor of a Jira-triggered run — never in
    *  `TASK_BOARD_ITEM_LIST`; null for a card the board shows. */
   source: z.enum(["jira"]).nullable(),

@@ -8,13 +8,19 @@
 import { readRepositoryMetadata } from "./repository-metadata";
 import { sql, type Kysely } from "kysely";
 import { type RepoRef, splitOwnerName } from "@decocms/shared/git-providers";
-// Shared with the quota gate, which charges the same class of task.
 import {
   IMPLEMENTER_SYSTEM_KEY,
   LINKED_CHATS_SYSTEM_KEY,
 } from "../automations/builtin";
-import { isReportsTask } from "../billing/task-quota";
+import {
+  type ChannelOrigin,
+  ChannelOriginSchema,
+} from "../channel-dispatch/conversation-card";
 import { isBoardRunThread } from "../tools/task-board/task-run-context";
+import {
+  assertValidAssignee,
+  isOrgMember,
+} from "../tools/task-board/validate-assignee";
 import { createAutomationsStorage } from "./automations";
 import type {
   Database,
@@ -32,6 +38,7 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
   type TaskBoardHarnessId,
   DEFAULT_TASK_TYPE,
+  isReportsTask,
   isReviewerThreadTitle,
   LANES,
 } from "@decocms/shared/task-board";
@@ -106,9 +113,10 @@ export interface TaskBoardComment {
   taskBoardItemId: string;
   parentId: string | null;
   authorId: string;
-  /** The agent run that wrote it; null for a human's comment. It is what tells
-   *  one agent's comments from another's — every agent comment shares the same
-   *  synthetic author id. */
+  /** The agent run that wrote it, or, on a person's comment, the run it
+   *  started or spoke to; null otherwise. It is what tells one agent's
+   *  comments from another's — every agent comment shares the same synthetic
+   *  author id. */
   threadId: string | null;
   audience: TaskCommentAudience;
   body: string;
@@ -325,6 +333,11 @@ function newestIso(
  *  is history, and tagging it moves nothing. */
 const TAGGABLE_MERGED_STATUSES: string[] = [LANES.shipped, LANES.done];
 
+/** The id of the comment that opens a board run's thread: one per run. */
+export function runRootCommentId(threadId: string): string {
+  return `cmt_run_${threadId}`;
+}
+
 export class TaskBoardStorage {
   constructor(private db: Kysely<Database>) {}
 
@@ -343,8 +356,16 @@ export class TaskBoardStorage {
       : this.db.transaction().execute(fn);
   }
 
-  async list(organizationId: string): Promise<TaskBoardItem[]> {
-    const rows = await this.db
+  async list(
+    organizationId: string,
+    filter: {
+      /** Only the cards filed directly under this one. */
+      parentId?: string;
+      /** Only cards in one of these lanes. */
+      statuses?: readonly TaskBoardItemStatus[];
+    } = {},
+  ): Promise<TaskBoardItem[]> {
+    let query = this.db
       .selectFrom("task_board_items")
       .selectAll()
       .where("organization_id", "=", organizationId)
@@ -352,9 +373,15 @@ export class TaskBoardStorage {
       .where("dismissed_at", "is", null)
       // So is a Jira run's anchor: the issue lives in Jira, the item only
       // carries the run.
-      .where("source", "is", null)
-      .orderBy("sort_order", "asc")
-      .execute();
+      .where("source", "is", null);
+    if (filter.parentId !== undefined) {
+      query = query.where("parent_id", "=", filter.parentId);
+    }
+    if (filter.statuses !== undefined) {
+      if (filter.statuses.length === 0) return [];
+      query = query.where("status", "in", filter.statuses);
+    }
+    const rows = await query.orderBy("sort_order", "asc").execute();
 
     const items = rows.map((row) => this.itemFromDbRow(row));
     await this.attachRefs(items, organizationId);
@@ -450,6 +477,7 @@ export class TaskBoardStorage {
     /** `jira` hides the card from the board: it anchors a run, it is not work
      *  the board shows. */
     source?: "jira" | null;
+    tagIds?: string[];
     by: string;
   }): Promise<TaskBoardItem> {
     const id = generatePrefixedId("board");
@@ -520,7 +548,29 @@ export class TaskBoardStorage {
           parentId: params.parentId,
         });
       }
-      return insert(trx);
+      const created = await insert(trx);
+      if (params.tagIds?.length) {
+        const tags = await trx
+          .selectFrom("organization_tags")
+          .select("id")
+          .where("organization_id", "=", params.organizationId)
+          .where("id", "in", params.tagIds)
+          .execute();
+        if (tags.length !== new Set(params.tagIds).size)
+          throw new Error("Invalid task tags");
+        await trx
+          .insertInto("task_board_item_tags")
+          .values(
+            tags.map(({ id }) => ({
+              task_board_item_id: created.id,
+              id,
+              created_by: params.by,
+              created_at: now,
+            })),
+          )
+          .execute();
+      }
+      return created;
     });
 
     // Freshly created — no linked threads yet, and in its first lane since now.
@@ -547,6 +597,7 @@ export class TaskBoardStorage {
       dueDate?: string | null;
       externalUrl?: string | null;
       previewRoutes?: string[] | null;
+      previewUrl?: string | null;
       sortOrder?: number;
       /** See `applyHierarchy` for the rules. */
       parentId?: string | null;
@@ -612,6 +663,9 @@ export class TaskBoardStorage {
         ...(data.previewRoutes !== undefined
           ? { preview_routes: JSON.stringify(data.previewRoutes) }
           : {}),
+        ...(data.previewUrl !== undefined
+          ? { preview_url: data.previewUrl }
+          : {}),
         // A lane change without an explicit slot lands on top, like a create.
         ...(data.sortOrder !== undefined
           ? { sort_order: data.sortOrder }
@@ -661,14 +715,11 @@ export class TaskBoardStorage {
    * `external_key` instead of re-creating the card. A hard delete would
    * silently undo itself on the next scan — the import matches only OPEN items
    * by key, and a deleted row matches nothing. Keeping the row also keeps the
-   * card's comments, activity, threads and quota claim, so a restore brings
-   * back the same card, and deleting one can't refund a charged slot via
-   * `task_quota_claims`' ON DELETE CASCADE.
+   * card's comments, activity and threads, so a restore brings back the same
+   * card.
    *
-   * The predicate is `isReportsTask`, NOT "has an external_key" — the quota
-   * gate charges on `created_by = "system"`, and an imported item may omit its
-   * key. Keying dismissal on the key would leave keyless system cards
-   * hard-deletable, and therefore refundable.
+   * The predicate is `isReportsTask`, NOT "has an external_key": an imported
+   * item may omit its key.
    *
    * User-created cards are deleted outright.
    */
@@ -777,6 +828,128 @@ export class TaskBoardStorage {
       .where("organization_id", "=", organizationId)
       .where("external_key", "is", null)
       .execute();
+  }
+
+  /**
+   * The newest card on the board holding `externalKey`, in any lane. The key
+   * is not unique (a done finding keeps it while a regression opens a new
+   * card), so the newest wins. Dismissed cards and Jira run anchors are off
+   * the board and never match. Conversation epics (`channel:` keys) share
+   * these semantics: a dismissed or deleted one is not found again.
+   */
+  async findByExternalKey(
+    organizationId: string,
+    externalKey: string,
+  ): Promise<TaskBoardItem | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .selectAll()
+      .where("organization_id", "=", organizationId)
+      .where("external_key", "=", externalKey)
+      .where("dismissed_at", "is", null)
+      .where("source", "is", null)
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .executeTakeFirst();
+    if (!row) return null;
+    const item = this.itemFromDbRow(row);
+    await this.attachRefs([item], organizationId);
+    return item;
+  }
+
+  /**
+   * The open epic holding `externalKey` and owned by a member, created in the
+   * triage lane when the newest card with that key is not one. A board run
+   * claims an unowned card and runs a Super Agent one, so neither is reused
+   * and the owner may not be the Super Agent; nor is an epic that is done,
+   * archived, or owned by someone who has left the org. Concurrent calls for
+   * one key wait on an advisory lock, so they all return the same card.
+   */
+  async ensureEpicByExternalKey(
+    organizationId: string,
+    params: {
+      externalKey: string;
+      title: string;
+      createdBy: string;
+      assigneeId: string;
+    },
+  ): Promise<TaskBoardItem> {
+    if (!params.assigneeId || params.assigneeId === SUPER_AGENT_ASSIGNEE_ID) {
+      throw new Error("a keyed epic must be owned by a member");
+    }
+    await assertValidAssignee(
+      { db: this.db },
+      organizationId,
+      params.assigneeId,
+    );
+    return this.inTransaction(async (trx) => {
+      const lockKey = `task-board-external-key:${organizationId}:${params.externalKey}`;
+      await sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`.execute(
+        trx,
+      );
+      const storage = new TaskBoardStorage(trx);
+      const existing = await storage.findByExternalKey(
+        organizationId,
+        params.externalKey,
+      );
+      if (
+        existing?.isEpic &&
+        existing.status !== LANES.done &&
+        existing.status !== LANES.archive &&
+        existing.assigneeId &&
+        existing.assigneeId !== SUPER_AGENT_ASSIGNEE_ID &&
+        (await isOrgMember(trx, organizationId, existing.assigneeId))
+      ) {
+        return existing;
+      }
+      return storage.create({
+        organizationId,
+        title: params.title,
+        isEpic: true,
+        externalKey: params.externalKey,
+        assigneeId: params.assigneeId,
+        assignedBy: params.createdBy,
+        by: params.createdBy,
+      });
+    });
+  }
+
+  /**
+   * Record the channel message `cardId` was opened for, once: a card that
+   * already holds an origin keeps it. Returns the origin the card holds after
+   * the call, or null when the card is not in this org. Dispatcher code only;
+   * no tool exposes it.
+   */
+  async setChannelOrigin(
+    organizationId: string,
+    cardId: string,
+    origin: ChannelOrigin,
+  ): Promise<ChannelOrigin | null> {
+    const value = JSON.stringify(ChannelOriginSchema.parse(origin));
+    await this.db
+      .updateTable("task_board_items")
+      .set({ channel_origin: value })
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .where("channel_origin", "is", null)
+      .execute();
+    return this.getChannelOrigin(organizationId, cardId);
+  }
+
+  /** Where `cardId`'s result goes back to, or null for a card no channel
+   *  opened. Never read from the description: that is editable. */
+  async getChannelOrigin(
+    organizationId: string,
+    cardId: string,
+  ): Promise<ChannelOrigin | null> {
+    const row = await this.db
+      .selectFrom("task_board_items")
+      .select("channel_origin")
+      .where("id", "=", cardId)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    const parsed = ChannelOriginSchema.safeParse(row?.channel_origin);
+    return parsed.success ? parsed.data : null;
   }
 
   async listDismissedFindings(
@@ -1665,7 +1838,8 @@ export class TaskBoardStorage {
   /**
    * Super Agent cards whose run finished and left the board nothing: still In
    * Progress, no review cycle, no linked PR, nothing still running, and the
-   * newest linked run `completed`. `finishedAt` is when that run ended.
+   * newest linked run `completed`. `threadId` is that run's, `finishedAt` when
+   * it ended.
    *
    * Nothing else looks at this shape. The thread-finish backstop and stall
    * recovery both hold a repo-backed card In Progress until a PR is linked, and
@@ -1674,13 +1848,25 @@ export class TaskBoardStorage {
    * left the card there for good. A newest run that FAILED is the failure
    * reaction's card, not this one. Due-filtered on `last_swept_at` like
    * `listItemsPendingReview`, because the caller spends GitHub calls per card.
+   *
+   * `settledBefore` leaves out a card changed since. Handing one back to the
+   * Super Agent writes the card first and links the new run a moment later, and
+   * in between its newest run is still the old, finished one.
    */
   async listItemsFinishedWithoutPr(
     limit: number,
     dueBefore: Date,
-  ): Promise<{ id: string; organizationId: string; finishedAt: Date }[]> {
-    // `t.id desc` breaks a tied `updated_at` deterministically across both calls.
-    const newestLinked = (column: "status" | "updated_at") =>
+    settledBefore: Date,
+  ): Promise<
+    {
+      id: string;
+      organizationId: string;
+      threadId: string;
+      finishedAt: Date;
+    }[]
+  > {
+    // `t.id desc` breaks a tied `updated_at` deterministically across the calls.
+    const newestLinked = (column: "id" | "status" | "updated_at") =>
       sql<string>`(select t.${sql.ref(column)} from task_board_item_threads l
             join threads t on t.id = l.thread_id
            where l.task_board_item_id = i.id
@@ -1690,11 +1876,13 @@ export class TaskBoardStorage {
       .select([
         "i.id as id",
         "i.organization_id as organizationId",
+        newestLinked("id").as("threadId"),
         newestLinked("updated_at").as("finishedAt"),
       ])
       .where("i.status", "=", LANES.progress)
       .where("i.assignee_id", "=", SUPER_AGENT_ASSIGNEE_ID)
       .where("i.review_cycle_started_at", "is", null)
+      .where("i.updated_at", "<", settledBefore)
       .where("i.dismissed_at", "is", null)
       .where(sql<boolean>`NOT ${isFrozenDemoCard("i.id")}`)
       .where("i.retry_at", "is", null)
@@ -1734,6 +1922,7 @@ export class TaskBoardStorage {
     return rows.map((r) => ({
       id: r.id,
       organizationId: r.organizationId,
+      threadId: r.threadId,
       finishedAt: new Date(r.finishedAt),
     }));
   }
@@ -3100,6 +3289,63 @@ export class TaskBoardStorage {
     return true;
   }
 
+  /** The Super Agent's comment a board run's thread on the card hangs off,
+   *  on a card of `organizationId` only. Written once per run. */
+  async createRunRoot(params: {
+    taskBoardItemId: string;
+    organizationId: string;
+    threadId: string;
+    body: string;
+  }): Promise<void> {
+    await this.db
+      .insertInto("task_board_comments")
+      .columns([
+        "id",
+        "task_board_item_id",
+        "author_id",
+        "thread_id",
+        "audience",
+        "body",
+      ])
+      .expression(
+        this.db
+          .selectFrom("task_board_items")
+          .select([
+            sql<string>`${runRootCommentId(params.threadId)}::text`.as("id"),
+            "id as task_board_item_id",
+            sql<string>`${SUPER_AGENT_ASSIGNEE_ID}::text`.as("author_id"),
+            sql<string>`${params.threadId}::text`.as("thread_id"),
+            sql<string>`'human'`.as("audience"),
+            sql<string>`${params.body}::text`.as("body"),
+          ])
+          .where("id", "=", params.taskBoardItemId)
+          .where("organization_id", "=", params.organizationId),
+      )
+      .onConflict((oc) => oc.column("id").doNothing())
+      .execute();
+  }
+
+  /** Tie a comment to the agent run it started or speaks to. */
+  async setCommentThread(
+    id: string,
+    organizationId: string,
+    threadId: string,
+  ): Promise<void> {
+    await this.db
+      .updateTable("task_board_comments")
+      .set({ thread_id: threadId })
+      .where("id", "=", id)
+      .where(
+        "task_board_item_id",
+        "in",
+        this.db
+          .selectFrom("task_board_items")
+          .select("id")
+          .where("organization_id", "=", organizationId),
+      )
+      .execute();
+  }
+
   async getComment(
     id: string,
     organizationId: string,
@@ -3146,6 +3392,7 @@ export class TaskBoardStorage {
     due_date: string | Date | null;
     external_url?: string | null;
     preview_routes?: string[] | null;
+    preview_url?: string | null;
     source?: "jira" | null;
     sort_order: number;
     key_seq: number;
@@ -3181,6 +3428,7 @@ export class TaskBoardStorage {
           : row.due_date,
       externalUrl: row.external_url ?? null,
       previewRoutes: row.preview_routes ?? [],
+      previewUrl: row.preview_url ?? null,
       source: row.source ?? null,
       sortOrder: row.sort_order,
       keySeq: row.key_seq,

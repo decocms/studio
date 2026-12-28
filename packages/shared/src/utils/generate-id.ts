@@ -29,7 +29,18 @@ type IdPrefixes =
   | "cmt"
   | "nsub"
   | "notif"
-  | "sprint";
+  | "sprint"
+  | "goal"
+  | "alert"
+  | "chc"
+  | "ctc"
+  | "chan"
+  | "chlk"
+  | "chlv"
+  | "chs"
+  | "chfu"
+  | "cred"
+  | "prq";
 
 export function generatePrefixedId(prefix: IdPrefixes) {
   return `${prefix}_${nanoid()}`;

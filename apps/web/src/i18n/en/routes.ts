@@ -1,21 +1,4 @@
 export const routes = {
-  "routes.agentsList.agentsHeading": "Projects",
-  "routes.agentsList.askAdminToCreate":
-    "Ask an organization admin to create one.",
-  "routes.agentsList.cancelButton": "Cancel",
-  "routes.agentsList.createAgent": "New project",
-  "routes.agentsList.createAgentToGetStarted":
-    "Create a project to get started.",
-  "routes.agentsList.deleteAgentDescription":
-    "This action cannot be undone. This will permanently delete",
-  "routes.agentsList.deleteAgentTitle": "Delete Project?",
-  "routes.agentsList.deleteButton": "Delete",
-  "routes.agentsList.deletedAgent": 'Deleted "{title}"',
-  "routes.agentsList.noAgentsFound": "No projects found",
-  "routes.agentsList.noAgentsMatchSearch": 'No projects match "{search}"',
-  "routes.agentsList.noAgentsYet": "No projects yet",
-  "routes.agentsList.searchPlaceholder": "Search for a project...",
-  "routes.agentsList.title": "Projects",
   "routes.reportsOnboarding.authCopy.accountExists":
     "An account with this email already exists. Try signing in instead.",
   "routes.reportsOnboarding.authCopy.alreadyHaveAccount":
@@ -34,7 +17,6 @@ export const routes = {
     "Don't have an account? ",
   "routes.reportsOnboarding.authCopy.emailLabel": "Email",
   "routes.reportsOnboarding.authCopy.emailPlaceholder": "Email address",
-  "routes.reportsOnboarding.authCopy.enterCodePlaceholder": "Enter code",
   "routes.reportsOnboarding.authCopy.forgotPassword": "Forgot password?",
   "routes.reportsOnboarding.authCopy.genericError":
     "Something went wrong. Please try again.",
@@ -64,6 +46,8 @@ export const routes = {
   "routes.reportsOnboarding.authCopy.signInFailed": "Sign in failed",
   "routes.reportsOnboarding.authCopy.signInWithEmailCode":
     "Sign in with email code",
+  "routes.reportsOnboarding.authCopy.signInWithPasskey":
+    "Sign in with a passkey",
   "routes.reportsOnboarding.authCopy.signInWithPassword":
     "Sign in with password",
   "routes.reportsOnboarding.authCopy.signUp": "Create account",
@@ -77,7 +61,6 @@ export const routes = {
     "Verification code",
   "routes.reportsOnboarding.authCopy.verificationCodeTitle":
     "Enter verification code",
-  "routes.reportsOnboarding.authCopy.verify": "Verify",
   "routes.reportsOnboarding.authCopy.verifying": "Verifying...",
   "routes.reportsOnboarding.authCopy.welcomeTitle": "Welcome to deco",
   "routes.reportsOnboarding.chooseOrg": "Choose an organization",
@@ -99,8 +82,8 @@ export const routes = {
   "routes.reportsOnboarding.couldNotVerifyCommerceSetting":
     "Unable to verify Deco Score configuration.",
   "routes.reportsOnboarding.createNewOrg": "Create new organization",
-  "routes.reportsOnboarding.emailAccessMultipleOrgs":
-    "Your email can access more than one organization. Choose where commerce setup should continue.",
+  "routes.reportsOnboarding.emailMatchesOrgApproval":
+    "Your email domain matches an organization that requires admin approval to join. Request access, or create a new organization to continue now.",
   "routes.reportsOnboarding.onboardingNeedsSupport":
     "Commerce onboarding needs support",
   "routes.reportsOnboarding.onboardingUnavailable":
@@ -161,6 +144,16 @@ export const routes = {
   "routes.reportsOnboarding.companionSection.retry": "Try again",
   "routes.reportsOnboarding.companionSection.statusUnavailable":
     "We couldn't verify your Google connections right now — sources you already connected may show as disconnected. You can still continue.",
+  "routes.oauthConsent.allow": "Allow",
+  "routes.oauthConsent.deny": "Deny",
+  "routes.oauthConsent.description":
+    "{client} wants to act as you in Studio. Only allow apps you set up yourself.",
+  "routes.oauthConsent.redirectLabel": "Access will be sent to",
+  "routes.oauthConsent.scopesLabel": "Requested access",
+  "routes.oauthConsent.title": "Allow access to your account?",
+  "routes.oauthConsent.unknownClient": "An unnamed app",
+  "routes.oauthConsent.unavailable":
+    "This authorization request is invalid or has expired.",
   "routes.oauthCallback.authenticationComplete": "Authentication complete.",
   "routes.oauthCallback.authenticationFailed": "MCP authentication failed",
   "routes.oauthCallback.authenticationFailedTitle": "Authentication Failed",
@@ -186,20 +179,15 @@ export const routes = {
     "Processing authentication...",
   "routes.oauthCallbackAiProvider.windowCloseAuto":
     "This window will close automatically.",
-  "routes.onboarding.accessMultiple":
-    "You have access to multiple organizations",
-  "routes.onboarding.accessSingle": "You have access to an organization",
   "routes.onboarding.allowSignups": "Allow @{domain} sign-ups",
   "routes.onboarding.allowSignupsDescription":
-    "Anyone with a verified @{domain} email can join this org",
+    "Anyone with a verified @{domain} email can request to join this org",
   "routes.onboarding.checkFailed":
     "Couldn't check {domain} for an existing organization.",
   "routes.onboarding.checking": "Checking {domain}...",
   "routes.onboarding.continue": "Continue",
   "routes.onboarding.createNewOrg": "Create a new organization instead",
   "routes.onboarding.creating": "Creating...",
-  "routes.onboarding.emailMatchesOrg":
-    "Your email domain matches an existing organization.",
   "routes.onboarding.emailMatchesOrgApproval":
     "Your email domain matches an organization that requires admin approval to join.",
   "routes.onboarding.failedCreateOrg": "Failed to create organization",
@@ -218,7 +206,8 @@ export const routes = {
     "Set up your organization to get started",
   "routes.onboarding.step.claimingDomain": "Claiming email domain",
   "routes.onboarding.step.creatingOrg": "Creating organization",
-  "routes.onboarding.step.enablingAutoJoin": "Enabling auto-join for your team",
+  "routes.onboarding.step.enablingJoinRequests":
+    "Enabling join requests for your team",
   "routes.onboarding.uploadOrgLogo": "Upload organization logo",
   "routes.onboarding.welcomeTitle": "Welcome to deco",
   "routes.reports.failedToLoadReportAriaLabel": "Couldn't load the Deco Score",

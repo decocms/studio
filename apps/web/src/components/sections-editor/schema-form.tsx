@@ -1,8 +1,8 @@
 import { isV8Schema } from "@decocms/shared/blocks-major";
 import { type ReactNode, useEffect } from "react";
 import { useNewBlocksEditor } from "@/hooks/use-new-blocks-editor";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useT } from "@/i18n/use-t.ts";
-import { resolveSchema } from "./resolve-schema";
 import { applySchemaDefaults } from "./schema-defaults";
 import type { LiveMeta, SchemaProperty } from "./resolve-schema";
 import type { FieldProps } from "./fields/field-props";
@@ -14,21 +14,31 @@ import { ArrayField } from "./fields/array-field";
 import { ObjectField } from "./fields/object-field";
 import { AnyOfField } from "./fields/any-of-field";
 import {
+  inlineDataBlockRefSchema,
+  withInlineDataOption,
+} from "./block-ref-field-utils";
+import {
   fitsNamedRuleBlock,
   NamedRuleBlockFieldGate,
 } from "./fields/named-rule-block-field";
 import { DynamicOptionsField } from "./fields/dynamic-options-field";
 import { FileField } from "./fields/file-field";
+import { posterSiblingKey } from "./fields/poster-sibling";
 import { ImageField } from "./fields/image-field";
 import { InlineUnionField } from "./fields/inline-union-field";
 import { LocationField } from "./fields/location-field";
 import { MapField } from "./fields/map-field";
 import { MultivariateFieldWrapper } from "./fields/multivariate-field-wrapper";
-import { expandRecursiveSchema } from "./fields/resolved-schema-cache";
+import {
+  cachedResolveSchema,
+  expandRecursiveSchema,
+  fillDepthCappedBranches,
+} from "./fields/resolved-schema-cache";
 import { isSecretBlock } from "@decocms/shared/decofile";
 import { isSecretField } from "./fields/secret-field";
 import { SecretFieldForBackend } from "./fields/protocol-secret-field";
 import { isLazyFieldSchema, unwrapLazy, wrapLazy } from "./lazy-value";
+import { CopyFieldLinkButton } from "./content-link";
 import {
   isEmptyFieldValue,
   RequiredFieldProvider,
@@ -59,6 +69,7 @@ import {
 } from "./block-ref-array-inference";
 import {
   ObjectFieldExpansionProvider,
+  type ObjectFieldExpansionStore,
   useHasObjectFieldExpansion,
 } from "./object-field-expansion";
 import type { VariantMatcherOps } from "./variant-matcher-rename";
@@ -147,7 +158,7 @@ function renderResolvedBlockRefValue(props: FieldProps): ReactNode | null {
   }
   const resolveType = (value as Record<string, unknown>).__resolveType;
   if (typeof resolveType !== "string" || !meta) return null;
-  const referencedSchema = resolveSchema(resolveType, meta);
+  const referencedSchema = cachedResolveSchema(resolveType, meta);
   if (!referencedSchema) return null;
   return (
     <SchemaForm
@@ -312,13 +323,14 @@ function renderFieldBody(fieldProps: FieldProps): ReactNode {
       const variantValueSchema =
         ref.schema?.properties?.variants?.items?.properties?.value;
       // Determine the schema for the inner (plain) field. Priority:
-      // 1. variant value schema (when fully resolved and non-circular)
+      // 1. variant value schema (when fully resolved and non-circular), with
+      //    the union branches its depth cap emptied taken from plainSchema
       // 2. plainSchema on the outer block-ref (non-loader branch preserved
       //    during resolution, e.g. { type: "string", format: "image-uri" })
       // 3. plainSchema on the variant value schema (circular block-ref)
       const innerSchema =
         variantValueSchema && variantValueSchema.type !== "block-ref"
-          ? variantValueSchema
+          ? fillDepthCappedBranches(variantValueSchema, schema.plainSchema)
           : (schema.plainSchema ??
             variantValueSchema?.plainSchema ?? { type: "string" });
       // The prop's own @description lives on the outer union, not the widget branch.
@@ -338,9 +350,21 @@ function renderFieldBody(fieldProps: FieldProps): ReactNode {
         />
       );
     }
+    const inlineData = inlineDataBlockRefSchema(schema, value);
+    if (inlineData) {
+      return (
+        <InlineUnionField key={props.path} {...props} schema={inlineData} />
+      );
+    }
     // For now render as object if we have properties, otherwise skip
     if (schema.anyOfRefs) {
-      return <AnyOfField key={props.path} {...props} />;
+      return (
+        <AnyOfField
+          key={props.path}
+          {...props}
+          schema={withInlineDataOption(schema)}
+        />
+      );
     }
     return null;
   }
@@ -521,6 +545,13 @@ interface SchemaFormProps {
    * opened directly and the form value is the whole block.
    */
   onVariantMatcherOp?: VariantMatcherOps;
+  /**
+   * Outermost form only: which groups are open, kept by the caller so a
+   * remount of the form (a re-read of the same block) keeps them open.
+   */
+  expansion?: ObjectFieldExpansionStore;
+  /** Outermost form only, without `expansion`: object groups open on mount (a content link's path). */
+  initialExpandedPaths?: readonly string[];
 }
 
 /**
@@ -567,7 +598,10 @@ function RootSchemaForm(props: SchemaFormProps) {
     persistDefaults,
   );
   return (
-    <ObjectFieldExpansionProvider>
+    <ObjectFieldExpansionProvider
+      store={props.expansion}
+      initialExpanded={props.initialExpandedPaths}
+    >
       <SchemaFormBody {...props} value={seeded} />
     </ObjectFieldExpansionProvider>
   );
@@ -665,8 +699,6 @@ function SchemaFormBody({
     (k) => !HIDDEN_PROPS.has(k) && properties[k]?.hidden !== true,
   );
 
-  const requiredKeys = new Set(schema.required ?? []);
-
   if (keys.length === 0) {
     return (
       <div className="px-3 py-6 text-center text-xs text-muted-foreground">
@@ -675,14 +707,69 @@ function SchemaFormBody({
     );
   }
 
-  const updateField = (key: string, fieldValue: unknown) => {
-    if (fieldValue === undefined) {
-      const { [key]: _removed, ...rest } = objValue;
-      onChange(rest);
-      return;
-    }
-    onChange({ ...objValue, [key]: fieldValue });
-  };
+  return (
+    <SchemaFormFields
+      schema={schema}
+      properties={properties}
+      keys={keys}
+      objValue={objValue}
+      onChange={onChange}
+      basePath={basePath}
+      breadcrumbPath={breadcrumbPath}
+      onBreadcrumbChange={onBreadcrumbChange}
+      meta={meta}
+      decofile={decofile}
+      onSaveReferencedBlock={onSaveReferencedBlock}
+      previewBaseUrl={previewBaseUrl}
+      onAddSectionItem={onAddSectionItem}
+      onRequestAddSection={onRequestAddSection}
+      sandbox={sandbox}
+      editor={editor}
+    />
+  );
+}
+
+/** `obj` without `key`. */
+function withoutKey(
+  obj: Record<string, unknown>,
+  key: string,
+): Record<string, unknown> {
+  const rest = { ...obj };
+  delete rest[key];
+  return rest;
+}
+
+/**
+ * An object's fields, one {@link SchemaFormField} each. Every field gets the
+ * same change and breadcrumb handlers (stable, reading the latest value), so
+ * typing into one field re-renders the fields on its path and leaves the rest
+ * of a long form, its array rows included, as they were.
+ */
+function SchemaFormFields({
+  schema,
+  properties,
+  keys,
+  objValue,
+  onChange,
+  basePath,
+  breadcrumbPath,
+  onBreadcrumbChange,
+  meta,
+  decofile,
+  onSaveReferencedBlock,
+  previewBaseUrl,
+  onAddSectionItem,
+  onRequestAddSection,
+  sandbox,
+  editor,
+}: Omit<SchemaFormProps, "value" | "breadcrumbPath"> & {
+  properties: Record<string, SchemaProperty>;
+  keys: string[];
+  objValue: Record<string, unknown>;
+  breadcrumbPath: Crumb[];
+  editor: "new" | "classic";
+}) {
+  const requiredKeys = new Set(schema.required ?? []);
 
   const containerResolveType =
     typeof objValue.__resolveType === "string"
@@ -743,10 +830,21 @@ function SchemaFormBody({
     breadcrumbPath,
     fieldBreadcrumbPath,
   );
-  const fieldOnBreadcrumbChange =
-    consumedPrefix.length > 0 && onBreadcrumbChange
-      ? (next: Crumb[]) => onBreadcrumbChange([...consumedPrefix, ...next])
-      : onBreadcrumbChange;
+
+  const updateField = useStableCallback((key: string, fieldValue: unknown) => {
+    onChange(
+      fieldValue === undefined
+        ? withoutKey(objValue, key)
+        : { ...objValue, [key]: fieldValue },
+    );
+  });
+  const reportBreadcrumb = useStableCallback(
+    onBreadcrumbChange &&
+      ((next: Crumb[]) =>
+        onBreadcrumbChange(
+          consumedPrefix.length > 0 ? [...consumedPrefix, ...next] : next,
+        )),
+  );
   return (
     <div className="min-w-0 space-y-6" data-blocks-editor={editor}>
       {visibleKeys.map((key) => {
@@ -781,52 +879,119 @@ function SchemaFormBody({
         const needsAncestorCrumb =
           collidesWithSibling ||
           (consumedPrefix.length === 0 && ancestorCrumbSiblings.has(key));
-        // A block-ref container records ownership structurally on the item crumb (invisible, no back-through stop); object siblings keep the visible label crumb.
-        const fieldOnBreadcrumbChangeForKey =
-          needsAncestorCrumb && fieldOnBreadcrumbChange
-            ? propSchema.type === "block-ref"
-              ? (next: Crumb[]) =>
-                  fieldOnBreadcrumbChange(recordContainerOwner(key, next))
-              : (next: Crumb[]) =>
-                  fieldOnBreadcrumbChange(prependCrumbIfAbsent(label, next))
-            : fieldOnBreadcrumbChange;
-
         const isRequired = requiredKeys.has(key);
-        const field = renderField({
-          schema: propSchema,
-          value: objValue[key],
-          onChange: (val) => updateField(key, val),
-          path: fieldPath,
-          label,
-          required: isRequired,
-          breadcrumbPath: fieldBreadcrumbPath,
-          onBreadcrumbChange: fieldOnBreadcrumbChangeForKey,
-          hasSiblingDrillDownFields,
-          // When the trail narrows to a single field, the form is drilled into
-          // it — object fields then render flat (no wrapper header) so a deep
-          // drill shows just the leaf item's fields, not a stack of headers.
-          focused: activeKey === key,
-          meta,
-          decofile,
-          onSaveReferencedBlock,
-          containerResolveType,
-          previewBaseUrl,
-          onAddSectionItem,
-          onRequestAddSection,
-          sandbox,
-        });
-        if (field === null) return null;
-        // Only real object properties get the marker (see RequiredFieldProvider).
+        const posterKey =
+          propSchema.format === "video-uri"
+            ? posterSiblingKey(key, properties)
+            : null;
         return (
-          <RequiredFieldProvider
+          <SchemaFormField
             key={fieldPath}
+            fieldKey={key}
+            schema={propSchema}
+            value={objValue[key]}
+            updateField={updateField}
+            path={fieldPath}
+            label={label}
             required={isRequired}
             invalid={isRequired && isEmptyFieldValue(objValue[key])}
-          >
-            {field}
-          </RequiredFieldProvider>
+            breadcrumbPath={fieldBreadcrumbPath}
+            onBreadcrumbChange={reportBreadcrumb}
+            ancestorCrumb={needsAncestorCrumb}
+            hasSiblingDrillDownFields={hasSiblingDrillDownFields}
+            focused={activeKey === key}
+            meta={meta}
+            decofile={decofile}
+            onSaveReferencedBlock={onSaveReferencedBlock}
+            containerResolveType={containerResolveType}
+            previewBaseUrl={previewBaseUrl}
+            onAddSectionItem={onAddSectionItem}
+            onRequestAddSection={onRequestAddSection}
+            sandbox={sandbox}
+            onPosterChange={
+              posterKey && isEmptyFieldValue(objValue[posterKey])
+                ? (url) => updateField(posterKey, url)
+                : undefined
+            }
+          />
         );
       })}
     </div>
+  );
+}
+
+function SchemaFormField({
+  fieldKey,
+  updateField,
+  invalid,
+  ancestorCrumb,
+  schema,
+  value,
+  path,
+  label,
+  required = false,
+  breadcrumbPath,
+  onBreadcrumbChange,
+  hasSiblingDrillDownFields,
+  focused,
+  meta,
+  decofile,
+  onSaveReferencedBlock,
+  containerResolveType,
+  previewBaseUrl,
+  onAddSectionItem,
+  onRequestAddSection,
+  sandbox,
+  onPosterChange,
+}: Omit<FieldProps, "onChange"> & {
+  fieldKey: string;
+  updateField: (key: string, value: unknown) => void;
+  invalid: boolean;
+  /** Stamp this field on its descendants' trail (see SchemaFormFields). */
+  ancestorCrumb: boolean;
+}) {
+  // A block-ref container records ownership structurally on the item crumb (invisible, no back-through stop); object siblings keep the visible label crumb.
+  const fieldOnBreadcrumbChange =
+    ancestorCrumb && onBreadcrumbChange
+      ? schema.type === "block-ref"
+        ? (next: Crumb[]) =>
+            onBreadcrumbChange(recordContainerOwner(fieldKey, next))
+        : (next: Crumb[]) =>
+            onBreadcrumbChange(prependCrumbIfAbsent(label, next))
+      : onBreadcrumbChange;
+  const field = renderField({
+    schema,
+    value,
+    onChange: (val) => updateField(fieldKey, val),
+    path,
+    label,
+    required,
+    breadcrumbPath,
+    onBreadcrumbChange: fieldOnBreadcrumbChange,
+    hasSiblingDrillDownFields,
+    focused,
+    meta,
+    decofile,
+    onSaveReferencedBlock,
+    containerResolveType,
+    previewBaseUrl,
+    onAddSectionItem,
+    onRequestAddSection,
+    sandbox,
+    onPosterChange,
+  });
+  if (field === null) return null;
+  // Only real object properties get the marker (see RequiredFieldProvider).
+  return (
+    <RequiredFieldProvider required={required} invalid={invalid}>
+      {/* Addressable by path: content links reveal it, and its gutter button copies one. */}
+      <div
+        data-field-path={path}
+        className="relative min-w-0 scroll-my-6 [&:hover:not(:has([data-field-path]:hover))>[data-field-link]]:opacity-100 [&:not(:has(>:not([data-field-link])))]:hidden"
+      >
+        <CopyFieldLinkButton path={path} />
+        {field}
+      </div>
+    </RequiredFieldProvider>
   );
 }

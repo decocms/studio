@@ -29,15 +29,11 @@
  */
 
 import {
-  VOICE_MODE_PROMPT,
+  voiceModePrompt,
   voiceRequestContext,
   type VoiceTranscript,
 } from "@decocms/shared/voice";
 import { withVoiceResponseStyle } from "@/voice/prompt";
-import {
-  applySubsidizedBilling,
-  resolveSubsidizedPayer,
-} from "@/billing/subsidized-runs";
 import type { StudioContext } from "@/core/studio-context";
 import { PermanentRunError } from "@/core/dispatch-errors";
 import { NoResultError } from "kysely";
@@ -47,12 +43,19 @@ import {
   isUserPlanCredential,
   TASK_RUN_INSTRUCTIONS_KEY,
 } from "@/harnesses/claude-code-env";
-import { resolvePlanCredential } from "@/harnesses/plan-credential";
+import {
+  expireRejectedPlan,
+  resolvePlanCredential,
+  withPlanAuthRejection,
+} from "@/harnesses/plan-credential";
 import {
   harnessRunsInSandbox,
   isRunSuperseded,
+  RunDetachedError,
   SandboxDispatchClient,
 } from "@/harnesses/sandbox-dispatch-client";
+import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
+import { isUnattendedRun } from "@/harnesses/unattended-run";
 import { sandboxRunPrompt } from "@/harnesses/sandbox-run-prompt";
 import { markTurn } from "@/harnesses/turn-latency";
 import { withRunTitle } from "@/harnesses/sandbox-run-title";
@@ -70,6 +73,7 @@ import type {
 import { createSecretModelSource } from "@/harnesses/lib/types";
 import { streamDecopilot } from "@/harnesses/decopilot/stream";
 import { withHtmlArtifactPreviews } from "@/harnesses/html-artifact-watcher";
+import { withSandboxPrCapture } from "@/tools/task-board/sandbox-pr-capture";
 import { setDecopilotRunContext } from "@/harnesses/lib/decopilot/run-context";
 import type {
   DecopilotHttpMcpSource,
@@ -77,6 +81,7 @@ import type {
   HarnessWorkspace,
 } from "@/harnesses/lib/types";
 import { createProviderFromSecret } from "@/harnesses/lib/decopilot/provider-from-secret";
+import { TITLE_RESULT_CHUNK_TYPE } from "@/harnesses/lib/title-chunk";
 import { stringifyError } from "@/harnesses/lib/stream-error";
 import { DEFAULT_WINDOW_SIZE, generateMessageId } from "./constants";
 import { synthesizedErrorMessageId } from "./message-ids";
@@ -216,6 +221,12 @@ export interface AgentSandboxUiStreamInput {
   /** Mirrors `startSeq` into `ingestRun`'s contiguous-floor bookkeeping so the
    *  first chunk after a resume is treated as contiguous rather than a hole. */
   initialAckSeq?: number;
+  /**
+   * Reads `startSeq` again at the harness's first chunk. A recovered run can be
+   * dispatched while the previous worker still streams it: the daemon keeps this
+   * attempt waiting, and that worker publishes more chunks meanwhile.
+   */
+  readAckedSeq?: () => Promise<number>;
   /** Persist the contiguous floor as it advances; awaited per chunk. This is
    *  what makes `startSeq` available to the next attempt. */
   onPublished?: (seq: number) => void | Promise<void>;
@@ -246,9 +257,27 @@ export function buildAgentSandboxUiStream(
   async function* seqChunks(): AsyncGenerator<{
     seq: number;
     chunk: UIMessageChunk;
+    ackedSeq: number;
   }> {
+    let readAckedSeq = input.readAckedSeq;
+    let ackedSeq = 0;
     for await (const chunk of input.chunks) {
-      yield { seq: ++seq, chunk };
+      // Studio's own chunks can come before the daemon lets this attempt in.
+      if (
+        readAckedSeq &&
+        chunk.type !== "data-liveness" &&
+        chunk.type !== TITLE_RESULT_CHUNK_TYPE
+      ) {
+        // Joined mid-turn: the worker that just left may still be publishing
+        // the last chunks it read.
+        if (chunk.type !== "start") await sleep(1_000);
+        const latest = await readAckedSeq();
+        if (latest > seq) seq = ackedSeq = latest;
+        readAckedSeq = undefined;
+      }
+      // The log has the turn's `start`; a second one would rename its message.
+      if (ackedSeq > 0 && chunk.type === "start") continue;
+      yield { seq: ++seq, chunk, ackedSeq };
     }
   }
   return new ReadableStream({
@@ -286,12 +315,6 @@ export async function resolveSecretModelSource(
   organizationId: string,
   credentialId: string,
   modelId: string,
-  /** Subscription-billed runs (reports-task executions) swap the PAYER only:
-   *  the org's resolved model/provider run as-is on the org's subsidy key
-   *  (per-client gateway org — exact COGS attribution). Resolved ONCE per
-   *  dispatch by the caller and shared across slots; undefined leaves the
-   *  run on the org's own key. */
-  subsidyApiKey?: string,
 ): Promise<DecopilotSecretModelSource> {
   // Replace Kysely's raw NoResultError with a clear, permanent one (#2265) — any other rejection (a transient DB/vault failure) propagates unchanged.
   const { keyInfo, apiKey } = await ctx.storage.aiProviderKeys
@@ -303,14 +326,11 @@ export async function resolveSecretModelSource(
         `Model credential ${credentialId} was not found — configure a model provider before running this agent`,
       );
     });
-  const source = applySubsidizedBilling(
-    createSecretModelSource({
-      providerId: keyInfo.providerId,
-      apiKey,
-      modelId,
-    }),
-    subsidyApiKey,
-  );
+  const source = createSecretModelSource({
+    providerId: keyInfo.providerId,
+    apiKey,
+    modelId,
+  });
 
   // OpenRouter identifies the app by `HTTP-Referer` (that's what promotes a
   // request out of the "Unknown" bucket in its dashboard/rankings); `X-Title`
@@ -960,13 +980,6 @@ async function prepareRun(
     // credentials in parallel — one resolution per configured slot, each
     // against its own credential. The harness receives serializable secret
     // sources and reconstructs SDK providers inside the hosted harness.
-    // ONE subsidy resolution per dispatch, shared by every slot below —
-    // resolving per slot would N-way race the first-use key provisioning.
-    const subsidyApiKey = await resolveSubsidizedPayer(
-      ctx,
-      input.organizationId,
-      ctx.metadata?.runMetadata,
-    );
     // A user's own plan is not an org key: `userPlanCredential` below carries
     // it to the sandbox.
     const resolveSlot = (slot?: ModelSelection) =>
@@ -976,7 +989,6 @@ async function prepareRun(
             input.organizationId,
             slot.credentialId,
             slot.id,
-            subsidyApiKey,
           )
         : Promise.resolve(undefined);
     const [
@@ -1359,8 +1371,8 @@ async function prepareRun(
           {
             type: "text",
             text: voiceContext
-              ? `${VOICE_MODE_PROMPT}\n\n${voiceContext}`
-              : VOICE_MODE_PROMPT,
+              ? `${voiceModePrompt(harnessId)}\n\n${voiceContext}`
+              : voiceModePrompt(harnessId),
           },
         ],
       });
@@ -1438,6 +1450,7 @@ async function prepareRun(
           ? withVoiceResponseStyle(
               wireUserMessage,
               input.voiceMode === true,
+              harnessId,
               voiceContext,
             )
           : wireUserMessage,
@@ -1461,9 +1474,12 @@ async function prepareRun(
               sandboxRunPrompt({
                 mode: input.mode,
                 threadId: mem.thread.id,
-                agentId: input.agent.id,
                 userEmail: ctx.auth.user?.email,
                 userContext,
+                unattended: isUnattendedRun({
+                  runClass: ctx.metadata.runMetadata?.[RUN_CLASS_METADATA_KEY],
+                  thread: mem.thread,
+                }),
                 previewWatched,
               }),
             ]
@@ -1498,13 +1514,26 @@ async function prepareRun(
     // A Claude or Copilot plan — shared with the org, or the dispatcher's
     // own — outranks the org's thinking-slot key for a sandbox-hosted run.
     // Absent, expired or undecryptable falls back to the org credential.
-    const userPlanCredential = sandboxHosted
+    // Taken before the lookup: a plan re-linked after it is not the token
+    // this run used, so a rejection must not expire it.
+    const planResolvedAt = new Date();
+    const plan = sandboxHosted
       ? await resolvePlanCredential(
           ctx,
           input.organizationId,
           input.userId,
           harnessId,
         )
+      : null;
+    // The CLI reports a shared plan's auth failure as a bare 401, which reads
+    // as the dispatcher's own; record whose plan this run bills.
+    if (plan?.sharedBy) {
+      console.log(
+        `[plan] dispatch for user ${input.userId} uses ${plan.providerId} shared by user ${plan.sharedBy.userId}`,
+      );
+    }
+    const userPlanCredential = plan
+      ? { providerId: plan.providerId, apiKey: plan.apiKey }
       : null;
 
     const dispatchHarnessChunks =
@@ -1533,6 +1562,7 @@ async function prepareRun(
               ctx,
               harnessId,
               virtualMcpId: effectiveVirtualMcp.id,
+              triggerId: input.triggerId,
               fenceToken: runFenceToken,
               // Where its `starting-sandbox` stage goes — the same stream the
               // rest of the run's status chunks ride.
@@ -1579,8 +1609,16 @@ async function prepareRun(
           yield* rawHarnessChunks;
           return;
         }
+        // A plan whose token the provider refuses fails every run with a
+        // bare 401. Expire it so the next run falls back, and say so.
+        const planChecked = plan
+          ? withPlanAuthRejection(rawHarnessChunks, plan, () =>
+              expireRejectedPlan(ctx, plan, input.userId, planResolvedAt),
+            )
+          : rawHarnessChunks;
+        const chunks = withSandboxPrCapture(planChecked, ctx, mem.thread.id);
         // Decopilot titles inside its own loop; a sandbox harness has no such step.
-        yield* withRunTitle(withHtmlArtifactPreviews(rawHarnessChunks, ctx), {
+        yield* withRunTitle(withHtmlArtifactPreviews(chunks, ctx), {
           currentThreadTitle: mem.thread.title,
           isSubagent: input.isSubagent === true,
           userText: materializedRequestMessage.parts
@@ -1656,6 +1694,8 @@ async function prepareRun(
           ? {
               startSeq: resumeFromSeq,
               initialAckSeq: resumeFromSeq,
+              readAckedSeq: () =>
+                ctx.storage.threads.getAckedSeq(mem.thread.id),
               onPublished: (seq: number) =>
                 ctx.storage.threads.bumpAckedSeq(
                   mem.thread.id,
@@ -1803,6 +1843,8 @@ async function prepareRun(
               });
               return;
             }
+            // Still running in its sandbox; another pod continues it.
+            if (error instanceof RunDetachedError) return;
             // A takeover is the successor's terminal to write, not ours.
             if (isRunSuperseded(error)) {
               console.log(

@@ -14,6 +14,8 @@
  * The API registry metadata test verifies they match.
  */
 
+import { APP_DEFAULT_MEMBER_PERMISSIONS } from "../app-catalog";
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -59,7 +61,21 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_SETTINGS_GET",
   "ORGANIZATION_SETTINGS_UPDATE",
   "ORGANIZATION_BLOCKS_EDITOR_SET",
+  "ORGANIZATION_PLAN_OBJECTIVE_SET",
+  "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+  "ORGANIZATION_INGESTION_CONSENT_GET",
+  "ORGANIZATION_INGESTION_CONSENT_SET",
+  "PLAN_CASE_NEXT_QUESTION",
+  "PLAN_GOAL_LIST",
+  "PLAN_GOAL_CREATE",
+  "PLAN_GOAL_UPDATE",
+  "PLAN_GOAL_ARCHIVE",
+  "PLAN_ACTIVE_GOAL_SET",
+  "PLAN_GOAL_CASE_RECORD",
+  "PLAN_GOAL_CASES",
+  "PLAN_GOAL_SUGGEST",
   "ORGANIZATION_HAS_SITE",
+  "SITE_SLUG_CHECK",
   "BLOG_SITE_GROUND",
   "BLOG_SITE_CATALOGUE",
   "BLOG_BRAND_EXTRACT",
@@ -78,20 +94,28 @@ const ALL_TOOL_NAMES = [
   "ORGANIZATION_JOIN_REQUEST_LIST",
   "ORGANIZATION_JOIN_REQUEST_APPROVE",
   "ORGANIZATION_JOIN_REQUEST_DENY",
+  "ORGANIZATION_INVITE_LINK_CREATE",
+  "ORGANIZATION_INVITE_LINK_LIST",
+  "ORGANIZATION_INVITE_LINK_REVOKE",
   "ORGANIZATION_MEMBER_ADD",
   "ORGANIZATION_MEMBER_REMOVE",
   "ORGANIZATION_MEMBER_LIST",
   "ORGANIZATION_MEMBER_UPDATE_ROLE",
+  "ORGANIZATION_ROLE_GET",
+  "ORGANIZATION_ROLE_CREATE",
+  "ORGANIZATION_ROLE_UPDATE",
   "ORGANIZATION_BILLING_CHECKOUT_START",
+  "ORGANIZATION_BILLING_GET",
   "ORGANIZATION_BILLING_PORTAL",
   "ORGANIZATION_BILLING_PLAN_PRICES",
-  "ORGANIZATION_TASK_QUOTA_GET",
   // Legacy deco.cx infra billing
   "INFRA_BILLING_SITES_LIST",
   "INFRA_BILLING_GET",
   "INFRA_BILLING_PORTAL",
   // Customer data lake
   "CUSTOMER_LAKE_QUERY",
+  // Site analytics
+  "ANALYTICS_INSTALL",
   // Connection tools
   "COLLECTION_CONNECTIONS_CREATE",
   "COLLECTION_CONNECTIONS_LIST",
@@ -106,6 +130,25 @@ const ALL_TOOL_NAMES = [
   "REPORTS_BIND",
   "REPORTS_CONNECTION_STATUS",
   "REPORTS_SET_REPOSITORY",
+  "PLAN_DIAGNOSIS_SETUP",
+  "PLAN_DIAGNOSIS_STATUS",
+  "PLAN_UX_SITE_PROFILE_GET",
+  "PLAN_UX_SITE_PROFILE_UPDATE",
+  "PLAN_UX_SITE_SOURCES_DETECT",
+  "PLAN_UX_STORE_VIEW",
+  "PLAN_UX_SITE_RUN_LIST",
+  "PLAN_UX_SITE_RUN_GET",
+  "PLAN_UX_DIAGNOSIS_LIST",
+  "PLAN_UX_DIAGNOSIS_GET",
+  "PLAN_UX_OPPORTUNITY_GET",
+  "PLAN_UX_DOSSIER_GET",
+  "PLAN_UX_HYPOTHESIS_STATUS_UPDATE",
+  "PLAN_UX_QUEUE_LIST",
+  "PLAN_UX_KNOWLEDGE_LIST",
+  "PLAN_UX_KNOWLEDGE_UPSERT",
+  "PLAN_UX_KNOWLEDGE_ACTIVE_SET",
+  "PLAN_UX_DIAGNOSIS_START",
+  "PLAN_UX_HYPOTHESES_VERIFY",
   // Virtual MCP tools
   "COLLECTION_VIRTUAL_MCP_CREATE",
   "COLLECTION_VIRTUAL_MCP_LIST",
@@ -127,6 +170,11 @@ const ALL_TOOL_NAMES = [
   "USER_GET",
   "USER_MODEL_PREFERENCES_GET",
   "USER_MODEL_PREFERENCES_UPDATE",
+  // Project draft tools
+  "PROJECT_DRAFT_LIST",
+  "PROJECT_DRAFT_ADD",
+  "PROJECT_DRAFT_UPDATE",
+  "PROJECT_DRAFT_REMOVE",
   // Project sidebar tools
   "SIDEBAR_GET",
   "PROJECT_FOLDERS_SET",
@@ -166,6 +214,8 @@ const ALL_TOOL_NAMES = [
   "AUTOMATION_TRIGGER_ROTATE_TOKEN",
   "AUTOMATION_RUN",
   "AUTOMATION_RUN_STATS",
+  "AUTOMATION_DEX_CHANNELS_GET",
+  "AUTOMATION_DEX_CHANNELS_SET",
   // Virtual MCP plugin config and pinned views tools
   "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
   "VIRTUAL_MCP_LAST_USED_LIST",
@@ -189,6 +239,8 @@ const ALL_TOOL_NAMES = [
   "AI_PLAN_LIST",
   "AI_PLAN_SET",
   "AI_PLAN_INVOICE_UPGRADE",
+  "AI_CREDITS_INVOICE_STATUS",
+  "AI_CREDITS_INVOICE_TOPUP",
 
   // Claude subscription (per-user OAuth credential for the claude-code harness)
   "CODEX_SUBSCRIPTION_CONNECT",
@@ -209,6 +261,7 @@ const ALL_TOOL_NAMES = [
   // Secrets vault tools
   "SECRET_CREATE",
   "SECRET_LIST",
+  "SECRET_DELETE",
 
   // File config tools (org-scoped S3 bucket configurations)
   "FILE_CONFIG_CREATE",
@@ -216,6 +269,7 @@ const ALL_TOOL_NAMES = [
   "FILE_CONFIG_UPDATE",
   "FILE_CONFIG_DELETE",
   "FILE_OBJECTS_LIST",
+  "FILE_VTEX_MEDIA_LIST",
   "FILE_OBJECT_DELETE",
   "FILE_OBJECT_UPLOAD",
 
@@ -229,15 +283,7 @@ const ALL_TOOL_NAMES = [
   "ORG_REPO_SYNC_DELETE",
   "ORG_REPO_SYNC_RUN",
 
-  // Per-org Jira integration (pull sync into the task board)
-  "JIRA_INTEGRATION_GET",
-  "JIRA_INTEGRATION_UPSERT",
-  "JIRA_INTEGRATION_DELETE",
-  "JIRA_BOARDS_LIST",
-  "JIRA_BOARD_COLUMNS_LIST",
-  "JIRA_AUTOMATION_LIST",
-  "JIRA_AUTOMATION_UPSERT",
-  "JIRA_RUN_START",
+  // Jira: what a run reaches the org's Jira site with
   "JIRA_ISSUE_GET",
   "JIRA_COMMENT_ADD",
   "JIRA_ISSUE_TRANSITION",
@@ -268,6 +314,7 @@ const ALL_TOOL_NAMES = [
   // VM tools (app-only)
   "SANDBOX_START",
   "SANDBOX_DELETE",
+  "THREAD_SANDBOX_START",
 
   // GitHub App installations (app-only)
   "GITHUB_LIST_USER_ORGS",
@@ -285,11 +332,14 @@ const ALL_TOOL_NAMES = [
   "REPOSITORY_DEPLOYS_LIST",
   "REPOSITORY_DELETE",
   "REPOSITORY_SEARCH_BRANCHES",
+  "REPOSITORY_READ_FILE",
+  "REPOSITORY_COMMIT_FILES",
 
   // Change requests — pull requests on GitHub, merge requests on GitLab (app-only)
   "CHANGE_REQUEST_STATE",
   "CHANGE_REQUEST_LAST_MERGED",
   "CHANGE_REQUEST_LIST_OPEN",
+  "CHANGE_REQUEST_DEPLOYMENT",
   "CHANGE_REQUEST_CHECK_LOG",
   "CHANGE_REQUEST_OPEN",
   "CHANGE_REQUEST_MERGE",
@@ -345,6 +395,7 @@ const ALL_TOOL_NAMES = [
   "THREAD_ANALYTICS_ERRORS",
   "TASK_ADD_REPO",
   "generate_image",
+  "generate_text",
   "web_search",
   "deep_research",
   "suggest_task",
@@ -354,6 +405,47 @@ const ALL_TOOL_NAMES = [
   "NOTIFICATION_MARK_READ",
   "NOTIFICATION_SUBSCRIPTION_SET",
   "NOTIFICATION_SUBSCRIPTION_LIST",
+  "ALERTS_LIST",
+  "ALERT_ACK",
+  "ALERT_RULES_LIST",
+  "ALERT_RULE_UPDATE",
+  "PERMISSION_REQUEST_CREATE",
+  "PERMISSION_REQUEST_GET",
+  "PERMISSION_REQUEST_LIST",
+  "PERMISSION_REQUEST_DECIDE",
+  "PERMISSION_REQUEST_CLAIM_KEY",
+  "PERMISSION_REQUEST_GRANT_CONNECTION",
+  "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+  "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+  "CHANNEL_ACCOUNT_CLAIM_GET",
+  "CHANNEL_ACCOUNT_CONNECT",
+  "CHANNEL_ACCOUNT_LIST",
+  "CHANNEL_ACCOUNT_DISCONNECT",
+  "CHANNELS_CONNECTION_CREATE",
+  "CHANNELS_CONNECTION_ADD",
+  "CHANNELS_CONNECTION_ROTATE_TOKEN",
+  "CHANNELS_CONNECTION_LIST",
+  "CHANNELS_CONNECTION_GET",
+  "CHANNELS_CONNECTION_DELETE",
+  "CHANNELS_CONVERSATION_LIST",
+  "CHANNELS_MESSAGE_LIST",
+  "CHANNELS_MESSAGE_SEARCH",
+  "CHANNELS_MESSAGE_FEED",
+  "CHANNELS_ACTION_LIST",
+  "CHANNELS_EVENT_LIST",
+  "CHANNELS_ACTION_CALL",
+  "CHANNELS_ACTION_SEND",
+  "CHANNELS_FOLLOW_UP_SCHEDULE",
+  "CHANNELS_LABEL_LIST",
+  "CHANNELS_LABEL_CREATE",
+  "CHANNELS_LABEL_DELETE",
+  "CHANNELS_CONVERSATION_LABEL",
+  "CHANNELS_CONVERSATION_DISPATCHER_SET",
+  "CHANNELS_CONNECTION_POLICY_GET",
+  "CHANNELS_CONNECTION_POLICY_SET",
+  "CHANNELS_SHARE_KEY_CREATE",
+  "CHANNELS_SHARE_KEY_LIST",
+  "CHANNELS_SHARE_KEY_REVOKE",
 ] as const;
 
 /**
@@ -420,6 +512,73 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "ORGANIZATION_BLOCKS_EDITOR_SET",
     description: "Switch the organization's blocks editor",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_PLAN_OBJECTIVE_SET",
+    description: "Set the store goal shown on the Plan page",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+    description:
+      "Find the store goal in what the brand's people wrote and said",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_GET",
+    description: "See whether store data may be ingested, and who decided",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INGESTION_CONSENT_SET",
+    description: "Allow or stop the ingestion of store data",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_CASE_NEXT_QUESTION",
+    description: "Pick the next question of the Plan page's guided intro",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_LIST",
+    description: "List the organization's Plan goals",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_CREATE",
+    description: "Add a Plan goal",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_UPDATE",
+    description: "Reword a Plan goal",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_ARCHIVE",
+    description: "Archive a Plan goal",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_ACTIVE_GOAL_SET",
+    description: "Pick the Plan goal you work toward",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_CASE_RECORD",
+    description: "Record which Plan goal a business case went toward",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_CASES",
+    description: "List the business cases toward a Plan goal",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_GOAL_SUGGEST",
+    description:
+      "Suggest Plan goals from what the brand's people wrote and said",
     category: "Organizations",
   },
   {
@@ -522,6 +681,22 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "ORGANIZATION_INVITE_LINK_CREATE",
+    description: "Create a 24-hour link that lets anyone join the organization",
+    category: "Organizations",
+    dangerous: true,
+  },
+  {
+    name: "ORGANIZATION_INVITE_LINK_LIST",
+    description: "List active invite links",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_INVITE_LINK_REVOKE",
+    description: "Revoke an invite link",
+    category: "Organizations",
+  },
+  {
     name: "ORGANIZATION_MEMBER_ADD",
     description: "Add members",
     category: "Organizations",
@@ -543,10 +718,32 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Organizations",
   },
   {
+    name: "ORGANIZATION_ROLE_GET",
+    description: "Read a custom role's permissions",
+    category: "Organizations",
+  },
+  {
+    name: "ORGANIZATION_ROLE_CREATE",
+    description: "Create a custom role",
+    category: "Organizations",
+    dangerous: true,
+  },
+  {
+    name: "ORGANIZATION_ROLE_UPDATE",
+    description: "Edit a custom role's permissions",
+    category: "Organizations",
+    dangerous: true,
+  },
+  {
     name: "ORGANIZATION_BILLING_CHECKOUT_START",
     description: "Start the org subscription checkout",
     category: "Organizations",
     dangerous: true,
+  },
+  {
+    name: "ORGANIZATION_BILLING_GET",
+    description: "Get the org's Stripe billing state",
+    category: "Organizations",
   },
   {
     name: "ORGANIZATION_BILLING_PORTAL",
@@ -556,11 +753,6 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "ORGANIZATION_BILLING_PLAN_PRICES",
     description: "Read each plan's monthly price from Stripe",
-    category: "Organizations",
-  },
-  {
-    name: "ORGANIZATION_TASK_QUOTA_GET",
-    description: "Get the org's auto-task quota usage",
     category: "Organizations",
   },
   // Legacy deco.cx infra billing
@@ -585,9 +777,20 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Monitoring",
   },
   {
+    name: "ANALYTICS_INSTALL",
+    description:
+      "Delegate adding Deco Analytics to a site's code to the Super Agent",
+    category: "Monitoring",
+  },
+  {
     name: "ORGANIZATION_HAS_SITE",
     description:
       "Whether this organization owns at least one legacy deco.cx site",
+    category: "Organizations",
+  },
+  {
+    name: "SITE_SLUG_CHECK",
+    description: "Whether a site slug is free for a new site (read-only)",
     category: "Organizations",
   },
   // Connection tools
@@ -656,6 +859,102 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "REPORTS_SET_REPOSITORY",
     description: "Set the Deco Score repository",
     category: "Connections",
+  },
+  {
+    name: "PLAN_DIAGNOSIS_SETUP",
+    description: "Connect the Plan page's store diagnosis to BigQuery",
+    category: "Connections",
+  },
+  {
+    name: "PLAN_DIAGNOSIS_STATUS",
+    description: "Read whether the Plan page's store diagnosis is set up",
+    category: "Connections",
+  },
+  {
+    name: "PLAN_UX_SITE_PROFILE_GET",
+    description: "Read the store profile of the Plan page's diagnosis",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_SITE_PROFILE_UPDATE",
+    description:
+      "Set the store's domain and competitors for the Plan page's diagnosis",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_SITE_SOURCES_DETECT",
+    description: "Find the store among the organization's site projects",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_STORE_VIEW",
+    description: "Read the store at a glance on the Plan page",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_SITE_RUN_LIST",
+    description: "List the store diagnosis runs",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_SITE_RUN_GET",
+    description: "Read one store diagnosis run",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_DIAGNOSIS_LIST",
+    description: "List the store diagnoses",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_DIAGNOSIS_GET",
+    description: "Read one store diagnosis",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_OPPORTUNITY_GET",
+    description: "Read one opportunity of the store diagnosis",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_DOSSIER_GET",
+    description: "Read a hypothesis dossier",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_HYPOTHESIS_STATUS_UPDATE",
+    description: "Approve or dismiss a store diagnosis hypothesis",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_QUEUE_LIST",
+    description: "List the hypotheses approved for testing",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_KNOWLEDGE_LIST",
+    description: "List the store diagnosis knowledge base",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_KNOWLEDGE_UPSERT",
+    description: "Add or edit the store's knowledge",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_KNOWLEDGE_ACTIVE_SET",
+    description: "Turn an entry of the store's knowledge on or off",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_DIAGNOSIS_START",
+    description: "Start a store diagnosis run on the Plan page",
+    category: "Organizations",
+  },
+  {
+    name: "PLAN_UX_HYPOTHESES_VERIFY",
+    description: "Verify a store diagnosis's hypotheses again",
+    category: "Organizations",
   },
   // Virtual MCP tools
   {
@@ -746,6 +1045,27 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "USER_MODEL_PREFERENCES_UPDATE",
     description: "Set the calling user's chat tier → model overrides",
     category: "Users",
+  },
+  // Project draft tools
+  {
+    name: "PROJECT_DRAFT_LIST",
+    description: "List a project's drafts",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_ADD",
+    description: "List a branch as a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_UPDATE",
+    description: "Rename a project's draft",
+    category: "Virtual MCPs",
+  },
+  {
+    name: "PROJECT_DRAFT_REMOVE",
+    description: "Take a draft off a project's list",
+    category: "Virtual MCPs",
   },
   // Project sidebar tools
   {
@@ -928,6 +1248,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     description: "View aggregated run counts and token/cost for an automation",
     category: "Automations",
   },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_GET",
+    description: "View where the built-in Dex automation answers",
+    category: "Automations",
+  },
+  {
+    name: "AUTOMATION_DEX_CHANNELS_SET",
+    description: "Turn the built-in Dex automation on or off per channel",
+    category: "Automations",
+  },
   // Virtual MCP plugin config and pinned views tools
   {
     name: "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
@@ -1090,6 +1420,16 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     description: "Move the organization to a paid plan billed on its invoice",
     category: "AI Providers",
   },
+  {
+    name: "AI_CREDITS_INVOICE_STATUS",
+    description: "Whether AI credits can go on the organization's invoice",
+    category: "AI Providers",
+  },
+  {
+    name: "AI_CREDITS_INVOICE_TOPUP",
+    description: "Add AI credits billed on the organization's invoice",
+    category: "AI Providers",
+  },
   // Secrets tools
   {
     name: "SECRET_CREATE",
@@ -1099,6 +1439,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "SECRET_LIST",
     description: "List secrets visible to the caller (no values returned)",
+    category: "Secrets",
+  },
+  {
+    name: "SECRET_DELETE",
+    description: "Delete a secret from the credential vault",
     category: "Secrets",
   },
   // File config tools
@@ -1143,46 +1488,6 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     name: "ORG_REPO_SYNC_RUN",
     description: "Sync a repository into its volume right now",
     category: "File Configs",
-  },
-  {
-    name: "JIRA_INTEGRATION_GET",
-    description: "Get the org's Jira integration config",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_UPSERT",
-    description: "Connect or update the org's Jira integration",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_INTEGRATION_DELETE",
-    description: "Disconnect Jira (already-synced cards are kept)",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARDS_LIST",
-    description: "List Jira boards visible to the connected credentials",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_BOARD_COLUMNS_LIST",
-    description: "List a Jira board's columns and statuses for the mapping",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_LIST",
-    description: "List the automations Jira status changes fire",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_AUTOMATION_UPSERT",
-    description: "Fire an automation on issues entering a Jira status",
-    category: "Jira",
-  },
-  {
-    name: "JIRA_RUN_START",
-    description: "Fire an automation on Jira issues now",
-    category: "Jira",
   },
   {
     name: "JIRA_ISSUE_GET",
@@ -1234,6 +1539,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "FILE_OBJECTS_LIST",
     description: "List existing objects in a configured bucket",
+    category: "File Configs",
+  },
+  {
+    name: "FILE_VTEX_MEDIA_LIST",
+    description:
+      "List the images and videos in a project's VTEX Multimedia gallery",
     category: "File Configs",
   },
   {
@@ -1337,6 +1648,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "VM",
   },
   {
+    name: "THREAD_SANDBOX_START",
+    description: "Start or resume a chat's sandbox VM",
+    category: "VM",
+  },
+  {
     name: "GITHUB_LIST_USER_ORGS",
     description: "List GitHub user's personal account and organizations",
     category: "GitHub",
@@ -1390,6 +1706,17 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Git",
   },
   {
+    name: "REPOSITORY_READ_FILE",
+    description: "Read one file's text at a branch or commit",
+    category: "Git",
+  },
+  {
+    name: "REPOSITORY_COMMIT_FILES",
+    description:
+      "Write files to a new or known branch in one commit, never the default branch",
+    category: "Git",
+  },
+  {
     name: "CHANGE_REQUEST_STATE",
     description:
       "Read a branch's change request with its CI runs, review state and comments",
@@ -1404,6 +1731,11 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "CHANGE_REQUEST_LIST_OPEN",
     description: "List a repository's open change requests",
+    category: "Git",
+  },
+  {
+    name: "CHANGE_REQUEST_DEPLOYMENT",
+    description: "Read a commit's deployment and its preview URL",
     category: "Git",
   },
   {
@@ -1551,6 +1883,228 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     description: "List the users following a task board item",
     category: "Task Board",
   },
+  {
+    name: "PERMISSION_REQUEST_CREATE",
+    description: "Ask for permissions you lack and get a link to send",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_GET",
+    description: "Read a permission request",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_LIST",
+    description: "List your permission requests and the ones you can decide",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_DECIDE",
+    description: "Approve or deny a permission request",
+    category: "Users",
+    dangerous: true,
+  },
+  {
+    name: "PERMISSION_REQUEST_CLAIM_KEY",
+    description: "Take the key an approved permission request minted for you",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_GRANT_CONNECTION",
+    description: "Give a bot the connection it created, once you connect it",
+    category: "Users",
+    dangerous: true,
+  },
+  {
+    name: "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+    description: "See which bot a connected connection would go to",
+    category: "Users",
+  },
+  {
+    name: "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+    description: "Tell a bot the connection it created is already connected",
+    category: "Users",
+  },
+  {
+    name: "CHANNEL_ACCOUNT_CLAIM_GET",
+    description: "Read a link to connect a channel account",
+    category: "Users",
+  },
+  {
+    name: "CHANNEL_ACCOUNT_CONNECT",
+    description: "Connect a channel account to you",
+    category: "Users",
+  },
+  {
+    name: "CHANNEL_ACCOUNT_LIST",
+    description: "List the channel accounts connected to you",
+    category: "Users",
+  },
+  {
+    name: "CHANNEL_ACCOUNT_DISCONNECT",
+    description: "Disconnect one of your channel accounts",
+    category: "Users",
+  },
+  {
+    name: "CHANNELS_CONNECTION_CREATE",
+    description: "Connect a channel account and issue its ingestion token",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_ADD",
+    description: "Add a channel with a channel key you were given",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_ROTATE_TOKEN",
+    description: "Issue a new ingestion token for a channel connection",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONNECTION_LIST",
+    description: "List the organization's channel connections",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_GET",
+    description: "Get a channel connection with its counts and sync state",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_DELETE",
+    description: "Delete a channel connection and everything it brought in",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONVERSATION_LIST",
+    description: "List channel conversations",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_MESSAGE_LIST",
+    description: "Read a channel conversation's messages",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_MESSAGE_SEARCH",
+    description: "Search channel messages",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_MESSAGE_FEED",
+    description: "Read channel messages across conversations in time order",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_ACTION_LIST",
+    description: "List what a channel connection's worker can do",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_EVENT_LIST",
+    description: "List the events a channel connection emits",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_ACTION_CALL",
+    description: "Run a channel worker's setup action",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_ACTION_SEND",
+    description: "Send, react to, edit or cancel a message through a channel",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_FOLLOW_UP_SCHEDULE",
+    description: "Schedule a message to send to a channel conversation later",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_LABEL_LIST",
+    description: "List the organization's channel labels",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_LABEL_CREATE",
+    description: "Create a channel label key or value",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_LABEL_DELETE",
+    description: "Delete a channel label key or value",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONVERSATION_LABEL",
+    description: "Label a channel conversation and set its visibility",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
+    description: "Turn a channel conversation's dispatcher on or off",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_CONNECTION_POLICY_GET",
+    description:
+      "Get whose messages a channel connection offers to automations",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_CONNECTION_POLICY_SET",
+    description:
+      "Set whose messages a channel connection offers to automations",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_SHARE_KEY_CREATE",
+    description:
+      "Create a key another organization uses to read, and optionally post to, labeled conversations",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_SHARE_KEY_LIST",
+    description: "List the channel share keys you created",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_SHARE_KEY_REVOKE",
+    description: "Revoke a channel share key you created",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "ALERTS_LIST",
+    description: "List the organization's alerts",
+    category: "Monitoring",
+  },
+  {
+    name: "ALERT_ACK",
+    description: "Acknowledge an alert",
+    category: "Monitoring",
+  },
+  {
+    name: "ALERT_RULES_LIST",
+    description: "List the alert rules and their thresholds",
+    category: "Monitoring",
+  },
+  {
+    name: "ALERT_RULE_UPDATE",
+    description: "Set an alert rule's thresholds",
+    category: "Monitoring",
+  },
+
   {
     name: "TASK_BOARD_ACTIVITY_LIST",
     description: "List a task board item's change history",
@@ -1735,6 +2289,12 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     category: "Chat",
   },
   {
+    name: "generate_text",
+    description:
+      "Generate text, or read images, with the organization's chat model",
+    category: "Chat",
+  },
+  {
     name: "web_search",
     description: "Search the web and synthesize a short cited answer",
     category: "Chat",
@@ -1810,6 +2370,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_LIST",
       "COLLECTION_VIRTUAL_MCP_GET",
       "VIRTUAL_MCP_LAST_USED_LIST",
+      "PROJECT_DRAFT_LIST",
       // Project sidebar: org folders are readable, pins/hides are the caller's own.
       "SIDEBAR_GET",
       "SIDEBAR_PREFERENCES_SET",
@@ -1819,6 +2380,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_GET",
       "AUTOMATION_LIST",
       "AUTOMATION_RUN_STATS",
+      "AUTOMATION_DEX_CHANNELS_GET",
       // View AI providers (read-only — every member needs to know which
       // providers are configured so chat / agents can use them). KEY_LIST
       // returns metadata only (no secret material); CREDITS is the balance
@@ -1845,9 +2407,12 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "GET_OBJECT_METADATA",
       "GET_PRESIGNED_URL",
       "PUT_PRESIGNED_URL",
-      // Browse files in a configured bucket (file picker in the sandbox /
-      // content editor). Lists object keys only — no credentials returned.
+      // The CMS picker needs bucket metadata before it can list objects.
+      // Neither listing returns credentials.
+      "FILE_CONFIG_LIST",
       "FILE_OBJECTS_LIST",
+      // The Assets screen lists the project's VTEX gallery next to the bucket.
+      "FILE_VTEX_MEDIA_LIST",
       // Read-only list of synced repos — every member needs it so the
       // Library can mark mirror volumes read-only (management stays gated
       // behind file-configs:manage).
@@ -1855,6 +2420,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       // Sandbox previews, and the branch picker that feeds them
       "SANDBOX_START",
       "SANDBOX_DELETE",
+      "THREAD_SANDBOX_START",
       "REPOSITORY_SEARCH_BRANCHES",
       // Repo picker reads: which accounts/repos exist and what can be connected
       "GIT_PROVIDER_CAPABILITIES",
@@ -1865,6 +2431,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANGE_REQUEST_STATE",
       "CHANGE_REQUEST_LAST_MERGED",
       "CHANGE_REQUEST_LIST_OPEN",
+      "CHANGE_REQUEST_DEPLOYMENT",
       "CHANGE_REQUEST_CHECK_LOG",
       // Cross-resource discovery / command palette
       "GLOBAL_SEARCH",
@@ -1877,8 +2444,51 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "USER_GET",
       // Boolean "org owns a legacy site" (no slugs) — gates the home's CMS-training card.
       "ORGANIZATION_HAS_SITE",
+      // Is a site slug free (slugs are global)? Yes/no and a coarse reason only.
+      "SITE_SLUG_CHECK",
       // Any member picks the org's blocks editor; writes only that one flag.
       "ORGANIZATION_BLOCKS_EDITOR_SET",
+      // Any member states the store goal on the Plan page; writes only that.
+      "ORGANIZATION_PLAN_OBJECTIVE_SET",
+      // Any member asks the AI for the store goal; proposes, never saves.
+      "ORGANIZATION_PLAN_OBJECTIVE_FIND",
+      // Any member decides for the org; who did is kept and shown.
+      "ORGANIZATION_INGESTION_CONSENT_GET",
+      "ORGANIZATION_INGESTION_CONSENT_SET",
+      // Any member starts a business case; asks the fast tier, saves nothing.
+      "PLAN_CASE_NEXT_QUESTION",
+      // Any member reads, adds and picks Plan goals; rewording or archiving
+      // one is checked against its creator inside the handler.
+      "PLAN_GOAL_LIST",
+      "PLAN_GOAL_CREATE",
+      "PLAN_GOAL_UPDATE",
+      "PLAN_GOAL_ARCHIVE",
+      "PLAN_ACTIVE_GOAL_SET",
+      "PLAN_GOAL_CASE_RECORD",
+      "PLAN_GOAL_CASES",
+      // Any member asks the AI for goals; proposes, never saves.
+      "PLAN_GOAL_SUGGEST",
+      // Any member on the Plan page sees whether its diagnosis is set up.
+      "PLAN_DIAGNOSIS_STATUS",
+      // Any member on the Plan page reads the built-in diagnosis, sets the
+      // store, decides hypotheses and keeps the store's knowledge.
+      "PLAN_UX_SITE_PROFILE_GET",
+      "PLAN_UX_SITE_PROFILE_UPDATE",
+      "PLAN_UX_SITE_SOURCES_DETECT",
+      "PLAN_UX_STORE_VIEW",
+      "PLAN_UX_SITE_RUN_LIST",
+      "PLAN_UX_SITE_RUN_GET",
+      "PLAN_UX_DIAGNOSIS_LIST",
+      "PLAN_UX_DIAGNOSIS_GET",
+      "PLAN_UX_OPPORTUNITY_GET",
+      "PLAN_UX_DOSSIER_GET",
+      "PLAN_UX_HYPOTHESIS_STATUS_UPDATE",
+      "PLAN_UX_QUEUE_LIST",
+      "PLAN_UX_KNOWLEDGE_LIST",
+      "PLAN_UX_KNOWLEDGE_UPSERT",
+      "PLAN_UX_KNOWLEDGE_ACTIVE_SET",
+      "PLAN_UX_DIAGNOSIS_START",
+      "PLAN_UX_HYPOTHESES_VERIFY",
       // Chat threads — talking to an agent is the most basic usage of the
       // product, so every member can CRUD their OWN threads. Per-thread access
       // is scoped at the handler level (you only see your own threads unless
@@ -1900,6 +2510,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "TASK_BOARD_PROMPT_DELETE",
       "TASK_BOARD_ITEM_PRS_GET",
       "TASK_BOARD_PREVIEW_PROBE",
+      // A card for the Super Agent like any other, on a site the org owns.
+      "ANALYTICS_INSTALL",
       "TASK_BOARD_ITEM_RERUN",
       "TASK_BOARD_RUN_REVIEWER",
       "TASK_BOARD_REVIEW_DECISION",
@@ -1936,8 +2548,30 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "NOTIFICATION_MARK_READ",
       "NOTIFICATION_SUBSCRIPTION_SET",
       "NOTIFICATION_SUBSCRIPTION_LIST",
+      // Anyone asks; approving still needs the permissions themselves (and
+      // owner/admin for a role), checked per request in the handler.
+      "PERMISSION_REQUEST_CREATE",
+      "PERMISSION_REQUEST_GET",
+      "PERMISSION_REQUEST_LIST",
+      "PERMISSION_REQUEST_DECIDE",
+      "PERMISSION_REQUEST_CLAIM_KEY",
+      "PERMISSION_REQUEST_GRANT_CONNECTION",
+      "PERMISSION_REQUEST_CONNECTION_GRANTEE",
+      "PERMISSION_REQUEST_ANNOUNCE_CONNECTION",
+      // A member's own channel accounts never reach another member's.
+      "CHANNEL_ACCOUNT_CLAIM_GET",
+      "CHANNEL_ACCOUNT_CONNECT",
+      "CHANNEL_ACCOUNT_LIST",
+      "CHANNEL_ACCOUNT_DISCONNECT",
+      // Every member sees the org's alerts and can ack them.
+      "ALERTS_LIST",
+      "ALERT_ACK",
+      "ALERT_RULES_LIST",
+      "ALERT_RULE_UPDATE",
       // Chat tools Decopilot ran for every member as built-ins.
       "generate_image",
+      // The same for apps reading or writing text on the org's chat model.
+      "generate_text",
       "web_search",
       "deep_research",
       "suggest_task",
@@ -1962,14 +2596,6 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_DOMAIN_UPDATE",
       "ORGANIZATION_DOMAIN_VERIFY",
       "ORGANIZATION_DOMAIN_REMOVE",
-      "JIRA_INTEGRATION_GET",
-      "JIRA_INTEGRATION_UPSERT",
-      "JIRA_INTEGRATION_DELETE",
-      "JIRA_BOARDS_LIST",
-      "JIRA_BOARD_COLUMNS_LIST",
-      "JIRA_AUTOMATION_LIST",
-      "JIRA_AUTOMATION_UPSERT",
-      "JIRA_RUN_START",
     ],
   },
   {
@@ -1982,11 +2608,15 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_MEMBER_ADD",
       "ORGANIZATION_MEMBER_REMOVE",
       "ORGANIZATION_MEMBER_UPDATE_ROLE",
+      // Editing a custom role also needs owner or admin, as in Settings → Roles.
+      "ORGANIZATION_ROLE_GET",
+      "ORGANIZATION_ROLE_CREATE",
+      "ORGANIZATION_ROLE_UPDATE",
       // The org's plan subscription and billing — the same trust tier as
       // adding/removing a member.
       "ORGANIZATION_BILLING_CHECKOUT_START",
+      "ORGANIZATION_BILLING_GET",
       "ORGANIZATION_BILLING_PORTAL",
-      "ORGANIZATION_TASK_QUOTA_GET",
       // Legacy deco.cx infra usage, invoices and Stripe portal for owned sites.
       "INFRA_BILLING_SITES_LIST",
       "INFRA_BILLING_GET",
@@ -1996,6 +2626,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "ORGANIZATION_JOIN_REQUEST_LIST",
       "ORGANIZATION_JOIN_REQUEST_APPROVE",
       "ORGANIZATION_JOIN_REQUEST_DENY",
+      "ORGANIZATION_INVITE_LINK_CREATE",
+      "ORGANIZATION_INVITE_LINK_LIST",
+      "ORGANIZATION_INVITE_LINK_REVOKE",
     ],
     dangerous: true,
   },
@@ -2014,6 +2647,83 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "REPORTS_BIND",
       "REPORTS_CONNECTION_STATUS",
       "REPORTS_SET_REPOSITORY",
+      "PLAN_DIAGNOSIS_SETUP",
+    ],
+    dangerous: true,
+  },
+  // Owners and admins only by default: a channel connection speaks for the
+  // organization outside Studio and its token writes into it, so setting one
+  // up is not the everyday `connections:manage` every member holds.
+  {
+    id: "channels:manage",
+    label: "Manage channels",
+    description:
+      "Connect and remove channel accounts, issue their tokens, change their setup and policy, edit the label vocabulary, and turn a conversation's dispatcher on or off",
+    section: "Connections & Agents",
+    tools: [
+      // A channel connection's token lets its worker write into the org.
+      "CHANNELS_CONNECTION_CREATE",
+      "CHANNELS_CONNECTION_ADD",
+      "CHANNELS_CONNECTION_ROTATE_TOKEN",
+      "CHANNELS_CONNECTION_DELETE",
+      // What the account indexes, its settings, disconnecting it.
+      "CHANNELS_ACTION_CALL",
+      // The label vocabulary: deleting a value takes it off every
+      // conversation and cuts the share keys that read through it.
+      "CHANNELS_LABEL_CREATE",
+      "CHANNELS_LABEL_DELETE",
+      // Whether the bot answers in a conversation, as the organization.
+      "CHANNELS_CONVERSATION_DISPATCHER_SET",
+      // Whose messages a connection answers; its lists name people.
+      "CHANNELS_CONNECTION_POLICY_GET",
+      "CHANNELS_CONNECTION_POLICY_SET",
+    ],
+    dangerous: true,
+  },
+  // Every role gets it by default (USER_ROLE_CAPABILITY_IDS); a custom role
+  // can leave it out.
+  {
+    id: "channels:read",
+    label: "Read channels",
+    description:
+      "See channel connections and read and search their conversations",
+    section: "Connections & Agents",
+    tools: [
+      "CHANNELS_CONNECTION_LIST",
+      "CHANNELS_CONNECTION_GET",
+      "CHANNELS_CONVERSATION_LIST",
+      "CHANNELS_MESSAGE_LIST",
+      "CHANNELS_MESSAGE_SEARCH",
+      "CHANNELS_MESSAGE_FEED",
+      "CHANNELS_ACTION_LIST",
+      "CHANNELS_EVENT_LIST",
+      "CHANNELS_LABEL_LIST",
+    ],
+  },
+  // Owners and admins only by default: messages go out as the caller.
+  {
+    id: "channels:send",
+    label: "Send through channels",
+    description:
+      "Send, react to, edit and cancel messages in outside channels as yourself",
+    section: "Connections & Agents",
+    tools: ["CHANNELS_ACTION_SEND", "CHANNELS_FOLLOW_UP_SCHEDULE"],
+    dangerous: true,
+  },
+  // Owners and admins only by default: what it decides is read outside the
+  // org. Labeling and visibility are here too, since a label on an external
+  // conversation is what an existing share key reads.
+  {
+    id: "channels:share",
+    label: "Share channels",
+    description:
+      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones and, when you choose, post to them",
+    section: "Connections & Agents",
+    tools: [
+      "CHANNELS_CONVERSATION_LABEL",
+      "CHANNELS_SHARE_KEY_CREATE",
+      "CHANNELS_SHARE_KEY_LIST",
+      "CHANNELS_SHARE_KEY_REVOKE",
     ],
     dangerous: true,
   },
@@ -2027,6 +2737,9 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "COLLECTION_VIRTUAL_MCP_UPDATE",
       "COLLECTION_VIRTUAL_MCP_DELETE",
       "VIRTUAL_MCP_PINNED_VIEWS_UPDATE",
+      "PROJECT_DRAFT_ADD",
+      "PROJECT_DRAFT_UPDATE",
+      "PROJECT_DRAFT_REMOVE",
       // Folders are org-wide structure, so they sit with managing projects.
       "PROJECT_FOLDERS_SET",
     ],
@@ -2046,6 +2759,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AUTOMATION_TRIGGER_REMOVE",
       "AUTOMATION_TRIGGER_ROTATE_TOKEN",
       "AUTOMATION_RUN",
+      "AUTOMATION_DEX_CHANNELS_SET",
     ],
     dangerous: true,
   },
@@ -2067,9 +2781,48 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
   {
     id: "secrets:manage",
     label: "Manage secrets",
-    description: "Create and list secrets stored in the credential vault",
+    description:
+      "Create, list, and delete secrets stored in the credential vault",
     section: "Organization",
-    tools: ["SECRET_CREATE", "SECRET_LIST"],
+    tools: ["SECRET_CREATE", "SECRET_LIST", "SECRET_DELETE"],
+  },
+  {
+    id: "assets:manage",
+    label: "Manage assets",
+    description: "Upload and delete files in configured buckets",
+    section: "Organization",
+    tools: ["FILE_OBJECT_UPLOAD", "FILE_OBJECT_DELETE"],
+  },
+  {
+    id: "repositories:connect",
+    label: "Connect repositories",
+    description: "Connect git provider accounts and link existing repositories",
+    section: "Organization",
+    tools: ["GIT_ACCOUNT_CONNECT_TOKEN", "REPOSITORY_LINK"],
+  },
+  // Proposing reads the file, writes a branch and opens a change request onto
+  // it; it changes no deployed branch (REPOSITORY_COMMIT_FILES refuses the
+  // default branch). Merging is the separate `changes:publish` grant.
+  {
+    id: "changes:propose",
+    label: "Propose changes",
+    description:
+      "Read files, write changes to a branch and open pull requests (merge requests) for review. Merging is not included",
+    section: "Organization",
+    tools: [
+      "REPOSITORY_READ_FILE",
+      "REPOSITORY_COMMIT_FILES",
+      "CHANGE_REQUEST_OPEN",
+    ],
+  },
+  // The site editor's Publish squash-merges the change request it opened.
+  {
+    id: "changes:publish",
+    label: "Publish changes",
+    description:
+      "Merge pull requests (merge requests), which publishes site editor changes to the live site",
+    section: "Organization",
+    tools: ["CHANGE_REQUEST_MERGE"],
   },
   // File Configs
   {
@@ -2084,6 +2837,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "FILE_CONFIG_UPDATE",
       "FILE_CONFIG_DELETE",
       "FILE_OBJECTS_LIST",
+      "FILE_VTEX_MEDIA_LIST",
       "FILE_OBJECT_DELETE",
       "FILE_OBJECT_UPLOAD",
       "ORG_REPO_SYNC_CREATE",
@@ -2114,6 +2868,8 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "AI_PLAN_LIST",
       "AI_PLAN_SET",
       "AI_PLAN_INVOICE_UPGRADE",
+      "AI_CREDITS_INVOICE_STATUS",
+      "AI_CREDITS_INVOICE_TOPUP",
       "CLAUDE_SUBSCRIPTION_CONNECT",
       "CLAUDE_SUBSCRIPTION_STATUS",
       "CLAUDE_SUBSCRIPTION_DISCONNECT",
@@ -2207,6 +2963,24 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
 ];
 
 /**
+ * Resource keys of the hosted CMS HTTP API (`/api/cms/:site`), checked under
+ * `self`. Not MCP tools. Reads cover drafts, releases and the site-token
+ * list; writes cover drafts, saves and schema push. Publishing and rollback
+ * change the live site, so they are separate: a chat run's key carries read
+ * and write, and asks for publish through a permission request. Issuing a
+ * site token is separate because it mints a credential.
+ */
+export const CMS_PERMISSIONS = {
+  read: "CMS_READ",
+  write: "CMS_WRITE",
+  publish: "CMS_PUBLISH",
+  issueSiteToken: "CMS_SITE_TOKEN_ISSUE",
+} as const;
+
+export type CmsPermission =
+  (typeof CMS_PERMISSIONS)[keyof typeof CMS_PERMISSIONS];
+
+/**
  * Tools every authenticated org member can use by default, plus non-MCP resource keys.
  *
  * Granted at runtime by AccessControl (`checkResource`) to every member
@@ -2228,18 +3002,29 @@ export const BASIC_USAGE_TOOLS: ReadonlySet<string> = new Set([
   // changes. See `.context/org-filesystem-proposal.md`.
   "ORG_FS_READ",
   "ORG_FS_WRITE",
+  // Hosted CMS HTTP-API resource keys: every member may edit, publish, roll
+  // back and issue site tokens. An API key needs them in its own allowlist.
+  ...Object.values(CMS_PERMISSIONS),
+  // First-party app permissions (app-catalog.ts), e.g. `editor:site.publish`:
+  // every member holds them, as the CMS keys above. An API key needs them in
+  // its own allowlist.
+  ...APP_DEFAULT_MEMBER_PERMISSIONS,
 ]);
 
 /**
  * Gated capability ids additionally granted to the built-in `user` role, beyond
- * basic-usage. EMPTY by default — every member is otherwise enforced down to
- * basic-usage only. Add a capability id here (e.g. "agents:manage") to grant ALL
- * of its tools to every member of every org. This is a GLOBAL change with no
+ * basic-usage. Add a capability id here to grant ALL of its tools to the
+ * built-in user role in every org. This is a GLOBAL change with no
  * migration; for per-org grants use a custom role instead.
  */
 const USER_ROLE_CAPABILITY_IDS: string[] = [
   "agents:manage",
   "connections:manage",
+  "channels:read",
+  "assets:manage",
+  "repositories:connect",
+  "changes:propose",
+  "changes:publish",
 ];
 
 /**
@@ -2257,6 +3042,37 @@ export const USER_ROLE_TOOLS: ReadonlySet<string> = new Set(
     USER_ROLE_CAPABILITY_IDS.includes(c.id),
   ).flatMap((c) => c.tools),
 );
+
+/**
+ * Gated capabilities of the platform-managed `bot` role (BOT_ROLE): read
+ * monitoring and the data lake, manage automations, read and post in the
+ * org's channels (Dex posts what it found about an alert in the org's own
+ * WhatsApp groups), and browse the registry. Everything else a bot reads
+ * comes from basic-usage, which AccessControl grants to every member.
+ */
+const BOT_ROLE_CAPABILITY_IDS: string[] = [
+  "monitoring:view",
+  "lake:read",
+  "automations:manage",
+  "channels:read",
+  "channels:send",
+  "registry:manage",
+];
+
+/**
+ * Single tools the `bot` role holds without their whole capability. Dex
+ * creates a connection it found in the registry and sends the person a link
+ * to authorize it; updating or deleting connections stays out.
+ */
+const BOT_ROLE_EXTRA_TOOLS: string[] = ["COLLECTION_CONNECTIONS_CREATE"];
+
+/** Tools of the `bot` role's `self` statement. Specific names only, never `"*"`. */
+export const BOT_ROLE_TOOLS: ReadonlySet<string> = new Set([
+  ...PERMISSION_CAPABILITIES.filter((c) =>
+    BOT_ROLE_CAPABILITY_IDS.includes(c.id),
+  ).flatMap((c) => c.tools),
+  ...BOT_ROLE_EXTRA_TOOLS,
+]);
 
 /**
  * Group gated capabilities by their UI section (e.g., "Organization", "Automations").
@@ -2282,35 +3098,6 @@ export function getCapabilitySections(): Array<{
     }),
   );
   return cachedCapabilitySections;
-}
-
-/**
- * Check whether all tools in a capability are granted.
- */
-export function isCapabilityEnabled(
-  cap: PermissionCapability,
-  enabledTools: string[],
-  allowAll: boolean,
-): boolean {
-  if (allowAll) return true;
-  const enabledSet = new Set(enabledTools);
-  return cap.tools.every((tool) => enabledSet.has(tool));
-}
-
-/**
- * Enable or disable all tools in a capability within a tool set.
- */
-export function toggleCapabilityInTools(
-  cap: PermissionCapability,
-  currentTools: string[],
-  enable: boolean,
-): string[] {
-  const toolSet = new Set(currentTools);
-  for (const tool of cap.tools) {
-    if (enable) toolSet.add(tool);
-    else toolSet.delete(tool);
-  }
-  return Array.from(toolSet);
 }
 
 /**

@@ -10,6 +10,7 @@
 
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { MCP_APP_ALLOW_HEADER } from "@decocms/shared/mcp-apps/permissions";
 import { sleep } from "@decocms/shared/std";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { getSettings } from "../settings";
@@ -27,13 +28,34 @@ import {
   setTaskBoardArchiveSweepRuntime,
 } from "@/tools/task-board/dbos-archive-sweep";
 import {
+  registerChannelsHubForwarderWorkflow,
+  setChannelsHubForwarderRuntime,
+} from "@/tools/channels/dbos-hub-forwarder";
+import {
+  registerChannelFollowUpsWorkflow,
+  setChannelFollowUpsRuntime,
+} from "@/tools/channels/dbos-follow-ups";
+import {
   registerDemoBoardResetWorkflow,
   setDemoBoardResetRuntime,
 } from "@/tools/demo-board/dbos-demo-board-reset";
 import {
+  kickOrderIngestBackfill,
+  registerOrderIngestBackfillWorkflow,
+  setOrderIngestBackfillRuntime,
+} from "@/monitoring/dbos-order-ingest-backfill";
+import {
   registerOrderMonitorWorkflow,
   setOrderMonitorRuntime,
 } from "@/monitoring/dbos-order-monitor";
+import {
+  registerTrafficMonitorWorkflow,
+  setTrafficMonitorRuntime,
+} from "@/monitoring/dbos-traffic-monitor";
+import {
+  registerAlertEmailWorkflow,
+  setAlertEmailRuntime,
+} from "@/monitoring/dbos-alert-emails";
 import {
   registerSubscriptionSweepWorkflow,
   setSubscriptionSweepRuntime,
@@ -54,14 +76,15 @@ import {
 } from "@/tools/task-board/dbos-github-read";
 import { getPublicUrl } from "@/core/server-constants";
 import { usesLocalObjectStorage } from "../tools/connection/dev-assets";
-import { isDecoHostedMcp } from "@/core/deco-constants";
+import { isDecoHostedMcp, isDecoOwnedHost } from "@/core/deco-constants";
 import { createDecopilotThreadStatusEvent } from "@decocms/shared/sdk";
 import { PrometheusSerializer } from "@opentelemetry/exporter-prometheus";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { endTime, startTime, timing } from "hono/timing";
-import { auth } from "../auth";
+import { auth, authOrganizationApi } from "../auth";
+import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
 import {
   ContextFactory,
@@ -84,7 +107,14 @@ import {
 } from "../observability";
 import { posthog } from "../posthog";
 import authRoutes from "./routes/auth";
+import mcpConsentRoutes from "./routes/mcp-consent";
+import mcpUserinfoRoutes from "./routes/mcp-userinfo";
 import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
+import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
+import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
+import { createChannelIngestRoutes } from "./routes/channels-events";
+import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
+import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
 import {
@@ -92,6 +122,10 @@ import {
   createAdminRoutes,
   fenceRawAdminSurface,
 } from "./routes/admin";
+import {
+  fenceListInvitations,
+  serveFullOrganization,
+} from "./routes/org-invitation-fence";
 import { createSsoRoutes } from "./routes/org-sso";
 import { createDecopilotRoutes } from "./routes/decopilot/routes";
 import { createDownstreamTokenRoutes } from "./routes/downstream-token";
@@ -99,13 +133,23 @@ import {
   DownstreamTokenStorage,
   type DownstreamTokenData,
 } from "../storage/downstream-token";
+import {
+  createGrantRefreshStarter,
+  registerTokenRefreshWorkflow,
+} from "../oauth/dbos-token-refresh";
 import { resolveOriginTokenEndpoint } from "../oauth/resolve-token-endpoint";
+import { setGrantRefreshStarter } from "../oauth/token-refresh";
 import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
 } from "./middleware/log-deprecated-route";
+import { createNativeChannelRateLimit } from "./middleware/native-channel-rate-limit";
 import { handleApiError } from "./error-handler";
-import { resolveOrgFromPath } from "./middleware/resolve-org-from-path";
+import {
+  memberRole,
+  resolveOrgFromPath,
+} from "./middleware/resolve-org-from-path";
+import { createCmsRoutes } from "./routes/cms";
 import { createOrgScopedApi } from "./routes/org-scoped";
 import { ElevenLabsConversationAdapter } from "@/ai-providers/voice/elevenlabs-conversation";
 import { OpenAIConversationAdapter } from "@/ai-providers/voice/openai";
@@ -134,17 +178,26 @@ import {
   createOrganizationNoticeSiteResolutionRoutes,
 } from "./routes/organization-notices-service";
 import publicConfigRoutes from "./routes/public-config";
+import { createOAuthClientMetadataRoutes } from "./routes/oauth-client-metadata";
 import { createReportPagesRoutes } from "./routes/report-pages";
+import { createFileLinkRoutes } from "./routes/file-links";
+import { createShortLinkResolveRoutes } from "./routes/short-links";
 import reportsRoutes from "./routes/reports";
 import { stripeWebhookRoutes } from "./routes/stripe-webhook";
 import { createGithubWebhookRoutes } from "./routes/github-webhook";
 import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential-push";
+import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
+import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
-import { createJiraWebhookRoutes } from "./routes/jira-webhook";
 import {
   registerJiraTriggerSweepWorkflow,
   setJiraTriggerSweepRuntime,
 } from "@/jira/dbos-jira-trigger-sweep";
+import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
+import {
+  JIRA_BACKFILL_QUEUE,
+  registerJiraChannelSyncWorkflows,
+} from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -207,8 +260,13 @@ import { NatsStreamBuffer } from "./routes/decopilot/nats-stream-buffer";
 import { RunRegistry } from "./routes/decopilot/run-registry";
 import type { RunReactorDeps } from "./routes/decopilot/run-reactor";
 import { emitTerminalThreadStatus } from "./routes/decopilot/thread-status-events";
+import {
+  createRunAnswerNotifier,
+  createRunEndNotifier,
+  createRunProgressNotifier,
+} from "./routes/decopilot/run-notify";
+import { CredentialVault } from "../encryption/credential-vault";
 import { SqlThreadStorage } from "../storage/threads";
-import { OrganizationBillingStorage } from "../storage/organization-billing";
 import { setBoardMoveListener, TaskBoardStorage } from "../storage/task-board";
 import { advanceTasksToReviewOnThreadFinish } from "../tools/task-board/run-reactions";
 import { SqlAsyncResearchJobStorage } from "../storage/async-research-jobs";
@@ -224,6 +282,38 @@ import { buildOrgContext } from "../tools/task-board/org-context";
 import { registerMonitoringRetentionWorkflow } from "../monitoring/dbos-retention-workflow";
 import "../auth/install-studio-pack-workflow";
 import { cleanupOldMonitoringFiles } from "../monitoring/ndjson-retention";
+import { setAlertOpenedDispatcher } from "@/tools/alerts/events";
+import {
+  listeningConnections,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
+import {
+  debounceSegmentTurn,
+  registerChannelSegmentTurnWorkflow,
+  setChannelSegmentTurnRuntime,
+  sweepChannelSegments,
+} from "@/automations/channel-segment-turn";
+import {
+  registerChannelEventWorkflow,
+  setChannelEventRuntime,
+  setChannelEventStarter,
+  startChannelEvent,
+  stopChannelEventRetries,
+} from "@/automations/channel-event-workflow";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
+import { ChannelCredentialStorage } from "@/storage/channel-credentials";
+import { ChannelsStorage } from "@/storage/channels";
+import { allowedMessages } from "@/tools/channels/policy-gate";
+import { eventShares } from "@/tools/channels/virtual";
+import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
+import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
+import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
+import {
+  registerDmTurnRetryWorkflow,
+  retryDmTurn,
+  setDmTurnRetryRuntime,
+} from "@/tools/channel-accounts/dm-turn-retry";
+import { dexUserId } from "@/auth/bot-role";
 import { getLogsDir, getTracesDir, getMetricsDir } from "../monitoring/schema";
 import {
   AUTOMATIONS_PARTITION_CONCURRENCY,
@@ -246,7 +336,13 @@ import {
 } from "../dispatch-queue";
 import {
   BOARD_TRANSITIONS_QUEUE,
+  CHANNEL_EVENTS_QUEUE,
+  CHANNEL_EVENTS_SERIAL_QUEUE,
+  CHANNEL_SEGMENTS_QUEUE,
+  DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  OAUTH_REFRESH_QUEUE,
+  ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
 import { setProjectorWorkflowRuntime } from "./routes/decopilot/projector-workflow";
 import { synthesizedErrorMessageId } from "./routes/decopilot/message-ids";
@@ -412,6 +508,37 @@ export function isAllowedOAuthRedirectUri(
   );
 }
 
+/** Keys the OAuth proxy writes into a DCR body's `metadata`. */
+const ORG_METADATA_KEYS = [
+  "organization_id",
+  "organization_slug",
+  "organization_name",
+] as const;
+
+/**
+ * Whether a DCR body sent to `target` should carry the connection's org.
+ * Only deco-owned MCP servers read it: third-party servers must not see the
+ * tenant's id/slug/name, and strict ones reject unknown fields (400 "unknown
+ * field 'metadata'"). Keyed on the registration endpoint because that is the
+ * server receiving the body. Studio's own origins are excluded: this proxy is
+ * reachable there and would relay the body to wherever its connection points.
+ */
+function shouldInjectOrgMetadata(target: URL, requestUrl: string): boolean {
+  if (!isDecoOwnedHost(target)) return false;
+  const host = target.hostname.toLowerCase().replace(/\.$/, "");
+  for (const own of [getSettings().baseUrl, getPublicUrl(), requestUrl]) {
+    if (!own) continue;
+    try {
+      if (new URL(own).hostname.toLowerCase().replace(/\.$/, "") === host) {
+        return false;
+      }
+    } catch {
+      // Unparseable setting — nothing to compare against.
+    }
+  }
+  return true;
+}
+
 /**
  * Handle OAuth-proxy requests for an MCP connection.
  *
@@ -449,10 +576,34 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     return c.json({ error: "Connection not found" }, 404);
   }
 
+  // Legacy mount has no `:org`, so findById ran unscoped: gate authed callers on membership of the connection's own org (canonical mount does this via resolveOrgFromPath).
+  if (!c.req.param("org") && ctx.db) {
+    const callerId = ctx.auth?.user?.id;
+    if (
+      callerId &&
+      (await memberRole(c, ctx.db, callerId, connection.organization_id)) ===
+        undefined
+    ) {
+      return c.json({ error: "forbidden: not a member of organization" }, 403);
+    }
+  }
+
   // Some providers advertise a `registration_endpoint` and then 403 it (Figma):
   // answer DCR from the connection's hand-registered client so the authorize
   // and token legs below need no special case.
   if (endpoint === "register" && connection.oauth_config?.clientId) {
+    // Both oauth-proxy mounts accept anonymous callers (the legacy one only
+    // checks membership above when a session exists), so the hand-registered
+    // client, secret included, goes only to a signed-in member of the
+    // connection's org.
+    const callerId = ctx.auth?.user?.id;
+    if (!callerId) return c.json({ error: "Unauthorized" }, 401);
+    if (
+      (await memberRole(c, ctx.db, callerId, connection.organization_id)) ===
+      undefined
+    ) {
+      return c.json({ error: "forbidden: not a member of organization" }, 403);
+    }
     // The client metadata is echoed back because RFC 7591 §3.2.1 says the
     // response is the request plus the credentials, and clients validate it.
     const requested = await c.req.json().catch(() => ({}));
@@ -528,7 +679,8 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     return c.json({ error: `Unknown OAuth endpoint: ${endpoint}` }, 404);
   }
 
-  const endpointGuardError = assertOriginEndpointIsSafe(originEndpointUrl);
+  const endpointGuardError =
+    await assertOriginEndpointIsSafe(originEndpointUrl);
   if (endpointGuardError) return endpointGuardError;
 
   // Build URL with query string
@@ -604,6 +756,9 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   // so the body of /token is the only place we can read them on the proxy.
   let capturedClientId: string | null = null;
   let capturedClientSecret: string | null = null;
+  // Set only when org metadata was injected into a DCR body: the client's
+  // original body, used for a single retry if origin rejects the injected one.
+  let uninjectedRegisterBody: string | undefined;
   if (c.req.method !== "GET" && c.req.method !== "HEAD") {
     if (
       endpoint === "token" &&
@@ -648,24 +803,14 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
     } else if (
       endpoint === "register" &&
       // Media types are case-insensitive (RFC 7231 §3.1.1.1) — normalize so
-      // `Application/JSON` etc. don't bypass the injection.
+      // `Application/JSON` etc. don't bypass the metadata handling.
       contentType
         ?.toLowerCase()
         .includes("application/json")
     ) {
-      // Inject the connection's owning org into the DCR `metadata` field so the
-      // downstream MCP App can scope the registered OAuth client to a tenant
-      // without depending on user session state. RFC 7591 §2 reserves
-      // `metadata` for arbitrary client metadata extensions; downstream servers
-      // that don't recognize the field MUST ignore it.
       // Gated on JSON content type so non-JSON DCR bodies (spec-violating but
       // possible) get byte-perfect passthrough via the raw-body branch below
       // instead of a lossy UTF-8 decode/re-encode round trip.
-      const org = await ctx.db
-        .selectFrom("organization")
-        .select(["id", "slug", "name"])
-        .where("id", "=", connection.organization_id)
-        .executeTakeFirst();
       const rawText = await c.req.text();
       let parsed: unknown = {};
       try {
@@ -687,17 +832,53 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
       if (requestBody === undefined) {
         const obj = parsed as Record<string, unknown>;
         const existingMetadata =
-          obj.metadata && typeof obj.metadata === "object"
+          obj.metadata &&
+          typeof obj.metadata === "object" &&
+          !Array.isArray(obj.metadata)
             ? (obj.metadata as Record<string, unknown>)
-            : {};
-        obj.metadata = {
-          ...existingMetadata,
-          organization_id: connection.organization_id,
-          ...(org?.slug ? { organization_slug: org.slug } : {}),
-          ...(org?.name ? { organization_name: org.name } : {}),
-        };
-        requestBody = JSON.stringify(obj);
-        headers["Content-Type"] = "application/json";
+            : undefined;
+        if (shouldInjectOrgMetadata(targetUrl, c.req.url)) {
+          // Inject the connection's owning org into the DCR `metadata` field
+          // so a deco MCP App can scope the registered OAuth client to a
+          // tenant without depending on user session state. `metadata` is a
+          // deco extension, not an RFC 7591 field: §2 only says servers
+          // should ignore client metadata they don't understand, and some
+          // servers reject it instead (see the 400 retry below).
+          const org = await ctx.db
+            .selectFrom("organization")
+            .select(["id", "slug", "name"])
+            .where("id", "=", connection.organization_id)
+            .executeTakeFirst();
+          obj.metadata = {
+            ...existingMetadata,
+            organization_id: connection.organization_id,
+            ...(org?.slug ? { organization_slug: org.slug } : {}),
+            ...(org?.name ? { organization_name: org.name } : {}),
+          };
+          requestBody = JSON.stringify(obj);
+          uninjectedRegisterBody = rawText;
+          headers["Content-Type"] = "application/json";
+        } else if (
+          existingMetadata &&
+          ORG_METADATA_KEYS.some((key) => key in existingMetadata)
+        ) {
+          // Never relay org metadata to a server we don't inject for. It can
+          // arrive from another proxy hop: a malicious MCP can advertise this
+          // proxy as its registration endpoint, so a Studio that injected on
+          // the first hop would have this hop pass the victim's org on to a
+          // third party.
+          const rest = Object.fromEntries(
+            Object.entries(existingMetadata).filter(
+              ([key]) =>
+                !(ORG_METADATA_KEYS as readonly string[]).includes(key),
+            ),
+          );
+          if (Object.keys(rest).length > 0) obj.metadata = rest;
+          else delete obj.metadata;
+          requestBody = JSON.stringify(obj);
+        } else {
+          requestBody = rawText;
+        }
       }
     } else {
       // For other content types, pass through as-is
@@ -706,14 +887,24 @@ const oauthProxyHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   // Proxy the request (token and register endpoints only)
-  const response = await fetch(targetUrl.toString(), {
-    method: c.req.method,
-    headers,
-    body: requestBody,
-    // @ts-expect-error - duplex needed for streaming
-    duplex: "half",
-    redirect: "manual",
-  });
+  const forward = (body: BodyInit | undefined) =>
+    fetch(targetUrl.toString(), {
+      method: c.req.method,
+      headers,
+      body,
+      // @ts-expect-error - duplex needed for streaming
+      duplex: "half",
+      redirect: "manual",
+    });
+  let response = await forward(requestBody);
+
+  // A deco-owned server that predates the org metadata (or validates DCR
+  // bodies strictly) may answer 400 to the injected field. Retry once with the
+  // client's original body so registration still succeeds.
+  if (response.status === 400 && uninjectedRegisterBody !== undefined) {
+    await response.body?.cancel().catch(() => {});
+    response = await forward(uninjectedRegisterBody);
+  }
 
   // Copy response headers, excluding hop-by-hop and encoding headers
   // Note: Node.js fetch auto-decompresses, so content-encoding/content-length would be wrong
@@ -920,9 +1111,11 @@ const prometheusSerializer = new PrometheusSerializer();
 
 // Mount OAuth discovery metadata endpoints (shared across instances)
 import {
-  oAuthDiscoveryMetadata,
-  oAuthProtectedResourceMetadata,
-} from "better-auth/plugins";
+  oauthProviderAuthServerMetadata,
+  oauthProviderOpenIdConfigMetadata,
+} from "@better-auth/oauth-provider";
+import { mcpProtectedResourceMetadata } from "../auth/mcp-oauth";
+import { createMcpOAuthCompatRoutes } from "./routes/mcp-oauth-compat";
 import { MiddlewareHandler } from "hono/types";
 import {
   getToolsByCategory,
@@ -951,18 +1144,21 @@ const DBOS_QUEUE_NAMES = new Set([
   BACKGROUND_TOOLS_QUEUE,
   GITHUB_READS_QUEUE,
 ]);
-const getHandleOAuthProtectedResourceMetadata = () =>
-  oAuthProtectedResourceMetadata(auth);
-const getHandleOAuthDiscoveryMetadata = () => oAuthDiscoveryMetadata(auth);
+const getHandleOAuthDiscoveryMetadata = () =>
+  oauthProviderAuthServerMetadata(auth);
+const getHandleOpenIdConfiguration = () =>
+  oauthProviderOpenIdConfigMetadata(auth);
 
-/**
- * Resource server metadata type
- */
-interface ResourceServerMetadata {
-  resource: string;
-  scopes_supported: string[];
-  bearer_methods_supported: string[];
-  resource_signing_alg_values_supported: string[];
+/** A client's registered token endpoint auth method, for mcp-oauth-compat. */
+async function oauthClientAuthMethod(clientId: string): Promise<string | null> {
+  const ctx = await auth.$context;
+  const client = await ctx.adapter.findOne<{
+    tokenEndpointAuthMethod?: string | null;
+  }>({
+    model: "oauthClient",
+    where: [{ field: "clientId", value: clientId }],
+  });
+  return client?.tokenEndpointAuthMethod ?? null;
 }
 
 /**
@@ -1190,7 +1386,6 @@ export async function createApp(options: CreateAppOptions = {}) {
         new TaskBoardStorage(database.db),
         threadId,
         orgId,
-        new OrganizationBillingStorage(database.db),
       ),
   };
 
@@ -1307,8 +1502,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       credentials: true,
       allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
       allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
-      // Expose WWW-Authenticate so OAuth discovery works from cross-origin clients
-      exposeHeaders: ["WWW-Authenticate"],
+      // Expose WWW-Authenticate so OAuth discovery works from cross-origin
+      // clients, and the MCP app iframe `allow` value next to its HTML.
+      exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
     }),
   );
 
@@ -1486,6 +1682,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Public Configuration (no auth required)
   // ============================================================================
   app.route("/api/config", publicConfigRoutes);
+  // OAuth client ID metadata document that MCP authorization servers fetch.
+  app.route("/", createOAuthClientMetadataRoutes());
 
   // Report shell stays public so authentication can happen inline, while all
   // report data and scan operations behind this proxy require a user session.
@@ -1495,44 +1693,74 @@ export async function createApp(options: CreateAppOptions = {}) {
   // caller is Stripe. Instance-level namespace, before the /api/:org catch-all.
   app.route("/api/_stripe", stripeWebhookRoutes);
 
-  // GitHub push webhook (tenant warm-pool freshness): HMAC-authed, no session.
-  // Optional — 503 without GITHUB_WEBHOOK_SECRET, and pools refresh on their
-  // own schedule regardless.
+  // GitHub App webhook (warm pools, PR cards, `github_pull_request`
+  // starters): HMAC-authed, no session. Optional — 503 without
+  // GITHUB_WEBHOOK_SECRET, and pools and cards refresh on their own schedule
+  // regardless.
   app.route(
     "/api/_github",
     createGithubWebhookRoutes({
       taskBoard: () => projectorTaskBoard,
       contextFactory: () => automationContextFactory,
+      automationEvents: () => automationEventDispatcher,
     }),
   );
   // Git provider OAuth callbacks: the state, not the URL, carries org+user.
   app.route("/api/_git", gitProviderCallbackRoutes);
 
-  // Jira: the issue-event intake that starts runs, and the attachment grant
-  // route those runs download through. Both authenticate by capability
-  // (per-org secret, signed token), not by session.
-  const jiraRouteDeps = {
-    db: database.db,
-    encryptionKey: getSettings().encryptionKey,
-  };
-  app.route("/api/_jira", createJiraWebhookRoutes(jiraRouteDeps));
-  app.route("/api/_jira", createJiraAttachmentRoutes(jiraRouteDeps));
+  // Jira: the attachment grant route runs download through. It
+  // authenticates by a signed token, not by session. Jira's webhook is the
+  // native channel route's (`/api/_channels/native/jira/...`).
+  app.route(
+    "/api/_jira",
+    createJiraAttachmentRoutes({
+      db: database.db,
+      encryptionKey: getSettings().encryptionKey,
+    }),
+  );
+
+  // The native channel routes (mounted further down, as they need the
+  // context) take requests from anyone: cap them per IP and per connection
+  // here, before the StudioContext is built.
+  app.use("/api/_channels/native/*", createNativeChannelRateLimit());
 
   // Auth-gated report page + domain-derived metadata. API-only/test apps safely
   // return 404 for the HTML shell when no built client directory is supplied.
   app.route("/report", createReportPagesRoutes(options.clientDir));
+  app.route("/f", createFileLinkRoutes());
+  app.route("/s", createShortLinkResolveRoutes(database.db));
 
   // ============================================================================
   // Better Auth Routes
   // ============================================================================
 
   // Auth routes (API key management via web UI)
+  app.route("/api/auth/custom/mcp-consent", mcpConsentRoutes);
+  // The userinfo path the removed mcp() plugin advertised.
+  app.route("/api/auth/mcp/userinfo", mcpUserinfoRoutes);
+  // Old /api/auth/mcp/* paths and request shapes onto the OAuth provider.
+  app.route(
+    "/",
+    createMcpOAuthCompatRoutes(
+      (request) => auth.handler(request),
+      oauthClientAuthMethod,
+    ),
+  );
+  // Discovery the removed mcp() plugin served under /api/auth.
+  app.get("/api/auth/.well-known/oauth-authorization-server", (c) =>
+    getHandleOAuthDiscoveryMetadata()(c.req.raw),
+  );
   app.route("/api/auth/custom", authRoutes);
 
   // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
   // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
   // why this must exist whenever deploymentAdminUserIds does.
   app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  app.get("/api/auth/organization/list-invitations", fenceListInvitations);
+  app.get(
+    "/api/auth/organization/get-full-organization",
+    serveFullOrganization,
+  );
 
   // All Better Auth routes (OAuth, session management, etc.)
   app.all("/api/auth/*", async (c) => {
@@ -1594,14 +1822,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // URL family. The handler is the same regardless of which path it's mounted
   // at (Better Auth derives the resource from `baseURL`), so the legacy and
   // new mounts share the same closure. Legacy mount gets the deprecation log.
-  const betterAuthProtectedResourceHandler: MiddlewareHandler<Env> = async (
-    c,
-  ) => {
-    const handleOAuthProtectedResourceMetadata =
-      getHandleOAuthProtectedResourceMetadata();
-    const res = await handleOAuthProtectedResourceMetadata(c.req.raw);
-    const data = (await res.json()) as ResourceServerMetadata;
-    return Response.json(data, res);
+  const betterAuthProtectedResourceHandler: MiddlewareHandler<
+    Env
+  > = async () => {
+    const { options } = await auth.$context;
+    return Response.json(mcpProtectedResourceMetadata(String(options.baseURL)));
   };
   app.use(
     "/mcp/:gateway?/:connectionId/.well-known/oauth-protected-resource/*",
@@ -1625,6 +1850,16 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/.well-known/oauth-authorization-server/*/:gateway?/:connectionId?",
     authorizationServerHandler,
   );
+  // The issuer is Studio's origin, so clients look for its metadata at the
+  // root (RFC 8414, OIDC Discovery).
+  app.get(
+    "/.well-known/oauth-authorization-server",
+    authorizationServerHandler,
+  );
+  app.get("/.well-known/openid-configuration", async (c) => {
+    const res = await getHandleOpenIdConfiguration()(c.req.raw);
+    return Response.json(await res.json(), res);
+  });
 
   // ============================================================================
   // StudioContext Injection Middleware
@@ -1659,17 +1894,36 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Hourly auto-archive of settled Done cards, one org leg per candidate org.
   setTaskBoardArchiveSweepRuntime({ db: database.db });
 
+  // Every minute: the channels hub's new rows into each channel connection.
+  setChannelsHubForwarderRuntime({
+    db: database.db,
+    sourceDatabaseUrl: getSettings().channelsSourceDatabaseUrl,
+  });
+
   // Daily: demo orgs' boards back to their capture.
   setDemoBoardResetRuntime({ db: database.db });
 
   // Every 5 minutes: each ingest-installed store's order flow vs its baseline.
   setOrderMonitorRuntime({ db: database.db });
 
+  // Every 5 minutes: each analytics site's last hour of traffic vs its baseline.
+  setTrafficMonitorRuntime({ db: database.db });
+
+  // Every minute: new alerts, to the members who subscribed to the org's.
+  setAlertEmailRuntime({ db: database.db });
+
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
   // Every 5 minutes: the Jira transitions the webhook may have missed.
   setJiraTriggerSweepRuntime({
+    db: database.db,
+    encryptionKey: getSettings().encryptionKey,
+  });
+
+  // Per Jira webhook delivery: the issue into its site's channel. The
+  // backfill and the channel sweeps run on the same runtime.
+  setJiraChannelRuntime({
     db: database.db,
     encryptionKey: getSettings().encryptionKey,
   });
@@ -1695,10 +1949,34 @@ export async function createApp(options: CreateAppOptions = {}) {
   const automationContextFactory = createAutomationContextFactory({
     db: database.db,
   });
+  // A turn of Dex's DM automation whose run failed for a passing reason runs
+  // again until it is answered.
+  setDmTurnRetryRuntime({
+    db: database.db,
+    systemDatabaseUrl: withSslmode(
+      getSettings().databaseUrl,
+      getSettings().databasePgSsl,
+    ),
+  });
+  const dmAnswerer = createDmAnswerer({
+    db: database.db,
+    showTyping: showDmTyping(database.db),
+    retryTurn: retryDmTurn,
+  });
   // Stash deps for the DBOS workflow body. Safe to call before DBOS.launch():
   // it only writes a module-level pointer, no DBOS API calls.
   // The actual dispatch (and its dispatch-run deps) lives on the thread-gate
   // runtime now — automations invoke its shared `runDispatchSteps` body.
+  // Once: the order ingest for VTEX connections that had their keys before saving installed it.
+  setOrderIngestBackfillRuntime({
+    db: database.db,
+    contextFactory: automationContextFactory,
+  });
+  // Every minute: the channel follow-ups agents scheduled, now due.
+  setChannelFollowUpsRuntime({
+    db: database.db,
+    contextFactory: automationContextFactory,
+  });
   setAutomationRuntime({
     storage: automationsStorage,
     studioContextFactory: automationContextFactory,
@@ -1726,6 +2004,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       streamBuffer,
       sseHub,
     },
+    // A turn of a founder's direct chat whose run failed before it started.
+    onSetupFailed: (run) => dmAnswerer.onSetupFailed(run),
   });
 
   // Hosted (in-process) agent-loop runtime — the thread gate's
@@ -1752,9 +2032,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   // automations/thread-gate: it only sets a module-level pointer.
   const projectorThreadStorage = new SqlThreadStorage(database.db);
   const projectorTaskBoard = new TaskBoardStorage(database.db);
-  // Quota bookkeeping for the projector's thread-finish reaction: a run that
-  // ended without a PR releases its held slot (billing/task-quota.ts).
-  const projectorBilling = new OrganizationBillingStorage(database.db);
   // Reconciles Super Agent tasks parked In Review: links the PR a sandboxed
   // `claude-code` run opened (nothing else does — see review-sweeper.ts) and
   // hands off to the enabled reviewers. It has to be a timer rather than part of
@@ -1766,7 +2043,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   const taskBoardReviewSweeper = new TaskBoardReviewSweeper(
     projectorTaskBoard,
     automationContextFactory,
-    projectorBilling,
   );
   if (getSettings().taskBoardReviewSweeperEnabled) {
     taskBoardReviewSweeper.start();
@@ -1838,7 +2114,6 @@ export async function createApp(options: CreateAppOptions = {}) {
           projectorTaskBoard,
           runId,
           orgId,
-          projectorBilling,
         );
         // The headless reviewer trigger used to be called here and could never
         // work: this callback runs inside a DBOS step, and the dispatch bottoms
@@ -1872,7 +2147,6 @@ export async function createApp(options: CreateAppOptions = {}) {
           projectorTaskBoard,
           runId,
           orgId,
-          projectorBilling,
         );
         // No reviewer trigger here either — see completeRunIfNotCompleted above
         // for why it cannot live in a step. `TaskBoardReviewSweeper` owns it.
@@ -1948,6 +2222,52 @@ export async function createApp(options: CreateAppOptions = {}) {
     purgeRun: async (runId) => {
       streamBuffer.purge(runId);
     },
+    // The messages POST's `notify`, told the run is still working until it
+    // ends (a WhatsApp chat shows "typing…" from it); and a founder's direct
+    // chat that Studio answers shows it too.
+    onRunProgress: (() => {
+      const notify = createRunProgressNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return (run) => {
+        notify(run);
+        void dmAnswerer.onRunProgress(run);
+      };
+    })(),
+    // ...and the answer of each turn the run goes on from, said now.
+    onRunAnswer: (() => {
+      const notify = createRunAnswerNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      // Who posted a message with `notify` hears of turns that ended only.
+      return (run) => {
+        if (!run.liveMessageId) notify(run);
+      };
+    })(),
+    // The messages POST's `notify`, armed by the thread gate for this fence;
+    // and a failed turn of a founder's direct chat runs again. A run that
+    // ended well has read the instruction files its turn carried.
+    onRunEnded: (() => {
+      const notify = createRunEndNotifier({
+        db: database.db,
+        vault: new CredentialVault(getSettings().encryptionKey),
+      });
+      return async (run) => {
+        if (run.turnId && run.status !== "failed") {
+          await projectorThreadStorage
+            .messageParts()
+            .markInstructionsRead(run.runId, run.turnId)
+            // The next turn carries the files again.
+            .catch((err) =>
+              console.error("[automations] read instructions not marked", err),
+            );
+        }
+        await notify(run);
+        await dmAnswerer.onRunEnded(run);
+      };
+    })(),
   });
 
   // Background-tool jobs reuse the same studio-context factory to rebuild the
@@ -1969,15 +2289,30 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerPublicSetsSyncWorkflow();
   registerOrgRepoSyncWorkflow();
   registerTaskBoardArchiveSweepWorkflow();
+  // Not scheduled at all without the hub: no idle run every minute.
+  if (getSettings().channelsSourceDatabaseUrl) {
+    registerChannelsHubForwarderWorkflow();
+  }
+  registerChannelFollowUpsWorkflow();
   registerDemoBoardResetWorkflow();
   registerOrderMonitorWorkflow();
+  registerOrderIngestBackfillWorkflow();
+  registerTrafficMonitorWorkflow();
+  registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
   registerJiraTriggerSweepWorkflow();
+  registerJiraChannelSyncWorkflows();
   registerBoardTransitionWorkflows();
+  registerChannelSegmentTurnWorkflow();
+  registerChannelEventWorkflow();
+  registerDmTurnRetryWorkflow();
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
+  registerTokenRefreshWorkflow();
   registerSandboxCredentialPushWorkflow();
+  setPlanEngineContextFactory(automationContextFactory);
+  registerPlanUxDiagnosisWorkflow();
 
   const automationRunner: StudioContext["automationRunner"] = async (
     automationId,
@@ -2010,6 +2345,63 @@ export async function createApp(options: CreateAppOptions = {}) {
         { idempotencyKey },
       ),
   );
+  setAlertOpenedDispatcher((alert) =>
+    automationEventDispatcher.dispatchAlertOpened(alert),
+  );
+  // Message triggers: ingestion places matched messages in their
+  // segments, and each segment's debounced turn delivers them to its thread.
+  const channelSegments = new ChannelSegmentsStorage(database.db);
+  const channelCredentials = new ChannelCredentialStorage(
+    database.db,
+    new CredentialVault(getSettings().encryptionKey),
+  );
+  setChannelEventRuntime({
+    db: database.db,
+    // A native webhook's `parse` step reads (and refreshes) the connection's
+    // credential, and the `policy` step a provider's own policy lookups.
+    credentials: channelCredentials,
+  });
+  setChannelSegmentTurnRuntime({
+    segments: channelSegments,
+    channels: new ChannelsStorage(database.db),
+    automations: automationsStorage,
+    studioContextFactory: automationContextFactory,
+    dexId: () => dexUserId(database.db),
+  });
+  const channelsForShares = new ChannelsStorage(database.db);
+  setChannelMessageDispatcher({
+    automations: automationsStorage,
+    segments: channelSegments,
+    debounceTurn: debounceSegmentTurn,
+    fire: enqueueAutomationFire,
+    markOffered: (messages) => channelsForShares.markOffered(messages),
+    policy: (messages) =>
+      allowedMessages(
+        { channels: channelsForShares, credentials: channelCredentials },
+        messages,
+      ),
+    dexId: () => dexUserId(database.db),
+    decideTaps: (messages) =>
+      decideGrantTaps(database.db, messages, getSettings().baseUrl),
+    transaction: (fn) =>
+      database.db.transaction().execute((trx) =>
+        fn({
+          automations: createAutomationsStorage(trx),
+          segments: new ChannelSegmentsStorage(trx),
+        }),
+      ),
+    shares: (organizationId, conversations) =>
+      eventShares(
+        {
+          channels: channelsForShares,
+          listening: (virtuals) =>
+            listeningConnections(automationsStorage, virtuals),
+          context: () => buildOrgContext(database.db, organizationId),
+        },
+        organizationId,
+        conversations,
+      ),
+  });
 
   // Orphan/crash recovery is owned by the external DBOS Conductor now: it
   // recovers a dead executor's PENDING workflows (incl. the thread-gate
@@ -2030,16 +2422,21 @@ export async function createApp(options: CreateAppOptions = {}) {
       );
   }
 
-  // Expired API key cleanup — the api-key plugin's own sweep, not a raw query.
+  // Expired API key cleanup. Not the api-key plugin's sweep: on Postgres it
+  // deletes nothing (see auth/expired-api-keys.ts).
   const cleanupExpiredApiKeys = () =>
-    auth.api
-      .deleteAllExpiredApiKeys()
+    deleteExpiredApiKeys(database.db)
+      .then((deleted) => {
+        if (deleted > 0) {
+          console.log(`[auth] Deleted ${deleted} expired API keys`);
+        }
+      })
       .catch((err: unknown) =>
         console.error("[auth] Expired API key cleanup failed:", err),
       );
 
   cleanupExpiredApiKeys();
-  setInterval(cleanupExpiredApiKeys, 24 * 60 * 60 * 1000).unref();
+  setInterval(cleanupExpiredApiKeys, 60 * 60 * 1000).unref();
 
   // Inject StudioContext into requests
   // Skip auth routes, static files, health check, and metrics - they don't need StudioContext
@@ -2068,7 +2465,8 @@ export async function createApp(options: CreateAppOptions = {}) {
     } finally {
       // Fire-and-forget: await pending SWR revalidations with a timeout.
       // Keeps ctx (and its client pool) alive via closure while revalidations complete.
-      // No pool disposal — pool was never disposed and SSE/streaming connections depend on it.
+      // No pool disposal here: streamed responses still use the pool after next()
+      // returns. Pooled clients close themselves once idle (see client-pool.ts).
       const revalidations = studioCtx.pendingRevalidations;
       if (revalidations.length > 0) {
         const REVALIDATION_TIMEOUT_MS = 30_000;
@@ -2335,15 +2733,50 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Storefront "." shortcut: resolve (site, domain) → editor. Instance-level (org from org_sites), so it must win over `:org` below.
   app.route("/api/_editor-resolve", createEditorResolveRoutes());
 
+  // The hosted CMS on R2 (drafts, save, publish, releases, schema, site
+  // tokens): /api/cms/:site/*. Instance-level (the site's org comes from
+  // org_sites, whose key is the slug), so it must win over `:org` below.
+  app.route("/api/cms", createCmsRoutes());
+
   // User-scoped, cross-organization reads (project search). Instance-level for
   // the same reason as the two above: `/api/:org` would bind the request to one
   // tenant, which is exactly what these routes must not do.
   app.route(ME_API_PREFIX, createMeRoutes());
 
+  // First-party app tokens and their public key (Studio as the identity
+  // provider of the deco Editor). Instance-level, as `/_me` above: the org is
+  // in the body, and `_apps` never collides with an org slug.
+  app.route(APPS_API_PREFIX, createAppRoutes());
+
   // Per-user filesystems (avatars today). Instance-level for the same reason
   // as the routes above, plus one of its own: published files here serve
   // without a session, which no `/api/:org` route may do.
   app.route(USER_FS_API_PREFIX, createUserFsRoutes());
+
+  // Channel ingestion by the connection's own token, which names the org.
+  // Instance-level because the worker holds nothing else; registered before
+  // the `:org` catch-all, so it wins over an org whose slug is `channels`.
+  app.route("/api/channels/ingest", createChannelIngestRoutes());
+
+  // A native channel source's webhook deliveries, verified by its provider
+  // against the connection's credential, which names the org. Needs the
+  // context, so it is mounted here rather than with the other intakes.
+  app.route("/api/_channels", createNativeChannelWebhookRoutes());
+  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  app.route(
+    "/api/_channels/native/chat/oauth",
+    createChatReaderCallbackRoutes(),
+  );
+
+  // Provisioning a channel account that has no user: the org doesn't exist
+  // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
+  // so it wins over an org whose slug is `internal`.
+  app.route(
+    "/api/internal/channel-accounts",
+    createChannelAccountProvisionRoutes(authOrganizationApi, {
+      createApiKey: (input) => auth.api.createApiKey(input),
+    }),
+  );
 
   // New canonical org-scoped API surface — all routes that depend on org context
   // live here. Old routes still work (with deprecation logs) until the cleanup
@@ -2412,6 +2845,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
+    stopChannelEventRetries();
   };
 
   const shutdown = async () => {
@@ -2462,6 +2896,9 @@ export async function createApp(options: CreateAppOptions = {}) {
    * — they don't need any setup here.
    */
   const initDbos = async () => {
+    // First: a run recovered at boot can already need a token refreshed.
+    setGrantRefreshStarter(await createGrantRefreshStarter(database.pool));
+    await DBOS.registerQueue(OAUTH_REFRESH_QUEUE);
     // Automation fires run on ONE partitioned queue, partitioned by orgId.
     // Per-partition concurrency gives each org its own fairness cap (a
     // saturated org blocks only its own partition), while a single queue
@@ -2507,16 +2944,54 @@ export async function createApp(options: CreateAppOptions = {}) {
     // the one thing an in-process token bucket could never be.
     await DBOS.registerQueue(GITHUB_READS_QUEUE, GITHUB_READS_QUEUE_PARAMS);
     await DBOS.registerQueue(BOARD_TRANSITIONS_QUEUE);
+    // One turn per channel segment at a time; none waits on another segment.
+    // Partitioned by segment, not by org: an org partition would let two
+    // turns of one segment deliver at once. What one org can put here is
+    // bounded before the enqueue instead: no new segment or turn past its
+    // hourly caps (`storage/channel-segments.ts`).
+    await DBOS.registerQueue(CHANNEL_SEGMENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // A worker's batch is enqueued here before the route answers
+    // (`channel-event-workflow.ts`), partitioned by connection: a connection
+    // whose runs wait out failures holds only its own 4 slots. In dbos-sdk
+    // 4.21.6 both caps count per partition, so no queue setting bounds a
+    // pod's runs across connections; each store waits for a client of the
+    // database pool (DATABASE_POOL_MAX), as the in-request ingest did.
+    await DBOS.registerQueue(CHANNEL_EVENTS_QUEUE, {
+      partitionQueue: true,
+      concurrency: 4,
+    });
+    // A native delivery about one item at its source (a Jira issue): one
+    // run per item at a time, so an older read never lands last.
+    await DBOS.registerQueue(CHANNEL_EVENTS_SERIAL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // A failed DM turn's re-runs: each waits out its backoff asleep.
+    await DBOS.registerQueue(DM_TURN_RETRIES_QUEUE);
+    setChannelEventStarter(startChannelEvent);
+    // What a dead process left (a debouncer holding its segment, messages
+    // placed but not debounced) goes now, not at the sweep's next run.
+    void sweepChannelSegments({ atBoot: true }).catch((err) =>
+      console.error("[automations] channel segment sweep failed", err),
+    );
+    // One board backfill per Jira site at a time: they share its rate limit.
+    await DBOS.registerQueue(JIRA_BACKFILL_QUEUE, {
+      partitionQueue: true,
+      concurrency: 1,
+    });
+    // The forecasting service runs one forecast per pod, on at most two pods.
+    await DBOS.registerQueue(ORDER_FORECAST_QUEUE, { concurrency: 2 });
     await reconcileAutomationSchedules(automationsStorage);
 
     // One-time cleanup of the retired per-automation/global gate queues.
     // Fires now run on the partitioned queue, so these rows are orphaned;
     // deleteQueue is a no-op once they're gone. Stale gate workflows still
     // ENQUEUED from a previous version are cancelled by the reconciler.
-    // `jira-push` carried the retired board→Jira mirror; its rows are orphaned
-    // the same way.
     await Promise.allSettled(
-      ["automations-gate", "automations-global", "jira-push"].map((q) =>
+      ["automations-gate", "automations-global"].map((q) =>
         DBOS.deleteQueue(q),
       ),
     );
@@ -2543,6 +3018,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     // so parallel-booting replicas collapse via OAOO).
     kickPublicSetsBootSync().catch((err) => {
       console.error("[org-fs] public-sets boot sync kick failed:", err);
+    });
+
+    // Fixed workflow id: runs once, whichever replica boots first.
+    kickOrderIngestBackfill().catch((err) => {
+      console.error("[order-ingest] backfill kick failed:", err);
     });
   };
 

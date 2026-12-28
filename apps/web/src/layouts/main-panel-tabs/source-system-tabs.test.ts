@@ -130,4 +130,17 @@ describe("shouldDeepLinkSourceTab", () => {
       ).toBe(false);
     }
   });
+
+  test("Editor v8 takes Code off the surface; off leaves it", () => {
+    const input = {
+      hasSource: true,
+      runtime: "sandbox",
+      cmsMode: "on",
+    } as const;
+    expect(resolveSurfaceTabs({ ...input, editorV8: true })).toEqual([
+      "site-editor",
+      "content",
+    ]);
+    expect(resolveSurfaceTabs({ ...input, editorV8: false })).toContain("code");
+  });
 });

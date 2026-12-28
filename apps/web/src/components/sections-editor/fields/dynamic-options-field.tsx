@@ -227,6 +227,27 @@ function optionPreviewSrc(
   return undefined;
 }
 
+/** Scope of the option cache: the sandbox, else the preview origin. */
+function optionsCacheKey(
+  sandbox: FieldProps["sandbox"],
+  previewUrl: string | undefined,
+): string {
+  return sandbox
+    ? `${sandbox.orgSlug}/${sandbox.virtualMcpId}/${sandbox.branch}`
+    : (previewUrl ?? "");
+}
+
+function optionsQueryKey(
+  cacheKey: string,
+  loaderPath: string | undefined,
+  search: string,
+) {
+  return KEYS.sandboxInvoke(
+    cacheKey,
+    `dynamic-options:${loaderPath ?? ""}:${search}`,
+  );
+}
+
 async function fetchDynamicOptions(
   previewUrl: string,
   loaderPath: string,
@@ -277,6 +298,40 @@ function OptionPreview({
   );
 }
 
+/**
+ * The unsearched options of an `@options` loader, by value. Shares the cache
+ * entry of the picker's closed-trigger query, so a list can label its rows
+ * with the option label and image without a request of its own.
+ */
+export function useDynamicOptionsByValue({
+  loaderPath,
+  sandbox,
+  previewBaseUrl,
+  enabled,
+}: {
+  loaderPath: string | undefined;
+  sandbox: FieldProps["sandbox"];
+  previewBaseUrl: FieldProps["previewBaseUrl"];
+  enabled: boolean;
+}): Map<string, DynamicOption> {
+  const previewUrl = resolveOptionsPreviewUrl(
+    sandbox?.previewUrl,
+    previewBaseUrl,
+  );
+  const query = useQuery({
+    queryKey: optionsQueryKey(
+      optionsCacheKey(sandbox, previewUrl),
+      loaderPath,
+      "",
+    ),
+    queryFn: () => fetchDynamicOptions(previewUrl!, loaderPath!),
+    enabled: enabled && !!previewUrl && !!loaderPath,
+    staleTime: 60_000,
+    retry: 1,
+  });
+  return new Map((query.data ?? []).map((opt) => [opt.value, opt]));
+}
+
 export function DynamicOptionsField({
   schema,
   value,
@@ -306,9 +361,7 @@ export function DynamicOptionsField({
   };
 
   // Without sandbox coordinates the preview origin keys the option cache.
-  const sandboxKey = sandbox
-    ? `${sandbox.orgSlug}/${sandbox.virtualMcpId}/${sandbox.branch}`
-    : (previewUrl ?? "");
+  const sandboxKey = optionsCacheKey(sandbox, previewUrl);
 
   const currentValue = typeof value === "string" ? value : "";
 
@@ -320,10 +373,7 @@ export function DynamicOptionsField({
   const isIconSelect = schema.format === "icon-select";
 
   const query = useQuery({
-    queryKey: KEYS.sandboxInvoke(
-      sandboxKey,
-      `dynamic-options:${loaderPath ?? ""}:${debouncedSearch}`,
-    ),
+    queryKey: optionsQueryKey(sandboxKey, loaderPath, debouncedSearch),
     queryFn: () =>
       fetchDynamicOptions(
         previewUrl!,

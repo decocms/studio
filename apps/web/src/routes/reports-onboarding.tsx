@@ -58,17 +58,12 @@ interface CommerceOrganization {
   name: string;
   slug: string;
   logo: string | null;
-  joinMode?: "auto" | "request";
+  joinMode?: "request";
 }
 
 interface EnsureOrganizationResponse {
   success: boolean;
-  status?:
-    | "created"
-    | "joined"
-    | "already_has_organization"
-    | "ambiguous"
-    | "skipped";
+  status?: "created" | "already_has_organization" | "ambiguous" | "skipped";
   organization?: CommerceOrganization;
   organizations?: CommerceOrganization[];
   domain?: string | null;
@@ -210,11 +205,7 @@ function getReportsAuthCopy(t: ReturnType<typeof useT>) {
     verificationCodeLabel: t(
       "routes.reportsOnboarding.authCopy.verificationCodeLabel",
     ),
-    enterCodePlaceholder: t(
-      "routes.reportsOnboarding.authCopy.enterCodePlaceholder",
-    ),
     verifying: t("routes.reportsOnboarding.authCopy.verifying"),
-    verify: t("routes.reportsOnboarding.authCopy.verify"),
     useDifferentEmail: t("routes.reportsOnboarding.authCopy.useDifferentEmail"),
     sendResetLink: t("routes.reportsOnboarding.authCopy.sendResetLink"),
     nameLabel: t("routes.reportsOnboarding.authCopy.nameLabel"),
@@ -237,6 +228,7 @@ function getReportsAuthCopy(t: ReturnType<typeof useT>) {
     signInWithEmailCode: t(
       "routes.reportsOnboarding.authCopy.signInWithEmailCode",
     ),
+    signInWithPasskey: t("routes.reportsOnboarding.authCopy.signInWithPasskey"),
   };
 }
 
@@ -342,7 +334,7 @@ function CommerceOnboardingContent({
   const [creatingOrg, setCreatingOrg] = useState(false);
 
   const activeOrganizations: CommerceOrganization[] =
-    organizationsQuery.data?.map((org: CommerceOrganization) => ({
+    organizationsQuery.data?.map((org) => ({
       id: org.id,
       name: org.name,
       slug: org.slug,
@@ -360,7 +352,6 @@ function CommerceOnboardingContent({
       if (
         data.success &&
         (data.status === "created" ||
-          data.status === "joined" ||
           data.status === "already_has_organization") &&
         data.organization
       ) {
@@ -481,7 +472,6 @@ function CommerceOnboardingContent({
   if (
     ensureResult?.success &&
     (ensureResult.status === "created" ||
-      ensureResult.status === "joined" ||
       ensureResult.status === "already_has_organization") &&
     ensureResult.organization
   ) {
@@ -500,7 +490,7 @@ function CommerceOnboardingContent({
         <div className="grid gap-10">
           <CommerceHeader
             title={t("routes.reportsOnboarding.chooseOrg")}
-            description={t("routes.reportsOnboarding.emailAccessMultipleOrgs")}
+            description={t("routes.reportsOnboarding.emailMatchesOrgApproval")}
           />
           <ScrollReveal className="-mx-1 -my-1 max-h-[60vh] overflow-y-auto px-1 py-1">
             <OrganizationChoice

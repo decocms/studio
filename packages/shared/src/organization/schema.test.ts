@@ -4,8 +4,43 @@ import {
   DEFAULT_ON_FLAGS,
   ModelSlotSchema,
   orgFlagEnabled,
+  orgFlagTurnedOn,
   SubmoduleCredentialSchema,
 } from "./schema";
+
+describe("orgFlagTurnedOn", () => {
+  const flag = "order_monitor_shopify";
+
+  it("is true only when the flag went from off to on", () => {
+    expect(orgFlagTurnedOn(null, { [flag]: true }, flag)).toBe(true);
+    expect(orgFlagTurnedOn({}, { [flag]: true }, flag)).toBe(true);
+    expect(orgFlagTurnedOn({ [flag]: false }, { [flag]: true }, flag)).toBe(
+      true,
+    );
+  });
+
+  it("is false when it was already on, stays off, or turns off", () => {
+    expect(orgFlagTurnedOn({ [flag]: true }, { [flag]: true }, flag)).toBe(
+      false,
+    );
+    expect(orgFlagTurnedOn(null, null, flag)).toBe(false);
+    expect(orgFlagTurnedOn({}, { voice_mode: true }, flag)).toBe(false);
+    expect(orgFlagTurnedOn({ [flag]: true }, { [flag]: false }, flag)).toBe(
+      false,
+    );
+    // A replace that drops the key leaves it unset, which is off.
+    expect(orgFlagTurnedOn({ [flag]: true }, {}, flag)).toBe(false);
+  });
+
+  it("counts a default-on flag as on while unset", () => {
+    expect(
+      orgFlagTurnedOn({}, { reviewer_enabled: true }, "reviewer_enabled"),
+    ).toBe(false);
+    expect(
+      orgFlagTurnedOn({ reviewer_enabled: false }, {}, "reviewer_enabled"),
+    ).toBe(true);
+  });
+});
 
 describe("orgFlagEnabled", () => {
   it("default-on flags read as enabled unless stored exactly false", () => {
@@ -25,14 +60,34 @@ describe("orgFlagEnabled", () => {
     ).toBe(false);
   });
 
-  it("sandbox-only chats are on unless an org turned them off", () => {
-    expect(orgFlagEnabled({}, "chat_harness_sandbox_only")).toBe(true);
+  it("home chat org connections are on unless an org turned them off", () => {
+    expect(DEFAULT_ON_FLAGS.has("home_chat_org_connections")).toBe(true);
+    expect(orgFlagEnabled(null, "home_chat_org_connections")).toBe(true);
+    expect(orgFlagEnabled({}, "home_chat_org_connections")).toBe(true);
     expect(
       orgFlagEnabled(
-        { chat_harness_sandbox_only: false },
-        "chat_harness_sandbox_only",
+        { home_chat_org_connections: false },
+        "home_chat_org_connections",
       ),
     ).toBe(false);
+  });
+
+  it("per-person sandbox chat memory is on unless an org turned it off", () => {
+    expect(orgFlagEnabled({}, "sandbox_chat_user_memory")).toBe(true);
+    expect(
+      orgFlagEnabled(
+        { sandbox_chat_user_memory: false },
+        "sandbox_chat_user_memory",
+      ),
+    ).toBe(false);
+  });
+
+  it("the Blog view is off until an org turns it on", () => {
+    expect(DEFAULT_ON_FLAGS.has("blog_view_enabled")).toBe(false);
+    expect(orgFlagEnabled({}, "blog_view_enabled")).toBe(false);
+    expect(
+      orgFlagEnabled({ blog_view_enabled: true }, "blog_view_enabled"),
+    ).toBe(true);
   });
 
   it("default-off flags read as disabled unless stored exactly true", () => {

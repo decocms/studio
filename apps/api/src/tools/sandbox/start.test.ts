@@ -38,6 +38,7 @@ const mockRunner: Pick<
   | "getPreviewUrl"
   | "hasSchedulableCapacity"
   | "proxyDaemonRequest"
+  | "stale"
   | "watchClaimLifecycle"
 > = {
   ensure: (id, opts) => mockEnsure(id, opts),
@@ -82,7 +83,10 @@ const { DownstreamTokenStorage: RealDownstreamTokenStorage } = await import(
   "../../storage/downstream-token"
 );
 import type { DownstreamTokenData } from "../../storage/downstream-token";
-import type { DownstreamToken } from "../../storage/types";
+import type {
+  DownstreamToken,
+  StoredDownstreamToken,
+} from "../../storage/types";
 
 const mockTokenGet = mock(
   async (_connectionId: string): Promise<DownstreamToken | null> => ({
@@ -107,7 +111,11 @@ mock.module("../../storage/downstream-token", () => ({
   DownstreamTokenStorage: class MockDownstreamTokenStorage extends RealDownstreamTokenStorage {
     override async get(connectionId: string) {
       if (connectionId === "conn_github_1") {
-        return mockTokenGet(connectionId);
+        const token = await mockTokenGet(connectionId);
+        if (!token || mockTokenDelete.mock.calls.length > 0) return null;
+        // What a refresh saved, once it saved something.
+        const { calls } = mockTokenUpsert.mock;
+        return { ...token, ...calls.at(-1)?.[0], version: `v${calls.length}` };
       }
       return super.get(connectionId);
     }
@@ -136,6 +144,17 @@ mock.module("../../storage/downstream-token", () => ({
         return;
       }
       return super.delete(connectionId);
+    }
+    override async replaceIfUnchanged(
+      _read: StoredDownstreamToken,
+      data: DownstreamTokenData,
+    ) {
+      await mockTokenUpsert(data);
+      return true;
+    }
+    override async deleteIfUnchanged(read: StoredDownstreamToken) {
+      await mockTokenDelete(read.connectionId);
+      return true;
     }
   },
 }));
@@ -176,6 +195,8 @@ type Metadata = {
     port: string;
     path?: string | null;
     apps?: { path: string }[];
+    installCommand?: string | null;
+    devCommand?: string | null;
   };
   sandboxMap?: SandboxMap;
 };
@@ -584,7 +605,58 @@ describe("SANDBOX_START", () => {
       port: "4321",
       path: "apps/web",
       apps: null,
+      installCommand: null,
+      devCommand: null,
     });
+  });
+
+  it("sends install/dev overrides in the workload and snapshots them", async () => {
+    mockEnsure.mockImplementation(async () => ({
+      handle: "vm_xyz",
+      workdir: "/app",
+      previewUrl: "https://stub.preview/",
+      warmPoolAdopted: false,
+      provider: "kubernetes",
+    }));
+    const metadata: Metadata = {
+      ...BASE_METADATA,
+      runtime: {
+        selected: "yarn",
+        port: "3000",
+        path: "apps/web",
+        installCommand: "  bun install --filter web --linker hoisted ",
+        devCommand: "bun run dev",
+      },
+    };
+    const updateSpy = mock(async () => {});
+    const ctx = makeCtx({
+      virtualMcp: makeVirtualMcp(ORG_ID, metadata),
+      updateSpy,
+    });
+
+    await SANDBOX_START.handler({ virtualMcpId: VMCP_ID, branch: BRANCH }, ctx);
+
+    const [, opts] = mockEnsure.mock.calls[0]! as [SandboxId, EnsureOptions];
+    expect(opts.workload).toEqual({
+      runtime: "node",
+      packageManager: "yarn",
+      devPort: 3000,
+      packageManagerPath: "apps/web",
+      installCommand: "bun install --filter web --linker hoisted",
+      devCommand: "bun run dev",
+    });
+    const updated = (
+      (updateSpy.mock.calls as unknown[][])[0]![2] as {
+        metadata: { sandboxMap: SandboxMap };
+      }
+    ).metadata;
+    const stored = (
+      updated.sandboxMap[USER_ID]?.[BRANCH] as Record<string, unknown>
+    )?.["agent-sandbox"] as SandboxRecord | undefined;
+    expect(stored?.startedWith?.installCommand).toBe(
+      "bun install --filter web --linker hoisted",
+    );
+    expect(stored?.startedWith?.devCommand).toBe("bun run dev");
   });
 
   it("sends and snapshots extra apps only when multi_app_preview is on", async () => {
@@ -677,6 +749,8 @@ describe("SANDBOX_START", () => {
       port: null,
       path: null,
       apps: null,
+      installCommand: null,
+      devCommand: null,
     });
   });
 
@@ -732,6 +806,100 @@ describe("SANDBOX_START", () => {
     );
     expect(mockEnsure).toHaveBeenCalledTimes(1);
     expect(entry.createdAt).toBe(1_000);
+  });
+
+  it("ensureSandbox ensures a live sandbox its provider calls stale", async () => {
+    const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
+    mockEnsure.mockImplementation(async () => ({
+      handle: recorded.sandboxHandle,
+      workdir: "/app",
+      previewUrl: recorded.previewUrl,
+      warmPoolAdopted: false,
+      provider: "freestyle",
+    }));
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      ...BASE_METADATA,
+      sandboxMap: { [USER_ID]: { [BRANCH]: { "agent-sandbox": recorded } } },
+    });
+    mockRunner.stale = async () => true;
+    try {
+      const entry = await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH },
+        makeCtx({ virtualMcp }),
+      );
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(entry.sandboxHandle).toBe(recorded.sandboxHandle);
+    } finally {
+      delete mockRunner.stale;
+    }
+  });
+
+  it("ensureSandbox rebinds a live sandbox whose daemon rejects Studio's token", async () => {
+    const recorded = { ...CACHED_ENTRY, createdAt: 1_000 };
+    mockEnsure.mockImplementation(async () => ({
+      handle: recorded.sandboxHandle,
+      workdir: "/app",
+      previewUrl: recorded.previewUrl,
+      warmPoolAdopted: false,
+      provider: "freestyle",
+    }));
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      ...BASE_METADATA,
+      sandboxMap: { [USER_ID]: { [BRANCH]: { "agent-sandbox": recorded } } },
+    });
+    const original = mockRunner.proxyDaemonRequest;
+    mockRunner.proxyDaemonRequest = async () =>
+      new Response("unauthorized", { status: 401 });
+    try {
+      const entry = await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH },
+        makeCtx({ virtualMcp }),
+      );
+      expect(mockEnsure).toHaveBeenCalledTimes(1);
+      expect(entry.sandboxHandle).toBe(recorded.sandboxHandle);
+      expect(entry.createdAt).toBe(1_000);
+    } finally {
+      mockRunner.proxyDaemonRequest = original;
+    }
+  });
+
+  it("ensureSandbox hands a reused sandbox a fresh clone URL", async () => {
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      ...BASE_METADATA,
+      sandboxMap: {
+        [USER_ID]: { [BRANCH]: { "agent-sandbox": CACHED_ENTRY } },
+      },
+    });
+    const proxied: { handle: string; path: string; body: unknown }[] = [];
+    const original = mockRunner.proxyDaemonRequest;
+    mockRunner.proxyDaemonRequest = async (handle, path, init) => {
+      proxied.push({ handle, path, body: JSON.parse(String(init?.body)) });
+      return new Response(null, { status: 204 });
+    };
+    try {
+      await ensureSandbox(
+        { virtualMcpId: VMCP_ID, branch: BRANCH },
+        makeCtx({ virtualMcp }),
+      );
+      expect(mockEnsure).not.toHaveBeenCalled();
+      expect(proxied).toEqual([
+        {
+          handle: CACHED_ENTRY.sandboxHandle,
+          path: "/_sandbox/config",
+          body: {
+            git: {
+              repository: {
+                cloneUrl:
+                  "https://x-access-token:ghu_test_token_123@github.com/acme/app.git",
+              },
+            },
+          },
+        },
+      ]);
+    } finally {
+      mockRunner.proxyDaemonRequest = original;
+    }
   });
 
   it("generates a <creator-slug>-<timestamp> branch when input.branch is omitted and threads it into the ref", async () => {

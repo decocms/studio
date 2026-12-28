@@ -26,7 +26,6 @@ import { Controller, useForm } from "react-hook-form";
 import { authClient } from "@/lib/auth-client";
 import {
   usePreferences,
-  useProjectFirstNav,
   type ThemeMode,
   type ToolApprovalLevel,
 } from "@/hooks/use-preferences.ts";
@@ -37,6 +36,9 @@ import { playSound } from "@/lib/sounds/sound-engine.ts";
 import { question004Sound } from "@/lib/sounds/question-004.ts";
 import { toast } from "@decocms/ui/components/sonner.tsx";
 import { track } from "@/lib/posthog-client";
+import { useAuthConfig } from "@/providers/auth-config-provider";
+import { ChannelAccountsSection } from "./channel-accounts-section";
+import { PasskeysSection } from "./passkeys-section";
 import {
   SettingsCard,
   SettingsCardItem,
@@ -210,12 +212,6 @@ function PreferencesSection() {
     setPreferences((prev) => ({ ...prev, enableNotifications: checked }));
   };
 
-  const projectFirstNav = useProjectFirstNav();
-  const handleProjectFirstNavChange = (checked: boolean) => {
-    track("preferences_project_first_nav_toggled", { enabled: checked });
-    setPreferences((prev) => ({ ...prev, projectFirstNav: checked }));
-  };
-
   return (
     <SettingsSection title={t("settings.preferences.title")}>
       <SettingsCard>
@@ -352,18 +348,6 @@ function PreferencesSection() {
           }
         />
         <SettingsCardItem
-          title={t("settings.preferences.projectFirstNav")}
-          description={t("settings.preferences.projectFirstNavDescription")}
-          onClick={() => handleProjectFirstNavChange(!projectFirstNav)}
-          action={
-            <Switch
-              aria-label={t("settings.preferences.projectFirstNav")}
-              checked={projectFirstNav}
-              onCheckedChange={handleProjectFirstNavChange}
-            />
-          }
-        />
-        <SettingsCardItem
           title={t("settings.preferences.toolApproval")}
           description={t("settings.preferences.toolApprovalDescription")}
           action={
@@ -426,6 +410,7 @@ function PreferencesSection() {
 
 export function ProfilePreferencesPage() {
   const t = useT();
+  const { passkey } = useAuthConfig();
   return (
     <Page>
       <Page.Content>
@@ -433,6 +418,8 @@ export function ProfilePreferencesPage() {
           <SettingsPage>
             <Page.Title>{t("settings.title")}</Page.Title>
             <ProfileSection />
+            {passkey.enabled && <PasskeysSection />}
+            <ChannelAccountsSection />
             <PreferencesSection />
           </SettingsPage>
         </Page.Container>

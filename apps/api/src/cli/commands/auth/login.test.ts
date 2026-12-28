@@ -42,7 +42,7 @@ function mockTarget(target: string) {
   let pkceVerifier: string | undefined;
 
   const fetchMock = mock(async (url: string, init?: RequestInit) => {
-    if (url === `${target}/api/auth/mcp/register`) {
+    if (url === `${target}/api/auth/oauth2/register`) {
       issuedClientId = `client_${Math.random().toString(36).slice(2, 8)}`;
       return new Response(
         JSON.stringify({
@@ -52,7 +52,7 @@ function mockTarget(target: string) {
         { status: 200, headers: { "content-type": "application/json" } },
       );
     }
-    if (url === `${target}/api/auth/mcp/token`) {
+    if (url === `${target}/api/auth/oauth2/token`) {
       const body = new URLSearchParams(init?.body as string);
       pkceVerifier = body.get("code_verifier") ?? undefined;
       issuedAccessToken = `at_${Math.random().toString(36).slice(2, 10)}`;
@@ -190,13 +190,13 @@ describe("loginCommand", () => {
   it("ignores an absurdly large expires_in and leaves expiresAt unset", async () => {
     const target = "https://studio.decocms.com";
     const fetchMock = mock(async (url: string, init?: RequestInit) => {
-      if (url === `${target}/api/auth/mcp/register`) {
+      if (url === `${target}/api/auth/oauth2/register`) {
         return new Response(JSON.stringify({ client_id: "client_x" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
       }
-      if (url === `${target}/api/auth/mcp/token`) {
+      if (url === `${target}/api/auth/oauth2/token`) {
         const body = new URLSearchParams(init?.body as string);
         expect(body.get("grant_type")).toBe("authorization_code");
         const idTokenPayload = Buffer.from(

@@ -226,6 +226,391 @@ describe("parseImportedContent — untrusted markup", () => {
   });
 });
 
+describe("parseImportedContent — tables", () => {
+  const table = (html: string) =>
+    parseImportedContent(html).sections.filter((s) => s.kind === "table");
+
+  test("a thead becomes the headers and the body rows keep their order", () => {
+    const { sections } = parseImportedContent(
+      "<p>Before</p><table><thead><tr><th>Model</th><th>BTUs</th></tr></thead>" +
+        "<tbody><tr><td>A</td><td>9000</td></tr><tr><td>B</td><td>12000</td></tr></tbody></table><p>After</p>",
+    );
+    expect(sections).toEqual([
+      { kind: "paragraph", html: "Before" },
+      {
+        kind: "table",
+        headers: ["Model", "BTUs"],
+        rows: [
+          ["A", "9000"],
+          ["B", "12000"],
+        ],
+      },
+      { kind: "paragraph", html: "After" },
+    ]);
+  });
+
+  test("without a thead, a first row of th cells is the header", () => {
+    expect(
+      table(
+        "<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+      ),
+    ).toEqual([{ kind: "table", headers: ["A", "B"], rows: [["1", "2"]] }]);
+  });
+
+  test("a table with no header cells has no headers", () => {
+    expect(
+      table(
+        "<table><tr><td>1</td><td>2</td></tr><tr><th>x</th><td>3</td></tr></table>",
+      ),
+    ).toEqual([
+      {
+        kind: "table",
+        headers: [],
+        rows: [
+          ["1", "2"],
+          ["x", "3"],
+        ],
+      },
+    ]);
+  });
+
+  test("a cell's paragraphs and lists stay in the cell, not loose in the post", () => {
+    const { sections } = parseImportedContent(
+      "<table><tr><td><p>one</p><p>two</p></td><td><ul><li>a</li><li>b</li></ul></td></tr></table>",
+    );
+    expect(sections).toEqual([
+      { kind: "table", headers: [], rows: [["one<br>two", "a<br>b"]] },
+    ]);
+  });
+
+  test("a cell keeps inline formatting and loses everything else", () => {
+    const [parsed] = table(
+      '<table><tr><td><strong>b</strong> <a href="https://x.dev" onclick="x()">l</a></td>' +
+        '<td><img src=x onerror="alert(1)">t<a href="javascript:alert(1)">j</a></td></tr></table>',
+    );
+    expect(parsed).toEqual({
+      kind: "table",
+      headers: [],
+      rows: [['<strong>b</strong> <a href="https://x.dev">l</a>', "t<a>j</a>"]],
+    });
+  });
+
+  test("a table wrapped in a figure is still a table", () => {
+    expect(
+      table(
+        '<figure class="wp-block-table"><table><tr><td>1</td></tr></table><figcaption>c</figcaption></figure>',
+      ),
+    ).toEqual([{ kind: "table", headers: [], rows: [["1"]] }]);
+  });
+
+  test("a table with nothing in it is skipped, as are its empty rows", () => {
+    expect(table("<table><tr><td> </td><td><br></td></tr></table>")).toEqual(
+      [],
+    );
+    expect(
+      table("<table><tr><td></td></tr><tr><td>1</td></tr></table>"),
+    ).toEqual([{ kind: "table", headers: [], rows: [["1"]] }]);
+  });
+
+  test("a Markdown pipe table, with alignment and inline marks", () => {
+    const { sections } = parseImportedContent(
+      "intro\n\n| Model | BTUs |\n|:--|--:|\n| **A** | 9000 |\n| [B](https://x.dev) | a \\| b |\nafter",
+    );
+    expect(sections).toEqual([
+      { kind: "paragraph", html: "intro" },
+      {
+        kind: "table",
+        headers: ["Model", "BTUs"],
+        rows: [
+          ["<strong>A</strong>", "9000"],
+          ['<a href="https://x.dev">B</a>', "a | b"],
+        ],
+      },
+      { kind: "paragraph", html: "after" },
+    ]);
+  });
+
+  test("a cell holding its own figure does not cut a figure-wrapped table short", () => {
+    const { sections } = parseImportedContent(
+      '<figure><table><tr><td><figure><img src="https://x.dev/a.png"></figure></td><td>Spec</td></tr>' +
+        "<tr><td>A</td><td>B</td></tr></table></figure><p>After</p>",
+    );
+    expect(sections).toEqual([
+      {
+        kind: "table",
+        headers: [],
+        rows: [
+          ["", "Spec"],
+          ["A", "B"],
+        ],
+      },
+      { kind: "paragraph", html: "After" },
+    ]);
+  });
+
+  test("rows and cells whose end tags were left out are still read", () => {
+    expect(
+      table(
+        "<table><thead><tr><th>M<th>B<tbody><tr><td>A<td>9000<tr><td>B<td>12000</table>",
+      ),
+    ).toEqual([
+      {
+        kind: "table",
+        headers: ["M", "B"],
+        rows: [
+          ["A", "9000"],
+          ["B", "12000"],
+        ],
+      },
+    ]);
+  });
+
+  test("an empty thead leaves a first row of th cells as the header", () => {
+    expect(
+      table(
+        "<table><thead></thead><tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></tbody></table>",
+      ),
+    ).toEqual([{ kind: "table", headers: ["A", "B"], rows: [["1", "2"]] }]);
+  });
+
+  test("short rows are padded so no column shifts", () => {
+    expect(
+      table(
+        "<table><tr><th>A</th><th>B</th><th>C</th></tr><tr><td>1</td></tr></table>",
+      ),
+    ).toEqual([
+      { kind: "table", headers: ["A", "B", "C"], rows: [["1", "", ""]] },
+    ]);
+    expect(
+      parseImportedContent("| A | B |\n|---|---|\n| 1 |\n| 2 | 3 | extra |")
+        .sections,
+    ).toEqual([
+      {
+        kind: "table",
+        headers: ["A", "B"],
+        rows: [
+          ["1", ""],
+          ["2", "3"],
+        ],
+      },
+    ]);
+  });
+
+  test("a divider under a line with a pipe does not make it a table", () => {
+    expect(parseImportedContent("| Note\n---\nnext").sections).toEqual([
+      { kind: "paragraph", html: "| Note" },
+      { kind: "divider" },
+      { kind: "paragraph", html: "next" },
+    ]);
+  });
+
+  test("a heading, list or quote right after a table is not one of its rows", () => {
+    for (const [line, kind] of [
+      ["## Pros | Cons", "heading"],
+      ["- a | b", "list"],
+      ["> a | b", "quote"],
+    ] as const) {
+      const { sections } = parseImportedContent(
+        `| A | B |\n|---|---|\n| 1 | 2 |\n${line}`,
+      );
+      expect(sections.map((s) => s.kind)).toEqual(["table", kind]);
+    }
+  });
+
+  test("a pipe table with inline HTML in a cell is still read as Markdown", () => {
+    expect(
+      parseImportedContent("| A | B |\n|---|---|\n| 1 | x<br>y |").sections,
+    ).toEqual([
+      { kind: "table", headers: ["A", "B"], rows: [["1", "x<br>y"]] },
+    ]);
+  });
+
+  test("a pipe in prose, with no delimiter row under it, stays a paragraph", () => {
+    expect(parseImportedContent("a | b\nc | d").sections).toEqual([
+      { kind: "paragraph", html: "a | b c | d" },
+    ]);
+  });
+});
+
+describe("parseImportedContent — callouts", () => {
+  const sectionsOf = (html: string) => parseImportedContent(html).sections;
+
+  test("a bold line over the text is the title, and the class names the variant", () => {
+    expect(
+      sectionsOf(
+        '<p>antes</p><div class="callout callout-warning"><strong>Atenção</strong><p>Prazo de 7 dias.</p></div><p>depois</p>',
+      ),
+    ).toEqual([
+      { kind: "paragraph", html: "antes" },
+      {
+        kind: "callout",
+        title: "Atenção",
+        body: "Prazo de 7 dias.",
+        variants: ["warning"],
+      },
+      { kind: "paragraph", html: "depois" },
+    ]);
+  });
+
+  test("text loose in the div is kept, as a body with no title", () => {
+    expect(
+      sectionsOf(
+        '<div class="callout">Dica: texto solto, sem parágrafo.</div>',
+      ),
+    ).toEqual([
+      {
+        kind: "callout",
+        title: "",
+        body: "Dica: texto solto, sem parágrafo.",
+        variants: [],
+      },
+    ]);
+  });
+
+  test("a heading is the title, and the paragraphs under it share the body", () => {
+    expect(
+      sectionsOf(
+        '<div class="callout tip"><h4>Dica</h4><p>Use com moderação.</p><p>Sempre.</p></div>',
+      ),
+    ).toEqual([
+      {
+        kind: "callout",
+        title: "Dica",
+        body: "Use com moderação.<br>Sempre.",
+        variants: ["tip"],
+      },
+    ]);
+  });
+
+  test("divs nested for the title and the body do not end the callout early", () => {
+    expect(
+      sectionsOf(
+        '<div class="callout callout--info mb-4"><div class="callout-title">Você sabia?</div><div class="callout-body"><p>Um.</p><ul><li>a</li><li>b</li></ul></div></div><p>fim</p>',
+      ),
+    ).toEqual([
+      {
+        kind: "callout",
+        title: "Você sabia?",
+        body: "Um.<br>a<br>b",
+        variants: ["info", "mb-4"],
+      },
+      { kind: "paragraph", html: "fim" },
+    ]);
+  });
+
+  test("a bold label ending in a colon is the title of its own line", () => {
+    expect(
+      sectionsOf(
+        '<div class="callout"><p><strong>Dica:</strong> beba <em>água</em>.</p></div>',
+      ),
+    ).toEqual([
+      {
+        kind: "callout",
+        title: "Dica",
+        body: "beba <em>água</em>.",
+        variants: [],
+      },
+    ]);
+  });
+
+  test("bold that only opens a sentence stays in the body", () => {
+    expect(
+      sectionsOf(
+        '<div class="callout"><p><strong>Não</strong> lave à máquina.</p></div>',
+      ),
+    ).toEqual([
+      {
+        kind: "callout",
+        title: "",
+        body: "<strong>Não</strong> lave à máquina.",
+        variants: [],
+      },
+    ]);
+  });
+
+  test("a callout of one line has no title, whatever marks that line", () => {
+    expect(
+      sectionsOf('<div class="callout"><h3>Só uma linha</h3></div>'),
+    ).toEqual([
+      { kind: "callout", title: "", body: "Só uma linha", variants: [] },
+    ]);
+    expect(
+      sectionsOf('<div class="callout"><p><b>Em negrito.</b></p></div>'),
+    ).toEqual([
+      { kind: "callout", title: "", body: "<b>Em negrito.</b>", variants: [] },
+    ]);
+  });
+
+  test("the body is sanitized like a paragraph, because the site renders it as HTML", () => {
+    const [callout] = sectionsOf(
+      '<div class="callout"><p>ok<img src=x onerror=alert(1)> &lt;script&gt;alert(1)&lt;/script&gt; <a href="javascript:alert(1)" onclick="x()">link</a></p></div>',
+    );
+    expect(callout).toEqual({
+      kind: "callout",
+      title: "",
+      body: "ok &lt;script&gt;alert(1)&lt;/script&gt; <a>link</a>",
+      variants: [],
+    });
+  });
+
+  test("the class is matched whole and without regard to case", () => {
+    expect(
+      sectionsOf('<div class="Callout Callout_Product"><p>x</p></div>'),
+    ).toEqual([
+      { kind: "callout", title: "", body: "x", variants: ["product"] },
+    ]);
+    expect(
+      sectionsOf(
+        '<div class="callout-list"><p>a</p></div><div class="callouts"><p>b</p></div>',
+      ),
+    ).toEqual([
+      { kind: "paragraph", html: "a" },
+      { kind: "paragraph", html: "b" },
+    ]);
+  });
+
+  test("a callout inside a wrapper div is found, and the wrapper stays transparent", () => {
+    expect(
+      sectionsOf(
+        '<div class="post"><p>a</p><div class="callout product"><b>Produto</b><br>Leve já.</div><p>b</p></div>',
+      ),
+    ).toEqual([
+      { kind: "paragraph", html: "a" },
+      {
+        kind: "callout",
+        title: "Produto",
+        body: "Leve já.",
+        variants: ["product"],
+      },
+      { kind: "paragraph", html: "b" },
+    ]);
+  });
+
+  test("an empty callout is skipped", () => {
+    expect(
+      sectionsOf('<div class="callout"> <p></p><br> </div><p>x</p>'),
+    ).toEqual([{ kind: "paragraph", html: "x" }]);
+  });
+
+  test("a callout that never closes does not swallow the rest of the post", () => {
+    expect(
+      sectionsOf('<div class="callout"><p>a</p><h2>B</h2><p>c</p>'),
+    ).toEqual([
+      { kind: "paragraph", html: "a" },
+      { kind: "heading", text: "B", level: "2" },
+      { kind: "paragraph", html: "c" },
+    ]);
+  });
+
+  test("a callout in a table cell stays in the cell", () => {
+    expect(
+      sectionsOf(
+        '<table><tr><td><div class="callout"><p>nota</p></div></td></tr></table>',
+      ),
+    ).toEqual([{ kind: "table", headers: [], rows: [["nota"]] }]);
+  });
+});
+
 describe("sectionsToBlocks", () => {
   const resolveTypes = {
     Heading: "blog/sections/blocks/Heading.tsx",
@@ -245,7 +630,9 @@ describe("sectionsToBlocks", () => {
       { kind: "divider" },
       { kind: "image", url: "u", alt: "a", caption: "c" },
     ];
-    expect(sectionsToBlocks(sections, resolveTypes)).toEqual([
+    const { blocks, skipped } = sectionsToBlocks(sections, resolveTypes);
+    expect(skipped).toEqual([]);
+    expect(blocks).toEqual([
       { __resolveType: resolveTypes.Heading, text: "T", level: "2" },
       { __resolveType: resolveTypes.Paragraph, html: "<strong>b</strong>" },
       { __resolveType: resolveTypes.List, items: "a\nb", style: "ordered" },
@@ -261,14 +648,143 @@ describe("sectionsToBlocks", () => {
     ]);
   });
 
-  test("drops a kind the site does not expose", () => {
+  test("leaves out a kind the site does not expose, and reports it", () => {
     const sections: ImportedSection[] = [
       { kind: "heading", text: "T", level: "1" },
       { kind: "image", url: "u", alt: "", caption: "" },
+      { kind: "divider" },
     ];
-    expect(sectionsToBlocks(sections, { Heading: "rt/Heading" })).toEqual([
-      { __resolveType: "rt/Heading", text: "T", level: "1" },
-    ]);
+    expect(sectionsToBlocks(sections, { Heading: "rt/Heading" })).toEqual({
+      blocks: [{ __resolveType: "rt/Heading", text: "T", level: "1" }],
+      // A divider carries no content, so leaving it out is not reported.
+      skipped: [{ kind: "image", as: null }],
+    });
+  });
+
+  test("a table is stored as JSON-encoded headers and rows", () => {
+    const sections: ImportedSection[] = [
+      { kind: "table", headers: ["A"], rows: [["1"], ["2"]] },
+    ];
+    expect(sectionsToBlocks(sections, { Table: "rt/Table" })).toEqual({
+      blocks: [
+        { __resolveType: "rt/Table", headers: '["A"]', rows: '[["1"],["2"]]' },
+      ],
+      skipped: [],
+    });
+  });
+
+  describe("a table on a site with no Table block", () => {
+    const table: ImportedSection = {
+      kind: "table",
+      headers: ["Modelo", "Preço", ""],
+      rows: [
+        ["Bagaggio P", "<strong>R$ 599</strong>", ""],
+        ["Bagaggio M", '<a href="/mala-m">R$ 699</a>', "extra"],
+      ],
+    };
+
+    test("comes in as a list of its rows, each cell led by its header", () => {
+      expect(sectionsToBlocks([table], resolveTypes)).toEqual({
+        blocks: [
+          {
+            __resolveType: resolveTypes.List,
+            items: [
+              "<strong>Modelo:</strong> Bagaggio P · <strong>Preço:</strong> <strong>R$ 599</strong>",
+              '<strong>Modelo:</strong> Bagaggio M · <strong>Preço:</strong> <a href="/mala-m">R$ 699</a> · extra',
+            ].join("\n"),
+            style: "unordered",
+          },
+        ],
+        skipped: [{ kind: "table", as: "List" }],
+      });
+    });
+
+    test("joins the cells of a headerless table", () => {
+      const headerless: ImportedSection = {
+        kind: "table",
+        headers: [],
+        rows: [["a", "", "b"]],
+      };
+      expect(sectionsToBlocks([headerless], resolveTypes).blocks).toEqual([
+        {
+          __resolveType: resolveTypes.List,
+          items: "a · b",
+          style: "unordered",
+        },
+      ]);
+    });
+
+    test("falls back to one paragraph per row when there is no List either", () => {
+      expect(sectionsToBlocks([table], { Paragraph: "rt/Paragraph" })).toEqual({
+        blocks: [
+          {
+            __resolveType: "rt/Paragraph",
+            html: "<strong>Modelo:</strong> Bagaggio P · <strong>Preço:</strong> <strong>R$ 599</strong>",
+          },
+          {
+            __resolveType: "rt/Paragraph",
+            html: '<strong>Modelo:</strong> Bagaggio M · <strong>Preço:</strong> <a href="/mala-m">R$ 699</a> · extra',
+          },
+        ],
+        skipped: [{ kind: "table", as: "Paragraph" }],
+      });
+    });
+
+    test("is reported as left out when nothing can hold it", () => {
+      expect(sectionsToBlocks([table], { Heading: "rt/Heading" })).toEqual({
+        blocks: [],
+        skipped: [{ kind: "table", as: null }],
+      });
+    });
+  });
+
+  describe("callouts", () => {
+    const callout: ImportedSection = {
+      kind: "callout",
+      title: "Dica",
+      body: "Leve <strong>menos</strong>.",
+      variants: ["mb-4", "warning"],
+    };
+    const rt = { Callout: "rt/Callout" };
+    const base = {
+      __resolveType: "rt/Callout",
+      title: "Dica",
+      body: "Leve <strong>menos</strong>.",
+    };
+
+    test("takes the variant its classes name, among those the block declares", () => {
+      expect(
+        sectionsToBlocks([callout], rt, ["info", "tip", "warning", "product"])
+          .blocks,
+      ).toEqual([{ ...base, variant: "warning" }]);
+    });
+
+    test("writes the variant as the block spells it", () => {
+      expect(
+        sectionsToBlocks([callout], rt, ["Info", "Warning"]).blocks,
+      ).toEqual([{ ...base, variant: "Warning" }]);
+    });
+
+    test("writes no variant the block does not declare", () => {
+      expect(
+        sectionsToBlocks([callout], rt, ["info", "success"]).blocks,
+      ).toEqual([base]);
+      expect(sectionsToBlocks([callout], rt).blocks).toEqual([base]);
+    });
+
+    test("writes no variant when its classes name none", () => {
+      expect(
+        sectionsToBlocks([{ ...callout, variants: [] }], rt, ["info", "tip"])
+          .blocks,
+      ).toEqual([base]);
+    });
+
+    test("is left out and reported on a site with no Callout block", () => {
+      expect(sectionsToBlocks([callout], resolveTypes, ["warning"])).toEqual({
+        blocks: [],
+        skipped: [{ kind: "callout", as: null }],
+      });
+    });
   });
 });
 
@@ -278,7 +794,7 @@ describe("buildImportedPostPayload", () => {
   test("lands in review with a slug, date and body, no AI fields", () => {
     const payload = buildImportedPostPayload({
       title: "Guia de Malas",
-      blocks: [{ __resolveType: "rt/Paragraph", html: "x" }],
+      body: { sections: [{ __resolveType: "rt/Paragraph", html: "x" }] },
       takenSlugs: [],
       now,
     });
@@ -287,12 +803,24 @@ describe("buildImportedPostPayload", () => {
     expect(payload.date).toBe("2026-09-01");
     expect(payload.image).toBe("");
     expect(payload.sections).toHaveLength(1);
+    expect(payload).not.toHaveProperty("content");
+  });
+
+  test("carries an HTML body in content, with no sections", () => {
+    const payload = buildImportedPostPayload({
+      title: "Guia de Malas",
+      body: { content: "<p>x</p>" },
+      takenSlugs: [],
+      now,
+    });
+    expect(payload.content).toBe("<p>x</p>");
+    expect(payload).not.toHaveProperty("sections");
   });
 
   test("suffixes a slug that collides with an existing post", () => {
     const payload = buildImportedPostPayload({
       title: "Guia de Malas",
-      blocks: [],
+      body: { sections: [] },
       takenSlugs: ["guia-de-malas"],
       now,
     });

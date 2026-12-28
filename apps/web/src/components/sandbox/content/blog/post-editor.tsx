@@ -12,18 +12,7 @@ import {
   Trash01,
   XClose,
 } from "@untitledui/icons";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@decocms/ui/components/alert-dialog.tsx";
-import { Button, buttonVariants } from "@decocms/ui/components/button.tsx";
-import { Spinner } from "@decocms/ui/components/spinner.tsx";
+import { Button } from "@decocms/ui/components/button.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { Label } from "@decocms/ui/components/label.tsx";
 import { MultiSelect } from "@decocms/ui/components/multi-select.tsx";
@@ -42,7 +31,7 @@ import { NumberField } from "@/components/sections-editor/fields/number-field";
 import { StringField } from "@/components/sections-editor/fields/string-field";
 import { type LiveMeta } from "@/components/sections-editor/resolve-schema";
 import { CustomFieldsPanel } from "./custom-fields-panel";
-import { createReferencedBlockSaver } from "@/components/sections-editor/save-referenced-block";
+import { useReferencedBlockSaver } from "@/components/sections-editor/save-referenced-block";
 import {
   blogCustomFieldsSchema,
   KNOWN_POST_FIELDS,
@@ -62,7 +51,7 @@ import {
   postStatus,
   relationPickerState,
   slugifyTitle,
-  stampPostModified,
+  preparePostWrite,
   uniquePostSlug,
 } from "./blog-data";
 import { POST_STATUS_LABEL, type PostStatusMove } from "./use-post-status-move";
@@ -74,6 +63,7 @@ import {
 import { buildBlogPostPreviewUrl } from "./blog-preview-url";
 import { SuggestLinksButton } from "./link-suggestions";
 import { useBlogAi } from "@/hooks/use-blog-ai";
+import { useLegacyBlogPostFormat } from "@/hooks/use-legacy-blog-post-format";
 import { useHostedAiProviderKeys } from "@/hooks/collections/use-ai-providers";
 import { useDeleteBlock } from "@/components/sections-editor/use-delete-block";
 import { useNeverPublished } from "@/components/sections-editor/use-never-published";
@@ -83,8 +73,12 @@ import {
 } from "@/components/sections-editor/use-save-block";
 import { usePreviewLinkDraftPointer } from "@/components/sections-editor/use-fast-preview-draft-url";
 import { useAutosave } from "./use-autosave";
+import { PostDateField } from "./post-date-field";
+import { localDay, postDateError } from "./post-dates";
 import { SaveStatus } from "./save-status";
-import { asBlocks, BlockDocument } from "./block-document";
+import { BlockDocument } from "./block-document";
+import { asBlocks } from "./block-items";
+import { LegacyContentEditor } from "./legacy-content/legacy-content-editor";
 import {
   AddButton,
   EditableText,
@@ -94,7 +88,8 @@ import {
 import { useT } from "@/i18n/use-t.ts";
 import { HeldBlockView } from "../held-block-view";
 import { deleteConfirmKey } from "../delete-copy";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
+import { DeletePostDialog } from "./delete-post-dialog";
+import { useContentBackend } from "@/cms/use-content-backend";
 
 type ExtraProp = { key: string; value: string };
 
@@ -126,6 +121,7 @@ function PostEditorForm({
   onClose,
   expanded,
   onToggleExpand,
+  onDeleted,
 }: {
   orgSlug: string;
   virtualMcpId: string;
@@ -139,10 +135,14 @@ function PostEditorForm({
   expanded?: boolean;
   /** When set, renders a control that toggles panel ↔ full page. */
   onToggleExpand?: () => void;
-  /** When set, renders a close control in the top cluster. */
+  /** When set (the Content tab's panel), renders a close control in the top
+   *  cluster and a link to the post's page; Blog's screen shows the page
+   *  beside the editor instead. */
   onClose?: () => void;
   /** The one status transition, shared with the board — see `usePostStatusMove`. */
   move: PostStatusMove;
+  /** The post is gone, so its screen has nothing left to show. */
+  onDeleted?: () => void;
 }) {
   const t = useT();
   const threadId = useOptionalChatTask()?.taskId ?? null;
@@ -160,6 +160,7 @@ function PostEditorForm({
   const neverPublished = useNeverPublished({ orgSlug, virtualMcpId, branch });
   const hasAi = useHostedAiProviderKeys().length > 0;
   const blogAi = useBlogAi();
+  const legacyFormat = useLegacyBlogPostFormat(virtualMcpId);
   // The preview frame's `__draft` (a hosted draft's carries its forced
   // variants and "Preview as" options), so this link opens what it shows.
   const draftPointer = usePreviewLinkDraftPointer({
@@ -177,9 +178,11 @@ function PostEditorForm({
   const [post, setPost, syncPost, saveScheduled] = useAutosave(
     initial,
     (next) => {
+      // Not saved until fixed: the site can't show an update before the publication.
+      if (postDateError(next, initial)) return;
       save.mutate({
         blockKey,
-        data: buildPostBlock(blockKey, stampPostModified(next)),
+        data: buildPostBlock(blockKey, preparePostWrite(next)),
       });
     },
     { isSaving: save.isPending, onSeed: () => save.hold(blockKey) },
@@ -199,7 +202,12 @@ function PostEditorForm({
    * autosave has nothing left to write — and letting it fire would write to a
    * block key the move is about to retire, resurrecting the post's old form.
    */
+  const dateError = postDateError(post, initial) !== null;
   const moveStatus = (next: PostStatus) => {
+    if (dateError) {
+      toast.error(t("sandbox.postEditor.dateModifiedBeforeDate"));
+      return;
+    }
     syncPost(post);
     // Built from the form's own copy: a change it never showed is asked.
     void move.apply(blockKey, next, post, () => shownCopy(blockKey));
@@ -213,9 +221,11 @@ function PostEditorForm({
 
   // Edits to a field pointing at a saved block belong to that block's own
   // decofile entry, not to this post.
-  const saveReferencedBlock = createReferencedBlockSaver((refKey, data) =>
-    save.mutate({ blockKey: refKey, data }),
+  const referenceSave = useReferencedBlockSaver(
+    { orgSlug, virtualMcpId, branch },
+    decofile,
   );
+  const saveReferencedBlock = referenceSave.save;
 
   // Remount key: TipTap seeds content once, so an external body rewrite (Suggest links) only shows after a remount. Bumped on apply, never on typing.
   const [contentRevision, setContentRevision] = useState(0);
@@ -236,7 +246,8 @@ function PostEditorForm({
     str(post.title),
   );
 
-  const canDelete = canDeletePost(post);
+  const status = postStatus(post);
+  const canDelete = canDeletePost(status);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const deletePost = async () => {
@@ -255,6 +266,7 @@ function PostEditorForm({
       toast.success(
         t("sandbox.postEditor.deletePostSuccess", { title: str(post.title) }),
       );
+      onDeleted?.();
       onClose?.();
     } catch (err) {
       toast.error(
@@ -281,10 +293,19 @@ function PostEditorForm({
       <div className="absolute inset-x-0 top-0 z-10 bg-background/80 backdrop-blur-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2 px-8 py-3">
           <div className="flex items-center gap-3">
-            <SaveStatus
-              isPending={save.isPending || saveScheduled}
-              isError={save.isError}
-            />
+            {dateError ? (
+              <span className="flex items-center gap-1.5 text-xs text-destructive">
+                <AlertCircle size={13} />
+                {t("sandbox.postEditor.notSavedDates")}
+              </span>
+            ) : (
+              <SaveStatus
+                isPending={
+                  save.isPending || referenceSave.isPending || saveScheduled
+                }
+                isError={save.isError || referenceSave.isError}
+              />
+            )}
             {hasErrors && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -384,7 +405,8 @@ function PostEditorForm({
                     </TooltipContent>
                   </Tooltip>
                 )}
-                {blogAi && (
+                {/* Suggestions rewrite blocks; an HTML body has none. */}
+                {blogAi && !legacyFormat && (
                   <SuggestLinksButton
                     decofile={decofile}
                     virtualMcpId={virtualMcpId}
@@ -398,42 +420,67 @@ function PostEditorForm({
                     }}
                   />
                 )}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!previewUrl}
-                  title={
-                    previewUrl
-                      ? t("sandbox.postEditor.previewTooltip")
-                      : t("sandbox.postEditor.previewRequiresSlugAndCategory")
-                  }
-                  onClick={() => {
-                    if (previewUrl) {
-                      window.open(previewUrl, "_blank", "noopener,noreferrer");
+                {onClose && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!previewUrl}
+                    title={
+                      previewUrl
+                        ? t("sandbox.postEditor.previewTooltip")
+                        : t("sandbox.postEditor.previewRequiresSlugAndCategory")
                     }
-                  }}
-                >
-                  <LinkExternal01 size={14} />
-                  {t("sandbox.postEditor.seePreview")}
-                </Button>
+                    onClick={() => {
+                      if (previewUrl) {
+                        window.open(
+                          previewUrl,
+                          "_blank",
+                          "noopener,noreferrer",
+                        );
+                      }
+                    }}
+                  >
+                    <LinkExternal01 size={14} />
+                    {t("sandbox.postEditor.seePreview")}
+                  </Button>
+                )}
               </div>
             </div>
 
             <TabsContent value="content">
-              <div className="surface p-8">
-                <BlockDocument
-                  key={contentRevision}
-                  value={asBlocks(post.sections)}
-                  onChange={(next) => setField("sections", next)}
-                  meta={meta}
-                  decofile={decofile}
-                  sandboxRef={{ orgSlug, virtualMcpId, branch, threadId }}
-                  previewBaseUrl={previewBaseUrl}
-                  onSaveReferencedBlock={saveReferencedBlock}
-                  emptyMessage={t("sandbox.postEditor.noContentYet")}
-                />
-              </div>
+              {legacyFormat ? (
+                <div className="space-y-3">
+                  {asBlocks(post.sections).length > 0 && (
+                    <p className="flex items-start gap-1.5 text-xs text-warning">
+                      <AlertCircle size={14} className="mt-px shrink-0" />
+                      {t("sandbox.postEditor.legacySectionsNotice", {
+                        count: asBlocks(post.sections).length,
+                      })}
+                    </p>
+                  )}
+                  <LegacyContentEditor
+                    value={str(post.content)}
+                    onChange={(html) => setField("content", html)}
+                    decofile={decofile}
+                    sandboxRef={{ orgSlug, virtualMcpId, branch, threadId }}
+                  />
+                </div>
+              ) : (
+                <div className="surface p-8">
+                  <BlockDocument
+                    key={contentRevision}
+                    value={asBlocks(post.sections)}
+                    onChange={(next) => setField("sections", next)}
+                    meta={meta}
+                    decofile={decofile}
+                    sandboxRef={{ orgSlug, virtualMcpId, branch, threadId }}
+                    previewBaseUrl={previewBaseUrl}
+                    onSaveReferencedBlock={saveReferencedBlock}
+                    emptyMessage={t("sandbox.postEditor.noContentYet")}
+                  />
+                </div>
+              )}
             </TabsContent>
 
             <TabsContent value="settings">
@@ -445,6 +492,7 @@ function PostEditorForm({
                   blockKey={blockKey}
                   move={move}
                   onMoveStatus={moveStatus}
+                  dateError={dateError}
                 />
                 <CustomFieldsPanel
                   schema={customFields}
@@ -462,52 +510,21 @@ function PostEditorForm({
         </div>
       </div>
 
-      <AlertDialog
+      <DeletePostDialog
         open={confirmingDelete}
-        onOpenChange={(next) => {
-          if (!next && !remove.isPending) setConfirmingDelete(false);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("sandbox.postEditor.deletePostConfirmTitle")}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                deleteConfirmKey("post", hostedDraft, {
-                  neverPublished: neverPublished(blockKey),
-                }),
-                {
-                  title: str(post.title) || t("sandbox.postBoard.untitled"),
-                },
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={remove.isPending}>
-              {t("sandbox.postEditor.deletePostCancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault();
-                void deletePost();
-              }}
-              disabled={remove.isPending}
-              className={cn(buttonVariants({ variant: "destructive" }))}
-            >
-              {remove.isPending ? (
-                <>
-                  <Spinner className="size-3.5" />
-                  {t("sandbox.postEditor.deletingPost")}
-                </>
-              ) : (
-                t("sandbox.postEditor.deletePost")
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onCancel={() => setConfirmingDelete(false)}
+        onConfirm={() => void deletePost()}
+        pending={remove.isPending}
+        title={t("sandbox.postEditor.deletePostConfirmTitle")}
+        description={t(
+          deleteConfirmKey("post", hostedDraft, {
+            neverPublished: neverPublished(blockKey),
+            live: status === "published" || status === "scheduled",
+          }),
+          { title: str(post.title) || t("sandbox.postBoard.untitled") },
+        )}
+        confirmLabel={t("sandbox.postEditor.deletePost")}
+      />
     </div>
   );
 }
@@ -575,6 +592,7 @@ function PostSettings({
   blockKey,
   move,
   onMoveStatus,
+  dateError,
 }: {
   post: Record<string, unknown>;
   decofile: Record<string, unknown>;
@@ -582,6 +600,8 @@ function PostSettings({
   blockKey: string;
   move: PostStatusMove;
   onMoveStatus: (next: PostStatus) => void;
+  /** A date edit left the update day before the publication day. */
+  dateError: boolean;
 }) {
   const t = useT();
   const status = postStatus(post);
@@ -688,17 +708,6 @@ function PostSettings({
             </p>
           )}
         </div>
-        <StringField
-          schema={{
-            type: "string",
-            format: "date",
-            title: t("sandbox.postEditor.dateLabel"),
-          }}
-          value={str(post.date)}
-          onChange={(v) => onChange("date", v)}
-          path="post-date"
-          label={t("sandbox.postEditor.dateLabel")}
-        />
         {/* The blog app's `readTime`, in minutes — nothing computes it, so an
             empty value means the site shows no estimate. */}
         <NumberField
@@ -710,6 +719,37 @@ function PostSettings({
           onChange={(v) => onChange("readTime", v)}
           path="post-read-time"
           label={t("sandbox.postEditor.readTimeLabel")}
+        />
+      </div>
+      {/* Editorial dates, stored as bare days. `dateModified` changes only
+          here: a save never stamps it. */}
+      <div className="grid grid-cols-2 gap-4">
+        <PostDateField
+          id="post-date"
+          label={t("sandbox.postEditor.dateLabel")}
+          value={post.date}
+          onChange={(v) => onChange("date", v)}
+        />
+        <PostDateField
+          id="post-date-modified"
+          label={t("sandbox.postEditor.dateModifiedLabel")}
+          value={post.dateModified}
+          onChange={(v) => onChange("dateModified", v)}
+          error={
+            dateError ? t("sandbox.postEditor.dateModifiedBeforeDate") : null
+          }
+          footer={
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs"
+              disabled={str(post.dateModified) === localDay(new Date())}
+              onClick={() => onChange("dateModified", localDay(new Date()))}
+            >
+              {t("sandbox.postEditor.markUpdatedToday")}
+            </Button>
+          }
         />
       </div>
       {/* Cover image + its alt text: `alt` is the blog app's alt for `image`,
@@ -967,6 +1007,7 @@ function RelationSelect({
 export function PostEditor(props: Parameters<typeof PostEditorForm>[0]) {
   return (
     <HeldBlockView
+      listing={props.decofile}
       orgSlug={props.orgSlug}
       virtualMcpId={props.virtualMcpId}
       branch={props.branch}

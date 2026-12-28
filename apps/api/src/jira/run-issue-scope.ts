@@ -5,7 +5,7 @@
  * per-issue manual run; several, for a manual run started on a batch — and
  * the set is stamped in the run thread's metadata by Studio at dispatch. The
  * tools take an optional `issueKey`: left out, it is the run's issue when the
- * run has one. Named, it may be any issue on the integration's board — a
+ * run has one. Named, it may be any issue on a selected board — a
  * spike opens the issues it spawns, a card's body points at another — and
  * the tools check the board, not the set (`run-tools.ts`).
  */
@@ -79,7 +79,7 @@ export function pickIssue(
 /**
  * The issue a call made OUTSIDE a Jira run is about: from a chat, where there
  * is no run issue to default to. It must be named, and the caller still checks
- * that it is on the connected board.
+ * that it is on a selected board.
  */
 export function requireIssueKey(requested: string | undefined): string {
   const wanted = requested?.trim().toUpperCase();

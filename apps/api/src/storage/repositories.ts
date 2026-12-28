@@ -9,6 +9,7 @@ import {
   SandboxImageSchema,
 } from "@decocms/shared/git-providers";
 import type { Database } from "./types";
+import { stripRepositoryId } from "./repository-metadata";
 
 /**
  * `repositories` (migration 204): first-class repos, one row per
@@ -34,6 +35,7 @@ type Row = {
   sandbox_image: string | null;
   legacy_connection_id: string | null;
   monitor_deploys: boolean;
+  preview_host: string | null;
   created_by: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -61,6 +63,7 @@ function toEntity(row: Row): RepositoryRecord {
     sandboxImage: SandboxImageSchema.catch("default").parse(row.sandbox_image),
     legacyConnectionId: row.legacy_connection_id,
     monitorDeploys: row.monitor_deploys,
+    previewHost: row.preview_host,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
   };
@@ -232,14 +235,60 @@ export class RepositoryStorage {
     return row ? toEntity(row as Row) : null;
   }
 
+  /** Set or clear the host a card's recorded preview URL may point at.
+   *  Returns null when it is not this org's. */
+  async setPreviewHost(
+    id: string,
+    organizationId: string,
+    previewHost: string | null,
+  ): Promise<RepositoryRecord | null> {
+    const row = await this.db
+      .updateTable("repositories")
+      .set({ preview_host: previewHost, updated_at: new Date() })
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .returningAll()
+      .executeTakeFirst();
+    return row ? toEntity(row as Row) : null;
+  }
+
+  /**
+   * Unlink a repository. Bindings in project and thread metadata that name it
+   * lose their `repositoryId` in the same transaction: that JSON has no
+   * foreign key, and a binding left pointing at the deleted row never resolves
+   * again, not even once the repository is linked back under a new id.
+   */
   async delete(id: string, organizationId: string): Promise<boolean> {
     try {
-      const result = await this.db
-        .deleteFrom("repositories")
-        .where("id", "=", id)
-        .where("organization_id", "=", organizationId)
-        .executeTakeFirst();
-      return result.numDeletedRows > 0n;
+      return await this.db.transaction().execute(async (trx) => {
+        const result = await trx
+          .deleteFrom("repositories")
+          .where("id", "=", id)
+          .where("organization_id", "=", organizationId)
+          .executeTakeFirst();
+        if (result.numDeletedRows === 0n) return false;
+        // The substring test selects the rows; the jsonb cast then runs only
+        // on rows that passed it, since `connections.metadata` is free text.
+        await trx
+          .updateTable("connections")
+          .set({
+            metadata: sql<string>`(${stripRepositoryId(sql`metadata::jsonb`, id)})::text`,
+            updated_at: new Date().toISOString(),
+          })
+          .where("organization_id", "=", organizationId)
+          .where("connection_type", "=", "VIRTUAL")
+          .where(sql<boolean>`strpos(metadata, ${id}) > 0`)
+          .execute();
+        await trx
+          .updateTable("threads")
+          .set({
+            metadata: sql<string>`${stripRepositoryId(sql`metadata`, id)}`,
+          })
+          .where("organization_id", "=", organizationId)
+          .where(sql<boolean>`strpos(metadata::text, ${id}) > 0`)
+          .execute();
+        return true;
+      });
     } catch (error) {
       if (
         error instanceof Error &&

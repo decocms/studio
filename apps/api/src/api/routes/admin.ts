@@ -22,10 +22,22 @@
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { auth, getTrustedOrigins, grantDeploymentAdmin } from "@/auth";
+import {
+  ADMIN_PLUGIN_ROLES,
+  auth,
+  authOrganizationApi,
+  getTrustedOrigins,
+  grantDeploymentAdmin,
+  isGrantedDeploymentAdmin,
+} from "@/auth";
 import { isAlreadyMemberError } from "@/auth/is-already-member-error";
-import { BUILTIN_ROLES, type BuiltinRole } from "@decocms/shared/auth/roles";
+import { BOT_MEMBER_ROLE, BOT_ROLE } from "@decocms/shared/auth/roles";
+import { assignableAdminRole, ensureBotExtrasRole } from "@/auth/bot-role";
 import { getDb } from "@/database";
+import { installOrderIngestsForFlagsTurnedOn } from "@/monitoring/dbos-order-ingest-backfill";
+import { getObjectStorageS3Service } from "@/object-storage/factory";
+import { createBoundObjectStorage } from "@/object-storage/bound-object-storage";
+import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import { OrganizationNoticeStorage } from "@/storage/organization-notices";
 import {
@@ -39,13 +51,8 @@ import {
   decoSiteExists,
   type SiteClaimCandidate,
 } from "@/hosted/claim-site";
-import {
-  projectPackagePath,
-  syncBlocksMajorMarker,
-} from "@/hosted/blocks-major";
-import { mainIsV8, projectSite } from "@/hosted/scope";
-import { contentClientForProjectRepo } from "@/git-providers";
-import { parseRepositoryBinding } from "@/tools/sandbox/sync-git-credentials";
+import { projectSite } from "@/hosted/scope";
+import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import { OrgNoticeInputSchema } from "@decocms/shared/organization/notice";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { invalidateOrgNoticeCache } from "@/core/org-notice-gate";
@@ -346,6 +353,23 @@ export function createAdminRoutes(): Hono<Env> {
       );
     }
 
+    // Better Auth 1.4 refused to impersonate an admin (an admin role or an
+    // id in adminUserIds) unless `allowImpersonatingAdmins`. 1.7 lets anyone
+    // with the `impersonate-admins` permission do it, and every id in
+    // adminUserIds holds every permission, so the rule is kept here.
+    const target = await getDb()
+      .db.selectFrom("user")
+      .select("role")
+      .where("id", "=", userId)
+      .executeTakeFirst();
+    const targetRoles = (target?.role ?? "").split(",").map((r) => r.trim());
+    if (
+      isGrantedDeploymentAdmin(userId) ||
+      targetRoles.some((role) => ADMIN_PLUGIN_ROLES.includes(role))
+    ) {
+      return c.json({ error: "Admins can't be impersonated" }, 403);
+    }
+
     // asResponse forwards the Set-Cookie headers (new session + admin_session
     // restore cookie) verbatim, and converts a thrown APIError into an error
     // Response instead of throwing — safe to return directly either way.
@@ -392,6 +416,7 @@ export function createAdminRoutes(): Hono<Env> {
         "organization.name as name",
         "organization.slug as slug",
         "organization.createdAt as createdAt",
+        "organization.logo as logo",
         // Soft-delete lives in metadata.archived — surface it to badge the row.
         "organization.metadata as metadata",
       ])
@@ -413,6 +438,7 @@ export function createAdminRoutes(): Hono<Env> {
         "organization.name",
         "organization.slug",
         "organization.createdAt",
+        "organization.logo",
         "organization.metadata",
       ])
       .orderBy("organization.createdAt", "desc")
@@ -435,6 +461,64 @@ export function createAdminRoutes(): Hono<Env> {
     });
   });
 
+  // An org's logo as image bytes, for server-to-server callers holding the
+  // admin token (deco Atlas shows a client's org logo as its account's). The
+  // `logo` column usually points at the members-only /api/:org/files route
+  // (see auth/hoist-org-logo.ts), which such a caller can't open.
+  app.get("/orgs/:orgId/logo", async (c) => {
+    const orgId = c.req.param("orgId");
+    const org = await getDb()
+      .db.selectFrom("organization")
+      .select("logo")
+      .where("id", "=", orgId)
+      .executeTakeFirst();
+    const logo = org?.logo;
+    if (!logo) return c.json({ error: "No logo" }, 404);
+
+    const image = (body: BodyInit | null, type: string) => {
+      if (!type.startsWith("image/"))
+        return c.json({ error: "The logo is not an image" }, 404);
+      const headers = new Headers({
+        "Content-Type": type,
+        "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
+      });
+      // An SVG logo must not run script wherever it is served from.
+      if (type.startsWith("image/svg"))
+        headers.set(
+          "Content-Security-Policy",
+          "default-src 'none'; style-src 'unsafe-inline'",
+        );
+      return new Response(body, { headers });
+    };
+
+    // Inline (an SVG the hoister keeps as data:).
+    const inline = /^data:([^;,]+);base64,(.+)$/s.exec(logo);
+    if (inline) return image(Buffer.from(inline[2]!, "base64"), inline[1]!);
+
+    // Hoisted to object storage: /api/<org>/files/<key> → that org's object.
+    const key = /\/api\/[^/]+\/files\/(.+)$/.exec(
+      logo.startsWith("http") ? new URL(logo).pathname : logo,
+    )?.[1];
+    const url = key
+      ? await (async () => {
+          const s3 = getObjectStorageS3Service();
+          return s3
+            ? createBoundObjectStorage(s3, orgId).presignedGetUrl(
+                decodeURIComponent(key),
+                300,
+              )
+            : null;
+        })()
+      : logo.startsWith("https://")
+        ? logo
+        : null;
+    if (!url) return c.json({ error: "Logo not reachable" }, 404);
+    const upstream = await fetch(url);
+    if (!upstream.ok) return c.json({ error: "Logo not found" }, 404);
+    return image(upstream.body, upstream.headers.get("content-type") ?? "");
+  });
+
   app.post("/orgs/:orgId/members", async (c) => {
     const orgId = c.req.param("orgId");
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -443,13 +527,14 @@ export function createAdminRoutes(): Hono<Env> {
     };
     const email =
       typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
-    const role = typeof body.role === "string" ? body.role : "";
-    if (!email || !BUILTIN_ROLES.includes(role as BuiltinRole)) {
+    const role = assignableAdminRole(body.role, hasValidAdminToken(c));
+    if (!email || !role) {
       return c.json({ error: "Valid email and role are required" }, 400);
     }
 
-    const user = await getDb()
-      .db.selectFrom("user")
+    const { db } = getDb();
+    const user = await db
+      .selectFrom("user")
       .select(["id"])
       .where("email", "=", email)
       .executeTakeFirst();
@@ -460,12 +545,28 @@ export function createAdminRoutes(): Hono<Env> {
       );
     }
 
+    // The bot always joins with its org's `bot-extras` role beside `bot`.
+    const memberRole = role === BOT_ROLE ? BOT_MEMBER_ROLE : role;
+    if (role === BOT_ROLE) {
+      const org = await db
+        .selectFrom("organization")
+        .select(["id"])
+        .where("id", "=", orgId)
+        .executeTakeFirst();
+      if (!org) return c.json({ error: "Organization not found" }, 404);
+      await ensureBotExtrasRole(db, orgId);
+    }
+
     try {
       // Headerless: a trusted server-side call, same proven bypass used by
-      // ensure-user-organization.ts and the domain-join endpoint. A bad orgId
+      // ensure-user-organization.ts. A bad orgId
       // throws an APIError that handleApiError maps to its real status.
-      await auth.api.addMember({
-        body: { userId: user.id, organizationId: orgId, role },
+      await authOrganizationApi.addMember({
+        body: {
+          userId: user.id,
+          organizationId: orgId,
+          role: memberRole,
+        },
       });
     } catch (error) {
       if (isAlreadyMemberError(error)) {
@@ -485,7 +586,7 @@ export function createAdminRoutes(): Hono<Env> {
       ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
       organization_id: orgId,
       added_user_id: user.id,
-      role,
+      role: memberRole,
     });
     posthog.capture({
       distinctId: actorId ?? user.id,
@@ -495,7 +596,7 @@ export function createAdminRoutes(): Hono<Env> {
         actor_user_id: actorId,
         organization_id: orgId,
         added_user_id: user.id,
-        role,
+        role: memberRole,
       },
     });
 
@@ -552,6 +653,7 @@ export function createAdminRoutes(): Hono<Env> {
       return c.json({ error: "Organization not found" }, 404);
     }
 
+    const before = await new OrganizationSettingsStorage(db).get(orgId);
     if (mode === "replace") {
       await replaceOrgFlags(db, orgId, parsed.data);
     } else {
@@ -561,6 +663,12 @@ export function createAdminRoutes(): Hono<Env> {
       });
     }
     const settings = await new OrganizationSettingsStorage(db).get(orgId);
+    // As ORGANIZATION_SETTINGS_UPDATE does: this editor is the other way the flag turns on.
+    await installOrderIngestsForFlagsTurnedOn(
+      orgId,
+      before?.flags,
+      settings?.flags,
+    );
 
     // Same real-actor attribution as member_add (reachable while impersonating).
     const { actorId: effectiveActorId, impersonatedBy } =
@@ -587,6 +695,82 @@ export function createAdminRoutes(): Hono<Env> {
 
     return c.json(flagsResponse(settings?.flags ?? null));
   });
+
+  // Channels: which of an org's connections the hub forwarder copies into.
+  // Linking is the operator's call, never the org's: an org naming a hub
+  // account id in a connection gets nothing until an admin links it here.
+  app.get("/orgs/:orgId/channels/connections", async (c) => {
+    const orgId = c.req.param("orgId");
+    return c.json({
+      connections: await new ChannelsStorage(getDb().db).listAdminConnections(
+        orgId,
+      ),
+    });
+  });
+
+  app.put(
+    "/orgs/:orgId/channels/connections/:connectionId/hub-link",
+    async (c) => {
+      const orgId = c.req.param("orgId");
+      const connectionId = c.req.param("connectionId");
+      const raw = await c.req.json().catch(() => null);
+      const linked =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as { linked?: unknown }).linked
+          : undefined;
+      if (typeof linked !== "boolean") {
+        return c.json({ error: "Body must be { linked: boolean }" }, 400);
+      }
+      const { actorId: effectiveActorId, impersonatedBy } =
+        await getAuditActor(c);
+      const actorId = impersonatedBy ?? effectiveActorId;
+      const updated = await new ChannelsStorage(getDb().db).setSourceLink(
+        orgId,
+        connectionId,
+        linked ? (actorId ?? "deployment-admin") : null,
+      );
+      if (updated === "not_found") {
+        return c.json({ error: "Channel connection not found" }, 404);
+      }
+      if (updated === "native") {
+        return c.json(
+          {
+            error:
+              "Studio links this connection itself: it reads the source with the organization's own credential, not through the hub.",
+          },
+          409,
+        );
+      }
+      if (updated === "taken") {
+        return c.json(
+          {
+            error:
+              "Another organization's connection to this account is linked: unlink it there first.",
+          },
+          409,
+        );
+      }
+      auditAdminAction("channels_hub_link", {
+        actor_user_id: actorId,
+        ...(impersonatedBy ? { impersonated_user_id: effectiveActorId } : {}),
+        organization_id: orgId,
+        connection_id: connectionId,
+        linked,
+      });
+      posthog.capture({
+        distinctId: actorId ?? orgId,
+        event: "deployment_admin_channels_hub_link",
+        groups: { organization: orgId },
+        properties: {
+          actor_user_id: actorId,
+          organization_id: orgId,
+          connection_id: connectionId,
+          linked,
+        },
+      });
+      return c.json({ linked });
+    },
+  );
 
   // Site ownership (org_sites): which org owns a globally-unique slug, the gate behind Hosting/E2E/Analytics/Monitor.
   app.get("/orgs/:orgId/sites", async (c) => {
@@ -960,17 +1144,15 @@ export function createAdminRoutes(): Hono<Env> {
   });
 
   /**
-   * Links every existing Blocks v8 project (main's `.deco/schema.gen.json`
-   * says `blocksMajor: 8`) to the site it names (`metadata.siteSlug`) in
-   * `org_sites`, as project creation now does, claiming a free slug for its
-   * org first. Safe to re-run; never takes a slug another org, project or
-   * deco.cx has, nor a deleted org's (reported as `refused`), and links
-   * nobody to a slug several orgs' or projects name (`ambiguous`). A dry run
-   * unless the body says `{"dryRun": false}`. A route rather than a
-   * migration: telling a v8 project needs a GitHub read. A real run also
-   * syncs every project's Blocks v8 marker (`metadata.blocksMajor`, the
-   * cached `isV8Schema` answer for main), in every org, and gives each
-   * linked project its site's managed asset config (Studio's S3).
+   * Links every existing Blocks v8 project (its "Blocks v8 site" switch
+   * on, `isBlocksV8Project`) to the site it names
+   * (`metadata.siteSlug`) in `org_sites`, as project creation now does,
+   * claiming a free slug for its org first. Safe to re-run; never takes a
+   * slug another org, project or deco.cx has, nor a deleted org's (reported
+   * as `refused`), and links nobody to a slug several orgs' or projects name
+   * (`ambiguous`). A dry run unless the body says `{"dryRun": false}`. A real
+   * run also gives each linked project its site's managed asset config
+   * (Studio's S3). Reads no repository.
    */
   app.post("/hosted/site-claims/backfill", async (c) => {
     const raw = (await c.req.json().catch(() => ({}))) as {
@@ -996,14 +1178,11 @@ export function createAdminRoutes(): Hono<Env> {
         "connections.id as id",
         "connections.organization_id as organizationId",
         "connections.metadata as metadata",
-        "organization.slug as orgSlug",
-        "organization.name as orgName",
       ])
       .where("connections.connection_type", "=", "VIRTUAL")
       .orderBy("connections.created_at", "asc")
       .execute();
     const candidates: SiteClaimCandidate[] = [];
-    const orgs = new Map<string, { id: string; slug: string; name: string }>();
     for (const row of rows) {
       let metadata: Record<string, unknown> | null = null;
       try {
@@ -1021,11 +1200,6 @@ export function createAdminRoutes(): Hono<Env> {
         projectId: row.id,
         slug,
       });
-      orgs.set(row.organizationId, {
-        id: row.organizationId,
-        slug: row.orgSlug,
-        name: row.orgName,
-      });
     }
     const projects = new VirtualMCPStorage(db);
     const report = await backfillSiteClaims({
@@ -1038,37 +1212,9 @@ export function createAdminRoutes(): Hono<Env> {
       dryRun,
       isV8: async ({ organizationId, projectId }) => {
         const [project] = await projects.listByIds(organizationId, [projectId]);
-        const metadata = (project?.metadata ?? null) as Record<
-          string,
-          unknown
-        > | null;
-        const repository = parseRepositoryBinding(
-          metadata,
-          project?.connections?.map((conn) => conn.connection_id) ?? [],
+        return isBlocksV8Project(
+          (project?.metadata ?? null) as Record<string, unknown> | null,
         );
-        if (!repository) return false;
-        // Credentials resolve against the project's org, as in admin-prompts.
-        const client = await contentClientForProjectRepo(
-          { ...ctx, organization: orgs.get(organizationId)! },
-          organizationId,
-          repository,
-        );
-        const isV8 = await mainIsV8(
-          client,
-          projectPackagePath(metadata),
-          await client.getDefaultBranch(),
-        );
-        // The project's Blocks v8 marker (hosted/blocks-major.ts). Run this
-        // once before release so existing v8 projects open in Fast Preview.
-        if (!dryRun && project) {
-          await syncBlocksMajorMarker(
-            projects,
-            { id: projectId, organizationId, metadata },
-            isV8,
-            actorId,
-          );
-        }
-        return isV8;
       },
     });
     auditAdminAction("hosted_site_claims_backfill", {

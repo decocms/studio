@@ -63,4 +63,9 @@ export interface FieldProps {
    * secondary mobile slot) rather than owning a form row of its own.
    */
   compact?: boolean;
+  /**
+   * Set on a video field whose object has an empty poster image beside it
+   * (see `posterSiblingKey`): writes that poster.
+   */
+  onPosterChange?: (url: string) => void;
 }

@@ -16,14 +16,15 @@ const ORG_A_NAME = `Commerce E2E A ${RUN_ID}`;
 const ORG_B_NAME = `Commerce E2E B ${RUN_ID}`;
 const MIXED_AUTO_ORG_ID = `e2e_commerce_mixed_auto_${RUN_ID}`;
 const MIXED_REQUEST_ORG_ID = `e2e_commerce_mixed_request_${RUN_ID}`;
+const SINGLE_REQUEST_ORG_ID = `e2e_commerce_single_request_${RUN_ID}`;
 const ONBOARDING_ARCHIVED_ORG_ID = `e2e_commerce_onboarding_archived_${RUN_ID}`;
 const SEEDED_ORG_IDS = [
   ORG_A_ID,
   ORG_B_ID,
-  `e2e_commerce_join_${RUN_ID}`,
   `e2e_commerce_archived_${RUN_ID}`,
   MIXED_AUTO_ORG_ID,
   MIXED_REQUEST_ORG_ID,
+  SINGLE_REQUEST_ORG_ID,
   ONBOARDING_ARCHIVED_ORG_ID,
 ];
 const PASSWORD = "Playwright123!";
@@ -139,6 +140,7 @@ async function seedDomainOrg(
     name: string;
     slug: string;
     domain: string;
+    /** `auto` is the retired mode; only legacy rows hold it. */
     joinMode?: "auto" | "request";
     archived?: boolean;
   },
@@ -166,7 +168,7 @@ async function seedDomainOrg(
        SET join_mode = EXCLUDED.join_mode,
            verification_status = EXCLUDED.verification_status,
            updated_at = EXCLUDED.updated_at`,
-    [input.id, input.domain, now, input.joinMode ?? "auto"],
+    [input.id, input.domain, now, input.joinMode ?? "request"],
   );
 }
 
@@ -189,8 +191,8 @@ test.describe("Commerce onboarding route isolation", () => {
          (id, organization_id, domain, join_mode, verification_status,
           verification_method, verified_at, created_at, updated_at)
        VALUES
-         (gen_random_uuid()::text, $1, $3, 'auto', 'verified', 'email', $4, $4, $4),
-         (gen_random_uuid()::text, $2, $3, 'auto', 'verified', 'email', $4, $4, $4)
+         (gen_random_uuid()::text, $1, $3, 'request', 'verified', 'email', $4, $4, $4),
+         (gen_random_uuid()::text, $2, $3, 'request', 'verified', 'email', $4, $4, $4)
        ON CONFLICT (organization_id, domain) DO UPDATE
          SET join_mode = EXCLUDED.join_mode,
              verification_status = EXCLUDED.verification_status,
@@ -536,42 +538,13 @@ test.describe("Commerce onboarding route isolation", () => {
       [orgId, domain],
     );
     expect(claimRow.rows[0]).toEqual({
-      join_mode: "auto",
+      join_mode: "request",
       verification_status: "verified",
       verification_method: "email",
     });
   });
 
-  test("auto-joins a future verified corporate user to an unambiguous domain org", async ({
-    page,
-  }) => {
-    const domain = `commerce-e2e-${RUN_ID}-join.test`;
-    const org = {
-      id: `e2e_commerce_join_${RUN_ID}`,
-      name: `Commerce E2E Join ${RUN_ID}`,
-      slug: `commerce-e2e-${RUN_ID}-join`,
-      domain,
-    };
-    await seedDomainOrg(db, org);
-    const user = await signUpViaApi(page.context().request, {
-      email: uniqueEmail("commerce-join", domain),
-      name: `Commerce Join ${RUN_ID}`,
-    });
-    await verifyUserAndClearMembership(db, user.userId);
-
-    await page.goto("/reports-onboarding");
-
-    await expect(page.getByLabel("Site URL")).toBeVisible();
-    expect(new URL(page.url()).pathname).toBe("/reports-onboarding");
-
-    const memberRow = await db.query<{ id: string }>(
-      `SELECT id FROM "member" WHERE "userId" = $1 AND "organizationId" = $2`,
-      [user.userId, org.id],
-    );
-    expect(memberRow.rows).toHaveLength(1);
-  });
-
-  test("keeps mixed auto and request domain candidates ambiguous during commerce recovery", async ({
+  test("offers a legacy auto-join row as request-to-join during commerce recovery", async ({
     page,
   }) => {
     const domain = `commerce-e2e-${RUN_ID}-mixed.test`;
@@ -601,6 +574,9 @@ test.describe("Commerce onboarding route isolation", () => {
 
     await expect(page.getByText(autoOrg.name)).toBeVisible();
     await expect(page.getByText(requestOrg.name)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Request to join" }),
+    ).toHaveCount(2);
     expect(new URL(page.url()).pathname).toBe("/reports-onboarding");
 
     const autoMemberRow = await db.query<{ id: string }>(
@@ -610,7 +586,40 @@ test.describe("Commerce onboarding route isolation", () => {
     expect(autoMemberRow.rows).toHaveLength(0);
   });
 
-  test("does not auto-join archived domain orgs during commerce recovery", async ({
+  test("offers a single request-mode domain org without joining it during commerce recovery", async ({
+    page,
+  }) => {
+    const domain = `commerce-e2e-${RUN_ID}-request.test`;
+    const requestOrg = {
+      id: SINGLE_REQUEST_ORG_ID,
+      name: `Commerce E2E Single Request ${RUN_ID}`,
+      slug: `commerce-e2e-${RUN_ID}-single-request`,
+      domain,
+      joinMode: "request" as const,
+    };
+    await seedDomainOrg(db, requestOrg);
+    const user = await signUpViaApi(page.context().request, {
+      email: uniqueEmail("commerce-request", domain),
+      name: `Commerce Request ${RUN_ID}`,
+    });
+    await verifyUserAndClearMembership(db, user.userId);
+
+    await page.goto("/reports-onboarding");
+
+    await expect(page.getByText(requestOrg.name)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Request to join" }),
+    ).toBeVisible();
+    expect(new URL(page.url()).pathname).toBe("/reports-onboarding");
+
+    const memberRow = await db.query<{ id: string }>(
+      `SELECT id FROM "member" WHERE "userId" = $1 AND "organizationId" = $2`,
+      [user.userId, requestOrg.id],
+    );
+    expect(memberRow.rows).toHaveLength(0);
+  });
+
+  test("ignores archived domain orgs during commerce recovery", async ({
     page,
   }) => {
     const domain = `commerce-e2e-${RUN_ID}-archived.test`;

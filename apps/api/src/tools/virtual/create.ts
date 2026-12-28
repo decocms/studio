@@ -22,10 +22,9 @@ import {
   persistProjectFolderName,
 } from "./project-folder-ensure";
 import { stripServerManagedMetadata } from "../strip-server-managed-metadata";
-import { refreshBlocksMajorMarker } from "../../hosted/blocks-major";
+import { refuseBlocksV8MetadataWrite } from "./blocks-v8-switch";
+import { refuseEditorV8MetadataWrite } from "./editor-v8-switch";
 import { ensureManagedSiteFileConfig } from "../../file-storage/managed-site-config";
-import { contentClientForProjectRepo } from "../../git-providers";
-import { parseRepositoryBinding } from "../sandbox/sync-git-credentials";
 import {
   claimProjectSite,
   decoSiteExists,
@@ -132,6 +131,18 @@ export const COLLECTION_VIRTUAL_MCP_CREATE = defineTool({
 
     // `prompts` is seeded to org-fs after creation, not stored on the agent row.
     const { prompts, metadata: rawMetadata, ...createData } = input.data;
+    // A new project starts v7: only an org admin turns "Blocks v8 site" on.
+    refuseBlocksV8MetadataWrite(null, rawMetadata);
+    // ...and with "Editor v8" off, set only from project settings.
+    refuseEditorV8MetadataWrite(null, rawMetadata);
+    if (rawMetadata?.assetStorageConfigId) {
+      // Assert the selected storage belongs to this organization; findById throws
+      // for missing or foreign configurations. Its metadata is not needed here.
+      await ctx.storage.orgFileConfigs.findById(
+        rawMetadata.assetStorageConfigId,
+        organization.id,
+      );
+    }
     const metadata = stripServerManagedMetadata(rawMetadata);
 
     if (createData.connections.length > 0) {
@@ -195,33 +206,6 @@ export const COLLECTION_VIRTUAL_MCP_CREATE = defineTool({
           }),
         );
       }
-    }
-
-    // A Blocks v8 site (main's schema passes `isV8Schema`) gets the
-    // server-managed `blocksMajor` marker (hosted/blocks-major.ts). Off the
-    // request path (it never throws): creating a project never waits on
-    // GitHub, v7 included. A miss is covered by the refresh when the project
-    // is opened and by the check when its first thread is created.
-    if (virtualMcp.id) {
-      const project = {
-        id: virtualMcp.id,
-        organizationId: organization.id,
-        metadata: metadata ?? null,
-      };
-      void refreshBlocksMajorMarker({
-        projects: ctx.storage.virtualMcps,
-        project,
-        by: userId,
-        client: async () => {
-          const repository = parseRepositoryBinding(
-            project.metadata,
-            createData.connections.map((c) => c.connection_id),
-          );
-          return repository
-            ? contentClientForProjectRepo(ctx, organization.id, repository)
-            : null;
-        },
-      });
     }
 
     // Seed kickstart prompts into org-fs so the agent's gateway serves them as

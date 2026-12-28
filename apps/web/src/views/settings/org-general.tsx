@@ -4,10 +4,12 @@ import {
   BlocksEditorSettings,
   BlogSettings,
   ChatSettings,
+  PlanSettings,
 } from "@/components/settings/review-settings";
 import { DomainSettings } from "@/components/settings/domain-settings";
 import { DeleteOrganizationSection } from "@/components/settings/delete-organization-section";
 import { SettingsPage } from "@/components/settings/settings-section";
+import { IngestionConsentSettings } from "@/components/ingestion-consent";
 import { CapabilityLoadError } from "@/components/capability-load-error";
 import { useCapability } from "@/hooks/use-capability";
 import { PanelLoading } from "@/layouts/main-panel-boundary";
@@ -33,10 +35,12 @@ export function OrgGeneralPage() {
               <>
                 <OrganizationForm />
                 <ChatSettings />
+                <PlanSettings />
                 <BlogSettings />
               </>
             )}
-            <BlocksEditorSettings />
+            <BlocksEditorSettings manageable={granted} />
+            <IngestionConsentSettings />
             {granted && (
               <>
                 <DomainSettings />

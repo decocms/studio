@@ -1,6 +1,6 @@
-import { TaskQuotaError } from "@/billing/task-quota";
 import { Hono } from "hono";
 import { z } from "zod";
+import { CONVERSATION_EPIC_KEY_PREFIX } from "@/channel-dispatch/conversation-card";
 import type { StudioContext } from "@/core/studio-context";
 import {
   isReportsTask,
@@ -46,10 +46,9 @@ import { bearerToken, isVaultServiceToken } from "./credential-vault";
  *   `{deduped: true}`. A FAILED import aborts the claim with it, so the
  *   run_id isn't burned. Absent run_id ⇒ no claim (backward compatible).
  * - `item.externalKey` identifies the FINDING: a key matching an OPEN item
- *   refreshes that item (description/priority — never title/status/assignee,
- *   a human may have touched those) instead of creating a duplicate, so
+ *   reuses that item without changing its content instead of creating a duplicate, so
  *   recurring diagnostic runs converge on the same card. A done item is NOT
- *   matched — a regression creates a fresh card. Refreshes never re-trigger
+ *   matched — a regression creates a fresh card. Repeated imports never re-trigger
  *   the Super Agent delegation. A key no card holds yet is matched like a
  *   keyless item (title, then the semantic pass), and a card without a key
  *   that it lands on adopts it: cards filed before the sender sent keys
@@ -67,17 +66,16 @@ import { bearerToken, isVaultServiceToken } from "./credential-vault";
  * and so is an item the semantic pass matches to a dismissed reports card.
  *
  * The reply carries counts and `items`. The counts are `created`, `updated`
- * and `delegated`, plus `dismissed`, `semantic_matches` and `quota_blocked`
- * when they are not zero. `items` has one `{ index, outcome, id, key_seq }`
- * entry per request item, in request order, and `id` and `key_seq` name the
- * card the item created, refreshed, matched or was blocked by. `outcome` is
- * the most specific label, so every `semantic_match` is also counted in
- * `updated` and every `quota_blocked` in `created`. A `semantic_match` reads
- * the same whether the import refreshed a reports card, left a human's card
- * alone, or folded the item into the card an earlier item of the same request
- * landed on. A `quota_blocked` card exists, but the task quota refused its Super
- * Agent delegation, so the import unassigned it. A replayed run_id wrote
- * nothing and replies without `items`.
+ * and `delegated`, plus `dismissed` and `semantic_matches` when they are not
+ * zero. `updated` is retained for wire compatibility: it counts reused cards,
+ * whose tags or external key may be reconciled, not content rewrites.
+ * `items` has one `{ index, outcome, id, key_seq }` entry per request
+ * item, in request order, and `id` and `key_seq` name the card the item
+ * created or matched. `outcome` is the most specific label, so
+ * every `semantic_match` is also counted in `updated`. A `semantic_match`
+ * covers both an existing card and an item folded into a card an earlier item of the same
+ * request landed on. A replayed run_id wrote nothing and replies without
+ * `items`.
  *
  * An item may carry `tags` — org tag NAMES the sender owns (the reports sync
  * labels every card `Report` plus the finding's domain, e.g. `SEO`, `GEO`,
@@ -107,12 +105,7 @@ type Variables = {
   studioContext: StudioContext;
 };
 
-type ImportItemOutcome =
-  | "created"
-  | "updated"
-  | "semantic_match"
-  | "dismissed"
-  | "quota_blocked";
+type ImportItemOutcome = "created" | "updated" | "semantic_match" | "dismissed";
 
 /** One entry of the reply's `items`; see the module note. */
 interface ImportItemResult {
@@ -202,7 +195,16 @@ export const importBodySchema = z.object({
         assigneeId: z.string().nullable().optional(),
         /** Sender-minted finding identity (e.g. `diag:{domain}:{check_id}`) —
          *  dedups against open items on re-import. */
-        externalKey: z.string().min(1).max(200).optional(),
+        externalKey: z
+          .string()
+          .min(1)
+          .max(200)
+          // Reserved for conversation epics, which an import must never adopt
+          // or refresh.
+          .refine((key) => !key.startsWith(CONVERSATION_EPIC_KEY_PREFIX), {
+            message: `externalKey may not start with "${CONVERSATION_EPIC_KEY_PREFIX}"`,
+          })
+          .optional(),
         /** Org tag NAMES to attach (the sender owns the taxonomy: "Report"
          *  plus the finding's domain). Resolved case-insensitively against the
          *  org's tags, created when missing, attached additively. */
@@ -309,10 +311,23 @@ export const createTaskBoardImportRoutes = () => {
       ownerId = owner?.userId ?? null;
     }
 
+    // A conversation epic is never a finding's card, by title or by meaning.
+    const conversationEpicIds = new Set(
+      (
+        await ctx.db
+          .selectFrom("task_board_items")
+          .select("id")
+          .where("organization_id", "=", organizationId)
+          .where("external_key", "like", `${CONVERSATION_EPIC_KEY_PREFIX}%`)
+          .execute()
+      ).map((row) => row.id),
+    );
     // Exact-title matches are the transaction's job; the model only sees the rest.
     const openTitleKeys = new Set(
       (await ctx.storage.taskBoard.list(organizationId))
-        .filter((row) => row.status !== "done")
+        .filter(
+          (row) => row.status !== "done" && !conversationEpicIds.has(row.id),
+        )
         .map((row) => normalizeTitleKey(row.title)),
     );
     const heldKeys = await ctx.storage.taskBoard.heldFindingKeys(
@@ -326,6 +341,11 @@ export const createTaskBoardImportRoutes = () => {
       openTitleKeys,
       heldKeys,
     );
+    for (const [index, match] of semantic) {
+      if ("item" in match && conversationEpicIds.has(match.item.id)) {
+        semantic.delete(index);
+      }
+    }
 
     const runId = parsed.data.source?.run_id;
 
@@ -345,7 +365,7 @@ export const createTaskBoardImportRoutes = () => {
         if ((claim.numInsertedOrUpdatedRows ?? 0n) === 0n) return null;
       }
 
-      // Open cards get refreshed, done ones don't match, dismissed ones
+      // Open cards are reused, done ones don't match, dismissed ones
       // suppress the finding.
       const keys = items.flatMap((i) => i.externalKey ?? []);
       const openByKey = new Map<string, string>();
@@ -395,6 +415,16 @@ export const createTaskBoardImportRoutes = () => {
             eb.or([
               eb("dismissed_at", "is not", null),
               eb("status", "!=", "done"),
+            ]),
+          )
+          .where((eb) =>
+            eb.or([
+              eb("external_key", "is", null),
+              eb(
+                "external_key",
+                "not like",
+                `${CONVERSATION_EPIC_KEY_PREFIX}%`,
+              ),
             ]),
           )
           .execute();
@@ -454,8 +484,7 @@ export const createTaskBoardImportRoutes = () => {
         return (await storage.getById(row.id, organizationId)) ?? row;
       };
       const touched: TaskBoardItem[] = [];
-      const delegations: { row: TaskBoardItem; result: ImportItemResult }[] =
-        [];
+      const delegations: TaskBoardItem[] = [];
       const results: ImportItemResult[] = [];
       for (const [index, item] of items.entries()) {
         const titleKey = normalizeTitleKey(item.title);
@@ -488,25 +517,9 @@ export const createTaskBoardImportRoutes = () => {
             await storage.adoptExternalKey(existingId, organizationId, adopt);
             openByKey.set(adopt, existingId);
           }
-          // Refresh the finding's card: new evidence + severity. Title,
-          // status and assignee stay — a human may have touched them, and a
-          // refresh must never re-queue a delegation.
-          const row = await storage.update(
-            existingId,
-            organizationId,
-            {
-              description: item.description ?? null,
-              priority: item.priority,
-              // Refreshed like the evidence, not preserved like the title: a
-              // card created before the sender knew the repository has to pick
-              // it up, and a re-diagnosis that moved to a different repository
-              // is the sender correcting itself, not a human's edit.
-              ...(item.repositoryId !== undefined
-                ? { repositoryId: item.repositoryId }
-                : {}),
-            },
-            "system",
-          );
+          // Reimports identify an existing card without rewriting its content.
+          const row = await storage.getById(existingId, organizationId);
+          if (!row) throw new Error("Matched task no longer exists");
           touched.push(await withTags(row, item.tags));
           results.push({
             index,
@@ -553,23 +566,7 @@ export const createTaskBoardImportRoutes = () => {
             ? match.item
             : earlier && (await storage.getById(earlier.id, organizationId));
         if (match && matched) {
-          // Only a reports-owned card is refreshed; a human's keeps its
-          // content, and so does the card an earlier item just wrote.
-          const row =
-            "item" in match && isReportsTask(matched)
-              ? await storage.update(
-                  matched.id,
-                  organizationId,
-                  {
-                    description: item.description ?? null,
-                    priority: item.priority,
-                    ...(item.repositoryId !== undefined
-                      ? { repositoryId: item.repositoryId }
-                      : {}),
-                  },
-                  "system",
-                )
-              : matched;
+          const row = matched;
           await storage.recordActivity({
             taskBoardItemId: matched.id,
             action: "duplicate_reported",
@@ -616,14 +613,13 @@ export const createTaskBoardImportRoutes = () => {
         if (key) openByKey.set(key, row.id);
         openByTitle.set(titleKey, row.id);
         touched.push(await withTags(row, item.tags));
-        const result: ImportItemResult = {
+        results.push({
           index,
           outcome: "created",
           id: row.id,
           key_seq: row.keySeq,
-        };
-        results.push(result);
-        if (toSuperAgent) delegations.push({ row, result });
+        });
+        if (toSuperAgent) delegations.push(row);
       }
       return { touched, delegations, results };
     });
@@ -635,34 +631,18 @@ export const createTaskBoardImportRoutes = () => {
     // broadcast cards or enqueue agent runs.
     for (const row of outcome.touched)
       emitTaskBoardUpdated(organizationId, row);
-    // A paywalled delegation must not leave the card looking delegated with
-    // no run behind it: un-assign it (the user sees the paywall when they
-    // delegate it themselves) and report it apart from the ones that ran.
-    let delegated = 0;
-    for (const { row, result } of outcome.delegations) {
-      try {
-        await reactToSuperAgentDelegation(ctx, row);
-        delegated++;
-      } catch (err) {
-        if (!(err instanceof TaskQuotaError)) throw err;
-        result.outcome = "quota_blocked";
-        await new TaskBoardStorage(ctx.db)
-          .update(row.id, organizationId, { assigneeId: null }, "system")
-          .then((updated) => emitTaskBoardUpdated(organizationId, updated))
-          .catch((undoErr: unknown) => {
-            console.error("[task-board-import] un-delegate failed", undoErr);
-          });
-      }
+    for (const row of outcome.delegations) {
+      await reactToSuperAgentDelegation(ctx, row);
     }
+    const delegated = outcome.delegations.length;
 
     const count = (...kinds: ImportItemOutcome[]) =>
       outcome.results.filter((r) => kinds.includes(r.outcome)).length;
     const counts = {
-      created: count("created", "quota_blocked"),
+      created: count("created"),
       updated: count("updated", "semantic_match"),
       dismissed: count("dismissed"),
       semanticMatches: count("semantic_match"),
-      quotaBlocked: count("quota_blocked"),
     };
 
     // Receiver's counterpart to the engine's diagnostic_tasks_pushed — join on run_id, never sum.
@@ -675,7 +655,6 @@ export const createTaskBoardImportRoutes = () => {
         skipped: counts.dismissed,
         semantic_matches: counts.semanticMatches,
         delegated,
-        quota_blocked: counts.quotaBlocked,
         ...(runId ? { run_id: runId } : {}),
         ...(parsed.data.source?.url
           ? { source_url: parsed.data.source.url }
@@ -693,7 +672,6 @@ export const createTaskBoardImportRoutes = () => {
       ...(counts.semanticMatches > 0 && {
         semantic_matches: counts.semanticMatches,
       }),
-      ...(counts.quotaBlocked > 0 && { quota_blocked: counts.quotaBlocked }),
       items: outcome.results,
     });
   });

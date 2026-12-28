@@ -39,6 +39,23 @@ describe("resolveConfig sandbox sticky head ref", () => {
   });
 });
 
+describe("resolveConfig sandbox repo snapshots", () => {
+  it("is on by default", () => {
+    expect(resolveConfig({}).sandboxRepoSnapshotsEnabled).toBe(true);
+    expect(
+      resolveConfig({ STUDIO_SANDBOX_REPO_SNAPSHOTS: "" })
+        .sandboxRepoSnapshotsEnabled,
+    ).toBe(true);
+  });
+
+  it('turns off with "false"', () => {
+    expect(
+      resolveConfig({ STUDIO_SANDBOX_REPO_SNAPSHOTS: "false" })
+        .sandboxRepoSnapshotsEnabled,
+    ).toBe(false);
+  });
+});
+
 describe("resolveConfig NATS connection", () => {
   it("preserves an external URL and generic credentials file", () => {
     const result = resolveConfig({
@@ -425,29 +442,6 @@ describe("resolveConfig reports internal API env rename", () => {
   });
 });
 
-describe("resolveConfig task quota", () => {
-  it("is dormant by default with the plan's limits", () => {
-    const settings = resolveConfig({});
-    expect(settings.taskQuotaEnforced).toBe(false);
-    expect(settings.freeTaskExecutions).toBe(3);
-    expect(settings.monthlyTaskExecutions).toBe(10);
-  });
-
-  it("honors overrides and rejects garbage at boot", () => {
-    const settings = resolveConfig({
-      STUDIO_TASK_QUOTA_ENFORCED: "true",
-      STUDIO_FREE_TASKS: "5",
-      STUDIO_MONTHLY_TASKS: "20",
-    });
-    expect(settings.taskQuotaEnforced).toBe(true);
-    expect(settings.freeTaskExecutions).toBe(5);
-    expect(settings.monthlyTaskExecutions).toBe(20);
-    expect(() => resolveConfig({ STUDIO_FREE_TASKS: "many" })).toThrow(
-      "STUDIO_FREE_TASKS must be a positive integer",
-    );
-  });
-});
-
 describe("resolveConfig topup fee percent", () => {
   it("defaults to 15", () => {
     expect(resolveConfig({}).topupFeePercent).toBe(15);
@@ -644,5 +638,86 @@ describe("resolveConfig plans gateway JWT secret", () => {
         price_a: "pro",
       });
     });
+  });
+});
+
+describe("feedback configuration", () => {
+  it("requires an explicit destination and trims configured ids", () => {
+    expect(resolveConfig({}).feedbackOrgId).toBeUndefined();
+    expect(resolveConfig({}).feedbackProjectId).toBeUndefined();
+    const config = resolveConfig({
+      STUDIO_FEEDBACK_ORG_ID: " org_example ",
+      STUDIO_FEEDBACK_PROJECT_ID: " project_example ",
+    });
+    expect(config.feedbackOrgId).toBe("org_example");
+    expect(config.feedbackProjectId).toBe("project_example");
+    expect(config.taskBoardAdminOrgIds).toEqual([]);
+  });
+});
+
+describe("resolveConfig plan diagnosis engine URL", () => {
+  it("caps the built-in engine at 10 daily starts unless PLAN_ENGINE_MAX_DAILY_STARTS says otherwise", () => {
+    expect(resolveConfig({}).planEngineMaxDailyStarts).toBe(10);
+    expect(
+      resolveConfig({ PLAN_ENGINE_MAX_DAILY_STARTS: "0" })
+        .planEngineMaxDailyStarts,
+    ).toBe(0);
+    expect(() =>
+      resolveConfig({ PLAN_ENGINE_MAX_DAILY_STARTS: "many" }),
+    ).toThrow("PLAN_ENGINE_MAX_DAILY_STARTS must be a non-negative integer");
+  });
+
+  it("reads PLAN_DIAGNOSIS_MCP_URL and has no default", () => {
+    expect(
+      resolveConfig({
+        PLAN_DIAGNOSIS_MCP_URL: "https://diagnosis.example.com/mcp",
+      }).planDiagnosisMcpUrl,
+    ).toBe("https://diagnosis.example.com/mcp");
+    expect(resolveConfig({}).planDiagnosisMcpUrl).toBeUndefined();
+    expect(
+      resolveConfig({ PLAN_DIAGNOSIS_MCP_URL: "" }).planDiagnosisMcpUrl,
+    ).toBeUndefined();
+  });
+
+  it("reads each channel worker from its own URL and token", () => {
+    expect(
+      resolveConfig({
+        CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+        CHANNELS_WORKER_GRAIN_URL: "https://grain.example.com",
+        CHANNELS_WORKER_GRAIN_TOKEN: "grain-token",
+      }).channelsWorkers,
+    ).toEqual({
+      whatsapp: { url: "https://wa.example.com", token: "wa-token" },
+      grain: { url: "https://grain.example.com", token: "grain-token" },
+    });
+    expect(resolveConfig({}).channelsWorkers).toEqual({});
+  });
+
+  it("leaves a channel worker off without both values or an https URL", () => {
+    const ok = {
+      CHANNELS_WORKER_DISCORD_URL: "https://discord.example.com",
+      CHANNELS_WORKER_DISCORD_TOKEN: "discord-token",
+    };
+    for (const bad of [
+      { CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com" },
+      { CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token" },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "http://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+      },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "not a url",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "wa-token",
+      },
+      {
+        CHANNELS_WORKER_WHATSAPP_URL: "https://wa.example.com",
+        CHANNELS_WORKER_WHATSAPP_TOKEN: "",
+      },
+    ]) {
+      expect(resolveConfig({ ...ok, ...bad }).channelsWorkers).toEqual({
+        discord: { url: "https://discord.example.com", token: "discord-token" },
+      });
+    }
   });
 });

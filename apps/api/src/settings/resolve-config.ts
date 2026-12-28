@@ -5,7 +5,15 @@
  */
 
 import { homedir } from "os";
-import type { DispatchRole, Settings } from "./types";
+import { z } from "zod";
+import {
+  CHANNEL_WORKER_SOURCES,
+  type ChannelWorker,
+  type ChannelWorkerSource,
+  type DispatchRole,
+  type Settings,
+} from "./types";
+import { parseMcpAppUrlOrigins } from "@decocms/shared/mcp-apps/app-url";
 
 const DISPATCH_ROLES = new Set<DispatchRole>(["all", "worker", "api"]);
 
@@ -112,6 +120,61 @@ function parsePlanPriceIds(value: string | undefined): Record<string, string> {
     map[priceId] = planId;
   }
   return map;
+}
+
+/**
+ * `host=origin,host2=origin2` → `{host: 'origin', ...}`. Malformed entries are
+ * dropped with a warning so one bad pair can't stop the process from booting.
+ */
+function parseHostOriginMap(value: string | undefined): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const pair of (value ?? "").split(",")) {
+    const trimmed = pair.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    const host = eq > 0 ? trimmed.slice(0, eq).trim() : "";
+    const origin = eq > 0 ? trimmed.slice(eq + 1).trim() : "";
+    if (!host || !origin) {
+      console.warn(
+        `MCP_INTERNAL_HOST_MAP: ignoring unparseable entry "${trimmed}" — expected host=origin`,
+      );
+      continue;
+    }
+    map[host] = origin;
+  }
+  return map;
+}
+
+const WorkerUrlSchema = z.url({ protocol: /^https$/ });
+
+/**
+ * Each source's worker from CHANNELS_WORKER_<SOURCE>_URL and
+ * CHANNELS_WORKER_<SOURCE>_TOKEN. A source with only one of the two, or a
+ * URL that isn't https, is left off with a warning: an optional feature must
+ * not stop the process from booting, and the other sources still work.
+ */
+function parseChannelWorkers(
+  envVars: Record<string, string | undefined>,
+): Partial<Record<ChannelWorkerSource, ChannelWorker>> {
+  const workers: Partial<Record<ChannelWorkerSource, ChannelWorker>> = {};
+  for (const source of CHANNEL_WORKER_SOURCES) {
+    const prefix = `CHANNELS_WORKER_${source.toUpperCase()}`;
+    const url = envVars[`${prefix}_URL`] || undefined;
+    const token = envVars[`${prefix}_TOKEN`] || undefined;
+    if (!url && !token) continue;
+    if (!url || !token) {
+      console.warn(
+        `${prefix}: ignored, needs both ${prefix}_URL and ${prefix}_TOKEN`,
+      );
+      continue;
+    }
+    if (!WorkerUrlSchema.safeParse(url).success) {
+      console.warn(`${prefix}_URL: ignored, expected an https URL`);
+      continue;
+    }
+    workers[source] = { url, token };
+  }
+  return workers;
 }
 
 function toNonNegativeIntegerOrDefault(
@@ -244,6 +307,8 @@ export function resolveConfig(
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
+    feedbackOrgId: envVars.STUDIO_FEEDBACK_ORG_ID?.trim() || undefined,
+    feedbackProjectId: envVars.STUDIO_FEEDBACK_PROJECT_ID?.trim() || undefined,
     deploymentAdminToken: envVars.DEPLOYMENT_ADMIN_TOKEN || undefined,
 
     // Observability
@@ -286,27 +351,18 @@ export function resolveConfig(
       15,
       100,
     ),
-    taskQuotaEnforced: toBool(envVars.STUDIO_TASK_QUOTA_ENFORCED),
-    freeTaskExecutions: toPositiveIntegerOrDefault(
-      "STUDIO_FREE_TASKS",
-      envVars.STUDIO_FREE_TASKS,
-      3,
-    ),
-    monthlyTaskExecutions: toPositiveIntegerOrDefault(
-      "STUDIO_MONTHLY_TASKS",
-      envVars.STUDIO_MONTHLY_TASKS,
-      10,
-    ),
-    maxRunsPerTask: toPositiveIntegerOrDefault(
-      "STUDIO_MAX_RUNS_PER_TASK",
-      envVars.STUDIO_MAX_RUNS_PER_TASK,
-      5,
-    ),
+    invoiceUpgradeNotifyEmail:
+      envVars.STUDIO_INVOICE_UPGRADE_NOTIFY_EMAIL?.trim() || undefined,
 
     // Feature Flags
     enableDecoImport: toBool(envVars.ENABLE_DECO_IMPORT),
+    oauthClientIdMetadataDocument: toBoolWithDefault(
+      envVars.OAUTH_CLIENT_ID_METADATA_DOCUMENT,
+      true,
+    ),
     hostingControlPlaneGa: toBool(envVars.HOSTING_CONTROL_PLANE_GA),
     monitorGa: toBool(envVars.MONITOR_GA),
+    mcpAppUrlOrigins: parseMcpAppUrlOrigins(envVars.MCP_APP_URL_ORIGINS),
     plansEnabled: toBool(envVars.STUDIO_PLANS_ENABLED),
     // MCP caching is on by default in production, off in development. Set
     // MCP_CACHE_ENABLED=false to disable in prod, =true to enable in dev.
@@ -314,6 +370,8 @@ export function resolveConfig(
       envVars.MCP_CACHE_ENABLED,
       nodeEnv !== "development",
     ),
+    mcpInternalHostMap: parseHostOriginMap(envVars.MCP_INTERNAL_HOST_MAP),
+    mcpAllowPrivateUrls: toBool(envVars.MCP_ALLOW_PRIVATE_URLS),
     orgFsPublicSetsJson: envVars.ORGFS_PUBLIC_SETS,
     orgFsMountsDisabled: toBool(envVars.DISABLE_ORGFS_MOUNTS),
     decopilotMaxConcurrentSubagents: toPositiveIntegerOrDefault(
@@ -335,6 +393,12 @@ export function resolveConfig(
       envVars.BOARD_TRANSITION_SETTLE_SECONDS,
       20,
       3600,
+    ),
+    decofileCommitGapSeconds: toPositiveIntegerOrDefault(
+      "DECOFILE_COMMIT_GAP_SECONDS",
+      envVars.DECOFILE_COMMIT_GAP_SECONDS,
+      5,
+      60,
     ),
     sandboxMaxConcurrentHostedRuns: toPositiveIntegerOrDefault(
       "SANDBOX_MAX_CONCURRENT_HOSTED_RUNS",
@@ -388,6 +452,10 @@ export function resolveConfig(
       envVars.SANDBOX_PREWARM_ON_THREAD_CREATE,
     ),
     sandboxPersistentHarnessEnabled: toBool(envVars.SANDBOX_PERSISTENT_HARNESS),
+    sandboxRepoSnapshotsEnabled: toBoolWithDefault(
+      envVars.STUDIO_SANDBOX_REPO_SNAPSHOTS,
+      true,
+    ),
     sandboxReleaseGraceMs: toPositiveIntegerOrDefault(
       "SANDBOX_RELEASE_GRACE_MS",
       envVars.SANDBOX_RELEASE_GRACE_MS,
@@ -411,6 +479,8 @@ export function resolveConfig(
     customerLakeAdminPassword: envVars.CUSTOMER_LAKE_ADMIN_PASSWORD,
     customerLakeTenantSecret: envVars.CUSTOMER_LAKE_TENANT_SECRET,
     orderMonitorIngestUrl: envVars.ORDER_MONITOR_INGEST_URL,
+    timestralUrl: envVars.TIMESTRAL_URL,
+    timestralToken: envVars.TIMESTRAL_TOKEN,
     oneDollarStatsApiKey: envVars.ONEDOLLAR_BACKEND_API_KEY,
     // New name first, legacy Reports envs as fallback — one
     // setting, so prod migrates secrets whenever convenient without a
@@ -422,6 +492,17 @@ export function resolveConfig(
     reportsInternalApiKey: resolveAliasedEnv(
       envVars.REPORTS_INTERNAL_API_KEY,
       envVars.COMMERCE_DISCOVERY_INTERNAL_API_KEY,
+    ),
+    planDiagnosisMcpUrl: envVars.PLAN_DIAGNOSIS_MCP_URL || undefined,
+    wordpressSelfhostedMcpToken:
+      envVars.WORDPRESS_SELFHOSTED_MCP_TOKEN || undefined,
+    channelsSourceDatabaseUrl:
+      envVars.CHANNELS_SOURCE_DATABASE_URL || undefined,
+    channelsWorkers: parseChannelWorkers(envVars),
+    planEngineMaxDailyStarts: toNonNegativeIntegerOrDefault(
+      "PLAN_ENGINE_MAX_DAILY_STARTS",
+      envVars.PLAN_ENGINE_MAX_DAILY_STARTS,
+      10,
     ),
 
     // Managed asset storage (shared deco tenant bucket). Defaults match the
@@ -448,6 +529,7 @@ export function resolveConfig(
     // test-only: a local S3 store and the origin that serves it.
     deliveryR2Endpoint: envVars.DELIVERY_R2_ENDPOINT,
     deliveryPublicOrigin: envVars.DELIVERY_PUBLIC_ORIGIN,
+    deliveryKeyPrefix: envVars.DELIVERY_KEY_PREFIX,
     siteTokenSigningKey: envVars.DECO_SITE_TOKEN_SIGNING_KEY,
     cfDeliveryZoneId: envVars.CF_DELIVERY_ZONE_ID,
     cfPurgeApiToken: envVars.CF_PURGE_API_TOKEN,

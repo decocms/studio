@@ -9,7 +9,7 @@
  */
 
 import { z } from "zod";
-import { GENERIC_EMAIL_DOMAINS } from "../../auth";
+import { isCorporateEmailDomain } from "../../auth/org-assurance-policy";
 import {
   checkDomainTxt,
   generateVerificationToken,
@@ -25,7 +25,7 @@ const DOMAIN_REGEX =
 // Bounds how many distinct domains a member can claim for one org.
 const MAX_DOMAINS_PER_ORG = 50;
 
-const JOIN_MODE = z.enum(["off", "auto", "request"]);
+const JOIN_MODE = z.enum(["off", "request"]);
 
 const domainSchema = z.object({
   id: z.string(),
@@ -61,7 +61,7 @@ function normalizeDomain(raw: string): string {
       `Invalid domain format: "${domain}". Must be a valid domain like "acme.com"`,
     );
   }
-  if (GENERIC_EMAIL_DOMAINS.has(domain)) {
+  if (!isCorporateEmailDomain(domain)) {
     throw new Error(
       `Cannot claim generic email domain "${domain}". Only corporate domains are allowed.`,
     );
@@ -174,7 +174,7 @@ export const ORGANIZATION_DOMAIN_ADD = defineTool({
 export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
   name: "ORGANIZATION_DOMAIN_UPDATE",
   description:
-    "Set the join mode for a claimed domain. Discoverable modes (auto/request) require the domain to be verified.",
+    "Set the join mode for a claimed domain. Request mode requires the domain to be verified.",
   annotations: {
     title: "Update Organization Domain",
     readOnlyHint: false,
@@ -199,8 +199,11 @@ export const ORGANIZATION_DOMAIN_UPDATE = defineTool({
     }
 
     if (input.joinMode !== "off" && domain.verificationStatus !== "verified") {
+      throw new Error("Verify the domain before enabling join requests.");
+    }
+    if (input.joinMode !== "off" && !isCorporateEmailDomain(domain.domain)) {
       throw new Error(
-        "Verify the domain before enabling auto-join or requests.",
+        `Cannot enable join requests for public or disposable email domain "${domain.domain}".`,
       );
     }
 

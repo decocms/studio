@@ -40,7 +40,6 @@ const createMicrosoftSSO = (config: MicrosoftSSOConfig) => {
           tokenEndpointAuthentication: "client_secret_post" as const,
           scopes: config.scopes,
           mapping: {
-            id: "sub",
             email: "email",
             emailVerified: "email_verified",
             name: "name",
@@ -77,7 +76,6 @@ const createGoogleSSO = (config: GoogleSSOConfig) => {
           tokenEndpointAuthentication: "client_secret_post" as const,
           scopes: config.scopes,
           mapping: {
-            id: "sub",
             email: "email",
             emailVerified: "email_verified",
             name: "name",

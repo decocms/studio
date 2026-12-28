@@ -2,11 +2,12 @@
  * Monitor for Blocks v8 sites: the site's own telemetry (requests, upstream
  * calls, errors), read through `/api/:org/monitor/:site/site/data`, which
  * checks the org owns the site and scopes every query to it. v7 sites keep
- * the CDN Monitor (`cdn-tab.tsx`); `CdnTab` picks one from main's schema.
+ * the CDN Monitor; Monitor's Performance view picks one from the project's
+ * "Blocks v8 site" switch.
  */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, Activity, Globe01 } from "@untitledui/icons";
+import { AlertCircle, Activity } from "@untitledui/icons";
 import {
   Area,
   AreaChart,
@@ -25,6 +26,12 @@ import {
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
+import { FeedbackIllustration } from "@/components/feedback-illustration";
+import { ReadProblemState } from "@/components/monitor/read-problem";
+import { SkeletonNotice } from "@/components/monitor/skeleton-notice";
+import { Page } from "@/components/page";
+import { TopbarSelect } from "@/components/monitor/topbar-select";
+import { ViewSwitch } from "@/components/monitor/view-switch";
 import { useT } from "@/i18n/use-t.ts";
 import { KEYS } from "@/lib/query-keys";
 import { useClockTick } from "@/lib/use-clock-tick";
@@ -66,7 +73,12 @@ async function fetchView<T>(url: string): Promise<SiteViewAnswer<T>> {
   const body = (await res.json().catch(() => ({}))) as SiteViewAnswer<T> & {
     error?: string;
   };
-  if (!res.ok) throw new Error(body.error ?? `request failed (${res.status})`);
+  if (!res.ok) {
+    throw Object.assign(
+      new Error(body.error ?? `request failed (${res.status})`),
+      { status: res.status },
+    );
+  }
   return body;
 }
 
@@ -76,10 +88,23 @@ function useSiteView<T>(base: string, view: string, range: SiteRange) {
     queryFn: () =>
       fetchView<T>(`${base}/site/data?view=${view}&range=${range}`),
     retry: 1,
+    // A failed read stays failed until the reader asks again: refetching on
+    // mount puts it back in loading, which unmounts the screen that mounted it.
+    retryOnMount: false,
     staleTime: 30_000,
     // The last hour is near-live: refresh it every minute while it's open.
     refetchInterval: range === "1h" ? 60_000 : false,
   });
+}
+
+/**
+ * Whether the site sent any telemetry in the last 7 days (`undefined` while
+ * read). Shares the Site section's 24h summary, so the screen reads it once.
+ */
+export function useSiteSendsTelemetry(base: string): boolean | undefined {
+  const summary = useSiteView<SiteSummary>(base, "summary", "24h");
+  if (summary.isLoading) return undefined;
+  return summary.data?.reason !== "no_telemetry";
 }
 
 function Card({
@@ -574,29 +599,35 @@ function RequestsEmpty({
   );
 }
 
+/** The warehouse isn't wired on this deployment: a setup state, not an outage. */
 function Unconfigured() {
   const t = useT();
   return (
-    <EmptyState
-      icon={<Globe01 className="size-5" />}
-      title={t("mainPanelTabs.cdnTab.unconfiguredTitle")}
-      description={t("mainPanelTabs.cdnTab.unconfiguredBody")}
+    <SkeletonNotice
+      shape="performance"
+      illustration={<FeedbackIllustration kind="monitoringNotConfigured" />}
+      title={t("monitor.read.notConfigured.title")}
+      description={t("monitor.read.notConfigured.description")}
     />
   );
 }
 
-function LoadError({ onRetry }: { onRetry: () => void }) {
+/** Plan, site and setup answers say what they are; only a real failure offers a retry. */
+function SectionProblem({
+  error,
+  onRetry,
+}: {
+  error: Error;
+  onRetry: () => void;
+}) {
   const t = useT();
   return (
-    <EmptyState
+    <ReadProblemState
+      error={error}
       icon={<AlertCircle className="size-5" />}
-      title={t("mainPanelTabs.monitorV8.loadError.title")}
-      description={t("mainPanelTabs.monitorV8.loadError.body")}
-      buttonProps={{
-        variant: "outline",
-        children: t("mainPanelTabs.monitorV8.loadError.retry"),
-        onClick: onRetry,
-      }}
+      shape="performance"
+      failedTitle={t("mainPanelTabs.monitorV8.loadError.title")}
+      onRetry={onRetry}
     />
   );
 }
@@ -616,7 +647,11 @@ function SiteSectionView({
   const routes = useSiteView<RouteRow[]>(base, "routes", range);
   const releases = useSiteView<ReleaseMarker[]>(base, "releases", range);
 
-  if (summary.isError) return <LoadError onRetry={() => summary.refetch()} />;
+  if (summary.error) {
+    return (
+      <SectionProblem error={summary.error} onRetry={() => summary.refetch()} />
+    );
+  }
   if (summary.data?.available === false) return <Unconfigured />;
   if (summary.isLoading || !summary.data) {
     return (
@@ -675,7 +710,9 @@ function SiteSectionView({
 function UpstreamsSection({ base, range }: { base: string; range: SiteRange }) {
   const t = useT();
   const q = useSiteView<UpstreamRow[]>(base, "upstreams", range);
-  if (q.isError) return <LoadError onRetry={() => q.refetch()} />;
+  if (q.error) {
+    return <SectionProblem error={q.error} onRetry={() => q.refetch()} />;
+  }
   if (q.data?.available === false) return <Unconfigured />;
   if (q.isLoading) return <Skeleton className="h-64 w-full rounded-xl" />;
   const rows = q.data?.data ?? [];
@@ -738,7 +775,9 @@ function ErrorsSection({ base, range }: { base: string; range: SiteRange }) {
   const t = useT();
   const q = useSiteView<ErrorRow[]>(base, "errors", range);
   const now = useClockTick(60_000);
-  if (q.isError) return <LoadError onRetry={() => q.refetch()} />;
+  if (q.error) {
+    return <SectionProblem error={q.error} onRetry={() => q.refetch()} />;
+  }
   if (q.data?.available === false) return <Unconfigured />;
   if (q.isLoading) return <Skeleton className="h-64 w-full rounded-xl" />;
   const rows = q.data?.data ?? [];
@@ -810,13 +849,61 @@ function ErrorsSection({ base, range }: { base: string; range: SiteRange }) {
 export function SiteTelemetryMonitor({
   base,
   site,
+  embedded = false,
 }: {
   base: string;
   site: string;
+  /** Inside the Monitor: its frame, the period in the top bar, the sections as its view switch. */
+  embedded?: boolean;
 }) {
   const t = useT();
   const [section, setSection] = useState<SiteSection>("site");
   const [range, setRange] = useState<SiteRange>("24h");
+  const body =
+    section === "site" ? (
+      <SiteSectionView
+        base={base}
+        range={range}
+        onSeeUpstreams={() => setSection("upstreams")}
+      />
+    ) : section === "upstreams" ? (
+      <UpstreamsSection base={base} range={range} />
+    ) : (
+      <ErrorsSection base={base} range={range} />
+    );
+
+  if (embedded) {
+    return (
+      <div className="flex h-full min-h-0 flex-col overflow-auto">
+        <Page.Actions>
+          <TopbarSelect
+            label={t("mainPanelTabs.monitorV8.range.label")}
+            period
+            value={range}
+            options={SITE_RANGES.map((key) => ({
+              value: key,
+              label: t(`mainPanelTabs.monitorV8.range.${key}`),
+            }))}
+            onChange={setRange}
+          />
+        </Page.Actions>
+        <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">
+          <ViewSwitch label={t("mainPanelTabs.monitorV8.title")}>
+            {(["site", "upstreams", "errors"] as const).map((key) => (
+              <ViewSwitch.Item
+                key={key}
+                pressed={section === key}
+                onClick={() => setSection(key)}
+              >
+                {t(`mainPanelTabs.monitorV8.section.${key}`)}
+              </ViewSwitch.Item>
+            ))}
+          </ViewSwitch>
+          {body}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-auto p-4">
@@ -846,17 +933,7 @@ export function SiteTelemetryMonitor({
           }))}
         />
       </div>
-      {section === "site" ? (
-        <SiteSectionView
-          base={base}
-          range={range}
-          onSeeUpstreams={() => setSection("upstreams")}
-        />
-      ) : section === "upstreams" ? (
-        <UpstreamsSection base={base} range={range} />
-      ) : (
-        <ErrorsSection base={base} range={range} />
-      )}
+      {body}
     </div>
   );
 }

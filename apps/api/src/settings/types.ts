@@ -8,6 +8,24 @@
 /** Pod dispatch role — selects which DBOS run queues a pod dequeues. */
 export type DispatchRole = "all" | "worker" | "api";
 
+/** The channel workers Studio can call, one per source of `action-binding.ts`. */
+export const CHANNEL_WORKER_SOURCES = [
+  "whatsapp",
+  "discord",
+  "slack",
+  "gchat",
+  "teams",
+  "grain",
+] as const;
+
+export type ChannelWorkerSource = (typeof CHANNEL_WORKER_SOURCES)[number];
+
+/** One channel worker: its https origin and the bearer it takes as admin. */
+export interface ChannelWorker {
+  url: string;
+  token: string;
+}
+
 export interface Settings {
   // Core
   nodeEnv: "production" | "development" | "test";
@@ -65,6 +83,8 @@ export interface Settings {
    *  does NOT implicitly get cross-org kanban, and a member of an admin org
    *  does NOT get /api/_admin. Never union the two. */
   taskBoardAdminOrgIds: string[];
+  feedbackOrgId: string | undefined;
+  feedbackProjectId: string | undefined;
   /** Shared secret for server-to-server calls to /api/_admin (DEPLOYMENT_ADMIN_TOKEN),
    *  sent as `x-deployment-admin-token`. Read-only routes and member-add only —
    *  no impersonation. Unset = header ignored entirely. */
@@ -159,6 +179,10 @@ export interface Settings {
   stripeTopupProductId: string | undefined;
   /** Fee on AI-credit top-ups, percent (default 15 — gateway parity). */
   topupFeePercent: number;
+  /** Who hears about every "Add to my invoice" plan change
+   *  (STUDIO_INVOICE_UPGRADE_NOTIFY_EMAIL). Unset → no email; the gateway's
+   *  pending list is still the record finance bills from. */
+  invoiceUpgradeNotifyEmail: string | undefined;
 
   /**
    * Master switch for tiered plans (STUDIO_PLANS_ENABLED, default off). Off →
@@ -170,22 +194,24 @@ export interface Settings {
    */
   plansEnabled: boolean;
 
-  // Task-execution quota (billing/task-quota.ts). Dormant unless enforced —
-  // self-hosted deployments never turn it on.
-  taskQuotaEnforced: boolean;
-  /** Lifetime free executions of reports-pushed tasks per org (default 3). */
-  freeTaskExecutions: number;
-  /** Executions per billing cycle while subscribed (default 10). */
-  monthlyTaskExecutions: number;
-  /** Dispatches a single claimed task may fund — review bounces and conflict
-   *  re-runs are free within this cap (default 5). */
-  maxRunsPerTask: number;
-
   // Feature Flags
   enableDecoImport: boolean;
+  /** Offer the OAuth client ID metadata document to MCP authorization
+   *  servers (OAUTH_CLIENT_ID_METADATA_DOCUMENT, default on). Turn it off when
+   *  those servers cannot reach BASE_URL. */
+  oauthClientIdMetadataDocument: boolean;
   /** MCP read/list caching. On by default in production, off in development;
    *  MCP_CACHE_ENABLED explicitly overrides either default. */
   mcpCacheEnabled: boolean;
+  /** Rewrite outbound MCP URLs to in-cluster addresses, keyed by public
+   *  hostname (MCP_INTERNAL_HOST_MAP, `host=origin` CSV). Lets calls to an
+   *  own-cluster MCP addressed by its `*.deco.site` host (e.g. the 700-tool
+   *  VTEX MCP) stay internal instead of egressing through the public ingress.
+   *  Empty = off. See mcp-clients/outbound/internalize-url.ts. */
+  mcpInternalHostMap: Record<string, string>;
+  /** Let connections reach private-network MCP servers (MCP_ALLOW_PRIVATE_URLS)
+   *  — for local development, e2e and self-hosted networks. Off = blocked. */
+  mcpAllowPrivateUrls: boolean;
   /** JSON array of public skill-set sources overlaid on the built-in
    *  defaults (see file-storage/public-sets.ts). */
   orgFsPublicSetsJson: string | undefined;
@@ -211,6 +237,9 @@ export interface Settings {
    *  trigger runs on it (`BOARD_TRANSITION_SETTLE_SECONDS`, default 20).
    *  Shortened only by e2e. */
   boardTransitionSettleSeconds: number;
+  /** Least time between two decofile autosave commits to one branch
+   *  (`DECOFILE_COMMIT_GAP_SECONDS`, default 5). Shortened only by e2e. */
+  decofileCommitGapSeconds: number;
   /** Same, for a run whose agent loop executes in its own SANDBOX pod
    *  (SANDBOX_MAX_CONCURRENT_HOSTED_RUNS) — `workerConcurrency` on
    *  HOSTED_HARNESS_SANDBOXED_QUEUE. Much higher than the in-process cap
@@ -274,6 +303,10 @@ export interface Settings {
    *  (SANDBOX_PERSISTENT_HARNESS). Off by default: it changes the dispatch hot
    *  path, and the process holds its model credential while it idles. */
   sandboxPersistentHarnessEnabled: boolean;
+  /** Fork new Freestyle sandboxes from a snapshot of their repo, already
+   *  cloned, installed and serving (STUDIO_SANDBOX_REPO_SNAPSHOTS). On by
+   *  default for every org; "false" is the fleet-wide kill switch. */
+  sandboxRepoSnapshotsEnabled: boolean;
   /** Grace before that release takes effect, in ms
    *  (SANDBOX_RELEASE_GRACE_MS, default 120000). Long enough that an immediate
    *  follow-up turn adopts the warm pod rather than paying a cold clone. */
@@ -300,6 +333,11 @@ export interface Settings {
    *  once. Off by default, where it shows only for deco.cx staff, local dev, or
    *  an org with the `monitor_enabled` flag. Exposed via /api/config. */
   monitorGa: boolean;
+  /** Origins an MCP App may be loaded from with iframe `src` (its resource's
+   *  `_meta["deco/appUrl"]`) instead of `srcdoc`, behind the `editor_v8` org
+   *  flag (env `MCP_APP_URL_ORIGINS`, comma separated; default
+   *  https://editor.decocms.com; empty disables). Exposed via /api/config. */
+  mcpAppUrlOrigins: string[];
   /** Deco Analytics READ surface base URL (e.g.
    *  https://analytics.infra.deco.cx). Read by the per-site Analytics tab's BFF
    *  proxy to fetch the tenant-scoped `/data` views. This is the read half of
@@ -329,6 +367,11 @@ export interface Settings {
    *  stores the order monitor watches; unset = the monitor does nothing. See
    *  monitoring/dbos-order-monitor.ts. */
   orderMonitorIngestUrl: string | undefined;
+  /** The Timestral forecasting service (`POST /forecast`) behind the Monitor's
+   *  sales projection; bearer token optional. Unset url = the baseline
+   *  projection for every store. See monitoring/order-forecast.ts. */
+  timestralUrl: string | undefined;
+  timestralToken: string | undefined;
   /** OneDollarStats backend key — the legacy platform's pageview source
    *  (pageviews do not live in the warehouse). Unset = pageviews render "—". */
   oneDollarStatsApiKey: string | undefined;
@@ -337,6 +380,26 @@ export interface Settings {
    *  COMMERCE_DISCOVERY_INTERNAL_API_URL env still honored as fallback). */
   reportsInternalApiUrl: string | undefined;
   reportsInternalApiKey: string | undefined;
+  /** The store-diagnosis engine's MCP endpoint (PLAN_DIAGNOSIS_MCP_URL), the
+   *  `connection_url` of each org's plan-diagnosis connection. No default:
+   *  unset = the PLAN_DIAGNOSIS_* tools report the service as unset. */
+  planDiagnosisMcpUrl: string | undefined;
+  /** The self-hosted WordPress MCP's AUTH_TOKEN
+   *  (WORDPRESS_SELFHOSTED_MCP_TOKEN), the `connection_token` of the
+   *  connections the connect-wp link creates. Unset = that link is off. */
+  wordpressSelfhostedMcpToken: string | undefined;
+  /** The channels hub's Postgres (CHANNELS_SOURCE_DATABASE_URL), read by the
+   *  hub forwarder job. Unset = the job does nothing. */
+  channelsSourceDatabaseUrl: string | undefined;
+  /** Each channel worker by source, from CHANNELS_WORKER_<SOURCE>_URL and
+   *  CHANNELS_WORKER_<SOURCE>_TOKEN (e.g. CHANNELS_WORKER_WHATSAPP_URL). A
+   *  source is here only when both are set and the URL is https; the
+   *  CHANNELS_ACTION_* tools refuse for any other. */
+  channelsWorkers: Partial<Record<ChannelWorkerSource, ChannelWorker>>;
+  /** How many store diagnoses an org may start in 24 h with the built-in
+   *  engine (PLAN_ENGINE_MAX_DAILY_STARTS, default 10; 0 = none). Each page
+   *  of a run counts. */
+  planEngineMaxDailyStarts: number;
 
   // Managed asset storage (the shared deco tenant bucket). Used by `managed`
   // file configs: studio mints prefix-scoped STS credentials per site slug via
@@ -365,6 +428,8 @@ export interface Settings {
   deliveryR2Endpoint: string | undefined;
   /** test-only: overrides `https://delivery.decocms.com` in draft pointers. */
   deliveryPublicOrigin: string | undefined;
+  /** test-only: a prefix for every delivery key (E2E writes under `spikes/e2e/`). */
+  deliveryKeyPrefix: string | undefined;
   /** Ed25519 private key (base64 PKCS8) that signs site tokens. */
   siteTokenSigningKey: string | undefined;
   /**

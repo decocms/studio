@@ -43,6 +43,7 @@ import {
   useFilePickerObjects,
   useFilePickerUpload,
 } from "@/hooks/use-file-picker";
+import { BucketListingError } from "./bucket-listing-error";
 import { basename, extensionTag, formatSize, isImageKey } from "./asset-utils";
 
 export type FilePickerMode = "image" | "any";
@@ -51,9 +52,19 @@ interface FilePickerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: FilePickerMode;
-  onSelect: (publicUrl: string) => void;
+  /** `uploaded` is the file the editor just uploaded here, when they did. */
+  onSelect: (publicUrl: string, uploaded?: File) => void;
   lockedConfigId?: string | null;
+  /** The CMS project uploading: an image may go to its VTEX store first. */
+  virtualMcpId?: string | null;
+  /** The site's managed bucket, used when the chosen bucket fails. */
+  fallbackConfigId?: string | null;
 }
+
+type UploadTarget = Pick<
+  FilePickerDialogProps,
+  "virtualMcpId" | "fallbackConfigId"
+>;
 
 export const LAST_CONFIG_KEY = "file-picker:last-config-id";
 
@@ -86,8 +97,12 @@ export function FilePickerDialog(props: FilePickerDialogProps) {
             <PickerBody
               mode={props.mode}
               lockedConfigId={props.lockedConfigId}
-              onSelect={(url) => {
-                props.onSelect(url);
+              target={{
+                virtualMcpId: props.virtualMcpId,
+                fallbackConfigId: props.fallbackConfigId,
+              }}
+              onSelect={(url, uploaded) => {
+                props.onSelect(url, uploaded);
                 props.onOpenChange(false);
               }}
             />
@@ -110,13 +125,16 @@ function PickerError({ error }: { error: Error }) {
 function PickerBody({
   mode,
   lockedConfigId,
+  target,
   onSelect,
 }: {
   mode: FilePickerMode;
   lockedConfigId?: string | null;
-  onSelect: (url: string) => void;
+  target: UploadTarget;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const configs = useFileConfigs();
+  const t = useT();
 
   if (configs.length === 0) {
     return <NoConfigsEmpty />;
@@ -125,13 +143,32 @@ function PickerBody({
   if (lockedConfigId) {
     const locked = configs.find((config) => config.id === lockedConfigId);
     if (locked) {
-      return <BucketPanel config={locked} mode={mode} onSelect={onSelect} />;
+      return (
+        <BucketPanel
+          config={locked}
+          mode={mode}
+          target={target}
+          onSelect={onSelect}
+        />
+      );
     }
+    return (
+      <p className="p-6 text-sm text-muted-foreground">
+        {t("virtualMcp.settings.assetStorage.missing")}
+      </p>
+    );
   }
 
   if (configs.length === 1) {
     const cfg = configs[0]!;
-    return <BucketPanel config={cfg} mode={mode} onSelect={onSelect} />;
+    return (
+      <BucketPanel
+        config={cfg}
+        mode={mode}
+        target={target}
+        onSelect={onSelect}
+      />
+    );
   }
 
   const lastSelected =
@@ -164,7 +201,12 @@ function PickerBody({
           value={c.id}
           className="min-h-0 flex-1 overflow-hidden flex flex-col"
         >
-          <BucketPanel config={c} mode={mode} onSelect={onSelect} />
+          <BucketPanel
+            config={c}
+            mode={mode}
+            target={target}
+            onSelect={onSelect}
+          />
         </TabsContent>
       ))}
     </Tabs>
@@ -193,11 +235,13 @@ function NoConfigsEmpty() {
 function BucketPanel({
   config,
   mode,
+  target,
   onSelect,
 }: {
   config: FileConfigInfo;
   mode: FilePickerMode;
-  onSelect: (url: string) => void;
+  target: UploadTarget;
+  onSelect: (url: string, uploaded?: File) => void;
 }) {
   const t = useT();
   const [search, setSearch] = useState("");
@@ -218,26 +262,27 @@ function BucketPanel({
     const list = Array.from(files);
     if (list.length === 0) return;
 
-    // Upload each file independently so a single mid-batch failure
-    // doesn't discard the work already done — we still refetch the
-    // listing and select the first successful upload, then surface
-    // the failed names in a toast.
-    let firstUrl: string | null = null;
+    // Select the first successful upload even when another file fails.
+    let first: { url: string; file: File } | null = null;
     const failures: string[] = [];
     for (const f of list) {
       try {
         const result = await upload.mutateAsync({
           configId: config.id,
           file: f,
+          ...target,
         });
-        firstUrl ??= result.publicUrl;
+        first ??= { url: result.publicUrl, file: f };
       } catch (err) {
         failures.push(
           `${f.name} (${err instanceof Error ? err.message : "upload failed"})`,
         );
       }
     }
-    await objectsQuery.refetch();
+    // Selection depends on the upload response, not on permission to list.
+    if (!objectsQuery.data?.pages.some((page) => page.listingError)) {
+      void objectsQuery.refetch();
+    }
     if (failures.length > 0) {
       toast.error(
         failures.length === list.length
@@ -249,8 +294,8 @@ function BucketPanel({
             }),
       );
     }
-    if (firstUrl) {
-      onSelect(firstUrl);
+    if (first) {
+      onSelect(first.url, first.file);
     }
   }
 
@@ -272,6 +317,9 @@ function BucketPanel({
   }
 
   const pages = objectsQuery.data?.pages ?? [];
+  const listingDenied = pages.some(
+    (page) => page.listingError === "access_denied",
+  );
   const allItems = pages.flatMap((p) => p.items);
   const items = allItems.filter((item) =>
     mode === "image" ? isImageKey(item.key) : true,
@@ -343,7 +391,15 @@ function BucketPanel({
       ) : null}
 
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-        {items.length === 0 ? (
+        {listingDenied || objectsQuery.isError ? (
+          <BucketListingError
+            denied={listingDenied}
+            retrying={objectsQuery.isFetching}
+            onRetry={() => void objectsQuery.refetch()}
+          />
+        ) : objectsQuery.isPending ? (
+          <Skeleton className="h-32 w-full" />
+        ) : items.length === 0 ? (
           activeSearch ? (
             <NoSearchResults query={activeSearch} />
           ) : mode === "image" && allItems.length > 0 ? (

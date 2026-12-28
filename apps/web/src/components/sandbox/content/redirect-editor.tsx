@@ -16,16 +16,32 @@ import type { TranslationKey } from "@/i18n/use-t.ts";
 import {
   buildRedirectBlock,
   getRedirectPayload,
+  getRedirectRulePayload,
   REDIRECT_STATUS_CODES,
+  setRedirectRule,
   type RedirectPayload,
   type RedirectStatusCode,
   type RedirectType,
   redirectStatus,
 } from "./redirect-data";
 import { HeldBlockView } from "./held-block-view";
+import { Fragment, type ReactNode } from "react";
 
 /** The status select's value for "no explicit status". */
 const STATUS_FROM_TYPE = "type";
+
+/** Renders `**bold**` markers in a translated string as `<strong>` text. */
+function withBoldMarkdown(text: string): ReactNode {
+  return text
+    .split(/\*\*(.+?)\*\*/)
+    .map((part, i) =>
+      i % 2 === 1 ? (
+        <strong key={i}>{part}</strong>
+      ) : (
+        <Fragment key={i}>{part}</Fragment>
+      ),
+    );
+}
 
 const TYPE_OPTIONS: Array<{ value: RedirectType; labelKey: TranslationKey }> = [
   { value: "temporary", labelKey: "sandbox.redirectEditor.typeTemporary" },
@@ -43,12 +59,17 @@ function RedirectEditorForm({
   branch,
   blockKey,
   block,
+  rule = null,
 }: {
   orgSlug: string;
   virtualMcpId: string;
   branch: string;
+  /** The per-rule block's name, or the name of the redirects block holding the rule. */
   blockKey: string;
+  /** The per-rule block, or the redirects block holding the rule. */
   block: Record<string, unknown> | undefined;
+  /** The rule's position in the redirects block `blockKey`; null for a per-rule block. */
+  rule?: number | null;
 }) {
   const t = useT();
   // The form keeps its own copy: hosted saves are guarded by it.
@@ -56,12 +77,22 @@ function RedirectEditorForm({
     { orgSlug, virtualMcpId, branch },
     { holdsCopy: true },
   );
-  const initial = getRedirectPayload(block);
+  const initial =
+    rule === null
+      ? getRedirectPayload(block)
+      : getRedirectRulePayload(block, rule);
 
   const [payload, setPayload] = useAutosave(
     initial,
+    // A rule of the redirects block saves the whole block, that rule replaced.
     (next) => {
-      save.mutate({ blockKey, data: buildRedirectBlock(next, block) });
+      save.mutate({
+        blockKey,
+        data:
+          rule === null
+            ? buildRedirectBlock(next, block)
+            : setRedirectRule(block, rule, next),
+      });
     },
     { isSaving: save.isPending, onSeed: () => save.hold(blockKey) },
   );
@@ -139,9 +170,7 @@ function RedirectEditorForm({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">
-              {/* TODO(i18n): rich text with <strong> tags */}
-              Use <strong>Temporary</strong> when the redirect may change;{" "}
-              <strong>Permanent</strong> lets browsers cache it.
+              {withBoldMarkdown(t("sandbox.redirectEditor.typeHint"))}
             </p>
           </div>
 
@@ -211,6 +240,7 @@ export function RedirectEditor(
 ) {
   return (
     <HeldBlockView
+      listing={{ [props.blockKey]: props.block }}
       orgSlug={props.orgSlug}
       virtualMcpId={props.virtualMcpId}
       branch={props.branch}

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   FIXED_SYSTEM_TABS,
+  formatCaseTabId,
   formatCodeTabId,
   formatDeckTabId,
   formatFileTabId,
@@ -12,14 +13,20 @@ import {
   isPerThreadTab,
   normalizePanelSegment,
   parseAutomationTabId,
+  parseCaseTabId,
   parseDeckTabId,
   parseFileTabId,
   parseLibraryFileTabId,
   resolveDefaultTabId,
+  resolveProjectLandingTabId,
   resolveActiveTabAndOpen,
   resolveTabClickTarget,
   isAutomationsPillActive,
   resolveAutomationsPillClickTarget,
+  isAppTakeoverVisit,
+  isProjectOverviewVisit,
+  withAppTakeoverState,
+  withProjectOverviewState,
 } from "./tab-id";
 
 describe("normalizePanelSegment", () => {
@@ -145,6 +152,25 @@ describe("deck tab id", () => {
   });
 });
 
+describe("business case tab id", () => {
+  test("round-trips case paths", () => {
+    const path = "plans/cases/0b7c-41a2.json";
+    expect(parseCaseTabId(formatCaseTabId(path))).toEqual({ path });
+  });
+
+  test("other tabs, an empty or malformed id → null", () => {
+    expect(parseCaseTabId("plan")).toBeNull();
+    expect(parseCaseTabId(formatDeckTabId("decks/a.html"))).toBeNull();
+    expect(parseCaseTabId(undefined)).toBeNull();
+    expect(parseCaseTabId("case:")).toBeNull();
+    expect(parseCaseTabId("case:%E0%A4%A")).toBeNull();
+  });
+
+  test("case tabs are per-thread", () => {
+    expect(isPerThreadTab(formatCaseTabId("plans/cases/a.json"))).toBe(true);
+  });
+});
+
 describe("library file tab id", () => {
   test("round-trips Library browse paths (home + public sets)", () => {
     for (const path of [
@@ -188,6 +214,39 @@ describe("isLegacySettingsTab", () => {
     expect(isLegacySettingsTab("preview")).toBe(false);
     expect(isLegacySettingsTab("git")).toBe(false);
     expect(isLegacySettingsTab(undefined)).toBe(false);
+  });
+});
+
+describe("resolveProjectLandingTabId", () => {
+  test("no main view, chat, or overview → stay on the Overview", () => {
+    expect(resolveProjectLandingTabId(null)).toBeNull();
+    expect(resolveProjectLandingTabId({ defaultMainView: null })).toBeNull();
+    expect(
+      resolveProjectLandingTabId({ defaultMainView: { type: "chat" } }),
+    ).toBeNull();
+    expect(
+      resolveProjectLandingTabId({ defaultMainView: { type: "overview" } }),
+    ).toBeNull();
+  });
+
+  test("a configured view → that view, with legacy names normalised", () => {
+    expect(
+      resolveProjectLandingTabId({ defaultMainView: { type: "site-editor" } }),
+    ).toBe("site-editor");
+    expect(
+      resolveProjectLandingTabId({ defaultMainView: { type: "preview" } }),
+    ).toBe("site-editor");
+    expect(
+      resolveProjectLandingTabId({ defaultMainView: { type: "connections" } }),
+    ).toBe("settings");
+  });
+
+  test("a pinned app → its pinned-view tab id", () => {
+    expect(
+      resolveProjectLandingTabId({
+        defaultMainView: { type: "ext-apps", id: "conn_1", toolName: "board" },
+      }),
+    ).toBe("app:conn_1:board");
   });
 });
 
@@ -594,5 +653,35 @@ describe("code tab id", () => {
   test("an open code path is per-thread (scoped to the task's sandbox/branch), but the bare tab is not", () => {
     expect(isPerThreadTab(formatCodeTabId("src/index.ts"))).toBe(true);
     expect(isPerThreadTab("code")).toBe(false);
+  });
+});
+
+describe("project landing history state", () => {
+  test("the Overview row's state asks for the Overview", () => {
+    expect(isProjectOverviewVisit(withProjectOverviewState({ key: "a" }))).toBe(
+      true,
+    );
+    expect(isAppTakeoverVisit(withProjectOverviewState({}))).toBe(false);
+    // Overview opened from inside the app's frame must not inherit it.
+    expect(
+      isAppTakeoverVisit(withProjectOverviewState(withAppTakeoverState({}))),
+    ).toBe(false);
+  });
+
+  test("an app landing's state asks for the takeover", () => {
+    expect(isAppTakeoverVisit(withAppTakeoverState({ key: "a" }))).toBe(true);
+    expect(isProjectOverviewVisit(withAppTakeoverState({}))).toBe(false);
+    expect(
+      isProjectOverviewVisit(
+        withAppTakeoverState(withProjectOverviewState({})),
+      ),
+    ).toBe(false);
+  });
+
+  test("any other state asks for neither", () => {
+    for (const state of [undefined, null, {}, { projectOverview: "yes" }]) {
+      expect(isProjectOverviewVisit(state)).toBe(false);
+      expect(isAppTakeoverVisit(state)).toBe(false);
+    }
   });
 });

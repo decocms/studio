@@ -11,8 +11,7 @@ export const automations = {
   "automations.addStarterPopover.webhook": "Webhook",
   "automations.addStarterPopover.cardEntersColumn":
     "When a card enters a column",
-  "automations.addStarterPopover.jiraIssueEntersStatus":
-    "When a Jira issue enters a status",
+  "automations.addStarterPopover.githubPullRequest": "On a GitHub pull request",
   "automations.addStarterPopover.webhookStarterAdded": "Webhook starter added",
   "automations.automationConfig.all": "All",
   "automations.automationConfig.allTools": "All tools",
@@ -95,6 +94,7 @@ export const automations = {
   "automations.automationDetail.improve": "Improve",
   "automations.automationDetail.inactive": "Inactive",
   "automations.automationDetail.instructions": "Instructions",
+  "automations.automationDetail.callsTool": "Calls tool",
   "automations.automationDetail.instructionsPlaceholder":
     "What should this automation do?",
   "automations.automationDetail.invalid": "invalid",
@@ -186,6 +186,7 @@ export const automations = {
     "A new token will be generated and the current token will stop working. Any senders using the old token must be updated.",
   "automations.triggerCard.starterRemoved": "Starter removed",
   "automations.triggerCard.webhookPostToFire": "Webhook · POST to fire",
+  "automations.triggerCard.alertOpened": "A Monitor alert opens",
   "automations.builtin.badge": "Built-in",
   "automations.builtin.implementerDescription":
     "Picks up each unassigned card that lands in In Progress and works on it as the Super Agent. It is also what runs when someone clicks Run or Re-run on a card, delegates one to the agent, or the board retries a run. Turning it off stops it picking cards up on its own; Run on a card still works. The run follows the In Progress column's instructions and skills on the board; change them there.",
@@ -197,6 +198,12 @@ export const automations = {
     "Moves a card under review to Post-deploy Validation once its pull request is merged, wherever it was merged (GitHub's merge button, branch protection's auto-merge). Off, a merged pull request leaves the card where it is. It runs no agent.",
   "automations.builtin.chatPrDescription":
     "When a chat with no card opens a pull request through a provider tool, puts it on the board: it picks the open card the work belongs to, or creates one, links the pull request and the chat, and hands the card to the Super Agent so the Reviewer picks it up. Off, the pull request stays off the board. A chat already linked to a card is never touched.",
+  "automations.builtin.mentionsDescription":
+    "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
+  "automations.builtin.dexAlertsDescription":
+    "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and posts it in the organization's WhatsApp groups (or where its alerts skill says). It runs as Dex, with Dex's role in this organization, and only while Dex is a member here. Off, alerts wait for someone to acknowledge them.",
+  "automations.builtin.dexDescription":
+    "Dex answers what is said to it in this organization's channels: a direct message, a mention or a reply, one chat per conversation. It runs as Dex, with Dex's role in this organization. By default it answers on deco.chat and Jira, shared channels included, and not yet on WhatsApp or Slack, whose bots still answer themselves; another automation on the same channel answers beside it; a founder's direct chat with Dex's WhatsApp number is one of its starters too. Off, Dex answers none of them.",
   "automations.builtin.description":
     "Studio runs this automation for the board. It follows the board's column instructions and skills; change them there.",
   "automations.columnTransitionDialog.title": "When a card enters a column",
@@ -213,34 +220,45 @@ export const automations = {
     "It runs on a card nobody owns, or one the agent already owns, once it has stayed in the column for 20 seconds; a card a person owns is left alone. Where it came from is the column it last stayed in, not one it was dragged through.",
   "automations.columnTransitionDialog.cancel": "Cancel",
   "automations.columnTransitionDialog.add": "Add starter",
-  "automations.jiraTransitionDialog.title": "When a Jira issue enters a status",
-  "automations.jiraTransitionDialog.description":
-    "Run this automation on each issue that enters the status, on the board your Jira integration watches.",
   "automations.jiraTransitionDialog.status": "Status",
   "automations.jiraTransitionDialog.noStatuses":
-    "Could not read the statuses of the Jira board. Check the integration in Settings.",
+    "No board is selected on this Jira channel, or its statuses could not be read: only any status is offered. Pick its boards under Channels.",
   "automations.jiraTransitionDialog.origin": "Coming from",
   "automations.jiraTransitionDialog.fromAny": "Any status",
+  "automations.jiraTransitionDialog.anyStatus": "Any status",
   "automations.jiraTransitionDialog.fromEarlier": "An earlier status",
   "automations.jiraTransitionDialog.fromLater": "A later status (sent back)",
   "automations.jiraTransitionDialog.fromStatuses": "Specific statuses",
   "automations.jiraTransitionDialog.statusesPlaceholder": "Pick statuses",
-  "automations.jiraTransitionDialog.help":
-    "It runs once the issue has stayed in the status for 20 seconds, on the issue itself; nothing is copied to the board. A status can have one starter per origin. Where it came from is the status it last stayed in, not one it was dragged through.",
-  "automations.jiraTransitionDialog.cancel": "Cancel",
-  "automations.jiraTransitionDialog.add": "Add starter",
+  "automations.githubPullRequestDialog.title": "On a GitHub pull request",
+  "automations.githubPullRequestDialog.description":
+    "Run this automation when a pull request event happens on one of this organization's GitHub repositories.",
+  "automations.githubPullRequestDialog.repository": "Repository",
+  "automations.githubPullRequestDialog.noRepositories":
+    "No GitHub repository is linked to this organization. Link one in Settings.",
+  "automations.githubPullRequestDialog.event": "Event",
+  "automations.githubPullRequestDialog.opened": "Opened",
+  "automations.githubPullRequestDialog.synchronize": "New commits pushed",
+  "automations.githubPullRequestDialog.merged": "Merged",
+  "automations.githubPullRequestDialog.closed": "Closed (merged or not)",
+  "automations.githubPullRequestDialog.reopened": "Reopened",
+  "automations.githubPullRequestDialog.readyForReview": "Ready for review",
+  "automations.githubPullRequestDialog.help":
+    "The run gets the event in its message. Events arrive through the GitHub App, so it must be installed on the repository.",
+  "automations.githubPullRequestDialog.cancel": "Cancel",
+  "automations.githubPullRequestDialog.add": "Add starter",
   "automations.triggerCard.prReady":
     "When a card's pull request is ready for review",
   "automations.triggerCard.linkedChatRun": "When a chat linked to a card runs",
   "automations.triggerCard.prMerged": "When a card's pull request is merged",
+  "automations.triggerCard.cardMention":
+    "When a comment mentions the Super Agent, or replies to a run",
   "automations.triggerCard.chatPrOpened":
     "When a chat with no card opens a pull request",
   "automations.triggerCard.unownedOnly": "Only cards nobody owns",
   "automations.triggerCard.fromEarlier": "From an earlier column",
   "automations.triggerCard.fromLater": "From a later column (sent back)",
   "automations.triggerCard.fromColumns": "From {columns}",
-  "automations.triggerCard.issueEntersJiraStatus":
-    "When a Jira issue enters {status}",
   "automations.triggerCard.cardEntersColumn": "When a card enters {lane}",
   "automations.webhookSecretDialog.copied": "Copied",
   "automations.webhookSecretDialog.copy": "Copy",
@@ -254,4 +272,56 @@ export const automations = {
   "automations.setupRequired.description":
     "Automations are not available yet. Please complete the MCP Studio setup first.",
   "automations.setupRequired.goToSetup": "Go to setup",
+  "automations.addStarterPopover.channelEvent": "On a channel event",
+  "automations.channelTriggerDialog.title": "On a channel event",
+  "automations.channelTriggerDialog.description":
+    "Start this automation when one of your channel connections receives an event.",
+  "automations.channelTriggerDialog.connection": "Channel",
+  "automations.channelTriggerDialog.connectionPlaceholder":
+    "Pick a channel connection",
+  "automations.channelTriggerDialog.noConnections":
+    "No channel connections yet. Connect one in Channels.",
+  "automations.channelTriggerDialog.connectionsFailed":
+    "Couldn't load the channel connections. Close and try again.",
+  "automations.channelTriggerDialog.event": "Event",
+  "automations.channelTriggerDialog.noEvents":
+    "This connection has no events to start on.",
+  "automations.channelTriggerDialog.conversation": "Conversation",
+  "automations.channelTriggerDialog.conversationHelp":
+    "Messages are grouped by conversation and wait for a pause; each conversation gets its own chat.",
+  "automations.channelTriggerDialog.conversationOffHelp":
+    "Each message starts a run of its own, with the message in it.",
+  "automations.channelTriggerDialog.conversationAlwaysOn":
+    "Always on for this event.",
+  "automations.channelTriggerDialog.addressed": "Which messages",
+  "automations.channelTriggerDialog.addressedAll":
+    "Direct messages, mentions and replies",
+  "automations.channelTriggerDialog.addressedMentions":
+    "Only mentions and replies",
+  "automations.channelTriggerDialog.conversations": "Conversations",
+  "automations.channelTriggerDialog.conversationsPlaceholder":
+    "All conversations",
+  "automations.channelTriggerDialog.quiet": "Wait after the last message",
+  "automations.channelTriggerDialog.perMinute":
+    "Messages per conversation per minute",
+  "automations.channelTriggerDialog.maxAge": "Ignore messages older than",
+  "automations.channelTriggerDialog.seconds": "seconds",
+  "automations.channelTriggerDialog.minutes": "minutes",
+  "automations.channelTriggerDialog.cancel": "Cancel",
+  "automations.channelTriggerDialog.add": "Add starter",
+  "automations.triggerCard.channelConversation": "Conversation",
+  "automations.triggerCard.channelMentionsOnly": "Only mentions and replies",
+  "automations.triggerCard.channelConversationsOne": "1 conversation",
+  "automations.triggerCard.channelConversations": "{count} conversations",
+  "automations.triggerCard.channelConnectionMissing": "Connection not found",
+  "automations.triggerCard.channelRunPerEvent": "One run per event",
+  "automations.triggerCard.channelEntersStatus": "Into {status}",
+  "automations.triggerCard.channelAnyStatus": "Into any status",
+  "automations.triggerCard.channelEveryConnection": "Every channel",
+  "automations.triggerCard.dexEventsOn": "Answers on {list}",
+  "automations.triggerCard.dexEventsOff": "Off on {list}",
+  "automations.triggerCard.dexEventsNone": "Answers on no channel",
+  "automations.triggerCard.dexOff": "Off: answers on no channel",
+  "automations.triggerCard.dexEventOverridden":
+    "{name} (set for this organization)",
 } as const;

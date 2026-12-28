@@ -21,7 +21,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 describe("refreshSession", () => {
   it("returns an updated session on 200 success", async () => {
     const fetchMock = mock(async (url: string, init?: RequestInit) => {
-      expect(url).toBe(`${TARGET}/api/auth/mcp/token`);
+      expect(url).toBe(`${TARGET}/api/auth/oauth2/token`);
       const body = new URLSearchParams(init?.body as string);
       expect(body.get("grant_type")).toBe("refresh_token");
       expect(body.get("refresh_token")).toBe("rt_xyz");
@@ -258,5 +258,41 @@ describe("refreshSession", () => {
       () => FIXED_NOW,
     );
     await expect(promise).rejects.toMatchObject({ kind: "invalid_grant" });
+  });
+
+  it("falls back to the old token path on a Studio released before /oauth2", async () => {
+    const calls: string[] = [];
+    const fetchMock = mock(async (url: string) => {
+      calls.push(url);
+      if (url.endsWith("/api/auth/oauth2/token")) {
+        return new Response("", { status: 404 });
+      }
+      return new Response(
+        JSON.stringify({ access_token: "new_at", expires_in: 3600 }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const result = await refreshSession(
+      makeSession(),
+      fetchMock as unknown as typeof fetch,
+      () => FIXED_NOW,
+    );
+    expect(calls).toEqual([
+      `${TARGET}/api/auth/oauth2/token`,
+      `${TARGET}/api/auth/mcp/token`,
+    ]);
+    expect(result.accessToken).toBe("new_at");
+  });
+
+  it("does not fall back when the new path rejects the token", async () => {
+    const fetchMock = mock(async () => new Response("", { status: 400 }));
+    await expect(
+      refreshSession(
+        makeSession(),
+        fetchMock as unknown as typeof fetch,
+        () => FIXED_NOW,
+      ),
+    ).rejects.toMatchObject({ kind: "invalid_grant" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

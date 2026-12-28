@@ -1,15 +1,19 @@
+import { isBlockBody } from "@/cms/block-body";
+import { CmsBlockBoundary } from "@/cms/block-boundary";
 import { useBlogAi } from "@/hooks/use-blog-ai";
+import { useBlogView } from "@/hooks/use-blog-view";
+import { useLegacyBlogPostFormat } from "@/hooks/use-legacy-blog-post-format";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
-import { Suspense, lazy, useState } from "react";
-import { type Query } from "@tanstack/react-query";
+import { Suspense, lazy, useRef, useState } from "react";
 import { useSearch } from "@tanstack/react-router";
 import {
   type NamedRuleViews,
   NamedRuleViewsProvider,
 } from "@/components/sections-editor/named-rule-step";
 import { BlocksSiteEditorProvider } from "@/components/sections-editor/blocks-site-editor";
+import { useContentLink } from "@/components/sections-editor/content-link";
 import { SiteDraftViewHeader } from "@/components/site-draft-bar/view-header";
 import {
   AlertCircle,
@@ -46,11 +50,18 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { useProjectContext } from "@/sdk";
 import { useChatTask } from "@/components/chat/context";
-import { useDecofile } from "@/components/sections-editor/use-decofile";
+import {
+  useDecofile,
+  useEnsureDecofileBlocks,
+  useIndexNamesOfType,
+  useLoadDecofileBlock,
+} from "@/components/sections-editor/use-decofile";
 import { useLiveMeta } from "@/components/sections-editor/use-live-meta";
-import { hasEditableAppEditorSchema } from "./app-editor-schema";
+import {
+  liveMetaSchemaPollInterval,
+  type SchemaPollWindow,
+} from "./schema-poll";
 import { hasCmsSettingsType } from "./cms-settings";
-import { type LiveMeta } from "@/components/sections-editor/resolve-schema";
 import {
   keptTheirVersion,
   useSaveBlock,
@@ -67,6 +78,7 @@ import {
   type PageEntry,
 } from "@/components/sections-editor/page-list";
 import { buildAppCatalog, type AppCatalogEntry } from "./app-catalog";
+import { AppInstallPanel } from "./app-install-panel";
 import { ListEmpty } from "./list-empty";
 import { useInstallApp } from "@/hooks/use-install-app";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
@@ -81,7 +93,7 @@ import {
   getPageVariantSectionsAt,
 } from "@/components/sections-editor/page-variants";
 import { listAvailableSections } from "@/components/sections-editor/section-catalog";
-import { createReferencedBlockSaver } from "@/components/sections-editor/save-referenced-block";
+import { useReferencedBlockSaver } from "@/components/sections-editor/save-referenced-block";
 import { CollectionsSidebar } from "./collections-sidebar";
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
@@ -103,9 +115,16 @@ import { RedirectFormDialog } from "./redirect-form-dialog";
 import { SectionRenameDialog } from "./section-rename-dialog";
 import { useShownWhileClosing } from "./closing-dialog";
 import {
+  appendRedirectRule,
   buildRedirectBlock,
+  extractRedirectRules,
   extractRedirects,
   generateRedirectBlockKey,
+  REDIRECT_LOADER_RESOLVE_TYPES,
+  REDIRECTS_RESOLVE_TYPE,
+  redirectRuleOf,
+  redirectsBlockName,
+  removeRedirectRule,
   type RedirectEntry,
   type RedirectPayload,
 } from "./redirect-data";
@@ -114,6 +133,9 @@ import {
   type BlogEntry,
   type BlogKind,
   BLOG_KINDS,
+  BRAND_BLOCK_KEY,
+  CONTEXT_BLOCK_KEY,
+  FORMATS_BLOCK_KEY,
   BLOG_SINGULAR,
   buildBlogBlock,
   emptyBlogPayload,
@@ -121,19 +143,16 @@ import {
   uniqueCategorySlug,
   getBlogPayload,
   isBlogKind,
+  isBlogRecordType,
   listAllPostPayloads,
   missingFieldsLabel,
   postIdOfKey,
   buildPostBlock,
   removeCategoryFromPost,
   scanBlogEntries,
-  stampPostModified,
+  preparePostWrite,
 } from "./blog/blog-data";
-import {
-  type ContentSearchParams,
-  variantFocusFromSearch,
-} from "./content-search-params";
-import type { VariantFocus } from "@/components/sections-editor/named-rule-uses";
+import type { ContentSearchParams } from "./content-search-params";
 import {
   rescheduleToDay,
   scheduledPostPayload,
@@ -150,14 +169,17 @@ import { useNeverPublished } from "@/components/sections-editor/use-never-publis
 import { ItemActions } from "./item-actions";
 import { ItemRow } from "./item-row";
 import {
+  BlocksErrorState,
   ContentBackendWaiting,
   isSiteNotOwned,
   SiteNotOwnedState,
 } from "@/layouts/main-panel-tabs/blocks-tab-states";
 import { deleteConfirmKey } from "./delete-copy";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
+import { useContentBackend } from "@/cms/use-content-backend";
 import {
   isProtocolProject,
+  isSandboxProtocol,
+  contentBackendScopeKey,
   servePreviewUrl,
 } from "@/components/sections-editor/content-backend";
 import {
@@ -170,10 +192,7 @@ import {
   groupSavedSectionsByResolveType,
 } from "./section-group-header";
 import { protocolDecofileCacheKey } from "@/components/sections-editor/use-decofile";
-import {
-  useContentChanges,
-  useDeletedCopies,
-} from "@/components/sections-editor/content-changes";
+import { useContentChanges, useDeletedCopies } from "@/cms/content-changes";
 import { useContentDiscard } from "@/components/thread/repository/use-cms-publish-actions";
 import {
   buildContentTypes,
@@ -181,6 +200,7 @@ import {
   type ContentType,
   type ContentTypeTree,
   entryName,
+  findLinkedEntry,
   redirectRowOf,
 } from "./content-types";
 import {
@@ -244,6 +264,20 @@ const RedirectEditor = lazy(() =>
   import("./redirect-editor").then((m) => ({ default: m.RedirectEditor })),
 );
 
+/** Types whose list rows show fields of the body: loaded with the list (hosted v8). */
+function isBodyListedType(type: string): boolean {
+  return isBlogRecordType(type) || isSiteBodyListedType(type);
+}
+
+/** {@link isBodyListedType} when the blog is the Blog view's, not listed here. */
+function isSiteBodyListedType(type: string): boolean {
+  return (
+    type === REDIRECTS_RESOLVE_TYPE ||
+    type === "redirect" ||
+    REDIRECT_LOADER_RESOLVE_TYPES.has(type)
+  );
+}
+
 export type CollectionId =
   | "pages"
   | "sections"
@@ -273,24 +307,34 @@ export function visibleCollection(
   blogAi: boolean,
   /** A Blocks (v8) site: its campaigns are the Calendar view, not a tab here. */
   blocksV8 = false,
+  /** The org's Blog view (`blog_view_enabled`) holds the blog instead. */
+  blogView = false,
 ): CollectionId {
+  if (blogView && isBlogCollection(active)) return "pages";
   if (active === "context" && !blogAi) return "posts";
   if (blocksV8 && active === "calendar") return "pages";
   return active;
 }
 
+/** The blog's collections: its records, its schedule and its brand context. */
+function isBlogCollection(id: CollectionId): boolean {
+  return isBlogKind(id) || id === "post-schedule" || id === "context";
+}
+
 /**
  * A `?contentCollection=` deep link's collection: a blog collection (the Blog
- * Manager's "Editar no Studio") and, on a Blocks v8 site, Sections (the
- * Experiments tab's links). Anything else opens Pages.
+ * Manager's "Editar no Studio"), unless the org's Blog view takes those, and
+ * Sections (the Experiments tab's links and content links to a saved
+ * section). Anything else opens Pages.
  */
 export function deepLinkCollection(
   param: string | undefined,
-  blocksV8: boolean,
+  blogView = false,
 ): CollectionId | null {
   if (!param) return null;
-  if (isBlogKind(param as CollectionId)) return param as CollectionId;
-  if (!blocksV8) return null;
+  if (isBlogKind(param as CollectionId)) {
+    return blogView ? null : (param as CollectionId);
+  }
   return param === "sections" ? param : null;
 }
 
@@ -316,6 +360,8 @@ type Selection =
       title: string;
     }
   | { collection: "apps"; key: string }
+  /** A catalogue app with no block yet: the panel that installs it. */
+  | { collection: "available-app"; id: string }
   | { collection: "redirects"; key: string }
   | { collection: BlogKind; key: string }
   | null;
@@ -337,7 +383,16 @@ type PageDialogState = {
 type DeleteTarget =
   | { kind: "page"; key: string; label: string }
   | { kind: "section"; key: string; label: string }
-  | { kind: "redirect"; key: string; label: string }
+  | {
+      kind: "redirect";
+      key: string;
+      label: string;
+      rule?: {
+        block: string;
+        index: number;
+        body: Record<string, unknown>;
+      } | null;
+    }
   | { kind: "blog"; blogKind: BlogKind; key: string; label: string }
   | null;
 
@@ -364,6 +419,7 @@ export function ContentBrowser({ deepLinkPage }: ContentBrowserProps) {
   const protocolActive = isProtocolProject(contentBackend);
   const gate = resolveContentSandboxGate({
     fastPreviewActive: fastPreviewActive || protocolActive,
+    sandboxProtocol: isSandboxProtocol(contentBackend),
     previewState: lifecycle.previewState,
     lifecyclePhase: vmEvents.lifecycle.phase,
   });
@@ -393,6 +449,16 @@ export function ContentBrowser({ deepLinkPage }: ContentBrowserProps) {
 
   return (
     <ContentBrowserReady
+      key={
+        contentBackend.kind === "legacy"
+          ? undefined
+          : JSON.stringify([
+              org.slug,
+              virtualMcpId,
+              branch,
+              contentBackendScopeKey(contentBackend),
+            ])
+      }
       orgSlug={org.slug}
       virtualMcpId={virtualMcpId}
       branch={branch}
@@ -410,24 +476,6 @@ export function ContentBrowser({ deepLinkPage }: ContentBrowserProps) {
       sandboxWarming={gate.sandboxWarming}
     />
   );
-}
-
-const SCHEMA_POLL_INTERVAL_MS = 2000;
-const SCHEMA_POLL_MAX_ATTEMPTS = 15;
-
-function liveMetaSchemaPollIntervalMs(
-  query: Query<LiveMeta>,
-  resolveType: string | undefined,
-  meta: LiveMeta | undefined,
-  excludeFields?: readonly string[],
-): number | false {
-  if (typeof resolveType !== "string") return false;
-  if (!meta) return SCHEMA_POLL_INTERVAL_MS;
-  if (hasEditableAppEditorSchema(resolveType, meta, excludeFields)) {
-    return false;
-  }
-  if (query.state.dataUpdateCount >= SCHEMA_POLL_MAX_ATTEMPTS) return false;
-  return SCHEMA_POLL_INTERVAL_MS;
 }
 
 function ContentBrowserReady({
@@ -464,6 +512,7 @@ function ContentBrowserReady({
   const threadId = useOptionalChatTask()?.taskId ?? null;
   const fetchParams = { orgSlug, virtualMcpId, branch, threadId, previewUrl };
   const contentBackend = useContentBackend(virtualMcpId, branch);
+  const v8 = contentBackend.kind !== "legacy";
   // The protocol never runs site code: no app install, no Run.
   const runsSiteCode = !isProtocolProject(contentBackend);
   /** A hosted v8 draft: a delete is a draft change, undone by discarding it. */
@@ -505,12 +554,33 @@ function ContentBrowserReady({
     from: ContentTypesView | null;
   } | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
+  // A changed entry whose discard is being confirmed: kept after the dialog
+  // closes, so its title doesn't empty while the dialog animates out.
+  const [discardTarget, setDiscardTarget] = useState<ContentEntry | null>(null);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const [isDiscarding, setIsDiscarding] = useState(false);
   // Which editor this site gets (v8: the new one): waited on with the data,
   // so neither editor shows and then swaps to the other.
   const editorUndecided = useNewBlocksEditorState() === undefined;
-  const { data: decofile, isLoading: decofileLoading } = useDecofile(
-    fetchParams,
-    { fetchEnabled: devServerReady },
+  const {
+    data: decofile,
+    isLoading: decofileLoading,
+    refetch: refetchDecofile,
+  } = useDecofile(fetchParams, { fetchEnabled: devServerReady });
+  // Hosted v8: the lists read only the index; the bodies a view shows are
+  // loaded as it opens them (useEnsureDecofileBlocks). Type lists whose rows
+  // show fields of the body (blog records, redirect rules, the site app)
+  // load their blocks.
+  const scope = { orgSlug, virtualMcpId, branch };
+  // With the org's Blog view on, the blog isn't listed here.
+  const blogView = useBlogView();
+  const typeListNames = useIndexNamesOfType(
+    hostedDraft ? scope : null,
+    blogView ? isSiteBodyListedType : isBodyListedType,
+  );
+  const typeListLoad = useEnsureDecofileBlocks(
+    hostedDraft ? scope : null,
+    typeListNames,
   );
 
   // Blog Manager's "Editar no Studio" redirect: ?contentCollection=posts&
@@ -519,23 +589,32 @@ function ContentBrowserReady({
   // navigation takes over afterwards, same one-shot shape as the storefront
   // "." deep-link below.
   const contentDeepLink = useSearch({ strict: false }) as ContentSearchParams;
+  const contentLink = useContentLink();
   const [storedCollection, setActiveCollection] = useState<CollectionId>(
     () =>
-      deepLinkCollection(contentDeepLink.contentCollection, !runsSiteCode) ??
+      deepLinkCollection(contentDeepLink.contentCollection, blogView) ??
       "pages",
   );
   const blogAi = useBlogAi();
+  const legacyContent = useLegacyBlogPostFormat(virtualMcpId);
   const activeCollection = visibleCollection(
     storedCollection,
     blogAi,
     !runsSiteCode,
+    blogView,
   );
   const { openPanel } = usePanelNavigate();
   // Where a variant's test or campaign is managed: the Experiments and
   // Calendar views. Both keep the open thread, so they work in this same draft.
+  // A test opens on itself in the Experiments app (`?test=`).
   const namedRuleViews: NamedRuleViews = {
-    open: (kind) => {
-      openPanel(kind === "campaigns" ? "calendar" : "experiments");
+    open: (kind, name) => {
+      if (kind === "campaigns") openPanel("calendar");
+      else {
+        openPanel("experiments", {
+          search: name ? (prev) => ({ ...prev, test: name }) : undefined,
+        });
+      }
     },
   };
   const [selection, setSelection] = useState<Selection>(() =>
@@ -544,36 +623,80 @@ function ContentBrowserReady({
       ? { collection: activeCollection, key: contentDeepLink.contentItem }
       : null,
   );
-  // The place in the open page or section to show: "Open" in a test's or
-  // campaign's "Used by" (here, or through the URL from the Experiments tab).
-  const [variantFocus, setVariantFocus] = useState<{
-    blockKey: string;
-    focus: VariantFocus;
-    seq: number;
-  } | null>(() => {
-    // A Blocks v8 site's links only (v7 opens the page as before).
-    const focus = runsSiteCode ? null : variantFocusFromSearch(contentDeepLink);
-    return focus && contentDeepLink.contentItem && selection
-      ? { blockKey: contentDeepLink.contentItem, focus, seq: 1 }
-      : null;
-  });
-  // It's for that one opening: once something else is open, it's done, so
-  // coming back to the page later opens it as usual.
   const selectedKey = selection && "key" in selection ? selection.key : null;
-  if (variantFocus && variantFocus.blockKey !== selectedKey) {
-    setVariantFocus(null);
-  }
+  // A content link's section and field, for the block it opens: the saved
+  // section seeded above, or the page the deep link below resolves. Kept while
+  // that block stays open (its editor remounts when the session's draft
+  // branch arrives) and dropped once anything else is opened.
+  const [fieldLink, setFieldLink] = useState<{
+    key: string | null;
+    section?: number;
+    field?: string;
+  } | null>(() =>
+    contentDeepLink.contentSection !== undefined || contentDeepLink.contentField
+      ? {
+          key: selectedKey,
+          section: contentDeepLink.contentSection,
+          field: contentDeepLink.contentField,
+        }
+      : null,
+  );
+  if (fieldLink?.key && fieldLink.key !== selectedKey) setFieldLink(null);
+  const fieldLinkFor = (key: string) =>
+    fieldLink?.key === key
+      ? { section: fieldLink.section, field: fieldLink.field }
+      : null;
+  // The open block and the blocks it references directly.
+  const openBlockKey = selectedKey ?? openEntry?.key ?? null;
+  const openBlockNames =
+    openBlockKey === null
+      ? []
+      : [redirectRuleOf(openBlockKey, decofile ?? {})?.block ?? openBlockKey];
+  const openBlockLoad = useEnsureDecofileBlocks(
+    hostedDraft ? scope : null,
+    [
+      ...openBlockNames,
+      ...(activeCollection === "context"
+        ? [BRAND_BLOCK_KEY, CONTEXT_BLOCK_KEY, FORMATS_BLOCK_KEY]
+        : []),
+    ],
+    { withRefs: true },
+  );
+  const editorLoad = {
+    ready: typeListLoad.ready && openBlockLoad.ready,
+    failed: typeListLoad.failed || openBlockLoad.failed,
+    retry: () => {
+      typeListLoad.retry();
+      openBlockLoad.retry();
+    },
+  };
   // Page that should open with the inline SEO form in SectionsEditor.
   const [openPageSeoKey, setOpenPageSeoKey] = useState<string | null>(null);
+  /**
+   * The open schema wait, so the budget in `liveMetaSchemaPollInterval` is a
+   * delta rather than the query's lifetime counter. A ref because
+   * `refetchInterval` runs outside render, where state would be a loop.
+   */
+  const schemaPollWindow = useRef<SchemaPollWindow | null>(null);
+  /**
+   * Whether that wait is still open, for the editor to say so. The budget is
+   * the only thing that ends a wait no build will ever satisfy, and the editor
+   * cannot see it — left to itself it spins over "appears once the site is
+   * built" for as long as the block stays open.
+   */
+  const [schemaWaitOpen, setSchemaWaitOpen] = useState(false);
   const {
     data: meta,
     isLoading: metaLoading,
-    isFetching: metaFetching,
+    refetch: refetchMeta,
   } = useLiveMeta(fetchParams, {
     fetchEnabled: devServerReady,
     refetchInterval: (query) => {
       const currentMeta = query.state.data;
-
+      // The block whose schema is being waited for, when one is open. An app's
+      // comes off its own block; the Site tab's comes off the site app the
+      // manifest names, falling back to the block's own resolveType.
+      let resolveType: string | undefined;
       if (
         activeCollection === "apps" &&
         selection &&
@@ -582,31 +705,33 @@ function ContentBrowserReady({
         const block = decofile?.[selection.key] as
           | Record<string, unknown>
           | undefined;
-        return liveMetaSchemaPollIntervalMs(
-          query,
+        resolveType =
           typeof block?.__resolveType === "string"
             ? block.__resolveType
-            : undefined,
-          currentMeta,
-        );
-      }
-
-      if (activeCollection === "site" && decofile) {
+            : undefined;
+      } else if (activeCollection === "site" && decofile) {
         const siteEntry = currentMeta
           ? findSiteAppEntry(decofile, currentMeta)
           : null;
         const siteBlock = decofile.site as Record<string, unknown> | undefined;
-        const resolveType =
+        resolveType =
           siteEntry?.resolveType ??
           (typeof siteBlock?.__resolveType === "string"
             ? siteBlock.__resolveType
             : undefined);
-        return liveMetaSchemaPollIntervalMs(query, resolveType, currentMeta, [
-          "seo",
-        ]);
       }
-
-      return false;
+      const decision = liveMetaSchemaPollInterval({
+        resolveType,
+        meta: currentMeta,
+        // Failed reads count against the budget too: a dev server that never
+        // comes back would otherwise buy an unlimited wait.
+        reads: query.state.dataUpdateCount + query.state.errorUpdateCount,
+        window: schemaPollWindow.current,
+      });
+      schemaPollWindow.current = decision.window;
+      const open = decision.interval !== false;
+      setSchemaWaitOpen((prev) => (prev === open ? prev : open));
+      return decision.interval;
     },
   });
   // Storefront "." deep-link: open the visited page once the decofile loads. One-shot, so a later manual selection is never clobbered.
@@ -616,6 +741,13 @@ function ContentBrowserReady({
     deepLinkPage?.pathTemplate
   );
   const [seededDeepLink, setSeededDeepLink] = useState(false);
+  // A content link to a saved block's form (`?contentItem=` with no
+  // collection): resolved against the content types once they're known (see
+  // below), one-shot like the page link.
+  const linkedItem = contentDeepLink.contentCollection
+    ? undefined
+    : contentDeepLink.contentItem;
+  const [seededItemLink, setSeededItemLink] = useState(false);
   // Waits for the schema too: it says which block types are pages.
   if (
     hasDeepLink &&
@@ -632,10 +764,9 @@ function ContentBrowserReady({
     if (match) {
       setActiveCollection("pages");
       setSelection({ collection: "pages", key: match.key, path: match.path });
-      const focus = runsSiteCode
-        ? null
-        : variantFocusFromSearch(contentDeepLink);
-      if (focus) setVariantFocus({ blockKey: match.key, focus, seq: 1 });
+      if (fieldLink) setFieldLink({ ...fieldLink, key: match.key });
+    } else if (fieldLink) {
+      setFieldLink(null);
     }
   }
   const [searchQuery, setSearchQuery] = useState("");
@@ -651,13 +782,6 @@ function ContentBrowserReady({
     setPrevCollection(activeCollection);
     setSearchQuery("");
   }
-
-  const isAppSchemaLoading = (
-    resolveType: string | undefined,
-    excludeFields?: readonly string[],
-  ) =>
-    !hasEditableAppEditorSchema(resolveType, meta, excludeFields) &&
-    (metaLoading || metaFetching);
 
   const { createTask } = useChatTask();
   /**
@@ -676,10 +800,14 @@ function ContentBrowserReady({
    * renders a pasted tunnel and persists nothing, so it has none either.
    */
   const localPreviewUrl = useLocalPreviewUrl(virtualMcpId).url;
+  /**
+   * The org's own switch, off until an admin turns it on (Settings →
+   * General → Site editor). Told apart from the other two reasons below
+   * because it is the only one with something to do about it.
+   */
+  const installFlagOn = useOrgFlag("site_apps_install_enabled");
   const canInstallApps =
-    useOrgFlag("site_apps_install_enabled") &&
-    siteTechnology !== null &&
-    !localPreviewUrl;
+    installFlagOn && siteTechnology !== null && !localPreviewUrl;
   /**
    * Installable apps come from this repository's registry
    * (`@decocms/shared/site-apps`), not a fetch: the catalogue ships with the
@@ -698,8 +826,62 @@ function ContentBrowserReady({
         )
       : [];
   const installApp = useInstallApp({ orgSlug, virtualMcpId, branch });
+  /**
+   * Why this session cannot install, when it cannot. A Fast Preview session
+   * never writes code, so offering the button there buys a toast and nothing
+   * else — the way out is a coding session, so that is what it offers.
+   */
+  const installBlocked = !installFlagOn
+    ? { reason: t("sandbox.appInstallPanel.flagOff") }
+    : !canInstallApps
+      ? { reason: t("sandbox.appInstallPanel.unavailable") }
+      : // Until the project row lands, `runtime` is the shape of an answer
+        // rather than one, and `handleInstallApp` refuses to act on it. Saying
+        // so beats a button labelled Install whose every click does nothing.
+        !session.resolved
+        ? { reason: t("sandbox.appInstallPanel.sessionLoading") }
+        : session.runtime === "cms"
+          ? {
+              reason: t("sandbox.appEditor.installNeedsCodingSession"),
+              action: {
+                label: t("chat.fastPreview.startCodingSession"),
+                onClick: () => createTask({ runtime: "sandbox" }),
+              },
+            }
+          : null;
+  const handleInstallApp = (entry: AppCatalogEntry) => {
+    if (!session.resolved) return;
+    // One at a time: the mutation is a single instance, so a second install
+    // overwrites the first one's `variables` and `error` — the panel would
+    // then read the wrong app's state, and the first failure is lost.
+    if (installApp.isPending) return;
+    if (session.runtime === "cms") {
+      toast.error(t("sandbox.appEditor.installNeedsCodingSession"), {
+        action: {
+          label: t("chat.fastPreview.startCodingSession"),
+          onClick: () => createTask({ runtime: "sandbox" }),
+        },
+      });
+      return;
+    }
+    installApp.mutate(
+      { blockKey: entry.id },
+      {
+        // Most apps carry credentials they cannot work without.
+        onSuccess: (block) =>
+          selectItem({ collection: "apps", key: block.key }),
+        onError: (err) => toast.error(err.message),
+      },
+    );
+  };
 
   const saveBlock = useSaveBlock(fetchParams);
+  // Persist nested saved-block references created from within the section form.
+  const saveReferencedBlock = useReferencedBlockSaver(
+    { orgSlug, virtualMcpId, branch },
+    decofile ?? {},
+  ).save;
+  const loadBlock = useLoadDecofileBlock(fetchParams);
   const deleteBlock = useDeleteBlock(fetchParams);
 
   const postMove = usePostStatusMove({
@@ -724,6 +906,25 @@ function ContentBrowserReady({
   >();
   const [renameSectionKey, setRenameSectionKey] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
+  const requestRedirectDeletion = (key: string, label: string) => {
+    if (!v8) {
+      setDeleteTarget({ kind: "redirect", key, label });
+      return;
+    }
+    const rule = redirectRuleOf(key, decofile ?? {});
+    const body = rule ? decofile?.[rule.block] : undefined;
+    if (rule && !isBlockBody(body)) {
+      toast.error(t("sectionsEditor.hosted.blockLoadFailed"));
+      return;
+    }
+    setDeleteTarget({
+      kind: "redirect",
+      key,
+      label,
+      // Rule positions belong to the body the confirmation opened from.
+      rule: rule && isBlockBody(body) ? { ...rule, body } : null,
+    });
+  };
   const deleteNoun =
     deleteTarget?.kind === "blog"
       ? BLOG_SINGULAR[deleteTarget.blogKind]
@@ -778,7 +979,15 @@ function ContentBrowserReady({
   }
 
   if (dataMissing) {
-    return <EmptyMessage title="Could not load site data." />;
+    return (
+      <BlocksErrorState
+        source="data"
+        onRetry={() => {
+          if (!decofile) void refetchDecofile();
+          if (!meta) void refetchMeta();
+        }}
+      />
+    );
   }
 
   // No schema yet: every block, as plain fields, until it appears.
@@ -807,7 +1016,8 @@ function ContentBrowserReady({
     activeCollection === "sections" ? listAvailableSections(meta) : [];
   const siteApp = findSiteAppEntry(decofile, meta);
   const allBlogEntries = scanBlogEntries(decofile);
-  const showBlog = BLOG_KINDS.some((k) => allBlogEntries[k].length > 0);
+  const showBlog =
+    !blogView && BLOG_KINDS.some((k) => allBlogEntries[k].length > 0);
   const blogEntries = isBlogKind(activeCollection)
     ? allBlogEntries[activeCollection]
     : [];
@@ -898,7 +1108,9 @@ function ContentBrowserReady({
     const wanted: CollectionId =
       selection.collection === "available-section"
         ? "sections"
-        : selection.collection;
+        : selection.collection === "available-app"
+          ? "apps"
+          : selection.collection;
     if (storedCollection !== wanted) setActiveCollection(wanted);
   }
   const typesEditorOpen =
@@ -963,19 +1175,65 @@ function ContentBrowserReady({
     }
   };
 
-  /** A deleted entry back as published: its deletion is discarded. */
-  const restoreTypeEntry = async (entry: ContentEntry) => {
+  // The content link to a saved block (see `linkedItem`): opens the entry as
+  // its sidebar row does; a key no type holds leaves the content list.
+  if (linkedItem && !seededItemLink && typeTree && selection === null) {
+    setSeededItemLink(true);
+    const linked = findLinkedEntry(typeTree, linkedItem);
+    if (linked) {
+      openTypeEntry(linked.type, linked.entry, null);
+      if (fieldLink) setFieldLink({ ...fieldLink, key: linked.entry.key });
+    } else if (fieldLink) {
+      setFieldLink(null);
+    }
+  }
+  // Links to an entry opened in its schema's form: only where the link
+  // resolves back to it (see `findLinkedEntry`).
+  const blockLink =
+    contentLink && typeTree
+      ? (key: string) =>
+          findLinkedEntry(typeTree, key)
+            ? (contentField?: string) =>
+                contentLink({ contentItem: key, contentField })
+            : null
+      : () => null;
+
+  /** An entry back as published: the draft's change to it is discarded. */
+  const discardTypeEntry = async (entry: ContentEntry, success: string) => {
     const change = draftChanges.data?.changes[entry.key];
     if (!typesBackend || !change) return;
+    await discardChanges(
+      typesBackend,
+      [{ name: entry.key, version: change.version }],
+      success,
+    );
+  };
+
+  const restoreTypeEntry = async (entry: ContentEntry) => {
     setRestoring(entry.key);
     try {
-      await discardChanges(
-        typesBackend,
-        [{ name: entry.key, version: change.version }],
+      await discardTypeEntry(
+        entry,
         t("siteEditor.contentTypes.restored", { name: entryName(entry) }),
       );
     } finally {
       setRestoring(null);
+    }
+  };
+
+  const confirmDiscard = async () => {
+    if (!discardTarget) return;
+    setIsDiscarding(true);
+    try {
+      await discardTypeEntry(
+        discardTarget,
+        t("siteEditor.contentTypes.discarded", {
+          name: entryName(discardTarget),
+        }),
+      );
+    } finally {
+      setIsDiscarding(false);
+      setDiscardOpen(false);
     }
   };
 
@@ -1014,6 +1272,14 @@ function ContentBrowserReady({
   };
 
   const typeRowMenu = (type: ContentType, entry: ContentEntry) => {
+    // A new entry has no published copy: deleting it already drops it.
+    const onDiscard =
+      typesBackend && entry.status === "changed"
+        ? () => {
+            setDiscardTarget(entry);
+            setDiscardOpen(true);
+          }
+        : undefined;
     if (type.group === "pages") {
       const page: PageEntry = {
         key: entry.key,
@@ -1024,6 +1290,7 @@ function ContentBrowserReady({
         <ItemActions
           onDuplicate={() => openDuplicatePage(page)}
           onRename={() => openRenamePage(page)}
+          onDiscard={onDiscard}
           onDelete={() =>
             setDeleteTarget({ kind: "page", key: page.key, label: page.name })
           }
@@ -1033,12 +1300,12 @@ function ContentBrowserReady({
     if (type.group === "redirects") {
       return (
         <ItemActions
+          onDiscard={onDiscard}
           onDelete={() =>
-            setDeleteTarget({
-              kind: "redirect",
-              key: entry.key,
-              label: redirectRowOf(entry).from || entry.key,
-            })
+            requestRedirectDeletion(
+              entry.key,
+              redirectRowOf(entry).from || entry.key,
+            )
           }
         />
       );
@@ -1046,6 +1313,7 @@ function ContentBrowserReady({
     if (type.group === "sections") {
       return (
         <ItemActions
+          onDiscard={onDiscard}
           onDelete={() =>
             setDeleteTarget({
               kind: "section",
@@ -1056,30 +1324,41 @@ function ContentBrowserReady({
         />
       );
     }
-    return null;
+    return onDiscard ? <ItemActions onDiscard={onDiscard} /> : null;
   };
 
   // ------------------ Variant ------------------
   const handleAddPageVariant = async (page: PageEntry) => {
-    const fullPageData = decofile[page.key] as Record<string, unknown>;
-    if (!fullPageData) return;
-    const variantCount = getPageVariantCount(decofile, page.key);
-    const seedSections = getPageVariantSectionsAt(
-      decofile,
-      page.key,
-      Math.max(0, variantCount - 1),
-    );
-    const added = appendPageVariantSections(
-      fullPageData.sections,
-      seedSections,
-      meta,
-      !runsSiteCode,
-    );
-    if (!added) return;
+    const prepare = (fullPageData: Record<string, unknown> | undefined) => {
+      if (!fullPageData) return null;
+      const loaded = v8 ? { ...decofile, [page.key]: fullPageData } : decofile;
+      const variantCount = getPageVariantCount(loaded, page.key);
+      const seedSections = getPageVariantSectionsAt(
+        loaded,
+        page.key,
+        Math.max(0, variantCount - 1),
+      );
+      const added = appendPageVariantSections(
+        fullPageData.sections,
+        seedSections,
+        meta,
+        !runsSiteCode,
+      );
+      return added ? { fullPageData, added } : null;
+    };
+    const legacy = v8
+      ? null
+      : prepare(decofile[page.key] as Record<string, unknown> | undefined);
     try {
+      const prepared = v8
+        ? prepare(await loadBlock(decofile, page.key))
+        : legacy;
+      if (!prepared) return;
+      const { fullPageData, added } = prepared;
       const saved = await saveBlock.mutateAsync({
         blockKey: page.key,
         data: { ...fullPageData, sections: added.sections },
+        ...(v8 ? { base: { value: fullPageData, fromCache: true } } : {}),
       });
       // Kept as the draft holds it (hosted v8): its own toast said so.
       if (!keptTheirVersion(saved)) {
@@ -1134,9 +1413,7 @@ function ContentBrowserReady({
         // A template clones an existing page's content; only name/path change.
         let data: Record<string, unknown>;
         if (values.templateKey) {
-          const template = decofile[values.templateKey] as
-            | Record<string, unknown>
-            | undefined;
+          const template = await loadBlock(decofile, values.templateKey);
           if (!template) throw new Error("Selected template no longer exists.");
           data = { ...template, name: values.name, path: values.path };
         } else {
@@ -1148,16 +1425,18 @@ function ContentBrowserReady({
           );
         }
         const key = generateUniquePageBlockKey(decofile, values.name);
-        const created = await saveBlock.mutateAsync({ blockKey: key, data });
+        const created = await saveBlock.mutateAsync({
+          blockKey: key,
+          data,
+          ...(v8 ? { create: true } : {}),
+        });
         // Kept as the draft holds it (hosted v8): its own toast said so.
         if (!keptTheirVersion(created)) {
           toast.success(`Created "${values.name}"`);
         }
         setSelection({ collection: "pages", key, path: values.path });
       } else if (mode === "duplicate" && sourceKey) {
-        const source = decofile[sourceKey] as
-          | Record<string, unknown>
-          | undefined;
+        const source = await loadBlock(decofile, sourceKey);
         if (!source) throw new Error("Source page not found");
         const { key, data } = buildDuplicatePage({
           source,
@@ -1165,15 +1444,17 @@ function ContentBrowserReady({
           newName: values.name,
           newPath: values.path,
         });
-        const duplicated = await saveBlock.mutateAsync({ blockKey: key, data });
+        const duplicated = await saveBlock.mutateAsync({
+          blockKey: key,
+          data,
+          ...(v8 ? { create: true } : {}),
+        });
         if (!keptTheirVersion(duplicated)) {
           toast.success(`Duplicated as "${values.name}"`);
         }
         setSelection({ collection: "pages", key, path: values.path });
       } else if (mode === "rename" && sourceKey) {
-        const source = decofile[sourceKey] as
-          | Record<string, unknown>
-          | undefined;
+        const source = await loadBlock(decofile, sourceKey);
         if (!source) throw new Error("Page not found");
         const data: Record<string, unknown> = {
           ...source,
@@ -1183,6 +1464,7 @@ function ContentBrowserReady({
         const updated = await saveBlock.mutateAsync({
           blockKey: sourceKey,
           data,
+          ...(v8 ? { base: { value: source, fromCache: true } } : {}),
         });
         if (!keptTheirVersion(updated)) toast.success("Page updated");
         if (selection?.collection === "pages" && selection.key === sourceKey) {
@@ -1240,21 +1522,26 @@ function ContentBrowserReady({
     setSelection({ collection: "sections", key: blockId });
   };
 
-  // Persist nested saved-block references created from within the section form.
-  const saveReferencedBlock = createReferencedBlockSaver((blockKey, data) =>
-    saveBlock.mutate({ blockKey, data }),
-  );
-
   const handleDuplicateSection = async (section: GlobalSectionEntry) => {
-    const source = decofile[section.key] as Record<string, unknown> | undefined;
-    if (!source) {
-      toast.error(t("sandbox.contentBrowser.sectionNotFound"));
-      return;
-    }
-    const newKey = nextUniqueBlockKey(decofile, section.key);
-    const newName = nextUniqueName(takenSectionNames, section.name);
-    const data: Record<string, unknown> = { ...source, name: newName };
+    const prepare = (source: Record<string, unknown> | undefined) => {
+      if (!source) {
+        toast.error(t("sandbox.contentBrowser.sectionNotFound"));
+        return null;
+      }
+      const newKey = nextUniqueBlockKey(decofile, section.key);
+      const newName = nextUniqueName(takenSectionNames, section.name);
+      const data: Record<string, unknown> = { ...source, name: newName };
+      return { newKey, data };
+    };
+    const legacy = v8
+      ? null
+      : prepare(decofile[section.key] as Record<string, unknown> | undefined);
     try {
+      const prepared = v8
+        ? prepare(await loadBlock(decofile, section.key))
+        : legacy;
+      if (!prepared) return;
+      const { newKey, data } = prepared;
       const copied = await saveBlock.mutateAsync({
         blockKey: newKey,
         data,
@@ -1277,17 +1564,25 @@ function ContentBrowserReady({
 
   const handleRenameSection = async (newName: string) => {
     if (!renameSectionKey) return;
-    const source = decofile[renameSectionKey] as
-      | Record<string, unknown>
-      | undefined;
-    if (!source) {
+    const legacySource = v8
+      ? undefined
+      : (decofile[renameSectionKey] as Record<string, unknown> | undefined);
+    if (!v8 && !legacySource) {
       toast.error(t("sandbox.contentBrowser.sectionNotFound"));
       return;
     }
     try {
+      const source = v8
+        ? await loadBlock(decofile, renameSectionKey)
+        : legacySource;
+      if (!source) {
+        toast.error(t("sandbox.contentBrowser.sectionNotFound"));
+        return;
+      }
       const renamed = await saveBlock.mutateAsync({
         blockKey: renameSectionKey,
         data: { ...source, name: newName },
+        ...(v8 ? { base: { value: source, fromCache: true } } : {}),
       });
       // Left as the draft holds it (hosted v8): its own toast said so.
       if (!keptTheirVersion(renamed)) {
@@ -1313,13 +1608,53 @@ function ContentBrowserReady({
   };
 
   const submitRedirectDialog = async (values: RedirectPayload) => {
-    const key = generateRedirectBlockKey(decofile, values.from);
-    const data = buildRedirectBlock(values);
+    const prepare = (
+      holder: string | null,
+      body: Record<string, unknown> | undefined,
+    ) => {
+      const rules =
+        holder === null
+          ? null
+          : extractRedirectRules({ ...decofile, [holder]: body }, holder)
+              .length;
+      const key =
+        holder === null
+          ? generateRedirectBlockKey(decofile, values.from)
+          : holder;
+      const data =
+        holder === null
+          ? buildRedirectBlock(values)
+          : appendRedirectRule(body, values);
+      return { key, data, rules, body };
+    };
+    const legacy = v8 ? null : prepare(null, undefined);
     try {
-      const created = await saveBlock.mutateAsync({ blockKey: key, data });
+      // Hosted v8 routes only the redirects block: a new rule is appended to
+      // it (created when absent).
+      let prepared = legacy;
+      if (v8) {
+        const holder = hostedDraft ? redirectsBlockName(decofile) : null;
+        const body =
+          holder === null ? undefined : await loadBlock(decofile, holder);
+        if (holder !== null && decofile[holder] !== undefined && !body) {
+          throw new Error(t("sectionsEditor.hosted.blockLoadFailed"));
+        }
+        prepared = prepare(holder, body);
+      }
+      if (!prepared) return;
+      const { key, data, rules, body } = prepared;
+      const created = await saveBlock.mutateAsync({
+        blockKey: key,
+        data,
+        ...(v8 ? { base: { value: body, fromCache: true } } : {}),
+        ...(v8 ? { create: body === undefined } : {}),
+      });
       if (!keptTheirVersion(created)) toast.success("Created redirect");
       setRedirectDialogOpen(false);
-      setSelection({ collection: "redirects", key });
+      setSelection({
+        collection: "redirects",
+        key: rules === null ? key : `${key}#${rules}`,
+      });
     } catch (err) {
       setRedirectDialogError(
         err instanceof Error ? err.message : "Could not create redirect",
@@ -1330,9 +1665,17 @@ function ContentBrowserReady({
   // ------------------ Blog CRUD ------------------
   const handleCreateBlog = async (kind: BlogKind) => {
     const key = generateBlogKey(decofile, kind);
-    const data = buildBlogBlock(key, kind, emptyBlogPayload(kind));
+    const data = buildBlogBlock(
+      key,
+      kind,
+      emptyBlogPayload(kind, { legacyContent }),
+    );
     try {
-      const created = await saveBlock.mutateAsync({ blockKey: key, data });
+      const created = await saveBlock.mutateAsync({
+        blockKey: key,
+        data,
+        ...(v8 ? { create: true } : {}),
+      });
       if (!keptTheirVersion(created)) {
         toast.success(`Created ${BLOG_SINGULAR[kind]}`);
       }
@@ -1345,9 +1688,17 @@ function ContentBrowserReady({
   /** Calendar "+" on a day: a post scheduled for that day, opened to edit. */
   const handleCreateScheduledPost = async (day: Date) => {
     const key = generateBlogKey(decofile, "posts");
-    const data = buildBlogBlock(key, "posts", scheduledPostPayload(day));
+    const data = buildBlogBlock(
+      key,
+      "posts",
+      scheduledPostPayload(day, { legacyContent }),
+    );
     try {
-      const created = await saveBlock.mutateAsync({ blockKey: key, data });
+      const created = await saveBlock.mutateAsync({
+        blockKey: key,
+        data,
+        ...(v8 ? { create: true } : {}),
+      });
       if (!keptTheirVersion(created)) {
         toast.success(t("sandbox.postCalendar.createdScheduledPost"));
       }
@@ -1366,18 +1717,27 @@ function ContentBrowserReady({
 
   /** Calendar drag: move an already-scheduled post to another day. */
   const handleReschedulePost = async (key: string, day: Date) => {
-    const source = decofile[key] as Record<string, unknown> | undefined;
-    const payload = source
-      ? rescheduleToDay(getBlogPayload(source, "posts"), day)
-      : null;
-    if (!payload) {
-      toast.error(t("sandbox.postCalendar.onlyScheduledCanMove"));
-      return;
-    }
+    const prepare = (source: Record<string, unknown> | undefined) => {
+      const payload = source
+        ? rescheduleToDay(getBlogPayload(source, "posts"), day)
+        : null;
+      if (!payload) {
+        toast.error(t("sandbox.postCalendar.onlyScheduledCanMove"));
+        return null;
+      }
+      return { source, payload };
+    };
+    const legacy = v8
+      ? null
+      : prepare(decofile[key] as Record<string, unknown> | undefined);
     try {
+      const prepared = v8 ? prepare(await loadBlock(decofile, key)) : legacy;
+      if (!prepared) return;
+      const { source, payload } = prepared;
       await saveBlock.mutateAsync({
         blockKey: key,
         data: buildBlogBlock(key, "posts", payload),
+        ...(v8 ? { base: { value: source, fromCache: true } } : {}),
       });
     } catch (err) {
       toast.error(
@@ -1389,29 +1749,40 @@ function ContentBrowserReady({
   };
 
   const handleDuplicateBlog = async (entry: BlogEntry) => {
-    const source = decofile[entry.key] as Record<string, unknown> | undefined;
-    if (!source) {
-      toast.error("Record not found.");
-      return;
-    }
-    const key = generateBlogKey(decofile, entry.kind);
-    const labelKey = entry.kind === "posts" ? "title" : "name";
-    const payload: Record<string, unknown> = {
-      ...structuredClone(getBlogPayload(source, entry.kind)),
-      [labelKey]: `${entry.label} (copy)`,
+    const prepare = (source: Record<string, unknown> | undefined) => {
+      if (!source) {
+        toast.error("Record not found.");
+        return null;
+      }
+      const key = generateBlogKey(decofile, entry.kind);
+      const labelKey = entry.kind === "posts" ? "title" : "name";
+      const payload: Record<string, unknown> = {
+        ...structuredClone(getBlogPayload(source, entry.kind)),
+        [labelKey]: `${entry.label} (copy)`,
+      };
+      // A clone keeping the slug would answer for the original. Categories
+      // only: a duplicated post still carries the source slug.
+      if (entry.kind === "categories") {
+        const taken = allBlogEntries.categories
+          .map((c) => c.slug ?? "")
+          .filter(Boolean);
+        payload.slug = uniqueCategorySlug(String(payload.slug ?? ""), taken);
+      }
+      return { key, payload };
     };
-    // A clone keeping the slug would answer for the original. Categories
-    // only: a duplicated post still carries the source slug.
-    if (entry.kind === "categories") {
-      const taken = allBlogEntries.categories
-        .map((c) => c.slug ?? "")
-        .filter(Boolean);
-      payload.slug = uniqueCategorySlug(String(payload.slug ?? ""), taken);
-    }
+    const legacy = v8
+      ? null
+      : prepare(decofile[entry.key] as Record<string, unknown> | undefined);
     try {
+      const prepared = v8
+        ? prepare(await loadBlock(decofile, entry.key))
+        : legacy;
+      if (!prepared) return;
+      const { key, payload } = prepared;
       const duplicated = await saveBlock.mutateAsync({
         blockKey: key,
         data: buildBlogBlock(key, entry.kind, payload),
+        ...(v8 ? { create: true } : {}),
       });
       if (!keptTheirVersion(duplicated)) {
         toast.success(`Duplicated "${entry.label}"`);
@@ -1438,44 +1809,80 @@ function ContentBrowserReady({
     try {
       const { kind, key, label } = deleteTarget;
       if (kind === "blog") {
+        const source = v8
+          ? await loadBlock(decofile, key)
+          : deleteTarget.blogKind === "categories"
+            ? (decofile[key] as Record<string, unknown> | undefined)
+            : undefined;
+        if (v8 && !source)
+          throw new Error(t("sectionsEditor.hosted.blockLoadFailed"));
         // Deleting a category cascades to posts: they carry a denormalized
         // copy of the category slug, so drop it everywhere first — otherwise
         // posts keep a reference to a category that no longer exists. Posts
         // first, then the category, so a failed cascade leaves it recoverable.
         if (deleteTarget.blogKind === "categories") {
-          const slugValue = getBlogPayload(
-            decofile[key] as Record<string, unknown> | undefined,
-            "categories",
-          ).slug;
+          const slugValue = getBlogPayload(source, "categories").slug;
           const slug = typeof slugValue === "string" ? slugValue : "";
           if (slug) {
             // Both forms: a draft denormalizes the category too, and
             // writing it back as a live block would publish it.
+            const loaded = v8 ? { ...decofile } : decofile;
+            if (v8) {
+              const bodies = await Promise.all(
+                typeListNames.map(
+                  async (name) =>
+                    [name, await loadBlock(decofile, name)] as const,
+                ),
+              );
+              for (const [name, body] of bodies) {
+                if (body) loaded[name] = body;
+                else delete loaded[name];
+              }
+            }
             for (const { key: postKey, payload } of listAllPostPayloads(
-              decofile,
+              loaded,
             )) {
               const next = removeCategoryFromPost(payload, slug);
               if (next === payload) continue;
               await saveBlock.mutateAsync({
                 blockKey: postKey,
-                data: buildPostBlock(postKey, stampPostModified(next)),
+                data: buildPostBlock(postKey, preparePostWrite(next)),
+                ...(v8
+                  ? { base: { value: loaded[postKey], fromCache: true } }
+                  : {}),
               });
             }
           }
         }
-        deleted = await deleteBlock.mutateAsync({ blockKey: key });
+        deleted = await deleteBlock.mutateAsync({
+          blockKey: key,
+          ...(v8 ? { base: { value: source } } : {}),
+        });
+      } else if (!v8 && redirectRuleOf(key, decofile)) {
+        const rule = redirectRuleOf(key, decofile)!;
+        deleted = await saveBlock.mutateAsync({
+          blockKey: rule.block,
+          data: removeRedirectRule(decofile[rule.block], rule.index),
+        });
       } else {
-        deleted = await deleteBlock.mutateAsync({ blockKey: key });
+        const rule =
+          v8 && deleteTarget.kind === "redirect" ? deleteTarget.rule : null;
+        if (rule) {
+          const body = rule.body;
+          deleted = await saveBlock.mutateAsync({
+            blockKey: rule.block,
+            data: removeRedirectRule(body, rule.index),
+            ...(v8 ? { base: { value: body, fromCache: true } } : {}),
+          });
+        } else {
+          deleted = await deleteBlock.mutateAsync({ blockKey: key });
+        }
       }
       setDeleteTarget(null);
       // The user kept their version (the hook said so in its own toast).
       if (keptTheirVersion(deleted)) return;
       toast.success(`Deleted "${label}"`);
-      if (
-        selection &&
-        selection.collection !== "available-section" &&
-        selection.key === key
-      ) {
+      if (selection && "key" in selection && selection.key === key) {
         setSelection(null);
       }
       setDeleteTarget(null);
@@ -1484,8 +1891,26 @@ function ContentBrowserReady({
     }
   };
 
-  // The editor side, as every collection shows it.
-  const editorPane = (
+  // The open rule of a redirects block, when a redirect entry is one.
+  const openRedirect =
+    selectedKey === null ? null : redirectRuleOf(selectedKey, decofile);
+  // The editor side, as every collection shows it (hosted v8: once the open
+  // block is loaded; a load that failed says so and is tried again).
+  const editorPane = editorLoad.failed ? (
+    <div className="h-full w-full flex flex-col items-center justify-center gap-3 p-6 text-center">
+      <EmptyMessage
+        title={t("sectionsEditor.hosted.blockLoadFailed")}
+        description={t("sectionsEditor.hosted.blockLoadFailedHint")}
+      />
+      <Button variant="outline" size="sm" onClick={editorLoad.retry}>
+        {t("sectionsEditor.namedRules.tryAgain")}
+      </Button>
+    </div>
+  ) : !editorLoad.ready ? (
+    <div className="h-full w-full flex items-center justify-center">
+      <Spinner className="size-5 text-muted-foreground" />
+    </div>
+  ) : (
     <>
       {activeCollection === "loaders" || activeCollection === "actions" ? (
         <RunnableBlocksBrowser
@@ -1527,6 +1952,7 @@ function ContentBrowserReady({
             siteApp ? (
               <AppEditor
                 key={`site:${siteApp.key}`}
+                schemaWaiting={schemaWaitOpen}
                 orgSlug={orgSlug}
                 virtualMcpId={virtualMcpId}
                 branch={branch}
@@ -1536,7 +1962,6 @@ function ContentBrowserReady({
                 meta={meta}
                 title="Site"
                 excludeFields={["seo"]}
-                schemaPending={isAppSchemaLoading(siteApp.resolveType, ["seo"])}
                 previewBaseUrl={previewUrl}
               />
             ) : (
@@ -1591,6 +2016,12 @@ function ContentBrowserReady({
               isCreating={saveBlock.isPending}
               onCreateAvailable={handleCreateAvailableSection}
               onSaveReferencedBlock={saveReferencedBlock}
+              deepLinkField={
+                selection?.collection === "sections"
+                  ? fieldLinkFor(selection.key)?.field
+                  : undefined
+              }
+              contentLink={contentLink}
             />
           ) : activeCollection === "posts" ? (
             <PostsWorkspace
@@ -1631,10 +2062,43 @@ function ContentBrowserReady({
                 />
               )}
             />
+          ) : selection?.collection === "available-app" ? (
+            (() => {
+              const entry = appCatalog.find(
+                (candidate) => candidate.id === selection.id,
+              );
+              return entry ? (
+                <AppInstallPanel
+                  key={`available-app:${entry.id}`}
+                  entry={entry}
+                  technology={siteTechnology}
+                  blocked={
+                    installApp.isPending &&
+                    installApp.variables?.blockKey !== entry.id
+                      ? { reason: t("sandbox.appInstallPanel.oneAtATime") }
+                      : installBlocked
+                  }
+                  isInstalling={
+                    installApp.isPending &&
+                    installApp.variables?.blockKey === entry.id
+                  }
+                  installError={
+                    installApp.isError &&
+                    installApp.variables?.blockKey === entry.id
+                      ? installApp.error.message
+                      : null
+                  }
+                  onInstall={() => handleInstallApp(entry)}
+                />
+              ) : (
+                <EmptyMessage title="App not found in this catalogue." />
+              );
+            })()
           ) : selection && selection.collection !== "available-section" ? (
             selection.collection === "apps" ? (
               <AppEditor
                 key={`app:${selection.key}`}
+                schemaWaiting={schemaWaitOpen}
                 orgSlug={orgSlug}
                 virtualMcpId={virtualMcpId}
                 branch={branch}
@@ -1649,17 +2113,10 @@ function ContentBrowserReady({
                   ? {
                       persistDefaults: false,
                       title: openEntryTitle(selection.key),
+                      deepLinkField: fieldLinkFor(selection.key)?.field,
+                      blockLink: blockLink(selection.key),
                     }
                   : {})}
-                schemaPending={isAppSchemaLoading(
-                  typeof (decofile[selection.key] as Record<string, unknown>)
-                    ?.__resolveType === "string"
-                    ? String(
-                        (decofile[selection.key] as Record<string, unknown>)
-                          .__resolveType,
-                      )
-                    : undefined,
-                )}
               />
             ) : selection.collection === "categories" ? (
               <CategoryEditor
@@ -1698,8 +2155,13 @@ function ContentBrowserReady({
                 orgSlug={orgSlug}
                 virtualMcpId={virtualMcpId}
                 branch={branch}
-                blockKey={selection.key}
-                block={decofile[selection.key] as Record<string, unknown>}
+                blockKey={openRedirect?.block ?? selection.key}
+                rule={openRedirect?.index ?? null}
+                block={
+                  decofile[openRedirect?.block ?? selection.key] as
+                    | Record<string, unknown>
+                    | undefined
+                }
               />
             ) : (
               <NamedRuleViewsProvider value={namedRuleViews}>
@@ -1723,16 +2185,13 @@ function ContentBrowserReady({
                   activeGlobalBlockKey={
                     selection.collection === "sections" ? selection.key : null
                   }
+                  deepLink={fieldLinkFor(selection.key)}
+                  contentLink={contentLink}
                   initialEditSeo={
                     selection.collection === "pages" &&
                     openPageSeoKey === selection.key
                   }
                   onExitSeo={() => setOpenPageSeoKey(null)}
-                  focusVariant={
-                    variantFocus?.blockKey === selection.key
-                      ? { ...variantFocus.focus, seq: variantFocus.seq }
-                      : null
-                  }
                   onSelectRoot={() => {
                     setSelection(null);
                     setOpenPageSeoKey(null);
@@ -1755,7 +2214,7 @@ function ContentBrowserReady({
               } to edit`}
               description={
                 activeCollection === "apps"
-                  ? "Browse all apps and select an installed one to edit its settings."
+                  ? "Browse all apps: select an installed one to edit its settings, or any other to install it."
                   : 'Pick an item from the list, or click "+" to create one.'
               }
             />
@@ -1794,7 +2253,7 @@ function ContentBrowserReady({
             counts={counts}
             hidden={hiddenCollections}
             showBlog={showBlog}
-            showContext={blogAi}
+            showContext={blogAi && !blogView}
             onSelect={(id) => {
               setActiveCollection(id);
               setSelection(null);
@@ -1825,30 +2284,6 @@ function ContentBrowserReady({
                   ? (installApp.variables?.blockKey ?? null)
                   : null
               }
-              onInstallApp={(entry) => {
-                if (!session.resolved) return;
-                if (session.runtime === "cms") {
-                  toast.error(
-                    t("sandbox.appEditor.installNeedsCodingSession"),
-                    {
-                      action: {
-                        label: t("chat.fastPreview.startCodingSession"),
-                        onClick: () => createTask({ runtime: "sandbox" }),
-                      },
-                    },
-                  );
-                  return;
-                }
-                installApp.mutate(
-                  { blockKey: entry.id },
-                  {
-                    // Most apps carry credentials they cannot work without.
-                    onSuccess: (block) =>
-                      selectItem({ collection: "apps", key: block.key }),
-                    onError: (err) => toast.error(err.message),
-                  },
-                );
-              }}
               blogEntries={blogEntries}
               decofile={decofile}
               searchQuery={searchQuery}
@@ -1890,11 +2325,7 @@ function ContentBrowserReady({
                 setDeleteTarget({ kind: "section", key: s.key, label: s.name })
               }
               onDeleteRedirect={(entry) =>
-                setDeleteTarget({
-                  kind: "redirect",
-                  key: entry.key,
-                  label: entry.from || entry.key,
-                })
+                requestRedirectDeletion(entry.key, entry.from || entry.key)
               }
               onDuplicateBlog={handleDuplicateBlog}
               onDeleteBlog={(e) =>
@@ -2028,15 +2459,21 @@ function ContentBrowserReady({
 
         {/* Page JSON dialog */}
         {jsonPageKey && (
-          <SavedPageJsonDialog
-            open={!!jsonPageKey}
-            onOpenChange={(open) => {
-              if (!open) setJsonPageKey(null);
-            }}
-            pageKey={jsonPageKey}
-            decofile={decofile}
-            params={fetchParams}
-          />
+          <CmsBlockBoundary
+            listing={decofile}
+            scope={fetchParams}
+            names={[jsonPageKey]}
+          >
+            <SavedPageJsonDialog
+              open={!!jsonPageKey}
+              onOpenChange={(open) => {
+                if (!open) setJsonPageKey(null);
+              }}
+              pageKey={jsonPageKey}
+              decofile={decofile}
+              params={fetchParams}
+            />
+          </CmsBlockBoundary>
         )}
 
         {/* Delete confirmation */}
@@ -2079,6 +2516,43 @@ function ContentBrowserReady({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        <AlertDialog
+          open={discardOpen}
+          onOpenChange={(next) => {
+            if (!next && !isDiscarding) setDiscardOpen(false);
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {discardTarget &&
+                  t("siteEditor.contentTypes.discardTitle", {
+                    name: entryName(discardTarget),
+                  })}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("siteEditor.contentTypes.discardDescription")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={isDiscarding}>
+                {t("sandbox.contentBrowser.deleteDialog.cancel")}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  void confirmDiscard();
+                }}
+                disabled={isDiscarding}
+                className={cn(buttonVariants({ variant: "destructive" }))}
+              >
+                {isDiscarding && <Spinner className="size-3.5" />}
+                {t("sandbox.itemActions.discardChanges")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </BlocksSiteEditorProvider>
   );
@@ -2093,7 +2567,6 @@ function ItemList({
   appCatalog,
   canInstallApps,
   installingAppId,
-  onInstallApp,
   blogEntries,
   decofile,
   searchQuery,
@@ -2124,7 +2597,6 @@ function ItemList({
   canInstallApps: boolean;
   /** Catalogue id of the app being installed right now, if any. */
   installingAppId: string | null;
-  onInstallApp: (entry: AppCatalogEntry) => void;
   blogEntries: BlogEntry[];
   decofile: Record<string, unknown>;
   searchQuery: string;
@@ -2382,9 +2854,11 @@ function ItemList({
             ) : (
               filteredApps.map((entry) => {
                 const isActive =
-                  selection?.collection === "apps" &&
-                  entry.blockKey !== null &&
-                  selection.key === entry.blockKey;
+                  (selection?.collection === "apps" &&
+                    entry.blockKey !== null &&
+                    selection.key === entry.blockKey) ||
+                  (selection?.collection === "available-app" &&
+                    selection.id === entry.id);
                 const isInstalling = installingAppId === entry.id;
                 return (
                   <ItemRow
@@ -2407,20 +2881,15 @@ function ItemList({
                         </span>
                       ) : undefined
                     }
-                    onClick={() => {
-                      if (entry.installed && entry.blockKey) {
-                        onSelect({ collection: "apps", key: entry.blockKey });
-                        return;
-                      }
-                      if (!entry.installable || !canInstallApps) {
-                        toast.message(
-                          `${entry.title} is not installed on this site.`,
-                        );
-                        return;
-                      }
-                      if (installingAppId !== null) return;
-                      onInstallApp(entry);
-                    }}
+                    // Selecting only: what the app is, and whether it can be
+                    // installed, is the panel's answer to give.
+                    onClick={() =>
+                      onSelect(
+                        entry.installed && entry.blockKey
+                          ? { collection: "apps", key: entry.blockKey }
+                          : { collection: "available-app", id: entry.id },
+                      )
+                    }
                   />
                 );
               })

@@ -1,3 +1,4 @@
+import { useCurrentProjectEditorV8 } from "@/hooks/use-editor-v8-project";
 /** A project's durable views, continuing the org-wide rows above them as one
  *  list. Renders only in project context: an organization has no Site Editor,
  *  and falling back would put one project's rows under an organization header.
@@ -7,13 +8,14 @@
  *  which do not belong in durable navigation. */
 
 import type { ReactNode } from "react";
+import { useSearch } from "@tanstack/react-router";
 import {
-  ClockRewind,
-  BarChartSquare02,
   Beaker02,
+  ClockRewind,
+  BookOpen01,
   Calendar,
   CheckDone01,
-  Globe02,
+  File06,
   Image01,
   Lightning01,
   Lock01,
@@ -29,7 +31,6 @@ import { DESTINATION_ROUTE } from "@/hooks/use-destination-route";
 import { useActivePanelTabId } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import { useProjectScope } from "@/hooks/use-project-scope";
 import { agentHasClonableSource } from "@/lib/agent-capabilities";
-import { lastFoundV8 } from "@/hooks/use-main-schema-v8";
 import {
   keepAttachedPinnedViews,
   pinnedViewsOf,
@@ -37,6 +38,7 @@ import {
 import {
   formatPinnedViewTabId,
   parseAutomationTabId,
+  parseBlogPostTabId,
 } from "@/layouts/main-panel-tabs/tab-id";
 import { isSurfaceTab } from "@/layouts/main-panel-tabs/source-system-tabs";
 import { useTabLocked } from "./use-tab-locked";
@@ -46,7 +48,8 @@ import { track } from "@/lib/posthog-client";
 import { useLeafRoutePath } from "@/hooks/use-destination-route";
 import { useProjectNativeViewPresence } from "@/layouts/main-panel-tabs/use-project-native-view-presence";
 import {
-  PROJECT_NATIVE_VIEW_IDS,
+  PROJECT_SIDEBAR_VIEW_IDS,
+  isProjectNativeViewId,
   projectSidebarViewPresence,
   resolveProjectSidebarViews,
   offeredProjectSidebarViews,
@@ -57,6 +60,12 @@ import { useOptimisticProjectSidebarViews } from "@/layouts/main-panel-tabs/opti
 import { getDeterministicIcon } from "@/components/agent-icon";
 import { resolveTabIcon } from "@/layouts/main-panel-tabs/resolve-tab-icon";
 import { TabIconGlyph } from "@/layouts/main-panel-tabs/tab-icon-glyph";
+import {
+  EDITOR_SIDEBAR_ROW_LABEL_KEY,
+  editorAppRoute,
+  isEditorAppRowActive,
+} from "./editor-app-routes";
+import { WithEditorConnection } from "./editor-connection";
 
 interface ProjectView {
   key: string;
@@ -69,15 +78,38 @@ interface ProjectView {
   isActive: (tabId: string | undefined) => boolean;
   /** `data-tour` anchor, for the one row a product tour highlights. */
   dataTour?: string;
+  /** Extra search for the navigation (editor v8's `view`). */
+  search?: Record<string, unknown>;
 }
 
-export function ProjectNav({
+/**
+ * With the project's "Editor v8" on, the rows the deco Editor covers open its MCP App when the
+ * org has an Editor connection (see `editor-app-routes.ts`). The connection
+ * list suspends, so the native rows stand in while it loads. Off renders
+ * exactly the native sidebar.
+ */
+export function ProjectNav({ onNavigate }: { onNavigate?: () => void }) {
+  const editorV8 = useCurrentProjectEditorV8();
+  if (!editorV8) return <ProjectNavRows onNavigate={onNavigate} />;
+  return (
+    <WithEditorConnection>
+      {(editorConnectionId) => (
+        <ProjectNavRows
+          onNavigate={onNavigate}
+          editorConnectionId={editorConnectionId}
+        />
+      )}
+    </WithEditorConnection>
+  );
+}
+
+function ProjectNavRows({
   onNavigate,
-  heading,
+  editorConnectionId,
 }: {
   onNavigate?: () => void;
-  /** Titles the rows as their own section, under the new navigation. */
-  heading?: string;
+  /** Editor v8 only: the org's Editor MCP connection. */
+  editorConnectionId?: string | null;
 }) {
   const t = useT();
   const { project } = useProjectScope();
@@ -87,25 +119,19 @@ export function ProjectNav({
   const nativeViews = useProjectNativeViewPresence(project);
   const isLocked = useTabLocked();
   const optimisticSidebarViews = useOptimisticProjectSidebarViews(project?.id);
+  const routeSearch = useSearch({ strict: false }) as Record<string, unknown>;
 
   if (!project) return null;
 
   const hasClonableSource = agentHasClonableSource(project.metadata);
-  /** While main's schema is read (a GitHub round trip), a site the server last
-   *  found v8 already shows its Calendar and Experiments rows, so they don't
-   *  pop in late. The views themselves still wait for the answer. */
-  const v8WhileReading = nativeViews.calendarPending && lastFoundV8(project);
-  const presence = {
-    ...nativeViews.presence,
-    calendar: nativeViews.presence.calendar || v8WhileReading,
-    experiments: nativeViews.presence.experiments || v8WhileReading,
-  };
+  const presence = nativeViews.presence;
+  const viewPresence = projectSidebarViewPresence(hasClonableSource, presence);
   const sidebarViews =
     optimisticSidebarViews ?? resolveProjectSidebarViews(project.metadata);
   const selectedViews = new Set(
     selectedProjectSidebarViews(
       sidebarViews,
-      projectSidebarViewPresence(hasClonableSource, presence),
+      viewPresence,
       optimisticSidebarViews !== undefined
         ? 1
         : project.metadata.sidebarViewsVersion,
@@ -114,7 +140,7 @@ export function ProjectNav({
         ? []
         : offeredProjectSidebarViews(
             project.metadata.sidebarViewsSeen,
-            presence.calendar,
+            viewPresence,
           ),
     ),
   );
@@ -127,7 +153,7 @@ export function ProjectNav({
      *  already has instead of pinning a mode the thread cannot change later. */
     views.push({
       key: "site-editor",
-      label: t("sidebar.projectNav.siteEditor"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY["site-editor"]),
       icon: <Monitor01 size={16} />,
       panel: "site-editor",
       /** Preview, Content and Code are three views of this one surface, so the
@@ -135,53 +161,65 @@ export function ProjectNav({
       isActive: (tabId) => !!tabId && isSurfaceTab(tabId),
       dataTour: LAYOUT_TOUR_ANCHORS.siteEditor,
     });
+    /** Editor v8: the Editor app hides its own tabs inside Studio, so the Site
+     *  Editor's Content tab gets a row of its own (rerouted below). */
+    if (editorConnectionId) {
+      views.push({
+        key: "content",
+        label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.content),
+        icon: <File06 size={16} />,
+        panel: "content",
+        isActive: (tabId) => tabId === "content",
+      });
+    }
   }
-  const nativeViewRows: Record<
-    ProjectNativeViewId,
-    Pick<ProjectView, "label" | "icon">
+  const viewRows: Record<
+    ProjectNativeViewId | "blog",
+    Pick<ProjectView, "label" | "icon"> & Partial<Pick<ProjectView, "isActive">>
   > = {
+    blog: {
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.blog),
+      icon: <BookOpen01 size={16} />,
+      /** The browser and one post's editor (`blog-post:<id>`) are one row. */
+      isActive: (tabId) =>
+        tabId === "blog" || parseBlogPostTabId(tabId) !== null,
+    },
     assets: {
-      label: t("common.mainPanelTabs.assets"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.assets),
       icon: <Image01 size={16} />,
     },
     releases: {
-      label: t("common.mainPanelTabs.releases"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.releases),
       icon: <ClockRewind size={16} />,
     },
     hosting: {
-      label: t("common.mainPanelTabs.hosting"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.hosting),
       icon: <Server01 size={16} />,
     },
     e2e: {
       label: t("common.mainPanelTabs.e2e"),
       icon: <CheckDone01 size={16} />,
     },
-    analytics: {
-      label: t("common.mainPanelTabs.analytics"),
-      icon: <BarChartSquare02 size={16} />,
-    },
-    cdn: {
-      label: t("common.mainPanelTabs.cdn"),
-      icon: <Globe02 size={16} />,
-    },
-    experiments: {
-      label: t("experiments.title"),
-      icon: <Beaker02 size={16} />,
-    },
     calendar: {
-      label: t("common.mainPanelTabs.calendar"),
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.calendar),
       icon: <Calendar size={16} />,
     },
+    experiments: {
+      label: t(EDITOR_SIDEBAR_ROW_LABEL_KEY.experiments),
+      icon: <Beaker02 size={16} />,
+    },
   };
-  for (const viewId of PROJECT_NATIVE_VIEW_IDS) {
+  /** In sidebar order, so Blog follows the Site Editor's v8 peers. */
+  for (const viewId of PROJECT_SIDEBAR_VIEW_IDS) {
+    if (viewId !== "blog" && !isProjectNativeViewId(viewId)) continue;
     if (!selectedViews.has(viewId)) continue;
-    const row = nativeViewRows[viewId];
+    const row = viewRows[viewId];
     views.push({
       key: viewId,
       label: row.label,
       icon: row.icon,
       panel: viewId,
-      isActive: (tabId) => tabId === viewId,
+      isActive: row.isActive ?? ((tabId) => tabId === viewId),
     });
   }
 
@@ -236,13 +274,26 @@ export function ProjectNav({
     });
   }
 
+  /** Editor v8: the rows the Editor app covers open it on their section. */
+  for (const view of views) {
+    const route = editorAppRoute(
+      view.key,
+      !!editorConnectionId,
+      editorConnectionId,
+    );
+    if (!route) continue;
+    view.panel = route.panel;
+    view.search = { view: route.view };
+    view.isActive = (tabId) =>
+      isEditorAppRowActive(route, tabId, routeSearch.view);
+  }
+
   const onProject = leafPath.startsWith(DESTINATION_ROUTE.projects);
 
-  /** Under the new navigation each app wears its catalogue tile, as on the
-   *  rail and the home; a pinned app keeps its own mark on a neutral tile. */
+  /** Each app wears its catalogue tile, as on the rail and the home; a pinned
+   *  app keeps its own mark on a neutral tile. */
   const appIcon = (view: ProjectView) => {
-    if (!heading) return view.icon;
-    const app = PROJECT_APPS[view.panel as keyof typeof PROJECT_APPS];
+    const app = PROJECT_APPS[view.key as keyof typeof PROJECT_APPS];
     return (
       <span
         className={cn(
@@ -277,21 +328,23 @@ export function ProjectNav({
            *  anchors. */
           onSelect={() => {
             track("project_nav_clicked", { surface: view.key });
-            navigateToAgent(project.id, { panel: view.panel });
+            navigateToAgent(project.id, {
+              panel: view.panel,
+              ...(view.search && { search: view.search }),
+            });
             onNavigate?.();
           }}
         />
       ))}
     </SidebarMenu>
   );
-  if (!heading) return rows;
   if (views.length === 0) return null;
   return (
     <div className="flex flex-col gap-1">
       {/* Same heading as the projects tree's sections. */}
       <div className="flex h-6 items-center px-2 group-data-[state=collapsed]/sidebar:hidden">
         <span className="truncate font-medium text-xs text-muted-foreground">
-          {heading}
+          {t("sidebar.projectNav.apps")}
         </span>
       </div>
       {rows}

@@ -24,7 +24,9 @@ COPY daemon-go/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" \
       go build -trimpath -ldflags="-s -w" -o /out/daemon-go .
 
-FROM oven/bun:1.3.14-debian AS runtime-base
+# Bun 1.4.4+ resolves `link:./dir` workspace deps without a prior `bun link`;
+# 1.3.x fails `bun install` on them with "Package ... is not linked".
+FROM oven/bun:1.4.5-debian AS runtime-base
 
 ARG COREPACK_VERSION=0.35.0
 ARG DENO_VERSION=v1.46.3
@@ -38,10 +40,11 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # `embedded-postgres` refuse to init without it.
 # `openssh-client` ships the `ssh-keygen` that signs commits; git only
 # Recommends it, and this installs with --no-install-recommends.
+# `iproute2` ships the `ss` Studio's prompt tells a run on a warm sandbox to use.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-       bash ca-certificates curl git gnupg libatomic1 locales openssh-client \
-       python3 python3-pip ripgrep unzip zstd \
+       bash ca-certificates curl git gnupg iproute2 jq libatomic1 locales \
+       openssh-client python3 python3-pip ripgrep unzip zstd \
   && sed -i 's/^#\s*en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
   && locale-gen \
   && node --version \
@@ -179,6 +182,14 @@ RUN apt-get update \
 COPY --chown=sandbox:sandbox dist/typegen.tgz /opt/sandbox-daemon/typegen.tgz
 RUN npm install -g /opt/sandbox-daemon/typegen.tgz
 
+# The `decocms` CLI from this revision (scripts/build-studio-cli.ts), and its
+# decocms-studio skill as a plugin dir. Not in /mnt/skills/public: runs that
+# reach Studio through the CLI load the plugin, other runs never see it.
+COPY --chown=sandbox:sandbox dist/decocms /opt/decocms
+COPY --chown=sandbox:sandbox image/bin/decocms /usr/local/bin/decocms
+RUN chmod +x /usr/local/bin/decocms && decocms --version
+ENV DECOCMS_STUDIO_PLUGIN_DIR=/opt/decocms/plugin
+
 COPY --chown=sandbox:sandbox image/skills /mnt/skills/public
 
 # Expose skill helper scripts as bare commands. Wrappers in skills/_bin/
@@ -246,8 +257,8 @@ ENV GLAB_CHECK_UPDATE=0 \
 # optionalDependencies, so npm resolves the right arch on each leg of the
 # multi-arch build. It is deliberately NOT a dependency of the harness-runner
 # workspace — that would put 270MB into every developer's `bun install`.
-ARG CODEX_CLI_VERSION=0.163.0
-ARG CLAUDE_CODE_CLI_VERSION=2.1.280
+ARG CODEX_CLI_VERSION=0.172.0
+ARG CLAUDE_CODE_CLI_VERSION=2.1.339
 COPY --chown=sandbox:sandbox dist/harness-runner.tgz /opt/sandbox-daemon/harness-runner.tgz
 RUN npm install -g /opt/sandbox-daemon/harness-runner.tgz \
   && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_CLI_VERSION}" \
@@ -269,6 +280,11 @@ RUN mkdir -p /home/sandbox/.claude /home/sandbox/.codex /home/sandbox/.agents \
   && ln -s /mnt/skills/public /home/sandbox/.claude/skills \
   && ln -s /home/sandbox/.claude/skills /home/sandbox/.agents/skills \
   && chown -R sandbox:sandbox /home/sandbox/.claude /home/sandbox/.codex /home/sandbox/.agents
+
+# The version this image is released as (release-studio-sandbox.yaml passes
+# it). The harness runner records it with every run; empty on any other build.
+ARG STUDIO_SANDBOX_IMAGE_VERSION=""
+ENV STUDIO_SANDBOX_IMAGE_VERSION=${STUDIO_SANDBOX_IMAGE_VERSION}
 
 ENV IS_SANDBOX=1
 USER sandbox

@@ -104,3 +104,19 @@ export function listFromFilter(filter: PermissionListFilter): string[] {
   }
   return [...filter.names];
 }
+
+/**
+ * `list` with `name` switched between allowed and not. Under `*` a name is
+ * turned off with a `!name` denial, so the rest of the wildcard stays;
+ * turning a name on lifts its denial before granting it by name.
+ */
+export function toggleListEntry(list: readonly string[], name: string) {
+  if (listsAllow([list], name)) {
+    const rest = list.filter((entry) => entry !== name);
+    return list.includes(PERMISSION_WILDCARD)
+      ? [...rest, denyEntry(name)]
+      : rest;
+  }
+  const next = list.filter((entry) => entry !== denyEntry(name));
+  return listsAllow([next], name) ? next : [...next, name];
+}

@@ -1,24 +1,15 @@
-/**
- * The Monitor destination, org or project: is today a normal day, and if
- * not, why and what to do. Top to bottom: the pulse (KPIs against
- * yesterday), today's orders with every deploy marked on them beside what
- * needs attention, the deploys and their effect, the projects side by side
- * (org only), experiments, and the sources feeding it all. A store opens its
- * full day (the order monitor's own view) in place.
- */
+/** The Monitor, org or project: ask about the data, what needs attention, the numbers that matter. */
 
-import { type ReactNode, useState } from "react";
-import { Link } from "@tanstack/react-router";
-import { Activity, GitBranch01, Plus } from "@untitledui/icons";
+import { useState, type ReactNode } from "react";
+import { Activity, GitBranch01 } from "@untitledui/icons";
 import { Button } from "@decocms/ui/components/button.tsx";
-import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
+import { Combobox } from "@decocms/ui/components/combobox.tsx";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@decocms/ui/components/popover.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
-import { Switch } from "@decocms/ui/components/switch.tsx";
 import {
   DayInput,
   localInstant,
@@ -30,130 +21,150 @@ import {
 } from "@/hooks/use-destination-route";
 import { useT } from "@/i18n/use-t.ts";
 import {
-  type Kpi,
-  type KpiId,
+  connectSteps,
   type MonitorBoard,
-  scopeBoard,
   type SourceId,
   sortSignals,
   storeTimezone,
 } from "./board";
-import { ChannelsChart } from "./channels-chart";
-import { ChangeFocusProvider, MetricChart } from "./metric-chart";
+
+/** The sources the connect cards list, in the order to take them. */
+const CONNECT_SOURCES: readonly SourceId[] = [
+  "orders",
+  "analytics",
+  "site",
+  "deploys",
+];
+import { AlertsView } from "./alerts-view";
+import { AskData } from "./ask-data";
 import {
-  AnalyticsView,
-  DeploysView,
-  ExperimentsView,
+  AudienceView,
+  MonitorHeatmap,
   MonitorTabs,
   type MonitorView,
+  PerformanceView,
+  useSiteProjects,
 } from "./monitor-views";
-import { connectLink, localDay } from "./parts";
-import { Locked } from "./locked";
+import { DeploysView } from "./deploys-view";
+import { ExperimentsView } from "./experiments-view";
+import { LogsView } from "./logs-view";
 import { MonitoredRepos } from "./monitored-repos";
-import { ProjectsTable } from "./projects-table";
-import { SignalsPanel } from "./signals-panel";
-import { monitorPreview } from "./preview";
+import { MonitorFrame } from "./monitor-frame";
+import { monitorScope, ProjectFilter } from "./project-filter";
+import { connectLink, localDay } from "./parts";
+import { ConnectMore, Locked } from "./locked";
+import { SignalsPanel, UnreadStores } from "./signals-panel";
 import { StoreDay } from "./store-day";
-import { StoresTable } from "./stores-table";
-import { sourceName } from "./sources-panel";
-import { useSourceIcons } from "./use-source-icons";
+import { NumberCards, OverviewNumbers } from "./overview-numbers";
+import { MonitorOrgPicker } from "./monitor-org";
+import { SalesStatus, salesHeadline } from "./sales-status";
+import { Sparkline } from "./sparkline";
+import { ReadProblemState } from "./read-problem";
 
 export interface MonitorSelection {
   view?: MonitorView;
+  /** Across the org, the one project every tab shows (the filter's pick). */
+  project?: string;
   /** A past local day, `YYYY-MM-DD`; today when absent. */
   date?: string;
   store?: string;
   at?: string;
+  /** From an admin org: another org's slug, or `all`. */
+  customer?: string;
 }
 
-/** What the board's controls change: which day, and whether deploys are drawn. */
+/** What the board's controls change: which day. */
 interface BoardControls {
   date: string;
   onDate: (date: string) => void;
-  showChanges: boolean;
-  onShowChanges: (show: boolean) => void;
-  hasChanges: boolean;
 }
 
-/**
- * Every page control in the panel's top bar, where the board analytics keep
- * theirs: the day and the deploys toggle (on the board only), then the way
- * to connect a source. Each chart picks its own reference days.
- */
+/** The day picker, in the panel's top bar where the board analytics keep theirs; an admin org's customer picker beside it. */
 function Actions({
-  orgSlug,
-  scopeId,
   controls,
-  repos,
+  customer,
 }: {
-  orgSlug: string;
-  scopeId: string | null;
   controls: BoardControls | null;
-  /** Which repositories the Deploys tab follows, once it follows any. */
-  repos: boolean;
+  customer: ReactNode;
 }) {
-  const t = useT();
+  if (!controls && !customer) return null;
   return (
     <Page.Actions>
-      {repos && (
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button variant="outline" size="sm" className="gap-1">
-              <GitBranch01 size={14} />
-              {t("monitor.repos.button")}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-80 p-3">
-            <MonitoredRepos />
-          </PopoverContent>
-        </Popover>
-      )}
+      {customer}
       {controls && (
-        <>
-          <DayInput
-            value={controls.date}
-            max={localDay(new Date())}
-            onChange={controls.onDate}
-          />
-          {controls.hasChanges && (
-            <label className="text-meta flex cursor-pointer items-center gap-2 px-1">
-              <Switch
-                checked={controls.showChanges}
-                onCheckedChange={controls.onShowChanges}
-              />
-              {t("monitor.chart.changes")}
-            </label>
-          )}
-        </>
+        <DayInput
+          value={controls.date}
+          max={localDay(new Date())}
+          onChange={controls.onDate}
+        />
       )}
-      <Button asChild variant="outline" size="sm" className="gap-1">
-        <Link {...connectLink(orgSlug, scopeId)}>
-          <Plus size={14} />
-          {t("monitor.connectSource")}
-        </Link>
-      </Button>
     </Page.Actions>
   );
 }
 
-const CARD_ORDER: readonly KpiId[] = [
-  "orders",
-  "cancellations",
-  "conversion",
-  "audience",
-  "errors",
-  "latency",
-];
+/** Made-up numbers for the faded Overview behind the connect card. */
+const PREVIEW_NUMBERS = [
+  { key: "orders", label: "monitor.overview.orders", value: "317" },
+  { key: "visitors", label: "monitor.overview.visitors", value: "21,904" },
+  { key: "pageviews", label: "monitor.overview.pageviews", value: "68,350" },
+  {
+    key: "cancellations",
+    label: "monitor.overview.cancellations",
+    value: "4",
+  },
+] as const;
+const PREVIEW_SHAPE = [3, 2, 2, 4, 7, 9, 8, 10, 12, 11, 13, 12, 9, 10];
 
-/** Where each card's numbers come from once the org is live. */
-const LIVE_SOURCE: Record<KpiId, SourceId> = {
-  orders: "orders",
-  cancellations: "orders",
-  conversion: "analytics",
-  audience: "site",
-  latency: "site",
-  errors: "site",
-};
+/**
+ * Once every store's day is in, so the totals don't grow as they land. A
+ * brand with several stores can narrow it to one; across all customers the
+ * bars split by store instead.
+ */
+function OverviewSales({
+  board,
+  canPickStore,
+}: {
+  board: MonitorBoard;
+  canPickStore: boolean;
+}) {
+  const t = useT();
+  const [store, setStore] = useState<string | null>(null);
+  const loaded = board.stores.flatMap((s) => (s.day ? [s] : []));
+  if (loaded.length === 0 || loaded.length !== board.stores.length) return null;
+  const shown = loaded.filter(
+    (s) => store === null || s.store.connectionId === store,
+  );
+  const stores = shown.length > 0 ? shown : loaded;
+  const picker = canPickStore && loaded.length > 1 && (
+    <Combobox
+      options={[
+        { value: "", label: t("monitor.sales.allStores") },
+        ...loaded.map((s) => ({
+          value: s.store.connectionId,
+          label: s.store.title,
+        })),
+      ]}
+      value={store ?? ""}
+      onChange={(next) => setStore(next || null)}
+      width="w-[200px]"
+      placeholder={t("monitor.sales.allStores")}
+      searchPlaceholder={t("monitor.sales.storeSearch")}
+      emptyMessage={t("monitor.customer.empty")}
+    />
+  );
+  return (
+    <SalesStatus
+      days={stores.map((s) => s.day!)}
+      titles={stores.map((s) => s.store.title)}
+      conversion={
+        store === null ? board.kpis.find((k) => k.id === "conversion") : null
+      }
+      picker={picker}
+      // The sites' devices are the brand's, not one of its stores'.
+      devices={canPickStore && store === null ? board.devices : null}
+    />
+  );
+}
 
 function Board({
   board,
@@ -161,107 +172,52 @@ function Board({
   scopeId,
   selection,
   onSelect,
-  showChanges,
-  preview,
-  bare = false,
+  ask,
+  numbers,
+  more,
 }: {
   board: MonitorBoard;
   orgSlug: string;
   scopeId: string | null;
   selection: MonitorSelection;
   onSelect: (selection: MonitorSelection) => void;
-  showChanges: boolean;
-  /** Every card the page can show, with preview numbers, for the ones not fed yet. */
-  preview: readonly Kpi[] | null;
-  /** Drawn under the page's connect card: no buttons of its own. */
-  bare?: boolean;
+  ask: ReactNode;
+  numbers: ReactNode;
+  /** The sources still missing, last. */
+  more: ReactNode;
 }) {
-  const t = useT();
   const signals = sortSignals(board.signals);
-  const connect = connectLink(orgSlug, scopeId);
-  const iconOf = useSourceIcons(orgSlug, board.sources);
-  const changes = board.deploys ?? [];
-  // The whole page is laid out from the start: a card whose source isn't
-  // connected shows what it would draw, faded, under the button to connect it.
-  const kpis: Kpi[] = preview
-    ? preview.map(
-        (sample) =>
-          board.kpis.find((k) => k.id === sample.id) ?? {
-            ...sample,
-            source: LIVE_SOURCE[sample.id],
-            value: null,
-            points: null,
-          },
-      )
-    : board.kpis;
-  // Orders, then what happens to them, then the site behind them.
-  const [orders, ...rest] = [...kpis].sort(
-    (a, b) => CARD_ORDER.indexOf(a.id) - CARD_ORDER.indexOf(b.id),
-  );
-  const chart = (kpi: Kpi, className?: string) => (
-    <MetricChart
-      key={kpi.id}
-      kpi={kpi}
-      preview={preview?.find((p) => p.id === kpi.id)}
-      waiting={board.sources.find((s) => s.id === kpi.source)?.state === "live"}
-      comingSoon={!board.kpis.some((k) => k.id === kpi.id)}
-      changes={changes}
-      showChanges={showChanges}
-      dayStart={board.dayStart}
-      sourceName={sourceName(kpi.source, t)}
-      icon={iconOf(kpi.source)}
-      connect={connect}
-      bare={bare}
-      className={className}
-    />
-  );
-
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-8">
+      {ask}
       {signals.length > 0 && (
         <SignalsPanel
           signals={signals}
           orgSlug={orgSlug}
           scopeId={scopeId}
           onOpenStore={(store) => onSelect({ ...selection, store })}
-          iconOf={iconOf}
         />
       )}
-      <ChangeFocusProvider>
-        {orders && chart(orders)}
-        <div className="grid gap-4 md:grid-cols-2">
-          {/* Cancellations beside the channels: both are about the orders. */}
-          {rest.slice(0, 1).map((kpi) => chart(kpi))}
-          {board.channels && board.channels.length > 1 && (
-            <ChannelsChart channels={board.channels} />
-          )}
-          {rest.slice(1).map((kpi) => chart(kpi))}
-        </div>
-      </ChangeFocusProvider>
-      {!bare && board.stores.length > 0 && (
-        <div className="mt-6">
-          <StoresTable
-            stores={board.stores}
-            orgSlug={orgSlug}
-            onOpen={(store) => onSelect({ ...selection, store })}
-          />
-        </div>
+      {board.unreadStores.length > 0 && (
+        <UnreadStores stores={board.unreadStores} />
       )}
-      {!scopeId && board.projects.length > 1 && (
-        <div className="mt-6">
-          <ProjectsTable projects={board.projects} orgSlug={orgSlug} />
-        </div>
-      )}
+      <OverviewSales
+        board={board}
+        canPickStore={selection.customer !== "all"}
+      />
+      {numbers}
+      {more}
     </div>
   );
 }
 
 export function MonitorPage({
-  board: orgBoard,
+  board,
   loading,
   error,
   orgSlug,
-  scopeId,
+  scopeId: routeScope,
+  orgWide = false,
   selection,
   onSelect,
 }: {
@@ -269,12 +225,23 @@ export function MonitorPage({
   loading: boolean;
   error: Error | null;
   orgSlug: string;
+  /** The project the route is in; null across the org. */
   scopeId: string | null;
+  /** The route is in an agent that spans the org, not in a project. */
+  orgWide?: boolean;
   selection: MonitorSelection;
   onSelect: (selection: MonitorSelection) => void;
 }) {
   const t = useT();
-  const board = scopeBoard(orgBoard, scopeId);
+  const projects = useSiteProjects();
+  const scopeId = monitorScope(
+    routeScope,
+    projects,
+    selection.project,
+    orgWide,
+  );
+  const onProject = (project: string | null) =>
+    onSelect({ view: selection.view, project: project ?? undefined });
   /** A past day's last second in the store's own timezone. */
   const storeDayEnd = (connectionId: string, date: string | undefined) => {
     const store = board.stores.find(
@@ -286,44 +253,140 @@ export function MonitorPage({
   };
   const stateOf = (id: SourceId) =>
     board.sources.find((s) => s.id === id)?.state ?? "off";
+  /** The connect cards' lines: orders come platform by platform with the Shopify monitor on. */
+  const steps = connectSteps(board.sources, CONNECT_SOURCES);
   const view = selection.view ?? "metrics";
-  // Everything the page can show is laid out from the start; what no source
-  // feeds yet is drawn from the preview, faded, under its connect button.
-  const shown = monitorPreview(scopeId, selection.date);
-  const preview = shown.kpis;
-  const [showChanges, setShowChanges] = useState(true);
+  const day = selection.date ?? localDay(new Date());
+  const today = day === localDay(new Date());
+  const scopeProject = projects.find((p) => p.id === scopeId);
   const tabs = (
-    <MonitorTabs
-      view={view}
-      onView={(next) =>
-        onSelect({ view: next === "metrics" ? undefined : next })
-      }
-    />
+    <>
+      <MonitorTabs
+        view={view}
+        onView={(next) =>
+          onSelect({
+            view: next === "metrics" ? undefined : next,
+            project: selection.project,
+          })
+        }
+      />
+      {/* A customer's view isn't this org's projects; its stores filter the sales. */}
+      {!routeScope && !selection.customer && projects.length > 1 && (
+        <ProjectFilter
+          projects={projects}
+          value={scopeId}
+          onChange={onProject}
+        />
+      )}
+    </>
   );
-  // Experiments and Analytics are a project's own screens, with their frame.
-  if (view === "experiments") {
+  // Every tab but the Overview is its own screen, inside the one frame.
+  if (view === "deploys") {
+    const deploysState = stateOf("deploys");
     return (
-      <>
-        {tabs}
-        <ExperimentsView scopeId={scopeId} />
-      </>
+      <MonitorFrame tabs={tabs}>
+        {!loading && board.deploys && (
+          <Page.Actions>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="sm" className="gap-1">
+                  <GitBranch01 size={14} />
+                  {t("monitor.repos.button")}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-80 p-3">
+                <MonitoredRepos />
+              </PopoverContent>
+            </Popover>
+          </Page.Actions>
+        )}
+        <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">
+          {loading ? (
+            <Skeleton className="h-64" />
+          ) : board.deploys ? (
+            <DeploysView
+              deploys={board.deploys}
+              history={board.deployHistory}
+              orgSlug={orgSlug}
+              scopeId={scopeId}
+            />
+          ) : (
+            <Locked
+              illustration="deploys"
+              title={t("monitor.locked.deploys.title")}
+              {...(deploysState === "partial"
+                ? { guide: <MonitoredRepos /> }
+                : { steps: [{ source: "deploys", state: deploysState }] })}
+              link={connectLink(orgSlug, scopeId)}
+            >
+              <DeploysView
+                deploys={[]}
+                history={null}
+                orgSlug={orgSlug}
+                scopeId={scopeId}
+              />
+            </Locked>
+          )}
+        </div>
+      </MonitorFrame>
     );
   }
-  if (view === "analytics") {
+  if (view === "alerts") {
     return (
-      <>
-        {tabs}
-        <AnalyticsView
-          scopeId={scopeId}
-          date={selection.date ?? localDay(new Date())}
-          onDate={(date) =>
-            onSelect({
-              ...selection,
-              date: date === localDay(new Date()) ? undefined : date,
-            })
+      <MonitorFrame tabs={tabs}>
+        <AlertsView
+          orgSlug={orgSlug}
+          board={board}
+          nothingMonitored={board.sources.every((s) => s.state === "off")}
+          scoped={scopeId !== null}
+          onConnect={() =>
+            onSelect({ project: selection.project, view: "metrics" })
+          }
+          onOpen={(target) =>
+            onSelect({ project: selection.project, ...target })
           }
         />
-      </>
+      </MonitorFrame>
+    );
+  }
+  if (view === "experiments") {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <ExperimentsView scopeId={scopeId} />
+      </MonitorFrame>
+    );
+  }
+  if (view === "logs") {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <LogsView scopeId={scopeId} onProject={onProject} />
+      </MonitorFrame>
+    );
+  }
+  if (view === "audience") {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <AudienceView
+          scopeId={scopeId}
+          onOpen={(next) =>
+            onSelect({ view: selection.view, project: next.project })
+          }
+        />
+      </MonitorFrame>
+    );
+  }
+  if (view === "heatmap") {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <MonitorHeatmap scopeId={scopeId} onProject={onProject} />
+      </MonitorFrame>
+    );
+  }
+  if (view === "performance") {
+    return (
+      <MonitorFrame tabs={tabs}>
+        <PerformanceView scopeId={scopeId} onProject={onProject} />
+      </MonitorFrame>
     );
   }
   // Nothing to draw, whatever is connected: a site alone has no numbers yet.
@@ -339,41 +402,7 @@ export function MonitorPage({
   const unconnected = board.sources.every((s) => s.state === "off");
 
   let body: ReactNode;
-  if (view === "deploys") {
-    body = board.deploys ? (
-      <DeploysView
-        deploys={board.deploys}
-        history={board.deployHistory}
-        orgSlug={orgSlug}
-        scopeId={scopeId}
-      />
-    ) : (
-      <Locked
-        kind="deploys"
-        title={t("monitor.locked.deploys.title")}
-        {...(stateOf("deploys") === "partial"
-          ? {
-              guide: (
-                <div className="flex flex-col gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    {t("monitor.repos.hint")}
-                  </p>
-                  <MonitoredRepos />
-                </div>
-              ),
-            }
-          : { steps: [{ source: "deploys", state: stateOf("deploys") }] })}
-        link={connectLink(orgSlug, scopeId)}
-      >
-        <DeploysView
-          deploys={shown.deploys}
-          history={shown.deployHistory}
-          orgSlug={orgSlug}
-          scopeId={scopeId}
-        />
-      </Locked>
-    );
-  } else if (selection.store) {
+  if (selection.store) {
     body = (
       <StoreDay
         store={board.stores.find(
@@ -400,41 +429,35 @@ export function MonitorPage({
   } else if (loading) {
     body = (
       <div className="flex flex-col gap-6">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <Skeleton key={i} className="h-32" />
-          ))}
-        </div>
-        <Skeleton className="h-96" />
+        <Skeleton className="h-14 rounded-full" />
+        <Skeleton className="h-32" />
       </div>
     );
   } else if (error) {
     body = (
-      <EmptyState
+      <ReadProblemState
+        error={error}
         icon={<Activity size={20} />}
-        title={t("monitor.loadError")}
-        description={error.message}
+        shape="page"
+        failedTitle={t("monitor.loadError")}
       />
     );
   } else if (unconnected) {
     body = (
       <Locked
-        kind="metrics"
+        illustration="connectSources"
         title={t("monitor.locked.metrics.title")}
-        steps={(["orders", "analytics", "site", "deploys"] as const).map(
-          (source) => ({ source, state: stateOf(source) }),
-        )}
+        steps={steps}
         link={connectLink(orgSlug, scopeId)}
       >
-        <Board
-          board={board}
-          selection={selection}
-          orgSlug={orgSlug}
-          scopeId={scopeId}
-          onSelect={onSelect}
-          showChanges={showChanges}
-          preview={preview}
-          bare
+        <NumberCards
+          numbers={PREVIEW_NUMBERS.map((n) => ({
+            key: n.key,
+            label: t(n.label),
+            help: t(n.label),
+            value: n.value,
+            chart: <Sparkline values={PREVIEW_SHAPE} className="h-14" />,
+          }))}
         />
       </Locked>
     );
@@ -446,12 +469,53 @@ export function MonitorPage({
         orgSlug={orgSlug}
         scopeId={scopeId}
         onSelect={onSelect}
-        showChanges={showChanges}
-        preview={preview}
+        ask={
+          <AskData
+            project={scopeProject?.title ?? null}
+            line={
+              board.stores.length === 0
+                ? null
+                : board.stores.every((s) => s.day)
+                  ? salesHeadline(
+                      board.stores.map((s) => s.day!),
+                      board.unreadStores.length,
+                      t,
+                    )
+                  : "loading"
+            }
+            // Asking reads your own org's data, not the customer's.
+            canAsk={!selection.customer}
+          />
+        }
+        numbers={
+          <OverviewNumbers
+            project={scopeProject}
+            today={today}
+            kpis={board.kpis}
+            deploys={board.deploys}
+            dayStart={board.dayStart}
+            sales={board.stores.length > 0 && board.stores.every((s) => s.day)}
+          />
+        }
+        more={
+          !selection.customer && (
+            <ConnectMore
+              steps={steps.map((step) => ({
+                ...step,
+                // On the Overview a store is what alerts come from.
+                meta:
+                  step.source === "orders"
+                    ? t("monitor.connect.ordersAlerts")
+                    : undefined,
+              }))}
+              link={connectLink(orgSlug, scopeId)}
+            />
+          )
+        }
       />
     );
   }
-  // A store's day keeps the day picker; the deploys toggle is the board's.
+  // A store's day keeps the day picker.
   const onBoard =
     view === "metrics" && !loading && !error && (!!selection.store || !nothing);
   const controls: BoardControls | null = onBoard
@@ -463,9 +527,6 @@ export function MonitorPage({
             date: date === localDay(new Date()) ? undefined : date,
             at: undefined,
           }),
-        showChanges,
-        onShowChanges: setShowChanges,
-        hasChanges: !selection.store && (board.deploys?.length ?? 0) > 0,
       }
     : null;
 
@@ -474,10 +535,16 @@ export function MonitorPage({
     <div className="flex h-full min-h-0 flex-col overflow-auto">
       {tabs}
       <Actions
-        orgSlug={orgSlug}
-        scopeId={scopeId}
         controls={controls}
-        repos={view === "deploys" && board.deploys !== null}
+        customer={
+          view === "metrics" && (
+            <MonitorOrgPicker
+              orgSlug={orgSlug}
+              value={selection.customer}
+              onChange={(customer) => onSelect({ view: "metrics", customer })}
+            />
+          )
+        }
       />
       <div className="mx-auto flex w-full max-w-[1200px] flex-col gap-4 px-4 pt-6 pb-10 md:px-10">
         {body}

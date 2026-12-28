@@ -17,6 +17,11 @@ function personalOwner(volume: string, path: string): string | null {
   return top === USERS_DIR ? (owner ?? "") : null;
 }
 
+/** Whether the path is in the `users` folder, whoever's it is. */
+export function isPersonalPath(volume: string, path: string): boolean {
+  return personalOwner(volume, path) !== null;
+}
+
 export function canReadPersonal(
   volume: string,
   path: string,

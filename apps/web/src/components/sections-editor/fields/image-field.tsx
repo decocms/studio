@@ -4,6 +4,7 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { useVtexMediaUpload } from "@/hooks/use-vtex-media-upload";
 import { FilePickerDialog } from "@/components/file-picker/file-picker-dialog";
 import { ClickToReplaceOverlay } from "./click-to-replace-overlay";
 import { extractUrl } from "./extract-url";
@@ -13,10 +14,7 @@ import { basename, extension } from "./media-filename";
 import { MediaTransformControls } from "./media-transform-controls";
 import { isSafeImageUrl, safeImageSrc } from "./safe-image-url";
 import { ACCEPTED_IMAGE_TYPES, useImageUpload } from "./use-image-upload";
-import {
-  useServeAssetSrc,
-  useServeAssetUpload,
-} from "./use-serve-asset-upload";
+import { useServeAssetSrc, useServeAssetUpload } from "@/cms/use-asset-upload";
 
 /** How many times a thumbnail served by the site's dev app is retried. */
 const SERVED_SRC_RETRIES = 3;
@@ -50,7 +48,8 @@ export function ImageField({
       : servedSrc,
   );
   const unsafe = !!strValue && !src;
-  const fileName = strValue ? basename(strValue) : "";
+  const mediaFlow = useVtexMediaUpload();
+  const fileName = strValue ? basename(strValue, mediaFlow) : "";
   const ext = fileName ? extension(fileName) : "";
 
   /**
@@ -112,13 +111,20 @@ export function ImageField({
   const browse = () =>
     serveUpload ? fileInputRef.current?.click() : setPickerOpen(true);
 
-  const { isDragging, isPending, lockedConfigId, dropProps, handleFiles } =
-    useImageUpload({
-      siteSlug: sandbox?.siteSlug,
-      onUploaded: setValue,
-      onNeedsPicker: () => setPickerOpen(true),
-      serveUpload,
-    });
+  const {
+    isDragging,
+    isPending,
+    lockedConfigId,
+    fallbackConfigId,
+    dropProps,
+    handleFiles,
+  } = useImageUpload({
+    siteSlug: sandbox?.siteSlug,
+    virtualMcpId: sandbox?.virtualMcpId,
+    onUploaded: setValue,
+    onNeedsPicker: () => setPickerOpen(true),
+    serveUpload,
+  });
 
   return (
     // grid-cols-[minmax(0,1fr)] forces every child to be at most 100% of
@@ -301,6 +307,8 @@ export function ImageField({
           mode="image"
           onSelect={(url) => setValue(url)}
           lockedConfigId={lockedConfigId}
+          virtualMcpId={sandbox?.virtualMcpId}
+          fallbackConfigId={fallbackConfigId}
         />
       )}
     </div>

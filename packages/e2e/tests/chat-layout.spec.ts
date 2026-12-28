@@ -38,7 +38,8 @@ test.describe("chat layout composition", () => {
     const handle = (await separator.boundingBox())!;
     await page.mouse.move(handle.x + handle.width / 2, handle.y + 200);
     await page.mouse.down();
-    await page.mouse.move(handle.x + 100, handle.y + 200, { steps: 10 });
+    // The chat sits on the right: dragging the divider left widens it.
+    await page.mouse.move(handle.x - 100, handle.y + 200, { steps: 10 });
     await page.mouse.up();
     await expect
       .poll(async () => (await chat.boundingBox())!.width)
@@ -46,23 +47,20 @@ test.describe("chat layout composition", () => {
     const resizedWidth = (await chat.boundingBox())!.width;
 
     const sidebar = page.locator('[data-slot="sidebar"]');
-    await expect(
-      sidebar.getByRole("button", { name: "Close chat", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      page
-        .getByTestId("side-panel")
-        .getByRole("button", { name: "Close chat", exact: true }),
-    ).toHaveCount(0);
+    const mainPanel = page.getByTestId("main-panel");
     await page.screenshot({
       animations: "disabled",
       path: test.info().outputPath("compact-chat-header.png"),
     });
-    await sidebar
-      .getByRole("button", { name: "Close chat", exact: true })
+    // Expanding the page takes over the chat; "Show chat" brings it back at
+    // the width it had.
+    await mainPanel
+      .getByRole("button", { name: "Expand", exact: true })
       .click();
     await expect(page.getByTestId("chat-panel")).toHaveCount(0);
-    await page.getByRole("button", { name: "Open chat", exact: true }).click();
+    await mainPanel
+      .getByRole("button", { name: "Show chat", exact: true })
+      .click();
     await expect(page.getByTestId("chat-panel")).toBeVisible();
     await expect
       .poll(async () =>
@@ -77,14 +75,9 @@ test.describe("chat layout composition", () => {
     ).toBe(true);
     expect(new URL(page.url()).pathname).toBe(path);
 
-    await page
-      .getByRole("navigation", { name: "Project settings sections" })
-      .getByRole("link", { name: "General", exact: true })
-      .click();
-    await page.getByRole("button", { name: /^Automations\b/ }).click();
+    await sidebar.getByRole("link", { name: "Execute", exact: true }).click();
     await expect(page).toHaveURL(
-      (url) =>
-        url.pathname === `/${orgSlug}/projects/${project.item.id}/automations`,
+      (url) => url.pathname === `/${orgSlug}/projects/${project.item.id}/tasks`,
     );
     await expect(page.getByTestId("main-panel")).toBeVisible();
     await expect
@@ -92,8 +85,9 @@ test.describe("chat layout composition", () => {
         Math.abs((await chat.boundingBox())!.width - resizedWidth),
       )
       .toBeLessThan(2);
+    // The project's Settings row, not the org settings gear in the footer.
     await sidebar
-      .getByRole("button", { name: "Settings", exact: true })
+      .locator('a[data-sidebar="menu-button"]', { hasText: "Settings" })
       .click();
     await expect(input).toBeVisible();
     await expect
@@ -151,8 +145,9 @@ test.describe("chat layout composition", () => {
     expect(pageErrors).toEqual([]);
 
     await page
-      .locator('[data-slot="sidebar"]')
-      .getByRole("button", { name: "Settings", exact: true })
+      .locator('[data-slot="sidebar"] a[data-sidebar="menu-button"]', {
+        hasText: "Settings",
+      })
       .click();
     await expect(page).toHaveURL(
       (url) =>
@@ -171,20 +166,22 @@ test.describe("chat layout composition", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/${orgSlug}/home`);
-    const toggle = page.getByRole("button", {
-      name: "Toggle sidebar",
-      exact: true,
-    });
+    // The page header's button and the chat topbar's open the same sheet.
+    // A resize swaps layouts, and the old one's button can stay mounted for a
+    // moment, so only a visible button counts.
+    const toggle = page
+      .getByRole("button", { name: /^(Expand|Toggle) sidebar$/ })
+      .filter({ visible: true });
     await expect(page.getByTestId("page-header")).toBeVisible({
       timeout: 90_000,
     });
     for (const width of [1440, 390, 1280, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      if (width > 768) await expect(toggle).toBeHidden();
-      else await expect(toggle).toBeVisible();
       await expect(
         page.locator('[data-testid="page-header"]:visible'),
       ).toHaveCount(1);
+      if (width > 768) await expect(toggle).toBeHidden();
+      else await expect(toggle).toBeVisible();
     }
     const topbar = page.locator('[data-slot="panel-topbar"]:visible');
     await expect(topbar).toHaveCount(1);

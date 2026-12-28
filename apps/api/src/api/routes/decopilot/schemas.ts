@@ -25,6 +25,14 @@ const MemoryConfigSchema = z.object({
   thread_id: z.string(),
 });
 
+/** Where to POST when this message's run ends (see run-notify.ts). */
+const RunNotifyRequestSchema = z
+  .object({
+    url: z.string().max(2048),
+    secret: z.string().min(32).max(256),
+  })
+  .strict();
+
 export const StreamRequestSchema = z
   .object({
     messages: z
@@ -54,7 +62,10 @@ export const StreamRequestSchema = z
     mode: z
       .enum(["default", "plan", "web-search", "deep-research", "gen-image"])
       .default("default"),
+    notify: RunNotifyRequestSchema.optional(),
   })
   .strict();
 
 export type StreamRequest = z.infer<typeof StreamRequestSchema>;
+
+export type RunNotifyRequest = z.infer<typeof RunNotifyRequestSchema>;

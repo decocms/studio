@@ -38,8 +38,9 @@ import {
 import { DemoBoardResetButton } from "./demo-reset-button";
 import { BoardOrgProvider } from "./board-org";
 import { authClient } from "@/lib/auth-client";
-import { AgenticSetupButton } from "./agentic-setup";
+import { FoldedLabelTooltip } from "./folded-label-tooltip";
 import { ColumnRulesSheet, useEntryAutomations } from "./column-rules";
+import { columnSentence } from "./column-guide";
 import { useTaskBoardRulesLive } from "@/hooks/use-task-board-prompts";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
@@ -73,6 +74,7 @@ import {
   UserPlus01,
   X,
   Zap,
+  InfoCircle,
 } from "@untitledui/icons";
 import { Maximize2, Minimize2 } from "lucide-react";
 import {
@@ -113,7 +115,7 @@ import {
   useTaskBoardSprintsLive,
 } from "@/hooks/use-task-board-sprints";
 import { currentSprintId } from "@decocms/shared/sprints";
-import { SprintSwitcher } from "./sprint-controls";
+import { SprintsDialog } from "./sprint-controls";
 import { sprintLabel } from "./sprint-label";
 import { formatTimeAgo } from "@/lib/format-time";
 import {
@@ -167,7 +169,7 @@ import {
 } from "./epics";
 import { useCreateTag, useDeleteTag, useTags } from "@/hooks/use-tags";
 import { useReviewerEnabled } from "@/hooks/use-organization-settings";
-import { usePreferences, useProjectFirstNav } from "@/hooks/use-preferences";
+import { usePreferences } from "@/hooks/use-preferences";
 import {
   TaskBoardItemDetail,
   TaskBoardItemDialog,
@@ -176,13 +178,10 @@ import {
 import { AssigneePickerContent } from "./assignee-picker";
 import { TagPickerContent } from "./tag-picker";
 import { useRepositories } from "@/hooks/use-git-providers";
-import { SubscriptionPaywallDialog } from "./subscription-paywall-dialog";
 import { RerunDialog } from "./rerun-dialog";
-import { subscriptionErrorKind } from "@/components/task-board/is-subscription-error";
 import {
   CANONICAL_COLUMN_KEYS,
   DEFAULT_TASK_TYPE,
-  isReportsTask,
   type ReviewerKind,
 } from "@decocms/shared/task-board";
 import {
@@ -206,7 +205,6 @@ import {
 import {
   AppliedFiltersBar,
   BoardSettingsButton,
-  ColumnsButton,
   GroupByButton,
   SortByButton,
   TaskFilterButton,
@@ -222,7 +220,6 @@ import {
 } from "./list-groups";
 import { UNASSIGNED_FILTER } from "./task-filters-core";
 import {
-  enabledLayout,
   savedAssigneeDefault,
   useBoardSearch,
   visibleSelection,
@@ -231,7 +228,11 @@ import { feedEventKind, groupFeedByDay, type FeedEventKind } from "./feed";
 import { useProjectIndex } from "@/hooks/use-project-index";
 import { useProjectScope } from "@/hooks/use-project-scope";
 import { projectRepo } from "@/lib/repository-binding";
-import { scopedBoardItems } from "./board-scope";
+import {
+  scopedBoardItems,
+  scopedFilterTarget,
+  scopeFilterValue,
+} from "./board-scope";
 import {
   entryForFilter,
   entryForTask,
@@ -880,7 +881,6 @@ function AssigneeDisplay({
   onAssign?: (userId: string | null) => void;
   showDelegation?: boolean;
 }) {
-  const collapseWhenHidden = useProjectFirstNav();
   const t = useT();
   const [open, setOpen] = useState(false);
 
@@ -958,8 +958,7 @@ function AssigneeDisplay({
             className={cn(
               "flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-muted-foreground/40 text-muted-foreground/40 opacity-0 transition-[color,border-color,opacity] group-hover:opacity-100 hover:border-muted-foreground hover:text-muted-foreground focus-visible:opacity-100 data-[state=open]:opacity-100",
               // Takes no room until shown, so the glyphs beside it sit flush right.
-              collapseWhenHidden &&
-                "-ml-2 w-0 scale-75 overflow-hidden border-0 transition-[color,border-color,opacity,width,margin,scale] duration-150 ease-out group-hover:ml-0 group-hover:w-6 group-hover:scale-100 group-hover:border focus-visible:ml-0 focus-visible:w-6 focus-visible:scale-100 focus-visible:border data-[state=open]:ml-0 data-[state=open]:w-6 data-[state=open]:scale-100 data-[state=open]:border motion-reduce:transition-none",
+              "-ml-2 w-0 scale-75 overflow-hidden border-0 transition-[color,border-color,opacity,width,margin,scale] duration-150 ease-out group-hover:ml-0 group-hover:w-6 group-hover:scale-100 group-hover:border focus-visible:ml-0 focus-visible:w-6 focus-visible:scale-100 focus-visible:border data-[state=open]:ml-0 data-[state=open]:w-6 data-[state=open]:scale-100 data-[state=open]:border motion-reduce:transition-none",
             )}
           >
             <UserPlus01 size={13} />
@@ -1002,6 +1001,7 @@ function TaskBoardBody() {
     items: orgItems,
     demoFrozenItemIds,
     isLoading: itemsLoading,
+    isFetching: itemsFetching,
   } = useTaskBoardItems();
   /** A project's home IS this board — see `board-scope.ts` for why scope is a
    *  narrowing of the input rather than a value in the `?repo=` filter. */
@@ -1028,6 +1028,7 @@ function TaskBoardBody() {
   const hasRepo = usableRepos.length > 0;
   const repos = usableRepos.map((repository) => repository.path);
   const [repoPickerOpen, setRepoPickerOpen] = useState(false);
+  const [managingSprints, setManagingSprints] = useState(false);
   // Returns true if the assignment was blocked (connect prompt opened) so the
   // caller stops before dispatching.
   const blockSuperAgentWithoutRepository = (
@@ -1039,23 +1040,11 @@ function TaskBoardBody() {
     }
     return false;
   };
-  // Set when delegating to the Super Agent (dialog submit or the lane/card
-  // assignee picker) is rejected with a `[SUBSCRIPTION_REQUIRED]` error — see
-  // `subscriptionErrorKind`'s 3 cases. Both delegation paths funnel through
-  // `actions.update`, so a single per-call `onError` here covers both.
-  const [subscriptionPaywall, setSubscriptionPaywall] =
-    useState<ReturnType<typeof subscriptionErrorKind>>(null);
-  // Anything that is not the paywall gets a toast: these tools refuse with a
-  // sentence written for the user (a re-run whose merge is still retrying, a
-  // card not assigned to the Super Agent), and dropping it made the button look
-  // broken — the click did nothing and the reason only reached the Network tab.
+  // These tools refuse with a sentence written for the user (a re-run whose
+  // merge is still retrying, a card not assigned to the Super Agent), and
+  // dropping it made the button look broken — the click did nothing and the
+  // reason only reached the Network tab.
   const onDelegateError = (err: Error) => {
-    const kind = subscriptionErrorKind(err);
-    if (kind) {
-      setSubscriptionPaywall(kind);
-      track("task_limit_banner_shown", { organization_id: org.id, kind });
-      return;
-    }
     toast.error(err.message || t("taskBoard.taskBoard.actionError"));
   };
   // Ref, not an effect: fires once per mount, `tracked` guards a re-invoked ref.
@@ -1090,11 +1079,6 @@ function TaskBoardBody() {
   const members = (membersData?.data?.members ?? []) as Member[];
   const memberByUserId = new Map(members.map((m) => [m.userId, m]));
 
-  /** The feed is part of project-first navigation, so it is the flag's to
-   *  offer. With the flag off there is no Feed tab and no way to reach one, so
-   *  a `?view=feed` link shared from a colleague who HAS the flag has to land
-   *  on the board rather than on a view with no tab to leave it by. */
-  const feedEnabled = useProjectFirstNav();
   const viewerId = session?.user?.id ?? null;
   const [savedAssignee, setSavedAssignee] = useLocalStorage<string | null>(
     LOCALSTORAGE_KEYS.taskBoardAssignee(org.id, viewerId ?? ""),
@@ -1104,7 +1088,8 @@ function TaskBoardBody() {
   const {
     filters: urlFilters,
     setFilters,
-    layout: urlLayout,
+    setFiltersOn,
+    layout,
     setLayout,
     groupBy,
     subgroupBy,
@@ -1144,7 +1129,6 @@ function TaskBoardBody() {
     sprints.find(
       (sprint) => sprint.id === filters.sprint && sprint.state !== "closed",
     )?.id ?? null;
-  const layout = enabledLayout(urlLayout, feedEnabled);
   const grouping = {
     groupBy,
     subgroupBy,
@@ -1177,7 +1161,6 @@ function TaskBoardBody() {
           : null,
       );
   const [preferences] = usePreferences();
-  const columnVisibility = useLaneVisibility();
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const toggleSelect = (id: string) =>
     setSelection((prev) => {
@@ -1196,9 +1179,31 @@ function TaskBoardBody() {
   const clearSelection = () => setSelection(new Set());
   // A filter change can hide selected cards the same way the list-view toggle does.
   const handleFiltersChange = (next: TaskFilters) => {
-    setFilters(next);
     clearSelection();
+    if (!scopeId) {
+      setFilters(next);
+      return;
+    }
+    const target = scopedFilterTarget(next, scopeId, projectIndex);
+    if (target.kind === "project" && target.projectId === scopeId) {
+      setFilters(target.filters);
+      return;
+    }
+    setFiltersOn(
+      target.filters,
+      target.kind === "org"
+        ? { kind: "org", org: org.slug }
+        : { kind: "project", org: org.slug, projectId: target.projectId },
+    );
   };
+  /** What the filter controls show: on a project's board, the project is a
+   *  chip like any other, and clearing it widens to the org's board. */
+  const shownFilters = scopeId
+    ? { ...filters, project: scopeFilterValue(scopeId, projectIndex) }
+    : filters;
+  /** Counted against the org's cards there, so another project's choice
+   *  reads its own count rather than this board's zero. */
+  const filterCountItems = scopeId ? orgItems : items;
   // Create only: an existing card is addressed by its path, not by state.
   const [dialogOpen, setDialogOpen] = useState(false);
   // Status a newly-created task should start in (set by a lane's "+"); null for
@@ -1256,8 +1261,10 @@ function TaskBoardBody() {
    *  outside the project must open rather than redirect away as stale. */
   const openItem = findTaskByKeyOrId(orgItems, openTaskKey) ?? null;
   /** A deleted (or never-visible) card leaves the segment dangling; land on
-   *  the board rather than an empty pane. */
-  const staleTaskKey = !!openTaskKey && !openItem && !isLoading;
+   *  the board rather than an empty pane. Not while the list refetches: a
+   *  card just created elsewhere is missing only from the cached list. */
+  const staleTaskKey =
+    !!openTaskKey && !openItem && !isLoading && !itemsFetching;
   /** The key the card actually wears, so a link minted from an id or from
    *  `deco-1` settles on the shareable form instead of preserving whatever
    *  spelling it arrived as. */
@@ -1471,23 +1478,21 @@ function TaskBoardBody() {
     return <Navigate to="." {...taskAddress(canonicalKey)} replace />;
   }
 
-  /** Board / List / Epics, and Feed behind the flag. */
+  /** Feed, Board, List and Epics. */
   const layoutTabs = (
     <Page.Tabs>
-      {feedEnabled && (
-        <Page.Tab
-          active={layout === "feed"}
-          aria-label={t("taskBoard.taskBoard.layoutViewAriaLabel", {
-            label: t("common.taskBoard.feedView"),
-          })}
-          onClick={() => {
-            setLayout("feed");
-            clearSelection();
-          }}
-        >
-          {t("common.taskBoard.feedView")}
-        </Page.Tab>
-      )}
+      <Page.Tab
+        active={layout === "feed"}
+        aria-label={t("taskBoard.taskBoard.layoutViewAriaLabel", {
+          label: t("common.taskBoard.feedView"),
+        })}
+        onClick={() => {
+          setLayout("feed");
+          clearSelection();
+        }}
+      >
+        {t("common.taskBoard.feedView")}
+      </Page.Tab>
       <Page.Tab
         active={layout === "board"}
         aria-label={t("taskBoard.taskBoard.layoutViewAriaLabel", {
@@ -1567,21 +1572,10 @@ function TaskBoardBody() {
       {!openItem && (
         <>
           {/* From the scope, so two overrides cannot disagree. */}
-          <Page.Title>
-            {feedEnabled
-              ? t("sidebar.navDestinations.spineTasks")
-              : t("taskBoard.taskBoard.tasksTitle")}
-          </Page.Title>
+          <Page.Title>{t("sidebar.navDestinations.spineTasks")}</Page.Title>
           <Page.Actions
             secondary={
               <>
-                <SprintSwitcher
-                  sprints={sprints}
-                  value={filters.sprint}
-                  onChange={(sprint) =>
-                    handleFiltersChange({ ...filters, sprint })
-                  }
-                />
                 {/* Epics lists every epic; the board's filters don't apply to it. */}
                 {items.length > 0 && layout !== "epics" && (
                   <>
@@ -1601,30 +1595,22 @@ function TaskBoardBody() {
                         clearLabel={t("taskBoard.taskFilters.searchClearLabel")}
                       />
                       <TaskFilterButton
-                        filters={filters}
-                        items={items}
+                        filters={shownFilters}
+                        items={filterCountItems}
                         members={members}
                         tags={orgTags}
                         sprints={sprints}
                         index={projectIndex}
-                        scoped={scopeId !== null}
                         onChange={handleFiltersChange}
+                        onManageSprints={() => setManagingSprints(true)}
                       />
                       {/* A phone's header fits search, filter and settings; view tuning stays on wider screens. */}
-                      <div className="contents max-md:hidden">
-                        {layout === "list" ? (
-                          <>
-                            <GroupByButton {...grouping} />
-                            <SortByButton {...sorting} />
-                          </>
-                        ) : (
-                          <ColumnsButton
-                            all={CANONICAL_COLUMN_KEYS}
-                            hidden={columnVisibility.hidden}
-                            onToggle={columnVisibility.setLaneShown}
-                          />
-                        )}
-                      </div>
+                      {layout === "list" && (
+                        <div className="contents max-md:hidden">
+                          <GroupByButton {...grouping} />
+                          <SortByButton {...sorting} />
+                        </div>
+                      )}
                     </div>
                   </>
                 )}
@@ -1632,32 +1618,44 @@ function TaskBoardBody() {
                   onClick={openBoardSettings}
                   label={boardSettingsLabel}
                 />
+                {managingSprints && (
+                  <SprintsDialog
+                    sprints={sprints}
+                    onClose={() => setManagingSprints(false)}
+                  />
+                )}
               </>
             }
           >
             <TaskBoardAdminControls />
             <DemoBoardResetButton isDemoBoard={demoFrozenItemIds.length > 0} />
             <TaskBoardAnalyticsButton project={scopeId} />
-            {!feedEnabled && <AgenticSetupButton />}
             {layout === "epics" ? (
               <Button size="sm" onClick={createEpic}>
                 <Plus size={16} />
                 {t("taskBoard.epics.newEpic")}
               </Button>
             ) : (
-              <Button size="sm" onClick={openCreate}>
-                <Plus size={16} />
-                <span className="max-md:sr-only">
-                  {t("taskBoard.taskBoard.newTask")}
-                </span>
-              </Button>
+              <FoldedLabelTooltip label={t("taskBoard.taskBoard.newTask")}>
+                <Button
+                  size="sm"
+                  className="max-md:w-7 max-md:px-0 @max-xl/panel-header:w-7 @max-xl/panel-header:px-0"
+                  onClick={openCreate}
+                >
+                  <Plus size={16} />
+                  <span
+                    data-folding-label
+                    className="max-md:sr-only @max-xl/panel-header:sr-only"
+                  >
+                    {t("taskBoard.taskBoard.newTask")}
+                  </span>
+                </Button>
+              </FoldedLabelTooltip>
             )}
           </Page.Actions>
           <Panel.Toolbar.Left.Portal>{layoutTabs}</Panel.Toolbar.Left.Portal>
           <Panel.Toolbar.Right.Portal>
-            {feedEnabled && (
-              <AgentsRunningBadge items={items} onOpen={openTask} />
-            )}
+            <AgentsRunningBadge items={items} onOpen={openTask} />
           </Panel.Toolbar.Right.Portal>
         </>
       )}
@@ -1666,8 +1664,8 @@ function TaskBoardBody() {
         <TaskBoardAdminBanner />
       </div>
       <AppliedFiltersBar
-        filters={filters}
-        items={items}
+        filters={shownFilters}
+        items={filterCountItems}
         members={members}
         tags={orgTags}
         sprints={sprints}
@@ -1689,7 +1687,12 @@ function TaskBoardBody() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => handleFiltersChange(EMPTY_FILTERS)}
+              onClick={() =>
+                handleFiltersChange({
+                  ...EMPTY_FILTERS,
+                  project: shownFilters.project,
+                })
+              }
             >
               {t("taskBoard.taskBoard.clearFilters")}
             </Button>
@@ -1837,17 +1840,8 @@ function TaskBoardBody() {
               closeTask();
               return;
             }
-            /* Reports tasks own their title/description/priority in the
-               reports sync, and TASK_BOARD_ITEM_UPDATE 500s on a write that
-               touches them. The editor locks those fields but still
-               round-trips their values, so drop them here; board fields
-               (status/assignee/dueDate/tagIds) always go through. */
-            const { title, description, priority, ...boardFields } = input;
-            const contentFields = isReportsTask(openItem)
-              ? {}
-              : { title, description, priority };
             actions.update.mutate(
-              { id: openItem.id, ...boardFields, ...contentFields },
+              { id: openItem.id, ...input },
               { onError: onDelegateError },
             );
           }}
@@ -1942,11 +1936,6 @@ function TaskBoardBody() {
         mode="link"
         open={repoPickerOpen}
         onOpenChange={setRepoPickerOpen}
-      />
-
-      <SubscriptionPaywallDialog
-        kind={subscriptionPaywall}
-        onOpenChange={(open) => !open && setSubscriptionPaywall(null)}
       />
 
       <RerunDialog
@@ -2306,8 +2295,7 @@ function bySortOrder(a: TaskBoardItem, b: TaskBoardItem) {
   return a.sortOrder - b.sortOrder;
 }
 
-/** Lane visibility persists per person, so the choice survives a reload. The
- *  toolbar menu and the board read the same preference. */
+/** Lane visibility persists per person, so the choice survives a reload. */
 function useLaneVisibility() {
   const [preferences, setPreferences] = usePreferences();
   const { lanes, hidden } = laneVisibility(preferences.taskBoardLaneVisibility);
@@ -2471,10 +2459,8 @@ function Lanes({
     visible,
   );
 
-  const swimlanes = useProjectFirstNav();
-  const laneOrder = swimlanes ? byLaneOrder : bySortOrder;
   const laneItems = (status: string) =>
-    placed.filter((item) => item.status === status).sort(laneOrder);
+    placed.filter((item) => item.status === status).sort(byLaneOrder);
 
   const {
     lanes: boardLanes,
@@ -2547,12 +2533,13 @@ function Lanes({
     lane: string,
   ) => {
     const saved = items.find((item) => item.id === draggedId);
-    return swimlanes && saved
+    return saved
       ? dropSwimlane({
           overId,
           itemOf: (cardId) => placed.find((item) => item.id === cardId),
           fromStatus: saved.status,
           toStatus: lane,
+          dragged: groupOf(draggedId),
         })
       : null;
   };
@@ -2619,7 +2606,7 @@ function Lanes({
     // Dropped back exactly where it started — skip the write entirely.
     const serverOrder = items
       .filter((item) => item.status === lane)
-      .sort(laneOrder)
+      .sort(byLaneOrder)
       .map((item) => item.id)
       .join();
     if (
@@ -2695,13 +2682,10 @@ function Lanes({
     >
       {/* Scroll container spans the full panel width so the wheel works even
           when the pointer is in the empty margins on wide monitors. */}
-      {/* With swimlanes the whole board scrolls as one, so its rows stay aligned. */}
+      {/* The whole board scrolls as one, so its swimlane rows stay aligned. */}
       <div
         ref={attachBoard}
-        className={cn(
-          "min-h-0 flex-1 overflow-x-auto",
-          swimlanes && "overflow-y-auto",
-        )}
+        className="min-h-0 flex-1 overflow-x-auto overflow-y-auto"
       >
         {/* Padding lives on the capped row (not the scroll container) so its
             left edge matches the header's max-w + px exactly. Bottom breathing
@@ -2714,9 +2698,7 @@ function Lanes({
           className={cn(
             "mx-auto grid w-full max-w-[1680px]",
             // Lanes subgrid these rows so the swimlanes align across columns.
-            swimlanes
-              ? "min-h-full grid-rows-[auto_auto_1fr] gap-x-3 pb-6"
-              : "h-full gap-3",
+            "min-h-full grid-rows-[auto_auto_1fr] gap-x-3 pb-6",
             "px-4 pt-6 sm:px-8",
           )}
           style={{
@@ -2765,7 +2747,6 @@ function Lanes({
               onToggleCollapsed={() => toggleLaneCollapsed(status)}
               labelled={status === labelledLane}
               anyCritical={anyCritical}
-              swimlanes={swimlanes}
             />
           ))}
           {hiddenLanes.length > 0 && (
@@ -2773,7 +2754,6 @@ function Lanes({
               statuses={hiddenLanes}
               countOf={(status) => laneItems(status).length}
               onShow={(status) => setLaneShown(status, true)}
-              swimlanes={swimlanes}
             />
           )}
         </div>
@@ -2829,18 +2809,14 @@ function HiddenLanes({
   statuses,
   countOf,
   onShow,
-  swimlanes,
 }: {
-  swimlanes: boolean;
   statuses: string[];
   countOf: (status: string) => number;
   onShow: (status: string) => void;
 }) {
   const t = useT();
   return (
-    <details
-      className={cn("group h-full min-w-0 py-1", swimlanes && "row-span-3")}
-    >
+    <details className="group row-span-3 h-full min-w-0 py-1">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRight
           size={14}
@@ -2921,7 +2897,6 @@ function Lane({
   onToggleCollapsed,
   labelled,
   anyCritical,
-  swimlanes,
 }: {
   status: TaskBoardItemStatus;
   items: TaskBoardItem[];
@@ -2954,13 +2929,12 @@ function Lane({
   /** The one lane that prints the swimlane names; the rest keep their height. */
   labelled: boolean;
   anyCritical: boolean;
-  /** Critical / Improvements wells, behind the new navigation. */
-  swimlanes: boolean;
 }) {
   const t = useT();
   const { label, visual } = laneHeader(status, t);
   const LaneIcon = visual.icon;
   const [rulesOpen, setRulesOpen] = useState(false);
+  const sentence = columnSentence(status);
   const takers = useEntryAutomations(status)
     .filter((automation) => automation.active)
     .map((automation) => automation.name);
@@ -3020,10 +2994,7 @@ function Lane({
         data-lane={status}
         data-lane-collapsed=""
         data-drop-target={isTarget || undefined}
-        className={cn(
-          "group/lane flex h-full min-h-0 min-w-0 flex-col items-center py-1",
-          swimlanes && "row-span-3",
-        )}
+        className="group/lane row-span-3 flex h-full min-h-0 min-w-0 flex-col items-center py-1"
       >
         <div
           className={cn(
@@ -3077,9 +3048,7 @@ function Lane({
         // every lane grows to the longest one instead of scrolling on its own.
         "group/lane min-h-0 min-w-0 rounded-xl py-1 transition-colors",
         // A phone shows one lane at a time, so aligning wells across lanes only pads them.
-        swimlanes
-          ? "row-span-3 grid grid-rows-subgrid max-md:flex max-md:flex-col"
-          : "flex h-full flex-col",
+        "row-span-3 grid grid-rows-subgrid max-md:flex max-md:flex-col",
         announce
           ? "bg-special/15 ring-1 ring-inset ring-special/30"
           : isTarget && "bg-muted/50",
@@ -3097,7 +3066,7 @@ function Lane({
           isTarget ? "bg-muted" : "bg-background",
         )}
       >
-        <div className="flex items-center gap-2 px-2 py-1.5">
+        <div className="relative flex items-center gap-2 px-2 py-1.5">
           {/* Static in the header — unlike the card's own status icon, this
               one isn't tied to a specific task, so spinning it reads as the
               whole lane being "busy" rather than as in-progress work. */}
@@ -3118,74 +3087,100 @@ function Lane({
           <span className="rounded-md bg-muted px-1.5 text-2xs font-medium text-muted-foreground">
             {items.length}
           </span>
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
+          {/* Over the end of the header rather than beside the name: hidden
+              actions that kept their width would truncate the name at rest. */}
+          <div
+            className={cn(
+              "absolute inset-y-0 right-1 flex items-center gap-0.5 bg-linear-to-l to-transparent pl-8 opacity-0 transition-opacity group-hover/lane:opacity-100 group-data-[drop-target]/lane:opacity-100 focus-within:opacity-100 has-data-[state=open]:opacity-100",
+              isTarget ? "from-muted from-70%" : "from-background from-70%",
+            )}
+          >
+            {sentence && (
+              <Tooltip>
+                <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={t("taskBoard.taskBoard.laneMenuAriaLabel", {
-                      lane: label,
-                    })}
-                    className={cn(LANE_ACTION, "ml-auto")}
+                    aria-label={t("taskBoard.columnRules.menuItem")}
+                    onClick={() => setRulesOpen(true)}
+                    className={LANE_ACTION}
                   >
-                    <DotsHorizontal size={15} />
+                    <InfoCircle size={13} />
                   </button>
-                </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  {t(sentence)}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={t("taskBoard.taskBoard.laneMenuAriaLabel", {
+                        lane: label,
+                      })}
+                      className={LANE_ACTION}
+                    >
+                      <DotsHorizontal size={15} />
+                    </button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {t("taskBoard.taskBoard.laneMenuAriaLabel", { lane: label })}
+                </TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setRulesOpen(true)}>
+                  <Stars02 size={14} />
+                  {t("taskBoard.columnRules.menuItem")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onSelectAllInLane(status)}>
+                  {t("taskBoard.taskBoard.selectAllInLane")}
+                </DropdownMenuItem>
+                {onHide && (
+                  <DropdownMenuItem onClick={onHide}>
+                    {t("taskBoard.taskBoard.hideColumn")}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t("taskBoard.taskBoard.newTaskInLaneAriaLabel", {
+                    lane: label,
+                  })}
+                  onClick={() => onCreate(status)}
+                  className={LANE_ACTION}
+                >
+                  <Plus size={15} />
+                </button>
               </TooltipTrigger>
               <TooltipContent side="top">
-                {t("taskBoard.taskBoard.laneMenuAriaLabel", { lane: label })}
+                {t("taskBoard.taskBoard.newTaskInLaneTitle", { lane: label })}
               </TooltipContent>
             </Tooltip>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => setRulesOpen(true)}>
-                <Stars02 size={14} />
-                {t("taskBoard.columnRules.menuItem")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onSelectAllInLane(status)}>
-                {t("taskBoard.taskBoard.selectAllInLane")}
-              </DropdownMenuItem>
-              {onHide && (
-                <DropdownMenuItem onClick={onHide}>
-                  {t("taskBoard.taskBoard.hideColumn")}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("taskBoard.taskBoard.newTaskInLaneAriaLabel", {
-                  lane: label,
-                })}
-                onClick={() => onCreate(status)}
-                className={LANE_ACTION}
-              >
-                <Plus size={15} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {t("taskBoard.taskBoard.newTaskInLaneTitle", { lane: label })}
-            </TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("taskBoard.taskBoard.collapseColumnAriaLabel", {
-                  lane: label,
-                })}
-                onClick={onToggleCollapsed}
-                className={LANE_ACTION}
-              >
-                <Minimize2 size={15} />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {t("taskBoard.taskBoard.collapseColumn")}
-            </TooltipContent>
-          </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t("taskBoard.taskBoard.collapseColumnAriaLabel", {
+                    lane: label,
+                  })}
+                  onClick={onToggleCollapsed}
+                  className={LANE_ACTION}
+                >
+                  <Minimize2 size={15} />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {t("taskBoard.taskBoard.collapseColumn")}
+              </TooltipContent>
+            </Tooltip>
+          </div>
         </div>
         {announce && (
           <div
@@ -3206,86 +3201,71 @@ function Lane({
           </div>
         )}
       </div>
-      {swimlanes ? (
-        <>
-          {anyCritical ? (
-            /* Done and Archived keep the row, so the wells below stay aligned. */
-            <div
-              className={cn(
-                "flex min-h-0 min-w-0 flex-col gap-3 px-1 pt-4.5",
-                !criticalWell && "invisible",
-              )}
-            >
-              <SwimlaneLabel
-                visible={labelled}
-                icon={AlertOctagon}
-                iconClassName="text-destructive"
-                label={t("taskBoard.taskBoard.swimlaneCritical")}
-              />
-              <div
-                ref={setCriticalRef}
-                data-lane-scroll={criticalWell ? status : undefined}
-                className={SWIMLANE_PANEL}
-              >
-                <SortableContext
-                  items={critical.map((item) => item.id)}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {critical.map(renderCard)}
-                </SortableContext>
-              </div>
-            </div>
-          ) : (
-            // Holds the empty Critical row so Improvements keeps the 1fr row.
-            <div />
-          )}
+      <>
+        {anyCritical ? (
+          /* Done and Archived keep the row, so the wells below stay aligned. */
           <div
             className={cn(
-              "flex min-h-0 min-w-0 flex-col gap-3 px-1 pb-1",
-              anyCritical ? "pt-7" : "pt-4.5",
+              "flex min-h-0 min-w-0 flex-col gap-3 px-1 pt-4.5",
+              !criticalWell && "invisible",
             )}
           >
             <SwimlaneLabel
               visible={labelled}
-              icon={Stars02}
-              iconClassName="text-muted-foreground"
-              label={t("taskBoard.taskBoard.swimlaneImprovements")}
+              icon={AlertOctagon}
+              iconClassName="text-destructive"
+              label={t("taskBoard.taskBoard.swimlaneCritical")}
             />
             <div
-              ref={setNodeRef}
-              data-lane-scroll={status}
-              className={cn(SWIMLANE_PANEL, "pb-16")}
+              ref={setCriticalRef}
+              data-lane-scroll={criticalWell ? status : undefined}
+              className={SWIMLANE_PANEL}
             >
               <SortableContext
-                items={rest.map((item) => item.id)}
+                items={critical.map((item) => item.id)}
                 strategy={verticalListSortingStrategy}
               >
-                {rest.map(renderCard)}
+                {critical.map(renderCard)}
               </SortableContext>
             </div>
           </div>
-        </>
-      ) : (
-        /* px-1 so each card's shadow has room inside the scrollport — an
-           overflow-y container clips the x-axis too, which would clip a FLIP-
-           animated card mid-flight between lanes (see `use-flip-lanes`,
-           keyed off `data-lane-scroll`). */
+        ) : (
+          // Holds the empty Critical row so Improvements keeps the 1fr row.
+          <div />
+        )}
         <div
-          ref={setNodeRef}
-          data-lane-scroll={status}
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 pt-1 pb-16 [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1"
+          className={cn(
+            "flex min-h-0 min-w-0 flex-col gap-3 px-1 pb-1",
+            anyCritical ? "pt-7" : "pt-4.5",
+          )}
         >
-          <SortableContext
-            items={items.map((item) => item.id)}
-            strategy={verticalListSortingStrategy}
+          <SwimlaneLabel
+            visible={labelled}
+            icon={Stars02}
+            iconClassName="text-muted-foreground"
+            label={t("taskBoard.taskBoard.swimlaneImprovements")}
+          />
+          <div
+            ref={setNodeRef}
+            data-lane-scroll={status}
+            className={cn(SWIMLANE_PANEL, "pb-16")}
           >
-            {items.map(renderCard)}
-          </SortableContext>
+            <SortableContext
+              items={rest.map((item) => item.id)}
+              strategy={verticalListSortingStrategy}
+            >
+              {rest.map(renderCard)}
+            </SortableContext>
+          </div>
         </div>
-      )}
+      </>
       <ColumnRulesSheet
         columnKey={status}
         label={label}
+        icon={LaneIcon}
+        iconClassName={visual.iconClassName
+          .replace(/\banimate-\S+\b/g, "")
+          .trim()}
         open={rulesOpen}
         onOpenChange={setRulesOpen}
       />

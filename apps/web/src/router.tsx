@@ -20,7 +20,7 @@ import * as z from "zod";
 import { listOrganizationsCached } from "@/lib/auth-client";
 import { preloadActiveOrganization } from "@/lib/active-organization";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
-import { readLastLocation, saveLastLocation } from "@/lib/last-location";
+import { readLastLocation } from "@/lib/last-location";
 import {
   canonicalProjectPathFromLegacyAgents,
   isCanonicalAgentIdSegment,
@@ -33,6 +33,12 @@ import {
   siteEditorContentSearchShape,
   taskBoardSearchShape,
 } from "@/lib/legacy-workspace-search";
+import {
+  blogPostSearchShape,
+  blogSearchShape,
+} from "@/components/sandbox/content/blog/blog-search-params";
+import { isProjectOverviewVisit } from "@/layouts/main-panel-tabs/tab-id";
+import { parseAppArgs } from "@/routes/project-app-navigate";
 
 const rootRoute = createRootRoute({
   /** No `<Providers>` here: the entry (`index.web.tsx`) wraps
@@ -65,7 +71,7 @@ const loginRoute = createRoute({
     z.object({
       // Regular login redirect
       next: z.string().optional(),
-      // OAuth flow params (passed by Better Auth MCP plugin)
+      // OAuth flow params (passed by Better Auth's OAuth provider or the CLI)
       client_id: z.string().optional(),
       redirect_uri: z.string().optional(),
       response_type: z.string().optional(),
@@ -98,6 +104,13 @@ const resetPasswordRoute = createRoute({
   ),
 });
 
+/** A phone camera's bridge to a mobile app (`OPEN_APP_PATH`); reads its own query. */
+const openAppRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/open-app",
+  component: lazyRouteComponent(() => import("./routes/open-app.tsx")),
+});
+
 /**
  * Better auth catchall
  */
@@ -111,6 +124,12 @@ const oauthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/oauth/callback",
   component: lazyRouteComponent(() => import("./routes/oauth-callback.tsx")),
+});
+
+const oauthConsentRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/oauth/consent",
+  component: lazyRouteComponent(() => import("./routes/oauth-consent.tsx")),
 });
 
 const oauthCallbackAiProviderRoute = createRoute({
@@ -204,7 +223,7 @@ const homeRoute = createRoute({
     // Super Agent) — never resume the last conversation. Cold entry / a fresh
     // tab is a "start from home" gesture (ChatGPT-style), so we deliberately
     // ignore any recorded taskId here. lastLocation's org is recorded on every
-    // org-scoped navigation (orgRoute.beforeLoad), so it's current even after
+    // org-scoped navigation (orgRoute's loader), so it's current even after
     // an in-app org switch that the queryFn-driven lastOrgSlug can miss. Reads
     // are synchronous so cold entry stays instant. A stale org self-heals:
     // OrgAccessGate clears it and bounces back to "/".
@@ -315,7 +334,7 @@ const chooseEditorRoute = createRoute({
 // The site editor over `deco serve`, which prints
 // `/site-editor#endpoint=…&token=…`. No org, no project, no sign-in needed.
 // Its tabs carry the project Site Editor's `staticData` (plus `local`): the
-// same app. Always in the New Layout, whatever the preference says.
+// same app.
 // It wins over `/$org`, so an organization whose slug is `site-editor` would
 // lose its URL. PRE-DEPLOY CHECK (every environment, before this route first
 // ships): `SELECT id FROM organization WHERE slug = 'site-editor'` must return
@@ -358,6 +377,81 @@ const reportRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/reports.tsx")),
 });
 
+// Outside the shell: the visitor may be signed out or not a member yet.
+const inviteLinkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/invite/$token",
+  component: lazyRouteComponent(() => import("./routes/invite-link.tsx")),
+});
+
+// A channel bot's link: connect that channel account to the signed-in person.
+const connectChannelRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-channel/$org/$claimId",
+  component: lazyRouteComponent(() => import("./routes/connect-channel.tsx")),
+});
+
+// A bot's link to authorize one connection of an org, without the Studio shell.
+const connectAppRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-app/$org/$connectionId",
+  component: lazyRouteComponent(
+    () => import("./routes/connect/connection.tsx"),
+  ),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      oauth_state: z.string().max(200).optional().catch(undefined),
+    }),
+  ),
+});
+
+// A bot's link to connect a git account and pick a repository for an org.
+const connectRepoRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-repo/$org/$provider",
+  component: lazyRouteComponent(
+    () => import("./routes/connect/repository.tsx"),
+  ),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      git_error: z.string().optional().catch(undefined),
+      git_flow: z.string().uuid().optional().catch(undefined),
+      git_installation: z
+        .number()
+        .int()
+        .positive()
+        .safe()
+        .optional()
+        .catch(undefined),
+      git_return: z.boolean().optional().catch(undefined),
+    }),
+  ),
+});
+
+// A bot's link to connect a self-hosted WordPress site to an org.
+const connectWordpressRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/connect-wp/$org",
+  component: lazyRouteComponent(() => import("./routes/connect/wordpress.tsx")),
+  validateSearch: z.lazy(() =>
+    z.object({
+      claim: z.string().max(100).optional().catch(undefined),
+      wp: z.string().max(40).optional().catch(undefined),
+    }),
+  ),
+});
+
+// A bot's permission request: the signed-in person approves or denies it.
+const permissionRequestRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/permission-request/$org/$id",
+  component: lazyRouteComponent(
+    () => import("./routes/permission-request.tsx"),
+  ),
+});
+
 // ============================================
 // ORGANIZATION ROUTE — SHARED APPLICATION LAYOUT
 // ============================================
@@ -365,14 +459,9 @@ const reportRoute = createRoute({
 const orgRoute = createRoute({
   getParentRoute: () => shellLayout,
   path: "/$org",
-  // Record the org on every entry/switch (this re-runs whenever the $org param
-  // changes). Cold entry deliberately restores only this organization, never a
-  // conversation or route-local workspace state.
-  beforeLoad: ({ params }) => {
-    saveLastLocation({ org: params.org });
-  },
   /** The org the shell reads, cached before the URL commits — see
-   *  `preloadActiveOrganization`. During boot `boot-gate.tsx` waits on it under
+   *  `preloadActiveOrganization`, which also records it for cold entry once
+   *  membership is confirmed. During boot `boot-gate.tsx` waits on it under
    *  the splash. */
   loader: ({ params }) => preloadActiveOrganization(params.org),
   /** The last route above the sidebar, and the one that mounts it, so it has
@@ -443,11 +532,9 @@ const threadSessionRoute = createRoute({
   getParentRoute: () => threadRoute,
   id: "agent-shell",
   validateSearch: chatLayoutSearchSchema,
-  /** Chat visibility follows the person across workspace destinations. Agent
-   *  identity never does: canonical agent routes own it in `$agentId`, while
-   *  `virtualmcpid` remains an input/filter only on the legacy and org-level
-   *  routes that explicitly declare it. */
-  search: { middlewares: [retainSearchParams(["sidepanel"])] },
+  /** The chat, and whether it shows, follow the person across workspace
+   *  destinations; the page's project is context for it, not its owner. */
+  search: { middlewares: [retainSearchParams(["sidepanel", "thread"])] },
   // Render the centered panel-area loader (matches the shell's own Suspense
   // fallbacks) while this route loads, instead of the full-screen SplashScreen.
   // The sidebar is already mounted by orgRoute, so the pending state
@@ -591,6 +678,13 @@ const agentWorkspaceRoute = createRoute({
   getParentRoute: () => threadSessionRoute,
   path: "/projects/$agentId",
   validateSearch: legacyWorkspaceCompatibilitySearchSchema,
+  /** Opening a project lands its root on the configured main view, from
+   *  outside the project or from inside it. Only the project's Overview row
+   *  asks for the Overview itself, through {@link withProjectOverviewState}. */
+  beforeLoad: ({ cause, location }) => ({
+    enteredProject:
+      cause !== "preload" && !isProjectOverviewVisit(location.state),
+  }),
   component: Outlet,
 });
 
@@ -678,6 +772,41 @@ const agentSiteEditorRoute = createRoute({
   }),
   component: lazyRouteComponent(
     () => import("./routes/workspace/agent-site-editor.tsx"),
+  ),
+});
+
+const agentBlogRoute = createRoute({
+  pendingComponent: ChatLayoutPending,
+  errorComponent: ChatLayoutError,
+  getParentRoute: () => agentWorkspaceRoute,
+  path: "/blog",
+  staticData: {
+    pageTitle: "sidebar.projectNav.blog",
+    defaultMain: "blog",
+    mainView: "blog",
+  },
+  validateSearch: z.object(blogSearchShape),
+  component: lazyRouteComponent(
+    () => import("./routes/workspace/agent-blog.tsx"),
+  ),
+});
+
+/** One post's editor, addressed by post id: the decofile block key moves
+ *  between the planning and live forms as the status changes, so a key in the
+ *  URL would break on a status change. */
+const agentBlogPostRoute = createRoute({
+  pendingComponent: ChatLayoutPending,
+  errorComponent: ChatLayoutError,
+  getParentRoute: () => agentWorkspaceRoute,
+  path: "/blog/posts/$postId",
+  staticData: {
+    pageTitle: "sidebar.projectNav.blog",
+    defaultMain: "blog",
+    mainView: "blog-post",
+  },
+  validateSearch: z.object(blogPostSearchShape),
+  component: lazyRouteComponent(
+    () => import("./routes/workspace/agent-blog-post.tsx"),
   ),
 });
 
@@ -860,23 +989,21 @@ const agentE2eRoute = createRoute({
   ),
 });
 
-const agentAnalyticsRoute = createRoute({
-  pendingComponent: ChatLayoutPending,
-  errorComponent: ChatLayoutError,
+/** The retired Analytics app; its data lives in Monitor's Audience now. */
+const agentAnalyticsRedirectRoute = createRoute({
   getParentRoute: () => agentWorkspaceRoute,
   path: "/analytics",
-  staticData: {
-    pageTitle: "common.mainPanelTabs.analytics",
-    defaultMain: "analytics",
-    mainView: "analytics",
-  },
-  // `view` lets another tab deep-link straight to one of AnalyticsTab's
-  // DATA_VIEWS (e.g. Experiments' "ver dados" opens here with view=experiments)
-  // instead of always landing on "overview".
   validateSearch: z.object({ view: z.string().optional() }),
-  component: lazyRouteComponent(
-    () => import("./routes/workspace/agent-analytics.tsx"),
-  ),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: "/$org/projects/$agentId/monitoring",
+      params,
+      search: {
+        view: search.view === "experiments" ? "experiments" : "audience",
+      },
+      replace: true,
+    });
+  },
 });
 
 /** The task board analytics, narrowed to this project's cards. */
@@ -895,6 +1022,11 @@ const projectTaskBoardAnalyticsRoute = createRoute({
   ),
 });
 
+/**
+ * A Blocks v8 project's Experiments app: its A/B tests, edited in the draft
+ * beside what is live. Any other project's tests live in Monitor's
+ * Experiments view, which the route component sends it to. `test` opens one.
+ */
 const agentExperimentsRoute = createRoute({
   pendingComponent: ChatLayoutPending,
   errorComponent: ChatLayoutError,
@@ -905,8 +1037,9 @@ const agentExperimentsRoute = createRoute({
     defaultMain: "experiments",
     mainView: "experiments",
   },
-  // `?ui=legacy` previews the pre-flag tab without flipping the org's flag.
-  validateSearch: z.object({ ui: z.literal("legacy").optional() }),
+  validateSearch: z.object({
+    test: z.string().optional().catch(undefined),
+  }),
   component: lazyRouteComponent(
     () => import("./routes/workspace/agent-experiments.tsx"),
   ),
@@ -927,25 +1060,27 @@ const agentCalendarRoute = createRoute({
   ),
 });
 
-const agentMonitorRoute = createRoute({
-  pendingComponent: ChatLayoutPending,
-  errorComponent: ChatLayoutError,
+/** The retired CDN app; its data lives in Monitor's Performance now. */
+const agentCdnRedirectRoute = createRoute({
   getParentRoute: () => agentWorkspaceRoute,
-  /** The stable tab id is `cdn`. Keeping that name in the canonical path also
-   * leaves the previously unambiguous project-first custom view `monitor`
-   * available to the compatibility catch-all below. */
   path: "/cdn",
-  staticData: {
-    pageTitle: "common.mainPanelTabs.cdn",
-    defaultMain: "cdn",
-    mainView: "cdn",
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/$org/projects/$agentId/monitoring",
+      params,
+      search: { view: "performance" },
+      replace: true,
+    });
   },
-  component: lazyRouteComponent(
-    () => import("./routes/workspace/agent-monitor.tsx"),
-  ),
 });
 
-const appArgsSearchSchema = z.object({ args: z.string().optional() });
+// An object, not a JSON string: the default search serializer would encode a
+// JSON string a second time.
+const appArgsSearchSchema = z.object({
+  args: z.unknown().transform(parseAppArgs).optional(),
+  /** Editor v8: the app section a sidebar row opens (hostContext.view). */
+  view: z.string().optional(),
+});
 
 const agentAppRoute = createRoute({
   pendingComponent: ChatLayoutPending,
@@ -1203,7 +1338,12 @@ const libraryRoute = createRoute({
   component: lazyRouteComponent(() => import("./routes/workspace/library.tsx")),
 });
 
-/** Plan and Monitoring: announced in the new navigation, a placeholder until built. */
+/** Plan's tab: the plan itself, or the store step by step. Anything else is
+ *  the plan. */
+const planSearch = z.object({
+  tab: z.enum(["plan", "store"]).optional().catch(undefined),
+});
+/** Plan and Monitoring: announced in the navigation, a placeholder until built. */
 const planRoute = createRoute({
   pendingComponent: ChatLayoutPending,
   errorComponent: ChatLayoutError,
@@ -1214,15 +1354,59 @@ const planRoute = createRoute({
     defaultMain: "plan",
     mainView: "plan",
   },
+  validateSearch: planSearch,
   component: lazyRouteComponent(() => import("./routes/workspace/plan.tsx")),
+});
+/** One loss from Plan's store analysis, by the engine's opportunity id. */
+const planOpportunityRoute = createRoute({
+  pendingComponent: ChatLayoutPending,
+  errorComponent: ChatLayoutError,
+  getParentRoute: () => threadSessionRoute,
+  path: "/plan/opportunity/$opportunityId",
+  staticData: {
+    pageTitle: "sidebar.navDestinations.plan",
+    defaultMain: "plan",
+    mainView: "plan",
+  },
+  component: lazyRouteComponent(
+    () => import("./routes/workspace/plan-opportunity.tsx"),
+  ),
 });
 /** Monitor: the tab, the past day, and the store (ingest connection id) and
  *  instant under review. A malformed day is dropped, not a broken page. */
 const monitoringSearch = z.object({
-  view: z.enum(["metrics", "deploys", "experiments", "analytics"]).optional(),
+  // The names after `heatmap` are tabs that were renamed, merged or removed, kept so saved links still open.
+  view: z
+    .enum([
+      "metrics",
+      "alerts",
+      "performance",
+      "logs",
+      "audience",
+      "heatmap",
+      "analytics",
+      "errors",
+      "realtime",
+      "pages",
+      "events",
+      "deploys",
+      "experiments",
+    ])
+    .optional()
+    .catch(undefined),
   date: z.iso.date().optional().catch(undefined),
   store: z.string().optional(),
   at: z.string().optional(),
+  project: z.string().optional(),
+  section: z.string().optional(),
+  // From an admin org: another org's numbers, or every org's (`all`).
+  customer: z.string().optional(),
+  // A Blocks v8 test opened in the Experiments view, by name.
+  test: z.string().optional().catch(undefined),
+  // The Analytics segment (components/monitor/analytics/segment.ts).
+  f: z.array(z.string()).optional().catch(undefined),
+  currency: z.string().optional(),
+  prop: z.string().optional(),
 });
 const orgMonitoringRoute = createRoute({
   pendingComponent: ChatLayoutPending,
@@ -1249,7 +1433,40 @@ const projectPlanRoute = createRoute({
     defaultMain: "plan",
     mainView: "plan",
   },
+  validateSearch: planSearch,
   component: lazyRouteComponent(() => import("./routes/workspace/plan.tsx")),
+});
+/** One loss from Plan's store analysis, by the engine's opportunity id. */
+const projectPlanOpportunityRoute = createRoute({
+  pendingComponent: ChatLayoutPending,
+  errorComponent: ChatLayoutError,
+  getParentRoute: () => agentWorkspaceRoute,
+  path: "/plan/opportunity/$opportunityId",
+  staticData: {
+    pageTitle: "sidebar.navDestinations.plan",
+    defaultMain: "plan",
+    mainView: "plan",
+  },
+  component: lazyRouteComponent(
+    () => import("./routes/workspace/plan-opportunity.tsx"),
+  ),
+});
+/** One chat's business case, built on the Plan page; `path` is the case file
+ *  in the home volume (`plans/cases/<threadId>.json`). */
+const projectBusinessCaseRoute = createRoute({
+  pendingComponent: ChatLayoutPending,
+  errorComponent: ChatLayoutError,
+  getParentRoute: () => agentWorkspaceRoute,
+  path: "/plan/case",
+  staticData: {
+    pageTitle: "page.businessCase",
+    defaultMain: "business-case",
+    mainView: "business-case",
+  },
+  validateSearch: z.object({ path: z.string().optional() }),
+  component: lazyRouteComponent(
+    () => import("./routes/workspace/agent-business-case.tsx"),
+  ),
 });
 const projectMonitoringRoute = createRoute({
   pendingComponent: ChatLayoutPending,
@@ -1371,18 +1588,24 @@ const settingsIndexRoute = createRoute({
   ),
 });
 
-// Operations: Connections
+// Redirects old /settings/connections links to Context, which hosts the page.
 const connectionsRoute = createRoute({
-  staticData: { pageTitle: "settings.nav.connections" },
   getParentRoute: () => settingsRoute,
   path: "/connections",
-  component: lazyRouteComponent(() => import("./routes/orgs/connections.tsx")),
   validateSearch: z.lazy(() =>
     z.object({
       action: z.enum(["create"]).optional(),
       tab: z.enum(["all", "connected"]).optional(),
     }),
   ),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: "/$org/library",
+      params: { org: params.org },
+      search: { section: "connections", ...search },
+      replace: true,
+    });
+  },
 });
 
 const connectionDetailRoute = createRoute({
@@ -1606,6 +1829,16 @@ const settingsMembersRoute = createRoute({
   ),
 });
 
+const settingsPermissionRequestsRoute = createRoute({
+  staticData: { pageTitle: "settings.nav.members" },
+  getParentRoute: () => settingsRoute,
+  path: "/permission-requests",
+  pendingComponent: settingsGroupPendingComponent("members"),
+  component: lazyRouteComponent(
+    () => import("./routes/orgs/settings/permission-requests.tsx"),
+  ),
+});
+
 const settingsRolesRoute = createRoute({
   staticData: { pageTitle: "settings.nav.members" },
   getParentRoute: () => settingsRoute,
@@ -1641,12 +1874,16 @@ const settingsProfileRoute = createRoute({
 // UNIFIED CHAT SUB-ROUTES
 // ============================================
 
-// Agents list (view all)
+// Redirects old /settings/agents links to the projects index that replaced it.
 const settingsAgentsRoute = createRoute({
-  staticData: { pageTitle: "settings.nav.agents" },
   getParentRoute: () => settingsRoute,
   path: "/agents",
-  component: lazyRouteComponent(() => import("./routes/agents-list.tsx")),
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/$org/settings/projects",
+      params: { org: params.org },
+    });
+  },
 });
 
 const settingsAutomationsRoute = createRoute({
@@ -1658,25 +1895,34 @@ const settingsAutomationsRoute = createRoute({
   ),
 });
 
+// Redirects old /settings/skills and /settings/memory links to Context.
 const settingsSkillsRoute = createRoute({
-  staticData: { pageTitle: "settings.nav.skills" },
   getParentRoute: () => settingsRoute,
   path: "/skills",
-  component: lazyRouteComponent(
-    () => import("./routes/orgs/settings/skills.tsx"),
-  ),
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/$org/library",
+      params: { org: params.org },
+      search: { section: "skills" },
+      replace: true,
+    });
+  },
 });
 
 const settingsMemoryRoute = createRoute({
-  staticData: { pageTitle: "settings.nav.memory" },
   getParentRoute: () => settingsRoute,
   path: "/memory",
-  component: lazyRouteComponent(
-    () => import("./routes/orgs/settings/memory.tsx"),
-  ),
   validateSearch: z.lazy(() =>
     z.object({ scope: z.enum(["user"]).optional() }),
   ),
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      to: "/$org/library",
+      params: { org: params.org },
+      search: { section: "memory", ...search },
+      replace: true,
+    });
+  },
 });
 
 // ============================================
@@ -1708,6 +1954,7 @@ const settingsWithChildren = settingsRoute.addChildren([
   settingsProjectsRoute,
   settingsMembersRoute,
   settingsRolesRoute,
+  settingsPermissionRequestsRoute,
   settingsSsoRoute,
   settingsProfileRoute,
 ]);
@@ -1723,6 +1970,8 @@ const agentWorkspaceWithChildren = agentWorkspaceRoute.addChildren([
   projectTasksRoute,
   projectReportsRoute,
   agentSiteEditorWithChildren,
+  agentBlogRoute,
+  agentBlogPostRoute,
   agentAutomationsRoute,
   agentAutomationRoute,
   agentSettingsRoute,
@@ -1731,11 +1980,11 @@ const agentWorkspaceWithChildren = agentWorkspaceRoute.addChildren([
   agentReleasesRoute,
   agentHostingRoute,
   agentE2eRoute,
-  agentAnalyticsRoute,
+  agentAnalyticsRedirectRoute,
   projectTaskBoardAnalyticsRoute,
   agentExperimentsRoute,
   agentCalendarRoute,
-  agentMonitorRoute,
+  agentCdnRedirectRoute,
   agentAppRoute,
   agentViewRoute,
   agentOutputFileRoute,
@@ -1744,6 +1993,8 @@ const agentWorkspaceWithChildren = agentWorkspaceRoute.addChildren([
   agentConnectSourcesRoute,
   agentLegacyProjectViewRoute,
   projectPlanRoute,
+  projectPlanOpportunityRoute,
+  projectBusinessCaseRoute,
   projectMonitoringRoute,
 ]);
 
@@ -1761,6 +2012,7 @@ const threadSessionWithChildren = threadSessionRoute.addChildren([
   libraryRoute,
   discoverRoute,
   planRoute,
+  planOpportunityRoute,
   orgMonitoringRoute,
 ]);
 
@@ -1790,11 +2042,19 @@ const routeTree = rootRoute.addChildren([
   chooseEditorRoute,
   siteEditorRoute.addChildren([siteEditorPreviewRoute, siteEditorContentRoute]),
   reportRoute,
+  inviteLinkRoute,
+  connectChannelRoute,
+  connectAppRoute,
+  connectRepoRoute,
+  connectWordpressRoute,
+  permissionRequestRoute,
   loginRoute,
   cliAuthSuccessRoute,
   resetPasswordRoute,
+  openAppRoute,
   betterAuthRoutes,
   oauthCallbackRoute,
+  oauthConsentRoute,
   oauthCallbackAiProviderRoute,
 ]);
 

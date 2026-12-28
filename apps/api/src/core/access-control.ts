@@ -13,6 +13,7 @@ import { getStudioMcpMetadata } from "@decocms/shared/registry/metadata";
 import { BASIC_USAGE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import { hasAdminRole } from "@decocms/shared/auth/roles";
 import type { BoundAuthClient } from "./studio-context";
+import type { Permission } from "../storage/types";
 
 // ============================================================================
 // Types
@@ -78,6 +79,24 @@ export class AccessControl {
   }
 
   /**
+   * The same principal with nothing granted yet. A grant is sticky, so code
+   * that runs several tools in one context needs one of these per call, or the
+   * first tool's grant lets every later `check()` through.
+   */
+  fork(): AccessControl {
+    return new AccessControl(
+      this.userId,
+      undefined,
+      this.boundAuth,
+      this.role,
+      this.connectionId,
+      undefined,
+      this.organizationId,
+      this.trustPublicPrefix,
+    );
+  }
+
+  /**
    * Set the organization id used for permission checks.
    * Called by `resolveOrgFromPath` middleware after looking up the org from
    * the URL slug, so subsequent `check()` calls forward the path-resolved org
@@ -104,6 +123,59 @@ export class AccessControl {
 
   getRole(): string | undefined {
     return this.role;
+  }
+
+  /**
+   * Whether the caller may call `resource`, without granting or throwing (a
+   * second permission inside a tool that already passed `check()`).
+   */
+  async can(resource: string): Promise<boolean> {
+    return this.checkResource(resource);
+  }
+
+  /**
+   * Whether the caller may GRANT `requested` into an API key. Every
+   * (resource, tool) in the map must be something the caller can already
+   * exercise, so a key can never be minted broader than its creator's own
+   * authority. Mirrors `checkResource`'s principal dispatch: an API-key
+   * principal is bounded by its own allowlist, admin/owner may grant anything,
+   * and any other member is bounded by their role's grants. A token narrowed
+   * by OAuth tool scopes is bounded by those scopes first, admin or not.
+   */
+  async canGrant(requested: Permission): Promise<boolean> {
+    if (!this.boundAuth) {
+      return false;
+    }
+    if (this.boundAuth.isApiKeyPrincipal) {
+      return this.boundAuth.hasPermission(requested);
+    }
+    if (!this.withinOAuthToolScopes(requested)) {
+      return false;
+    }
+    if (hasAdminRole(this.role)) {
+      return true;
+    }
+    return this.boundAuth.hasPermission(requested, {
+      organizationId: this.organizationId,
+      role: this.role,
+    });
+  }
+
+  /**
+   * Whether `requested` fits the token's OAuth tool scopes (`self:<tool>`),
+   * when it has any. Each `self` tool must be a scope by name: unlike
+   * `check()`, the scope of the tool being called doesn't count, or a token
+   * scoped to API_KEY_CREATE could mint a key for any tool. Scopes name only
+   * Studio tools, so they cover no other resource (a connection, `*`, or a
+   * reserved key) and a scoped token can grant none.
+   */
+  private withinOAuthToolScopes(requested: Permission): boolean {
+    const toolScopes = this.boundAuth?.oauthToolScopes;
+    if (!toolScopes) return true;
+    return Object.entries(requested).every(
+      ([resource, tools]) =>
+        resource === "self" && tools.every((tool) => toolScopes.has(tool)),
+    );
   }
 
   /**
@@ -223,6 +295,16 @@ export class AccessControl {
    * Better Auth grant.
    */
   private async checkMemberAccess(resource: string): Promise<boolean> {
+    // Before the role grants; matching `resource` covers HTTP routes (no tool) and renamed tools' legacy scopes.
+    const toolScopes = this.boundAuth?.oauthToolScopes;
+    if (
+      toolScopes &&
+      this.connectionId === "self" &&
+      !toolScopes.has(resource) &&
+      !(this.toolName && toolScopes.has(this.toolName))
+    ) {
+      return false;
+    }
     if (this.userId && this.role && BASIC_USAGE_TOOLS.has(resource)) {
       return true;
     }

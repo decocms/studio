@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { NAV_DESTINATION_KEYS, SETTINGS_DESTINATION } from "./nav-destinations";
+import { PROJECT_NAV_VIEW_IDS } from "@/layouts/main-panel-tabs/project-sidebar-views";
+import {
+  NAV_DESTINATION_KEYS,
+  NAV_DESTINATION_VIEW,
+  SETTINGS_DESTINATION,
+  navDestinationKeys,
+  visibleNavDestinationKeys,
+} from "./nav-destinations";
 
 /** `NavDestinationsContent` maps over `NAV_DESTINATION_KEYS`, so this constant
  *  IS the render order rather than a description of it. */
@@ -8,9 +15,9 @@ describe("NAV_DESTINATION_KEYS", () => {
     expect(NAV_DESTINATION_KEYS).toEqual([
       "overview",
       "files",
+      "monitor",
       "plan",
       "tasks",
-      "monitor",
     ]);
   });
 
@@ -29,7 +36,38 @@ describe("SETTINGS_DESTINATION", () => {
     expect(SETTINGS_DESTINATION).toBe("settings");
   });
 
-  test("is not one of the spine's rows", () => {
-    expect(NAV_DESTINATION_KEYS).not.toContain(SETTINGS_DESTINATION);
+  test("is not one of the org's rows", () => {
+    expect(navDestinationKeys(false)).not.toContain(SETTINGS_DESTINATION);
+  });
+
+  /** A project's settings left its Context, so the project spine ends on them. */
+  test("is the last of a project's rows", () => {
+    expect(navDestinationKeys(true).at(-1)).toBe(SETTINGS_DESTINATION);
+  });
+});
+
+describe("visibleNavDestinationKeys", () => {
+  /** Settings › Views lists the top rows in this same order. */
+  test("maps each row to its project view, in order", () => {
+    expect(
+      NAV_DESTINATION_KEYS.map((key) => NAV_DESTINATION_VIEW[key]),
+    ).toEqual([...PROJECT_NAV_VIEW_IDS]);
+  });
+
+  test("drops the rows a project hides, but never its Settings", () => {
+    expect(visibleNavDestinationKeys(true, new Set(["monitor"]))).toEqual([
+      "monitor",
+      SETTINGS_DESTINATION,
+    ]);
+    expect(visibleNavDestinationKeys(true, new Set())).toEqual([
+      SETTINGS_DESTINATION,
+    ]);
+  });
+
+  /** A project's choice is its own: the org's rows stay whole. */
+  test("shows every org row", () => {
+    expect(visibleNavDestinationKeys(false, new Set())).toEqual([
+      ...NAV_DESTINATION_KEYS,
+    ]);
   });
 });

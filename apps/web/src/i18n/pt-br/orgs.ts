@@ -111,7 +111,6 @@ export const orgs = {
   "orgs.connections.npxPackage": "Pacote NPX",
   "orgs.connections.openGitHubPatSettings":
     "Abrir configurações de PAT do GitHub",
-  "orgs.connections.pageTitle": "Conexões",
   "orgs.connections.saving": "Salvando...",
   "orgs.connections.searchPlaceholder": "Pesquisar uma conexão",
   "orgs.connections.sortDescription": "Descrição",
@@ -130,6 +129,11 @@ export const orgs = {
   "orgs.connections.workingDirectoryPlaceholder": "/path/to/project (opcional)",
   "orgs.members.allConnections": "Todas as conexões",
   "orgs.members.allTools": "todas as ferramentas",
+  "orgs.members.botCannotBeRemoved":
+    "O Studio gerencia membros bot; eles não podem ser removidos",
+  "orgs.members.botRole": "Bot",
+  "orgs.members.botRoleManaged":
+    "As funções de bot são gerenciadas pelo Studio",
   "orgs.members.cancel": "Cancelar",
   "orgs.members.cancelInvitation": "Cancelar Convite",
   "orgs.members.cancelInvitationDescription":

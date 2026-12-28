@@ -1,7 +1,6 @@
 import { describe, expect, it, test } from "bun:test";
 import {
   AgentKickstartPromptSchema,
-  RELEASES_MAX,
   SandboxMapSchema,
   VirtualMCPEntitySchema,
   VirtualMCPCreateDataSchema,
@@ -191,18 +190,9 @@ describe("VirtualMcpUILayoutSchema tabs", () => {
 });
 
 describe("VirtualMcpUILayoutSchema deprecated sidebarViews fallback", () => {
-  const sidebarViews = [
-    "overview",
-    "reports",
-    "board",
-    "site-editor",
-    "automations",
-    "assets",
-    "hosting",
-    "e2e",
-    "analytics",
-    "cdn",
-  ] as const;
+  /** Derived, so a view added to the enum is covered here the same day rather
+   *  than silently falling outside "every project sidebar view". */
+  const sidebarViews = VirtualMcpSidebarViewSchema.options;
 
   it("round-trips every project sidebar view", () => {
     const parsed = VirtualMcpUILayoutSchema.parse({
@@ -235,18 +225,9 @@ describe("VirtualMcpUILayoutSchema deprecated sidebarViews fallback", () => {
 });
 
 describe("metadata.sidebarViews", () => {
-  const sidebarViews = [
-    "overview",
-    "reports",
-    "board",
-    "site-editor",
-    "automations",
-    "assets",
-    "hosting",
-    "e2e",
-    "analytics",
-    "cdn",
-  ] as const;
+  /** Derived, so a view added to the enum is covered here the same day rather
+   *  than silently falling outside "every project sidebar view". */
+  const sidebarViews = VirtualMcpSidebarViewSchema.options;
 
   it("round-trips every project sidebar view on an entity", () => {
     const parsed = VirtualMCPEntitySchema.parse({
@@ -354,10 +335,11 @@ describe("metadata.sidebarViews", () => {
     ).toBe(false);
   });
 
-  it("takes every view at once (Experiments and Calendar included), no more", () => {
+  it("takes every view at once (Experiments, Calendar and Blog included), no more", () => {
     const every = [...VirtualMcpSidebarViewSchema.options];
     expect(every).toContain("experiments");
     expect(every).toContain("calendar");
+    expect(every).toContain("blog");
     expect(
       VirtualMCPUpdateDataSchema.safeParse({
         metadata: { sidebarViews: every },
@@ -488,31 +470,6 @@ test("VirtualMCPEntitySchema rejects more than 200 subAgents", () => {
     metadata: {
       instructions: null,
       subAgents: Array.from({ length: 201 }, (_, i) => `agent-${i}`),
-    },
-    connections: [],
-  });
-  expect(result.success).toBe(false);
-});
-
-test("VirtualMCPEntitySchema rejects more than RELEASES_MAX releases", () => {
-  const result = VirtualMCPEntitySchema.safeParse({
-    id: "x",
-    title: "x",
-    description: null,
-    icon: null,
-    created_at: "t",
-    updated_at: "t",
-    created_by: "u",
-    organization_id: "o",
-    status: "active",
-    pinned: false,
-    metadata: {
-      instructions: null,
-      releases: Array.from({ length: RELEASES_MAX + 1 }, (_, i) => ({
-        branch: `release-${i}`,
-        name: `Release ${i}`,
-        color: "#000000",
-      })),
     },
     connections: [],
   });

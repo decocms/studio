@@ -13,14 +13,13 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { APIRequestContext, Page } from "@playwright/test";
-import { isV8Schema } from "@decocms/shared/blocks-major";
 import {
   type DecoServeStub,
   startDecoServeStub,
 } from "../fixtures/deco-serve-stub";
 import {
   createFastPreviewProject,
-  seedStubRepo,
+  setBlocksV8Site,
   uniqueOwner,
 } from "../fixtures/fast-preview";
 import { expect, test } from "../fixtures/test";
@@ -175,15 +174,70 @@ const schemaWithPages = {
   },
 };
 
+/**
+ * The pages schema plus a listing section with a long form: enough fields to
+ * scroll, then an "Advanced" group.
+ */
+const LISTING_FIELDS = Array.from({ length: 16 }, (_, i) => `field${i + 1}`);
+const schemaWithListing = {
+  ...schemaWithPages,
+  manifest: {
+    blocks: {
+      ...schemaWithPages.manifest.blocks,
+      sections: {
+        ...schemaWithPages.manifest.blocks.sections,
+        listing: { $ref: "#/definitions/bGlzdGluZw==" },
+      },
+    },
+  },
+  schema: {
+    definitions: {
+      ...schemaWithPages.schema.definitions,
+      "bGlzdGluZw==": {
+        title: "listing",
+        type: "object",
+        required: ["__resolveType"],
+        properties: {
+          __resolveType: {
+            type: "string",
+            enum: ["listing"],
+            default: "listing",
+          },
+          ...Object.fromEntries(
+            LISTING_FIELDS.map((key, i) => [
+              key,
+              { type: "string", title: `Field ${i + 1}` },
+            ]),
+          ),
+          advanced: {
+            type: "object",
+            title: "Advanced",
+            properties: {
+              filterTitle: { type: "string", title: "Filter title" },
+              filterFacet: { type: "string", title: "Filter facet" },
+              filterValue: { type: "string", title: "Filter value" },
+              filterOrder: {
+                type: "array",
+                title: "Filter order",
+                items: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 const HERO = "home-hero";
 const heroFile = (value: object) => `${JSON.stringify(value, null, 2)}\n`;
 
 /**
- * A Blocks v8 site project: its repository's main has a `"blocksMajor": 8`
- * schema (any org; there is no flag). The page decides from main's schema,
- * which it asks the server for on open; reading it here first also writes
- * the server's cached answer (the marker), so new threads default to the
- * hosted CMS runtime.
+ * A Blocks v8 site project: an org admin turns its "Blocks v8 site" switch on
+ * (project settings), then `deco schema push` sends its `"blocksMajor": 8`
+ * schema to the hosted CMS (`PUT /api/cms/:site/schema`), which stores it.
+ * The push is refused until the switch is on, and never turns it on. No git:
+ * a v8 project's editor never reads its repository's main.
  */
 async function createV8Project(api: APIRequestContext, orgSlug: string) {
   const owner = uniqueOwner();
@@ -194,27 +248,18 @@ async function createV8Project(api: APIRequestContext, orgSlug: string) {
     connectionUrl: "http://127.0.0.1:1/unused",
     siteSlug: owner,
   });
-  await seedStubRepo(api, {
-    owner,
-    repo: "site",
-    defaultBranch: "main",
-    branches: {
-      main: {
-        files: {
-          ".deco/schema.gen.json": JSON.stringify(schema),
-        },
-      },
-    },
-  });
-  // What opening it does: main's schema over the content protocol, which
-  // the server's read turns into the project's v8 marker on the way.
-  const opened = await api.post(
-    `/api/${orgSlug}/decofile/${project.vmcpId}/main/rpc`,
-    { data: { jsonrpc: "2.0", id: 1, method: "schema.get" } },
-  );
-  expect(opened.status()).toBe(200);
-  const body = (await opened.json()) as { result: { schema: unknown } };
-  expect(isV8Schema(body.result.schema)).toBe(true);
+  const push = () =>
+    api.put(`/api/cms/${owner}/schema`, {
+      data: JSON.stringify(schema),
+      headers: { "Content-Type": "application/json" },
+    });
+  const refused = await push();
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "not_blocks_v8_site" });
+  await setBlocksV8Site(api, orgSlug, project.vmcpId, true);
+  const pushed = await push();
+  expect(pushed.status()).toBe(200);
+  expect(await pushed.json()).toMatchObject({ blocksMajor: 8 });
   return { id: project.vmcpId };
 }
 
@@ -700,6 +745,129 @@ test.describe("site editor over deco serve", () => {
       );
     } finally {
       releasePolls();
+      await stub.close();
+    }
+  });
+
+  test("re-reading the open section keeps its open groups and its scroll position", async ({
+    page,
+  }) => {
+    const LISTING = "home-listing";
+    const listing = { __resolveType: "listing", field1: "First" };
+    const stub = await startStub(undefined, schemaWithListing, {
+      "pages-home.json": heroFile({
+        __resolveType: "page",
+        name: "Home",
+        path: "/",
+        sections: [{ __resolveType: LISTING }],
+      }),
+      [`${LISTING}.json`]: heroFile(listing),
+    });
+    try {
+      await page.setViewportSize({ width: 1440, height: 800 });
+      await page.goto(linkOf(stub));
+      await expect(page.getByTestId("content-version-badge")).toHaveText("v8", {
+        timeout: 30_000,
+      });
+      const blocks = page.getByTestId("blocks-panel");
+      await blocks
+        .getByRole("button", { name: /home.?listing/i })
+        .first()
+        .click({ timeout: 60_000 });
+      await expect(blocks.getByLabel("Field 1", { exact: true })).toHaveValue(
+        "First",
+        { timeout: 30_000 },
+      );
+      const advanced = blocks.getByRole("button", { name: "Advanced" });
+      await advanced.click();
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+
+      // Down at the Advanced group, focus out of the form: a re-read waits
+      // while the user is in it.
+      const form = blocks
+        .locator("[data-slot=scroll-area-viewport]")
+        .filter({ has: page.getByLabel("Field 1", { exact: true }) })
+        .last();
+      await form.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await page.evaluate(() =>
+        (document.activeElement as HTMLElement)?.blur(),
+      );
+      const scrolled = await form.evaluate((el) => el.scrollTop);
+      expect(scrolled).toBeGreaterThan(0);
+
+      // Another writer changes the section: the form re-reads it.
+      await stub.writeFile(
+        `${LISTING}.json`,
+        heroFile({ ...listing, field2: "Changed on disk" }),
+      );
+      await expect(blocks.getByLabel("Field 2", { exact: true })).toHaveValue(
+        "Changed on disk",
+        { timeout: 30_000 },
+      );
+
+      // Same group open, same place in the form.
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => form.evaluate((el) => el.scrollTop))
+        .toBe(scrolled);
+    } finally {
+      await stub.close();
+    }
+  });
+
+  test("leaving a list item goes back to where the form was", async ({
+    page,
+  }) => {
+    const LISTING = "home-listing";
+    const stub = await startStub(undefined, schemaWithListing, {
+      "pages-home.json": heroFile({
+        __resolveType: "page",
+        name: "Home",
+        path: "/",
+        sections: [{ __resolveType: LISTING }],
+      }),
+      [`${LISTING}.json`]: heroFile({ __resolveType: "listing" }),
+    });
+    try {
+      await page.setViewportSize({ width: 1440, height: 800 });
+      await page.goto(linkOf(stub));
+      await expect(page.getByTestId("content-version-badge")).toHaveText("v8", {
+        timeout: 30_000,
+      });
+      const blocks = page.getByTestId("blocks-panel");
+      await blocks
+        .getByRole("button", { name: /home.?listing/i })
+        .first()
+        .click({ timeout: 60_000 });
+      await expect(blocks.getByLabel("Field 1", { exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      const advanced = blocks.getByRole("button", { name: "Advanced" });
+      await advanced.click();
+      const form = blocks
+        .locator("[data-slot=scroll-area-viewport]")
+        .filter({ has: page.getByLabel("Field 1", { exact: true }) })
+        .last();
+      await form.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      const scrolled = await form.evaluate((el) => el.scrollTop);
+      expect(scrolled).toBeGreaterThan(0);
+
+      // Add an item to the list at the bottom: its form opens at the top.
+      await blocks.getByRole("button", { name: "Add item" }).click();
+      const item = blocks.getByLabel("Item 1", { exact: true });
+      await item.fill("Pants");
+
+      // Back to the section: the same place, the group still open.
+      await blocks.getByRole("button", { name: "Back" }).click();
+      await expect(advanced).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => form.evaluate((el) => el.scrollTop))
+        .toBe(scrolled);
+    } finally {
       await stub.close();
     }
   });

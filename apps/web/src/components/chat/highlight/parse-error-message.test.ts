@@ -1,5 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { parseErrorMessage } from "./parse-error-message";
+import { parseErrorMessage, planAuthErrorDetails } from "./parse-error-message";
+
+describe("planAuthErrorDetails", () => {
+  test("returns the API's text without the marker for a rejected plan", () => {
+    const raw =
+      "[PLAN_AUTH] Your linked Claude plan was rejected: its token expired " +
+      "or was revoked. Provider error: API Error: 401 OAuth access token has been revoked";
+    expect(planAuthErrorDetails(raw)).toBe(raw.slice("[PLAN_AUTH] ".length));
+  });
+
+  test("finds the marker behind the persisted `Error: ` prefix", () => {
+    expect(planAuthErrorDetails("Error: [PLAN_AUTH] rejected")).toBe(
+      "rejected",
+    );
+  });
+
+  test("is null for any other error, including a plain 401", () => {
+    expect(
+      planAuthErrorDetails("API Error: 401 token authentication failed"),
+    ).toBeNull();
+  });
+});
 
 describe("parseErrorMessage", () => {
   test("surfaces sandbox bring-up failures with a specific summary, not the generic timeout text", () => {

@@ -1,33 +1,23 @@
 /**
- * One metric's day, drawn the way observability dashboards draw each kind of
- * signal (Grafana, Datadog, Vercel, Sentry):
+ * One Overview number opened up: its day per hour with axes, each reference
+ * day (D-1, W-1, Y-1) with its total and how today compares, the order
+ * monitor's warning-to-alert band, the projection to midnight, a target when
+ * the metric has one, and the day's deploys and rollouts.
  *
- *   - orders are a line per 15 minutes that runs on dashed to midnight as
- *     the day's projection, like the order monitor's, with each reference day
- *     the reader turns on (D-1, W-1, Y-1) as its own grey line over the whole
- *     day, styled like its toggle;
- *   - other counts (errors, cancellations) are few per 15 minutes, so they are
- *     bars per hour, each with the reference day's hour as a tick across it:
- *     a bar past its tick is the story, and a spike turns red;
- *   - volume (audience) is a smoothed area over yesterday;
- *   - a rate (conversion) is a smoothed line inside a grey band of what is
- *     normal for the time of day, so "is this odd?" is answered by whether
- *     the line leaves the band;
- *   - a latency is a smoothed line under its target, the area above the
- *     target tinted, like a Grafana threshold.
+ *   - orders are a line that runs on dashed to midnight as the projection;
+ *   - sparse counts (cancellations, errors) are bars, each with the reference
+ *     hour as a tick across it, and a spike turns red;
+ *   - a rate (conversion) sits inside a grey band of what is normal for the
+ *     hour;
+ *   - a latency sits under its target, the area above it tinted.
  *
- * Every chart on the page shares one crosshair (`syncId`), so hovering 13:15
- * on one shows 13:15 on all; only the chart under the pointer opens its
- * tooltip, the others just draw the line. Deploys and rollouts are hairlines through the
- * plot under a marker above it (a commit, or a flag for a rollout, tinted by
- * what it did); changes close together share one marker with a count. Pointing
- * at a marker lights its line on every chart and shades the hour after, the
- * hour its verdict is measured on. The page toggles them all at once.
+ * Deploys are hairlines under a marker above the plot; pointing at one lights
+ * its line. They say what shipped and when, never what it did: an hour of
+ * orders can't tell a deploy's effect from the day's own swings.
  */
 
-import { createContext, type ReactNode, useContext, useState } from "react";
-import { Link, type LinkProps } from "@tanstack/react-router";
-import { Flag01, GitCommit, Plus } from "@untitledui/icons";
+import { type ReactNode, useState } from "react";
+import { Flag01, GitCommit, XClose } from "@untitledui/icons";
 import {
   Area,
   Bar,
@@ -41,6 +31,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { Button } from "@decocms/ui/components/button.tsx";
 import { ChartContainer, ChartTooltip } from "@decocms/ui/components/chart.tsx";
 import {
   Popover,
@@ -52,7 +43,6 @@ import {
   ToggleGroupItem,
 } from "@decocms/ui/components/toggle-group.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { IntegrationIcon } from "@/components/integration-icon";
 import { useT, type TFunction } from "@/i18n/use-t.ts";
 import {
   formatCount,
@@ -60,45 +50,26 @@ import {
   relativeChange,
 } from "@/layouts/main-panel-tabs/monitor-v8";
 import { AXIS_TICK, MetricCard } from "@/layouts/task-board/analytics-sections";
-import {
-  BUCKET_MINUTES,
-  BUCKETS_PER_DAY,
-  COMPARISONS,
-  type ChangeKind,
-  type Comparison,
-  type Deploy,
-  type DeployVerdict,
-  type Kpi,
-  type KpiId,
-  type MetricPoint,
+import type {
+  ChangeKind,
+  Comparison,
+  Deploy,
+  Kpi,
+  KpiId,
+  MetricPoint,
 } from "./board";
-import { ConnectButton, FADED } from "./locked";
-import { Trend, verdictName } from "./parts";
-import { connectLabel } from "./sources-panel";
+import { fmtInt } from "./analytics/panels";
+import { Trend } from "./parts";
 
 const COLOR_TODAY = "var(--chart-1)";
 const COLOR_REFERENCE = "var(--muted-foreground)";
 const Y_AXIS_WIDTH = 44;
-export const SYNC_ID = "monitor-metrics";
-
-/**
- * Whether the pointer is over this chart. The crosshair is shared across the
- * page, and recharts would open every synced chart's tooltip with it; only
- * the one being pointed at should.
- */
-export function usePointer() {
-  const [over, setOver] = useState(false);
-  return {
-    over,
-    bind: {
-      onMouseEnter: () => setOver(true),
-      onMouseLeave: () => setOver(false),
-    },
-  };
-}
-export const HOUR_TICKS = [0, 3, 6, 9, 12, 15, 18, 21].map(
-  (h) => (h * 60) / BUCKET_MINUTES,
-);
+const COMPARISONS: readonly Comparison[] = ["d1", "w1", "y1"];
+const BUCKETS_PER_HOUR = 12;
+/** No 00:00 at the left edge, where its label would be cut. */
+const HOUR_TICKS = [3, 6, 9, 12, 15, 18, 21, 24];
+/** How far a rate may sit from the reference hour and still be normal. */
+const NORMAL_WIDTH = 0.1;
 
 type Shape = "lines" | "bars" | "area" | "band" | "threshold";
 
@@ -107,8 +78,22 @@ const SHAPE: Record<KpiId, Shape> = {
   errors: "bars",
   cancellations: "bars",
   audience: "area",
+  pageviews: "area",
   conversion: "band",
   latency: "threshold",
+};
+
+/** Rates and latencies average over the hour; counts add up. */
+const isRate = (shape: Shape) => shape === "band" || shape === "threshold";
+
+const BETTER: Record<KpiId, "up" | "down"> = {
+  orders: "up",
+  conversion: "up",
+  audience: "up",
+  pageviews: "up",
+  latency: "down",
+  errors: "down",
+  cancellations: "down",
 };
 
 /** How each reference day is drawn, on the chart and on its toggle alike. */
@@ -121,9 +106,15 @@ const REFERENCE_STROKE: Record<
   y1: { dash: "1 3", opacity: 0.9 },
 };
 
-/** A short sample of a reference day's line, for its toggle and tooltip. */
-function ReferenceSwatch({ comparison }: { comparison: Comparison }) {
-  const stroke = REFERENCE_STROKE[comparison];
+function Swatch({
+  color,
+  dash,
+  opacity = 1,
+}: {
+  color: string;
+  dash?: string;
+  opacity?: number;
+}) {
   return (
     <svg
       width="14"
@@ -137,68 +128,25 @@ function ReferenceSwatch({ comparison }: { comparison: Comparison }) {
         x2="14"
         y1="3"
         y2="3"
-        stroke={COLOR_REFERENCE}
-        strokeOpacity={stroke.opacity}
-        strokeWidth={1.5}
-        strokeDasharray={stroke.dash}
+        stroke={color}
+        strokeOpacity={opacity}
+        strokeWidth={2}
+        strokeDasharray={dash}
         strokeLinecap="round"
       />
     </svg>
   );
 }
 
-/** The dashed purple of the day's projection. */
-function ProjectionSwatch() {
-  return (
-    <svg
-      width="14"
-      height="6"
-      viewBox="0 0 14 6"
-      aria-hidden
-      className="size-auto shrink-0"
-    >
-      <line
-        x1="0"
-        x2="14"
-        y1="3"
-        y2="3"
-        stroke={COLOR_TODAY}
-        strokeWidth={2}
-        strokeDasharray="3 2"
-      />
-    </svg>
-  );
-}
+const ReferenceSwatch = ({ comparison }: { comparison: Comparison }) => (
+  <Swatch
+    color={COLOR_REFERENCE}
+    dash={REFERENCE_STROKE[comparison].dash}
+    opacity={REFERENCE_STROKE[comparison].opacity}
+  />
+);
 
-const BETTER: Record<KpiId, "up" | "down"> = {
-  orders: "up",
-  conversion: "up",
-  audience: "up",
-  latency: "down",
-  errors: "down",
-  cancellations: "down",
-};
-
-function kpiLabel(id: KpiId, t: TFunction): string {
-  switch (id) {
-    case "orders":
-      return t("monitor.kpi.orders");
-    case "conversion":
-      return t("monitor.kpi.conversion");
-    case "audience":
-      return t("monitor.kpi.audience");
-    case "latency":
-      return t("monitor.kpi.latency");
-    case "errors":
-      return t("monitor.kpi.errors");
-    case "cancellations":
-      return t("monitor.kpi.cancellations");
-    default: {
-      const unhandled: never = id;
-      return unhandled;
-    }
-  }
-}
+const ProjectionSwatch = () => <Swatch color={COLOR_TODAY} dash="3 2" />;
 
 function comparisonLabel(c: Comparison, t: TFunction): string {
   switch (c) {
@@ -215,74 +163,29 @@ function comparisonLabel(c: Comparison, t: TFunction): string {
   }
 }
 
-function comparisonShort(c: Comparison): string {
-  switch (c) {
-    case "d1":
-      return "D-1";
-    case "w1":
-      return "W-1";
-    case "y1":
-      return "Y-1";
-    default: {
-      const unhandled: never = c;
-      return unhandled;
-    }
-  }
-}
+const COMPARISON_SHORT: Record<Comparison, string> = {
+  d1: "D-1",
+  w1: "W-1",
+  y1: "Y-1",
+};
 
-/** The headline figure: a day's total, or a rate or latency right now. */
+/** The headline figure: a day's total, or a rate (a share) or a latency. */
 function formatValue(id: KpiId, value: number): string {
-  switch (id) {
-    case "orders":
-    case "audience":
-    case "errors":
-    case "cancellations":
-      return formatCount(Math.round(value));
-    case "conversion":
-      return `${(value * 100).toFixed(2)}%`;
-    case "latency":
-      return formatMs(value);
-    default: {
-      const unhandled: never = id;
-      return unhandled;
-    }
-  }
+  if (id === "conversion") return `${(value * 100).toFixed(2)}%`;
+  if (id === "latency") return formatMs(value);
+  return fmtInt(value);
 }
 
-/** A plotted value: a count per interval, a percentage, milliseconds. */
+/** A plotted value: a rate's points are already percentages. */
 function formatPoint(id: KpiId, value: number): string {
-  switch (id) {
-    case "orders":
-    case "audience":
-    case "errors":
-    case "cancellations":
-      return formatCount(Math.round(value));
-    case "conversion":
-      return `${value.toFixed(2)}%`;
-    case "latency":
-      return formatMs(value);
-    default: {
-      const unhandled: never = id;
-      return unhandled;
-    }
-  }
+  if (id === "conversion") return `${value.toFixed(2)}%`;
+  return formatValue(id, value);
 }
 
 function formatTick(id: KpiId, value: number): string {
-  switch (id) {
-    case "orders":
-    case "audience":
-    case "errors":
-    case "cancellations":
-    case "latency":
-      return formatCount(value);
-    case "conversion":
-      return `${Number(value.toFixed(2))}%`;
-    default: {
-      const unhandled: never = id;
-      return unhandled;
-    }
-  }
+  return id === "conversion"
+    ? `${Number(value.toFixed(2))}%`
+    : formatCount(value);
 }
 
 /** Round axis ends and steps (1, 2, 2.5, 5 × 10ⁿ), so ticks read at a glance. */
@@ -301,102 +204,64 @@ function niceScale(lo: number, hi: number, count = 4) {
   return { domain: [min, max] as [number, number], ticks };
 }
 
-/** The day so far plus an hour, so today fills the plot instead of half of it. */
-export const domainEnd = (lastBucket: number) =>
-  Math.min(BUCKETS_PER_DAY - 1, lastBucket + 60 / BUCKET_MINUTES);
-
-export const bucketTime = (bucket: number) => {
-  const minutes = Math.round(bucket * BUCKET_MINUTES);
-  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+const hourLabel = (hour: number) => {
+  const minutes = Math.round(hour * 60);
+  return `${String(Math.floor(minutes / 60) % 24).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 };
 
 interface PlotPoint {
-  bucket: number;
+  /** The middle of the hour, so a bar or point sits inside its hour. */
+  x: number;
+  hour: number;
   value: number | null;
-  reference: number | null;
-  /** Where the day is heading, past now; also on the last point so it joins. */
+  /** Where the day is heading, past now; also on the last hour so it joins. */
   projected: number | null;
-  /** Every reference day at this point, for charts that draw several. */
   refs: Record<Comparison, number | null>;
-  /** The normal range, for a rate. */
+  /** The order monitor's warning-to-alert range, or a rate's normal range. */
   band: [number, number] | null;
 }
 
-const BAR_BUCKETS = 15 / BUCKET_MINUTES;
-const HOUR_BUCKETS = 60 / BUCKET_MINUTES;
-/** Counts, summed per 15 minutes rather than smoothed. */
-const perQuarter = (shape: Shape) => shape === "bars" || shape === "lines";
-/** The window a count is summed over: an hour for sparse bars, else 15 min. */
-const windowOf = (shape: Shape) =>
-  shape === "bars" ? HOUR_BUCKETS : BAR_BUCKETS;
-const SMOOTH_BUCKETS = 30 / BUCKET_MINUTES;
-/** How far a rate may sit from the same time yesterday and still be normal. */
-const BAND_WIDTH = 0.1;
-
-const mean = (values: number[]) =>
-  values.length === 0
-    ? null
-    : values.reduce((a, b) => a + b, 0) / values.length;
-
-/** Counts, summed per window (15 minutes unless told otherwise). */
-function perQuarterHour(
+/** The points by hour of the local day: counts add up, rates average. */
+export function byHour(
   points: readonly MetricPoint[],
-  comparison: Comparison,
-  size: number = BAR_BUCKETS,
-): PlotPoint[] {
-  const groups = new Map<number, MetricPoint[]>();
+  rate: boolean,
+): Omit<PlotPoint, "projected">[] {
+  const hours = new Map<number, MetricPoint[]>();
   for (const p of points) {
-    const key = Math.floor(p.bucket / size);
-    groups.set(key, [...(groups.get(key) ?? []), p]);
+    const h = Math.floor(p.bucket / BUCKETS_PER_HOUR);
+    hours.set(h, [...(hours.get(h) ?? []), p]);
   }
-  return [...groups.entries()].map(([key, group]) => {
-    const sumOf = (k: "value" | Comparison) =>
-      group.every((p) => p[k] === null)
-        ? null
-        : group.reduce((n, p) => n + (p[k] ?? 0), 0);
-    return {
-      bucket: key * size + (size - 1) / 2,
-      value: sumOf("value"),
-      reference: sumOf(comparison),
-      projected: null,
-      refs: { d1: sumOf("d1"), w1: sumOf("w1"), y1: sumOf("y1") },
-      band: null,
-    };
-  });
+  return [...hours.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([hour, group]) => {
+      const fold = (pick: (p: MetricPoint) => number | null | undefined) => {
+        const vs = group.flatMap((p) => {
+          const v = pick(p);
+          return v === null || v === undefined ? [] : [v];
+        });
+        if (vs.length === 0) return null;
+        const total = vs.reduce((a, b) => a + b, 0);
+        return rate ? total / vs.length : total;
+      };
+      const lo = fold((p) => p.band && Math.min(...p.band));
+      const hi = fold((p) => p.band && Math.max(...p.band));
+      return {
+        x: hour + 0.5,
+        hour,
+        value: fold((p) => p.value),
+        refs: {
+          d1: fold((p) => p.d1),
+          w1: fold((p) => p.w1),
+          y1: fold((p) => p.y1),
+        },
+        band: lo !== null && hi !== null ? [lo, hi] : null,
+      };
+    });
 }
 
-/** Levels and volumes, as a trailing 30-minute mean (never waits on the future). */
-function smoothed(
-  points: readonly MetricPoint[],
-  band: boolean,
-  comparison: Comparison,
-): PlotPoint[] {
-  return points.map((p, i) => {
-    const window = points.slice(Math.max(0, i - SMOOTH_BUCKETS + 1), i + 1);
-    const pick = (k: "value" | Comparison) =>
-      mean(window.flatMap((w) => (w[k] === null ? [] : [w[k]])));
-    const reference = pick(comparison);
-    return {
-      bucket: p.bucket,
-      value: pick("value"),
-      reference,
-      projected: null,
-      refs: { d1: pick("d1"), w1: pick("w1"), y1: pick("y1") },
-      band:
-        band && reference !== null
-          ? [reference * (1 - BAND_WIDTH), reference * (1 + BAND_WIDTH)]
-          : null,
-    };
-  });
-}
-
-/** Where a change falls on the day's axis: its minutes since local midnight. */
-function changeBucket(change: Deploy, dayStart: number): number {
-  return Math.max(
-    0,
-    Math.round((Date.parse(change.at) - dayStart) / 60_000 / BUCKET_MINUTES),
-  );
-}
+/** Where a change falls on the day's axis, in hours since local midnight. */
+const changeHour = (change: Deploy, dayStart: number) =>
+  Math.max(0, (Date.parse(change.at) - dayStart) / 3_600_000);
 
 /**
  * The reference hour as a tick across its bar, like a bullet chart. A fixed
@@ -418,50 +283,8 @@ function ReferenceTick(props: { cx?: number; cy?: number }) {
   );
 }
 
-/** The changes the reader is pointing at, lit on every chart on the page. */
-const ChangeFocus = createContext<{
-  focused: readonly string[];
-  setFocused: (ids: readonly string[]) => void;
-}>({ focused: [], setFocused: () => {} });
-
-export function ChangeFocusProvider({ children }: { children: ReactNode }) {
-  const [focused, setFocused] = useState<readonly string[]>([]);
-  return (
-    <ChangeFocus.Provider value={{ focused, setFocused }}>
-      {children}
-    </ChangeFocus.Provider>
-  );
-}
-
-/** The hour a deploy's verdict is measured on. */
-const HOUR_AFTER = 60 / BUCKET_MINUTES;
-
-const VERDICT_RANK: Record<DeployVerdict, number> = {
-  regression: 3,
-  improvement: 2,
-  settling: 1,
-  neutral: 0,
-  unmeasured: 0,
-};
-
-const VERDICT_TINT: Record<DeployVerdict, string> = {
-  regression: "var(--destructive)",
-  improvement: "var(--success)",
-  settling: "var(--muted-foreground)",
-  neutral: "var(--muted-foreground)",
-  unmeasured: "var(--muted-foreground)",
-};
-
-const VERDICT_BADGE: Record<DeployVerdict, string> = {
-  regression: "bg-destructive/10 text-destructive",
-  improvement: "bg-success/10 text-success",
-  settling: "bg-muted text-muted-foreground",
-  neutral: "bg-muted text-muted-foreground",
-  unmeasured: "bg-muted text-muted-foreground",
-};
-
 interface ChangeGroup {
-  bucket: number;
+  hour: number;
   changes: Deploy[];
 }
 
@@ -474,29 +297,20 @@ function groupChanges(
   const gap = end * 0.025;
   const groups: ChangeGroup[] = [];
   const sorted = [...changes].sort(
-    (a, b) => changeBucket(a, dayStart) - changeBucket(b, dayStart),
+    (a, b) => changeHour(a, dayStart) - changeHour(b, dayStart),
   );
   for (const change of sorted) {
-    const bucket = changeBucket(change, dayStart);
+    const hour = changeHour(change, dayStart);
     const last = groups.at(-1);
-    const lastBucket = last
-      ? changeBucket(last.changes.at(-1) as Deploy, dayStart)
-      : null;
-    if (last && lastBucket !== null && bucket - lastBucket <= gap) {
+    const lastChange = last?.changes.at(-1);
+    if (last && lastChange && hour - changeHour(lastChange, dayStart) <= gap) {
       last.changes.push(change);
     } else {
-      groups.push({ bucket, changes: [change] });
+      groups.push({ hour, changes: [change] });
     }
   }
   return groups;
 }
-
-const worstVerdict = (changes: readonly Deploy[]): DeployVerdict =>
-  changes.reduce<DeployVerdict>(
-    (worst, c) =>
-      VERDICT_RANK[c.verdict] > VERDICT_RANK[worst] ? c.verdict : worst,
-    "neutral",
-  );
 
 function KindIcon({ kind, size }: { kind: ChangeKind; size: number }) {
   return kind === "rollout" ? (
@@ -518,14 +332,6 @@ function ChangeCard({ change, time }: { change: Deploy; time: string }) {
             : t("monitor.chart.deploy")}{" "}
           · {time}
         </span>
-        <span
-          className={cn(
-            "ml-auto rounded-full px-1.5 py-px text-[11px] font-medium",
-            VERDICT_BADGE[change.verdict],
-          )}
-        >
-          {verdictName(change.verdict, t)}
-        </span>
       </div>
       <p className="text-sm leading-snug font-medium text-foreground">
         {change.message}
@@ -533,29 +339,11 @@ function ChangeCard({ change, time }: { change: Deploy; time: string }) {
       <p className="text-meta">
         {change.author} · {change.projectTitle}
       </p>
-      {change.impact.length > 0 && (
-        <div className="mt-1 flex flex-col gap-1 border-t border-border/50 pt-2">
-          <span className="text-meta">{t("monitor.chart.hourAfter")}</span>
-          <div className="flex flex-wrap gap-x-3 gap-y-1">
-            {change.impact.map((i) => (
-              <Trend
-                key={i.metric}
-                change={i.change}
-                better={BETTER[i.metric]}
-                reference={kpiLabel(i.metric, t)}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
 
-/**
- * A marker's card, opened by pointing at it or focusing it, on this chart
- * only: the line it lights is shared, the card is not.
- */
+/** A marker's card, opened by pointing at the marker or focusing it. */
 function ChangeMarker({
   trigger,
   onOpenChange,
@@ -594,32 +382,33 @@ function ChangeMarker({
 
 /**
  * The markers above the plot, aligned with its x axis: a commit for a deploy,
- * a flag for a rollout, tinted by the verdict; a count where several meet.
+ * a flag for a rollout; a count where several meet.
  */
 function ChangeLane({
   changes,
   dayStart,
   end,
+  focused,
+  onFocus,
 }: {
   changes: readonly Deploy[];
   dayStart: number;
   end: number;
+  focused: readonly string[];
+  onFocus: (ids: readonly string[]) => void;
 }) {
   const t = useT();
-  const { focused, setFocused } = useContext(ChangeFocus);
   return (
     <div className="relative h-5" style={{ marginRight: Y_AXIS_WIDTH }}>
       {groupChanges(changes, dayStart, end).map((group) => {
         const ids = group.changes.map((c) => c.id);
         const first = group.changes[0] as Deploy;
-        const verdict = worstVerdict(group.changes);
         const rollout = group.changes.some((c) => c.kind === "rollout");
         const lit = ids.some((id) => focused.includes(id));
-        const time = bucketTime(group.bucket);
         return (
           <ChangeMarker
             key={first.id}
-            onOpenChange={(open) => setFocused(open ? ids : [])}
+            onOpenChange={(open) => onFocus(open ? ids : [])}
             trigger={
               <button
                 type="button"
@@ -627,22 +416,20 @@ function ChangeLane({
                   group.changes.length > 1
                     ? t("monitor.chart.changesAt", {
                         count: String(group.changes.length),
-                        time,
+                        time: hourLabel(group.hour),
                       })
                     : first.message
                 }
                 className={cn(
                   "focus-ring absolute top-0 flex h-5 min-w-5 -translate-x-1/2 items-center justify-center gap-0.5 rounded-full border px-1 text-[10px] leading-none font-medium shadow-xs transition-transform",
-                  verdict === "regression"
-                    ? "border-destructive/30 bg-destructive/10 text-destructive"
-                    : verdict === "improvement"
-                      ? "border-success/30 bg-success/10 text-success"
-                      : rollout
-                        ? "border-foreground bg-foreground text-background"
-                        : "border-border bg-background text-muted-foreground",
+                  rollout
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border bg-background text-muted-foreground",
                   lit && "z-10 scale-110",
                 )}
-                style={{ left: `${(group.bucket / end) * 100}%` }}
+                style={{
+                  left: `${(Math.min(group.hour, end) / end) * 100}%`,
+                }}
               >
                 <KindIcon kind={rollout ? "rollout" : "deploy"} size={11} />
                 {group.changes.length > 1 && (
@@ -656,7 +443,7 @@ function ChangeLane({
                 <div key={change.id} className="py-2 first:pt-0 last:pb-0">
                   <ChangeCard
                     change={change}
-                    time={bucketTime(changeBucket(change, dayStart))}
+                    time={hourLabel(changeHour(change, dayStart))}
                   />
                 </div>
               ))}
@@ -668,128 +455,109 @@ function ChangeLane({
   );
 }
 
+function TooltipRow({
+  mark,
+  label,
+  value,
+}: {
+  mark: ReactNode;
+  label: string;
+  value: string;
+}) {
+  return (
+    <div className="flex items-center gap-1.5 text-xs">
+      {mark}
+      <span className="text-muted-foreground">{label}</span>
+      <span className="tnum ml-auto pl-3 font-medium">{value}</span>
+    </div>
+  );
+}
+
 function PointTooltip({
   active,
   payload,
   kpi,
-  shape,
+  shown,
+  bandLabel,
   changes,
   dayStart,
-  comparison,
-  shown,
-  hourly,
 }: {
   active?: boolean;
   payload?: { payload?: PlotPoint }[];
   kpi: Kpi;
-  shape: Shape;
+  shown: readonly Comparison[];
+  bandLabel: string;
   changes: readonly Deploy[];
   dayStart: number;
-  comparison: Comparison;
-  shown: readonly Comparison[];
-  /** Each point is an hour's total, so the window it covers is the hour. */
-  hourly: boolean;
 }) {
   const t = useT();
   const point = payload?.[0]?.payload;
   if (!active || !point) return null;
-  const size = shape === "lines" && hourly ? HOUR_BUCKETS : windowOf(shape);
-  const from = Math.floor(point.bucket / size) * size;
   const near = changes.filter(
-    (c) =>
-      Math.abs(
-        changeBucket(c, dayStart) -
-          (perQuarter(shape) ? from + (size - 1) / 2 : point.bucket),
-      ) <= (perQuarter(shape) ? size / 2 + 0.5 : 1),
+    (c) => Math.floor(changeHour(c, dayStart)) === point.hour,
   );
-  const span = perQuarter(shape)
-    ? t("monitor.chart.range", {
-        from: bucketTime(from),
-        to: bucketTime(from + size),
-      })
-    : bucketTime(point.bucket);
   return (
-    <div className="min-w-44 rounded-lg border bg-background px-3 py-2 shadow-md">
-      <div className="mb-1 text-xs text-muted-foreground">{span}</div>
+    <div className="min-w-48 rounded-lg border bg-background px-3 py-2 shadow-md">
+      <div className="mb-1 text-xs text-muted-foreground">
+        {t("monitor.chart.range", {
+          from: hourLabel(point.hour),
+          to: hourLabel(point.hour + 1),
+        })}
+      </div>
       <div className="flex flex-col gap-1">
-        {point.value === null && point.projected !== null && (
-          <div className="flex items-center gap-1.5 text-xs">
-            <ProjectionSwatch />
-            <span className="text-muted-foreground">
-              {t("monitor.chart.projection")}
-            </span>
-            <span className="tnum ml-auto pl-3 font-medium">
-              {formatPoint(kpi.id, point.projected)}
-            </span>
-          </div>
-        )}
-        {point.value !== null && (
-          <div className="flex items-center gap-1.5 text-xs">
-            <span
-              className="size-2 shrink-0 rounded-full"
-              style={{ backgroundColor: COLOR_TODAY }}
-            />
-            <span className="text-muted-foreground">
-              {t("monitor.chart.today")}
-            </span>
-            <span className="tnum ml-auto pl-3 font-medium">
-              {formatPoint(kpi.id, point.value)}
-            </span>
-          </div>
-        )}
-        {shape === "lines" ? (
-          shown.map((c) =>
-            point.refs[c] === null ? null : (
-              <div key={c} className="flex items-center gap-1.5 text-xs">
-                <ReferenceSwatch comparison={c} />
-                <span className="text-muted-foreground">
-                  {comparisonLabel(c, t)}
-                </span>
-                <span className="tnum ml-auto pl-3 font-medium">
-                  {formatPoint(kpi.id, point.refs[c])}
-                </span>
-              </div>
-            ),
-          )
-        ) : point.band ? (
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="size-2 shrink-0 rounded-sm bg-muted-foreground/30" />
-            <span className="text-muted-foreground">
-              {t("monitor.chart.normal")}
-            </span>
-            <span className="tnum ml-auto pl-3 font-medium">
-              {t("monitor.chart.range", {
-                from: formatPoint(kpi.id, point.band[0]),
-                to: formatPoint(kpi.id, point.band[1]),
-              })}
-            </span>
-          </div>
-        ) : (
-          point.reference !== null && (
-            <div className="flex items-center gap-1.5 text-xs">
+        {point.value !== null ? (
+          <TooltipRow
+            mark={
               <span
                 className="size-2 shrink-0 rounded-full"
-                style={{ backgroundColor: COLOR_REFERENCE }}
+                style={{ backgroundColor: COLOR_TODAY }}
               />
-              <span className="text-muted-foreground">
-                {comparisonLabel(comparison, t)}
-              </span>
-              <span className="tnum ml-auto pl-3 font-medium">
-                {formatPoint(kpi.id, point.reference)}
-              </span>
-            </div>
+            }
+            label={t("monitor.chart.today")}
+            value={formatPoint(kpi.id, point.value)}
+          />
+        ) : (
+          point.projected !== null && (
+            <TooltipRow
+              mark={<ProjectionSwatch />}
+              label={t("monitor.chart.projection")}
+              value={formatPoint(kpi.id, point.projected)}
+            />
           )
         )}
+        {shown.map((c) => {
+          const v = point.refs[c];
+          return (
+            v !== null && (
+              <TooltipRow
+                key={c}
+                mark={<ReferenceSwatch comparison={c} />}
+                label={comparisonLabel(c, t)}
+                value={formatPoint(kpi.id, v)}
+              />
+            )
+          );
+        })}
+        {point.band && (
+          <TooltipRow
+            mark={
+              <span className="size-2 shrink-0 rounded-sm bg-muted-foreground/30" />
+            }
+            label={bandLabel}
+            value={t("monitor.chart.range", {
+              from: formatPoint(kpi.id, point.band[0]),
+              to: formatPoint(kpi.id, point.band[1]),
+            })}
+          />
+        )}
         {kpi.threshold !== undefined && (
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="h-0 w-2 shrink-0 border-t border-dashed border-destructive" />
-            <span className="text-muted-foreground">
-              {t("monitor.chart.target")}
-            </span>
-            <span className="tnum ml-auto pl-3 font-medium">
-              {formatPoint(kpi.id, kpi.threshold)}
-            </span>
-          </div>
+          <TooltipRow
+            mark={
+              <span className="h-0 w-2 shrink-0 border-t border-dashed border-destructive" />
+            }
+            label={t("monitor.chart.target")}
+            value={formatPoint(kpi.id, kpi.threshold)}
+          />
         )}
       </div>
       {near.length > 0 && (
@@ -799,14 +567,11 @@ function PointTooltip({
               key={change.id}
               className="flex items-center gap-1.5 text-xs text-muted-foreground"
             >
-              <span
-                className="shrink-0"
-                style={{ color: VERDICT_TINT[change.verdict] }}
-              >
+              <span className="shrink-0">
                 <KindIcon kind={change.kind} size={12} />
               </span>
               <span className="tnum">
-                {bucketTime(changeBucket(change, dayStart))}
+                {hourLabel(changeHour(change, dayStart))}
               </span>
               <span className="max-w-52 truncate text-foreground">
                 {change.message}
@@ -822,36 +587,28 @@ function PointTooltip({
 function Legend({
   kpi,
   shape,
-  comparison,
+  shown,
   projection,
-  hourly,
+  bandLabel,
+  hasBand,
 }: {
   kpi: Kpi;
   shape: Shape;
-  comparison: Comparison;
+  shown: readonly Comparison[];
   projection: boolean;
-  /** The points are whole hours, as the order monitor's live ones are. */
-  hourly: boolean;
+  bandLabel: string;
+  hasBand: boolean;
 }) {
   const t = useT();
   return (
     <div className="text-meta flex flex-wrap items-center gap-x-3 gap-y-1">
       <span className="flex items-center gap-1.5">
         {shape === "bars" ? (
-          <span
-            className={cn(
-              "size-2 rounded-sm",
-              kpi.id === "orders" ? "bg-chart-1" : "bg-muted-foreground/70",
-            )}
-          />
+          <span className="size-2 rounded-sm bg-muted-foreground/70" />
         ) : (
           <span className="h-0.5 w-3 rounded-full bg-chart-1" />
         )}
-        {shape === "bars" || hourly
-          ? t("monitor.chart.todayPerHour")
-          : perQuarter(shape)
-            ? t("monitor.chart.todayPer15")
-            : t("monitor.chart.todayMean")}
+        {t("monitor.chart.todayPerHour")}
       </span>
       {projection && (
         <span className="flex items-center gap-1.5">
@@ -859,26 +616,23 @@ function Legend({
           {t("monitor.chart.projection")}
         </span>
       )}
-      {/* Orders name their reference days on the toggles above the chart. */}
-      {shape === "lines" ? null : shape === "band" ? (
+      {shown.map((c) => (
+        <span key={c} className="flex items-center gap-1.5">
+          {shape === "bars" ? (
+            <span className="h-0.5 w-3 rounded-full bg-foreground/55" />
+          ) : (
+            <ReferenceSwatch comparison={c} />
+          )}
+          {comparisonLabel(c, t)}
+        </span>
+      ))}
+      {hasBand && (
         <span className="flex items-center gap-1.5">
           <span className="h-2 w-3 rounded-sm bg-muted-foreground/20" />
-          {t("monitor.chart.normal")}
-        </span>
-      ) : (
-        <span className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              "w-3 rounded-full",
-              shape === "bars"
-                ? "h-0.5 bg-foreground/55"
-                : "h-0.5 bg-muted-foreground/50",
-            )}
-          />
-          {comparisonLabel(comparison, t)}
+          {bandLabel}
         </span>
       )}
-      {kpi.id !== "orders" && shape === "bars" && (
+      {shape === "bars" && (
         <span className="flex items-center gap-1.5">
           <span className="size-2 rounded-sm bg-destructive/70" />
           {t("monitor.chart.spike")}
@@ -896,105 +650,94 @@ function Legend({
 
 function Plot({
   kpi,
+  title,
   points,
-  projection,
-  changes,
-  comparison,
   shown,
+  changes,
   dayStart,
 }: {
   kpi: Kpi;
+  title: string;
   points: MetricPoint[];
-  projection: MetricPoint[] | undefined;
-  changes: readonly Deploy[];
-  comparison: Comparison;
-  /** The reference days drawn, on a chart of lines. */
   shown: readonly Comparison[];
+  changes: readonly Deploy[];
   dayStart: number;
 }) {
   const t = useT();
-  const { focused } = useContext(ChangeFocus);
-  const pointer = usePointer();
+  const [focused, setFocused] = useState<readonly string[]>([]);
   const shape = SHAPE[kpi.id];
-  const lastBucket = points.at(-1)?.bucket ?? 0;
-  const ahead = shape === "lines" && (projection?.length ?? 0) > 0;
+  const rate = isRate(shape);
+  const done = byHour(points, rate);
+  const ahead = byHour(kpi.projection ?? [], rate);
+  const lastHour = done.at(-1)?.hour ?? 0;
   // A projected day is drawn to midnight; otherwise today fills the plot.
-  const end = ahead ? BUCKETS_PER_DAY - 1 : domainEnd(lastBucket);
-  // Summed over the whole day at once, so the quarter hour under way holds
-  // what has come in plus what is projected for the rest of it.
-  const quarters = perQuarterHour(
-    ahead ? [...points, ...(projection ?? [])] : points,
-    comparison,
+  const end = ahead.length > 0 ? 24 : Math.min(24, lastHour + 2);
+  const comparison = shown[0] ?? "w1";
+  const data: PlotPoint[] = [
+    ...done.map((p) => ({
+      ...p,
+      projected: ahead.length > 0 && p.hour === lastHour ? p.value : null,
+    })),
+    ...ahead.map((p) => ({ ...p, value: null, projected: p.value })),
+  ].map((p) =>
+    // A rate's normal range follows the reference hour.
+    shape === "band" && p.band === null && p.refs[comparison] !== null
+      ? {
+          ...p,
+          band: [
+            (p.refs[comparison] as number) * (1 - NORMAL_WIDTH),
+            (p.refs[comparison] as number) * (1 + NORMAL_WIDTH),
+          ] as [number, number],
+        }
+      : p,
   );
-  // A line would dive into the quarter hour still under way; bars show it as
-  // the short bar it is. On a projected day that quarter is projection.
-  // Only 5-minute points can end mid-quarter; hourly ones end on a full hour.
-  const dense = (points[1]?.bucket ?? 0) - (points[0]?.bucket ?? 0) === 1;
-  const partial = dense && (lastBucket + 1) % BAR_BUCKETS !== 0;
-  const lastDone = Math.floor(lastBucket / BAR_BUCKETS) - (partial ? 1 : 0);
-  const quarterOf = (p: PlotPoint) => Math.floor(p.bucket / BAR_BUCKETS);
-  const lines = quarters.flatMap((p) => {
-    const q = quarterOf(p);
-    if (q <= lastDone) {
-      return [{ ...p, projected: ahead && q === lastDone ? p.value : null }];
-    }
-    return ahead ? [{ ...p, value: null, projected: p.value }] : [];
-  });
-  const data =
-    shape === "lines"
-      ? lines
-      : shape === "bars"
-        ? perQuarterHour(points, comparison, HOUR_BUCKETS)
-        : smoothed(points, shape === "band", comparison);
-  const gradient = `monitor-${kpi.id}`;
+  const hasBand = data.some((p) => p.band !== null);
+  const bandLabel =
+    shape === "band"
+      ? t("monitor.chart.normal")
+      : t("orderMonitor.thresholdBand");
   const values = data.flatMap((p) =>
     [
       p.value,
       p.projected,
-      ...(shape === "lines" ? shown.map((c) => p.refs[c]) : [p.reference]),
+      ...shown.map((c) => p.refs[c]),
       ...(p.band ?? []),
     ].filter((v): v is number => v !== null),
   );
   const lo = Math.min(...values, kpi.threshold ?? Number.POSITIVE_INFINITY);
   const hi = Math.max(...values, kpi.threshold ?? 0);
-  // Counts start at zero; a level's axis hugs the data with room around it,
-  // so a few tenths of a point read as the small move they are.
+  // Counts start at zero; a level's axis hugs the data with room around it.
   const pad = (hi - lo) * 0.4;
-  const scale =
-    shape === "lines" || shape === "bars" || shape === "area"
-      ? niceScale(0, hi)
-      : niceScale(Math.max(0, lo - pad), hi + pad);
-  // Errors read like Sentry's: quiet bars, and only a window well above
-  // yesterday's turns red, so the spike is what the eye finds.
-  const barFill = (p: PlotPoint) =>
-    kpi.id === "orders"
-      ? COLOR_TODAY
-      : (p.value ?? 0) >
-          Math.max((p.reference ?? 0) * 1.8, (p.reference ?? 0) + 3)
-        ? "var(--destructive)"
-        : "var(--muted-foreground)";
+  const scale = rate
+    ? niceScale(Math.max(0, lo - pad), hi + pad)
+    : niceScale(0, hi);
+  // Only an hour well above the reference turns red, so the spike is what the eye finds.
+  const barFill = (p: PlotPoint) => {
+    const ref = p.refs[comparison] ?? 0;
+    return (p.value ?? 0) > Math.max(ref * 1.8, ref + 3)
+      ? "var(--destructive)"
+      : "var(--muted-foreground)";
+  };
+  const gradient = `monitor-expanded-${kpi.id}`;
   return (
     <div className="flex flex-col gap-1">
-      {/* Always there, empty or not, so deploys arriving or being toggled
-          never push the plot down. */}
-      <ChangeLane changes={changes} dayStart={dayStart} end={end} />
+      <ChangeLane
+        changes={changes}
+        dayStart={dayStart}
+        end={end}
+        focused={focused}
+        onFocus={setFocused}
+      />
       <ChartContainer
-        {...pointer.bind}
         role="img"
-        aria-label={kpiLabel(kpi.id, t)}
-        className="h-[150px] w-full md:h-[170px]"
+        aria-label={title}
+        className="h-[240px] w-full md:h-[300px]"
         config={{
           value: { label: t("monitor.chart.today"), color: COLOR_TODAY },
-          reference: {
-            label: comparisonLabel(comparison, t),
-            color: COLOR_REFERENCE,
-          },
         }}
       >
         <ComposedChart
           data={data}
-          syncId={SYNC_ID}
-          syncMethod="value"
           margin={{ left: 0, right: 0, top: 4 }}
           barCategoryGap={1}
         >
@@ -1011,7 +754,7 @@ function Plot({
             vertical={false}
           />
           <XAxis
-            dataKey="bucket"
+            dataKey="x"
             type="number"
             domain={[0, end]}
             ticks={HOUR_TICKS.filter((tick) => tick <= end)}
@@ -1019,7 +762,7 @@ function Plot({
             tickLine={false}
             tick={AXIS_TICK}
             tickMargin={8}
-            tickFormatter={bucketTime}
+            tickFormatter={hourLabel}
           />
           <YAxis
             orientation="right"
@@ -1039,15 +782,13 @@ function Plot({
             }
             content={({ active, payload }) => (
               <PointTooltip
-                active={active && pointer.over}
+                active={active}
                 payload={payload as { payload?: PlotPoint }[] | undefined}
                 kpi={kpi}
-                shape={shape}
+                shown={shown}
+                bandLabel={bandLabel}
                 changes={changes}
                 dayStart={dayStart}
-                comparison={comparison}
-                shown={shown}
-                hourly={!dense}
               />
             )}
           />
@@ -1068,29 +809,13 @@ function Plot({
               strokeDasharray="4 4"
             />
           )}
-          {changes
-            .filter((change) => focused.includes(change.id))
-            .map((change) => (
-              <ReferenceArea
-                key={`after-${change.id}`}
-                x1={changeBucket(change, dayStart)}
-                x2={Math.min(end, changeBucket(change, dayStart) + HOUR_AFTER)}
-                fill={VERDICT_TINT[change.verdict]}
-                fillOpacity={0.07}
-                ifOverflow="hidden"
-              />
-            ))}
           {changes.map((change) => {
             const lit = focused.includes(change.id);
             return (
               <ReferenceLine
                 key={change.id}
-                x={changeBucket(change, dayStart)}
-                stroke={
-                  lit && change.verdict === "regression"
-                    ? "var(--destructive)"
-                    : "var(--foreground)"
-                }
+                x={changeHour(change, dayStart)}
+                stroke="var(--foreground)"
                 strokeOpacity={
                   lit
                     ? 0.6
@@ -1104,8 +829,9 @@ function Plot({
               />
             );
           })}
-          {shape === "band" && (
+          {hasBand && (
             <Area
+              type="monotone"
               dataKey="band"
               stroke="none"
               fill="var(--muted-foreground)"
@@ -1114,7 +840,7 @@ function Plot({
               isAnimationActive={false}
             />
           )}
-          {shape === "bars" ? (
+          {shape === "bars" && (
             <Bar
               dataKey="value"
               fillOpacity={0.55}
@@ -1123,19 +849,18 @@ function Plot({
               isAnimationActive={false}
             >
               {data.map((p) => (
-                <Cell key={p.bucket} fill={barFill(p)} />
+                <Cell key={p.hour} fill={barFill(p)} />
               ))}
             </Bar>
-          ) : null}
+          )}
           {shape === "bars" && (
-            // The reference hour as a tick across its bar, like a bullet chart.
             <Scatter
-              dataKey="reference"
+              dataKey={`refs.${comparison}`}
               isAnimationActive={false}
               shape={ReferenceTick}
             />
           )}
-          {shape === "lines" &&
+          {shape !== "bars" &&
             shown.map((c) => (
               <Line
                 key={c}
@@ -1150,19 +875,7 @@ function Plot({
                 isAnimationActive={false}
               />
             ))}
-          {(shape === "area" || shape === "threshold") && (
-            <Line
-              type="monotone"
-              dataKey="reference"
-              stroke={COLOR_REFERENCE}
-              strokeOpacity={0.55}
-              strokeWidth={1.25}
-              dot={false}
-              activeDot={false}
-              isAnimationActive={false}
-            />
-          )}
-          {ahead && (
+          {ahead.length > 0 && (
             <Line
               type="monotone"
               dataKey="projected"
@@ -1187,7 +900,7 @@ function Plot({
               isAnimationActive={false}
             />
           )}
-          {(shape === "band" || shape === "threshold") && (
+          {rate && (
             <Line
               type="monotone"
               dataKey="value"
@@ -1203,19 +916,18 @@ function Plot({
       <Legend
         kpi={kpi}
         shape={shape}
-        comparison={comparison}
-        projection={ahead}
-        hourly={!dense}
+        shown={shown}
+        projection={ahead.length > 0}
+        bandLabel={bandLabel}
+        hasBand={hasBand}
       />
     </div>
   );
 }
 
 /**
- * Which reference days a chart draws, in its top-right corner: any of them
- * on the orders chart, one at a time on the others. On orders each one also
- * carries that day's total and how today compares, as the order monitor's
- * headline does, and shows its stroke on the chart.
+ * The reference days, each with its figure and how today compares: any of
+ * them drawn at once on a line chart, one at a time on bars and bands.
  */
 function ReferencePicker({
   kpi,
@@ -1229,6 +941,7 @@ function ReferencePicker({
   onShown: (shown: Comparison[]) => void;
 }) {
   const t = useT();
+  const current = kpi.value;
   const items = COMPARISONS.map((c) => {
     const ref = kpi.references[c];
     return (
@@ -1239,14 +952,14 @@ function ReferencePicker({
         className="flex-none gap-1.5 px-2.5 text-xs font-normal"
       >
         {multiple && <ReferenceSwatch comparison={c} />}
-        <span className="font-medium">{comparisonShort(c)}</span>
-        {multiple && kpi.value !== null && ref !== null && (
+        <span className="font-medium">{COMPARISON_SHORT[c]}</span>
+        {current !== null && ref !== null && (
           <>
             <span className="tnum text-muted-foreground">
               {formatValue(kpi.id, ref)}
             </span>
             <Trend
-              change={relativeChange(kpi.value, ref)}
+              change={relativeChange(current, ref)}
               better={BETTER[kpi.id]}
               reference=""
             />
@@ -1265,6 +978,7 @@ function ReferencePicker({
       aria-label={t("monitor.compare.label")}
       value={[...shown]}
       onValueChange={pick}
+      className="flex-wrap justify-start"
     >
       {items}
     </ToggleGroup>
@@ -1277,190 +991,87 @@ function ReferencePicker({
       value={shown[0] ?? ""}
       // A single comparison is always on: clicking it again keeps it.
       onValueChange={(v) => v && pick([v])}
+      className="flex-wrap justify-start"
     >
       {items}
     </ToggleGroup>
   );
 }
 
-/**
- * The headline number. Orders' is the day projected to midnight, not what has
- * come in, so it says so beside it.
- */
-function Figure({ kpi, value }: { kpi: Kpi; value: number }) {
-  const t = useT();
-  return (
-    <span className="flex items-baseline gap-2">
-      {formatValue(kpi.id, value)}
-      {kpi.projection && (
-        <span className="text-meta font-sans tracking-normal">
-          {t("monitor.chart.projectedLabel")}
-        </span>
-      )}
-    </span>
-  );
-}
-
-export function MetricChart({
+/** An Overview card opened up, under the row of cards. */
+export function ExpandedMetric({
   kpi,
+  title,
   changes,
-  showChanges,
   dayStart,
-  sourceName,
-  icon,
-  connect,
-  preview,
-  waiting = false,
-  comingSoon = false,
-  bare = false,
-  className,
+  onClose,
 }: {
   kpi: Kpi;
+  title: string;
   /** The day's deploys and rollouts. */
   changes: readonly Deploy[];
-  showChanges: boolean;
   /** Local midnight of the day on screen, as an ISO instant. */
   dayStart: string;
-  sourceName: string;
-  icon: string | null;
-  connect: LinkProps;
-  /**
-   * What this card would show, for one whose source isn't feeding it yet:
-   * drawn faded behind the button that connects it.
-   */
-  preview?: Kpi;
-  /** The source is connected but nothing has arrived yet. */
-  waiting?: boolean;
-  /** Connected, but nothing reads this metric from the source yet. */
-  comingSoon?: boolean;
-  /** Under the page's own connect card: the faded preview, no button. */
-  bare?: boolean;
-  className?: string;
+  onClose: () => void;
 }) {
   const t = useT();
-  const title = kpiLabel(kpi.id, t);
-  // Each chart picks its own reference days; a week ago to start with.
+  const shape = SHAPE[kpi.id];
   const [shown, setShown] = useState<Comparison[]>(["w1"]);
-  const multiple = SHAPE[kpi.id] === "lines";
-  const comparison = shown[0] ?? "w1";
-  const sourceIcon = (
-    <IntegrationIcon icon={icon} name={sourceName} size="xs" fit="cover" />
-  );
-  if (kpi.value === null && preview?.value != null && preview.points) {
-    return (
-      <div className={cn("min-w-0", className)}>
-        <MetricCard title={title} aside={sourceIcon}>
-          <div className="relative -mt-4">
-            <div aria-hidden className={FADED}>
-              <span className="tnum text-4xl font-normal text-foreground">
-                <Figure kpi={preview} value={preview.value} />
-              </span>
-              <Plot
-                kpi={preview}
-                points={preview.points}
-                projection={preview.projection}
-                changes={[]}
-                comparison="w1"
-                shown={["w1"]}
-                dayStart={Date.parse(dayStart)}
-              />
-            </div>
-            <div
-              className={cn(
-                "absolute inset-0 flex items-center justify-center",
-                bare && "hidden",
-              )}
-            >
-              {waiting ? (
-                <span className="text-meta glass rounded-full px-3 py-1.5">
-                  {comingSoon ? t("monitor.comingSoon") : t("monitor.waiting")}
-                </span>
-              ) : (
-                <ConnectButton
-                  label={connectLabel(kpi.source, t)}
-                  link={connect}
-                  source={kpi.source}
-                />
-              )}
-            </div>
-          </div>
-        </MetricCard>
-      </div>
-    );
-  }
-  if (kpi.value === null) {
-    return (
-      <Link
-        {...connect}
-        className={cn(
-          "focus-ring flex h-full min-w-0 flex-col gap-6 rounded-xl border border-dashed border-border px-4 pt-4 pb-5 transition-colors hover:bg-accent/50",
-          className,
-        )}
-      >
-        <div className="flex items-start justify-between gap-4">
-          <h3 className="text-sm text-foreground/70">{title}</h3>
-          {sourceIcon}
-        </div>
-        <span className="mt-auto flex items-center gap-1.5 text-sm text-foreground">
-          <Plus size={14} />
-          {connectLabel(kpi.source, t)}
-        </span>
-      </Link>
-    );
-  }
   return (
-    <div className={cn("min-w-0", className)}>
-      <MetricCard
-        title={title}
-        value={<Figure kpi={kpi} value={kpi.value} />}
-        caption={
-          // Orders compare on the toggles themselves; what is left is the count so far.
-          kpi.id === "orders" ? (
-            kpi.soFar !== undefined && (
-              <span className="text-meta">
-                {t("monitor.chart.soFar", { count: formatCount(kpi.soFar) })}
-                {kpi.historyLoaded !== undefined &&
-                  ` · ${t("monitor.chart.historyLoading", {
-                    pct: `${Math.floor(kpi.historyLoaded * 100)}%`,
-                  })}`}
+    <MetricCard
+      title={title}
+      value={
+        kpi.value === null ? undefined : (
+          <span className="flex items-baseline gap-2">
+            {formatValue(kpi.id, kpi.value)}
+            {kpi.projection && (
+              <span className="text-meta font-sans tracking-normal">
+                {t("monitor.chart.projectedLabel")}
               </span>
-            )
-          ) : (
-            <Trend
-              change={relativeChange(kpi.value, kpi.references[comparison])}
-              better={BETTER[kpi.id]}
-              reference={t("monitor.compare.vs", {
-                ref: comparisonLabel(comparison, t),
-              })}
-            />
-          )
-        }
-        aside={
-          <div className="flex shrink-0 items-center gap-3">
-            {kpi.points && (
-              <ReferencePicker
-                kpi={kpi}
-                multiple={multiple}
-                shown={shown}
-                onShown={setShown}
-              />
             )}
-            {sourceIcon}
-          </div>
-        }
-      >
+          </span>
+        )
+      }
+      caption={
+        kpi.soFar !== undefined && (
+          <span className="text-meta">
+            {t("monitor.chart.soFar", { count: fmtInt(kpi.soFar) })}
+            {kpi.historyLoaded !== undefined &&
+              ` · ${t("monitor.chart.historyLoading", {
+                pct: `${Math.floor(kpi.historyLoaded * 100)}%`,
+              })}`}
+          </span>
+        )
+      }
+      aside={
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={t("monitor.chart.close")}
+          onClick={onClose}
+        >
+          <XClose size={16} />
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <ReferencePicker
+          kpi={kpi}
+          multiple={shape !== "bars" && shape !== "band"}
+          shown={shown}
+          onShown={setShown}
+        />
         {kpi.points && (
           <Plot
             kpi={kpi}
+            title={title}
             points={kpi.points}
-            projection={kpi.projection}
-            changes={showChanges ? changes : []}
-            comparison={comparison}
             shown={shown}
+            changes={changes}
             dayStart={Date.parse(dayStart)}
           />
         )}
-      </MetricCard>
-    </div>
+      </div>
+    </MetricCard>
   );
 }

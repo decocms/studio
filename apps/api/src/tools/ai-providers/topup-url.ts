@@ -1,5 +1,8 @@
 import z from "zod";
-import { gatewayAdminConfigured } from "../../billing/gateway-admin";
+import {
+  gatewayAdminConfigured,
+  getGatewayTopUpFeePercent,
+} from "../../billing/gateway-admin";
 import { createTopUpCheckoutSession } from "../../billing/stripe-api";
 import { orgSettingsPath } from "@decocms/shared/organization-paths";
 import { getPublicUrl } from "../../core/server-constants";
@@ -71,7 +74,10 @@ export const AI_PROVIDER_TOPUP_URL = defineTool({
         organizationId: org.id,
         amountCents: input.amountCents,
         currency: input.currency,
-        feePercent: settings.topupFeePercent,
+        // Finance sets the fee in the gateway admin; the env is the default
+        // until they do, and the fallback while the gateway cannot answer.
+        feePercent:
+          (await getGatewayTopUpFeePercent()) ?? settings.topupFeePercent,
         customerId: billing?.stripeCustomerId ?? null,
         successUrl: `${settingsUrl}?topup=success`,
         cancelUrl: `${settingsUrl}?topup=canceled`,

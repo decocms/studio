@@ -27,7 +27,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { GitPullRequest, RefreshCw01, Rocket02 } from "@untitledui/icons";
+import { Eye, GitPullRequest, RefreshCw01 } from "@untitledui/icons";
 import { GitHubIcon } from "@/components/icons/github-icon.tsx";
 import { useT } from "@/i18n/use-t";
 import { track } from "@/lib/posthog-client";
@@ -38,9 +38,9 @@ import {
 import { KEYS } from "@/lib/query-keys";
 import { useProjectContext, useVirtualMCP } from "@/sdk";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
-import { useContentBackend } from "../../sections-editor/use-content-backend.ts";
+import { useContentBackend } from "@/cms/use-content-backend.ts";
 import { settleAfterPublish } from "./publish-completion.ts";
-import { useContentChanges } from "../../sections-editor/content-changes.ts";
+import { useContentChanges } from "@/cms/content-changes.ts";
 import { useDecofileCacheKey } from "../../sections-editor/use-decofile.ts";
 import {
   contentSyncScope,
@@ -65,12 +65,14 @@ import { summarizePublishManifest } from "./publish-change-summary.ts";
 import {
   hostedCmsHeaderButton,
   hostedHeaderState,
-  hostedReleaseBehindMain,
   isCmsStateSettling,
   selectCmsHeaderButton,
   type CmsAction,
 } from "./cms-panel-state.ts";
 import {
+  type BlockDeletedOnBase,
+  BlocksDeletedOnBaseError,
+  type DeletedBlockResolution,
   hasPublishableLocalWork,
   normalizePublishPolicy,
   readGitHeadBranch,
@@ -78,15 +80,14 @@ import {
   sandboxGitStatusQueryKey,
   sandboxGitStatusQueryOptions,
 } from "./sandbox-git-api.ts";
+import { DeletedBlocksDialog } from "./deleted-blocks-dialog.tsx";
 import { useChecks, useLastPublishedPr, usePrByBranch } from "./use-pr-data.ts";
-import { useReleases } from "./use-releases";
-import { useReleases as useHostedReleases } from "@/layouts/main-panel-tabs/releases-api.ts";
+import { useProjectDraftActions } from "./use-project-drafts";
 import { usePrReviews } from "./use-pr-reviews.ts";
 import { authClient } from "@/lib/auth-client.ts";
-import {
-  branchUserLabel,
-  generateBranchName,
-} from "@decocms/shared/branch-name";
+import { branchUserLabel } from "@decocms/shared/branch-name";
+import { nextDraftBranch } from "@/lib/draft-kind";
+import { useBlogView } from "@/hooks/use-blog-view";
 
 interface Props {
   virtualMcpId: string;
@@ -97,7 +98,7 @@ function actionIcon(action: CmsAction, key?: string) {
   if (action === "open-pr" || key === "resolve-on-provider") {
     return <GitHubIcon size={16} />;
   }
-  if (action === "publish") return <Rocket02 className="size-4" />;
+  if (action === "publish") return <Eye className="size-4" />;
   if (action === "get-latest" || action === "retry-status") {
     return <RefreshCw01 className="size-4" />;
   }
@@ -110,7 +111,8 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
   const queryClient = useQueryClient();
   const vm = useVirtualMCP(virtualMcpId);
   const { data: session } = authClient.useSession();
-  const { deleteRelease } = useReleases(virtualMcpId);
+  const blogView = useBlogView();
+  const { removeDraft } = useProjectDraftActions(virtualMcpId);
   const {
     currentBranch: branch,
     setCurrentTaskBranch,
@@ -131,7 +133,8 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
     attachment.status === "attached" || attachment.status === "public-clone"
       ? attachment.repo
       : null;
-  const { previewServerUrl } = useSessionRuntime(virtualMcpId);
+  const { previewServerUrl, productionUrl, pullRequestDraft } =
+    useSessionRuntime(virtualMcpId);
 
   const lastPage = branch
     ? readLastPreviewPage(lastPreviewPageKey(org.slug, virtualMcpId, branch))
@@ -164,14 +167,6 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
     branch ? { orgSlug: org.slug, virtualMcpId, branch } : null,
   );
   const changesQuery = useContentChanges(hosted ? backend : null, cacheKey);
-  // What visitors see against main: the Releases screen's read (its first
-  // page), refreshed by a Publish or a "Make current" like that screen. A
-  // release behind main with nothing left to list is "Not live yet".
-  const hostedReleases = useHostedReleases(org.slug, virtualMcpId, {
-    enabled: hosted,
-  });
-  const notLive =
-    hosted && hostedReleaseBehindMain(hostedReleases.data?.pages[0]);
   // A hosted draft's links send the preview frame's `__draft` exactly: its
   // pointer with the frame's forced variants and "Preview as" options.
   const hostedDraftValue = usePreviewDraftValue(
@@ -295,9 +290,11 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
         hosted,
         branch,
         baseBranch,
-        nextBranch: () => generateBranchName(branchUserLabel(session?.user)),
+        // The same kind of draft: a Blog draft stays Blog's.
+        nextBranch: () =>
+          nextDraftBranch(branch, branchUserLabel(session?.user), blogView),
         setCurrentTaskBranch,
-        deleteRelease,
+        deleteRelease: removeDraft,
       }),
     /** The publish already succeeded and showed its one toast; this clean-up
      *  is nothing the user can act on, so it is logged, not toasted. */
@@ -306,8 +303,19 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
     },
   });
 
+  /** A sync stopped by blocks the base deleted, waiting for the editor's choice. */
+  const [deletedBlocks, setDeletedBlocks] = useState<{
+    branch: string;
+    base: string;
+    blocks: BlockDeletedOnBase[];
+  } | null>(null);
+
   const getLatest = useMutation({
-    mutationFn: async (target: { branch: string; base: string }) => {
+    mutationFn: async (target: {
+      branch: string;
+      base: string;
+      resolutions?: Record<string, DeletedBlockResolution>;
+    }) => {
       await rebaseGitBranch(
         {
           orgSlug: org.slug,
@@ -316,14 +324,21 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
           threadId: taskId ?? null,
         },
         target.base,
+        target.resolutions,
       );
       return target;
     },
     /** Invalidates drift AND the editor's content: the merge moved the head. */
     onSuccess: async (target) => {
+      setDeletedBlocks(null);
       toast.success(
         t("thread.headerActions.syncedWithBase", { base: target.base }),
       );
+      const contentKey = KEYS.decofile(
+        `${org.slug}/${virtualMcpId}/${target.branch}`,
+      );
+      // A first read still in flight holds the old head, and an invalidation would join it instead of reading again.
+      await queryClient.cancelQueries({ queryKey: contentKey });
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: sandboxGitStatusQueryKey({
@@ -333,14 +348,14 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
             threadId: taskId ?? null,
           }),
         }),
-        queryClient.invalidateQueries({
-          queryKey: KEYS.decofile(
-            `${org.slug}/${virtualMcpId}/${target.branch}`,
-          ),
-        }),
+        queryClient.invalidateQueries({ queryKey: contentKey }),
       ]);
     },
-    onError: (err: unknown) => {
+    onError: (err: unknown, target) => {
+      if (err instanceof BlocksDeletedOnBaseError) {
+        setDeletedBlocks({ ...target, blocks: err.blocks });
+        return;
+      }
       toast.error(err instanceof Error ? err.message : String(err));
     },
   });
@@ -358,7 +373,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
    * push → rebase → open PR → squash-merge sequence, and it sits over this
    * button. Treating "dialog open" as publishing would label the button
    * "Publishing…" the whole time the editor is still *reading* the diff and
-   * deciding, which is precisely what "Review & Publish" promises they get to
+   * deciding, which is precisely what "Review changes" promises they get to
    * do first.
    */
   const publishing = publishCompletion.isPending;
@@ -382,9 +397,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
     publishableChangeCount,
     t,
   });
-  const button = hosted
-    ? hostedCmsHeaderButton(selected, { notLive, t })
-    : selected;
+  const button = hosted ? hostedCmsHeaderButton(selected) : selected;
 
   /** Keyed by head so a failed sync isn't retried until the branch moves. */
   const autoGetLatestKey =
@@ -436,7 +449,7 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
    * one irreversible action on a project that in fact needs nothing.
    */
   if (!vm) return null;
-  if (!repository || !previewServerUrl) {
+  if (!repository || !productionUrl) {
     return (
       <CmsUnavailable
         reason={repository ? "noPreviewServer" : "noRepo"}
@@ -515,12 +528,27 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
         </span>
       ) : null}
       {splitButton}
+      {deletedBlocks ? (
+        <DeletedBlocksDialog
+          key={deletedBlocks.blocks.map((block) => block.path).join("\n")}
+          blocks={deletedBlocks.blocks}
+          base={deletedBlocks.base}
+          pending={getLatest.isPending}
+          onCancel={() => setDeletedBlocks(null)}
+          onConfirm={(resolutions) =>
+            getLatest.mutate({
+              branch: deletedBlocks.branch,
+              base: deletedBlocks.base,
+              resolutions,
+            })
+          }
+        />
+      ) : null}
       {branch ? (
         <PublishDialog
           open={surface.open}
           mode={surface.mode}
           fastPreview
-          notLive={notLive}
           onOpenChange={(open) => {
             if (!open) setSurface((current) => ({ ...current, open: false }));
           }}
@@ -533,8 +561,10 @@ export function CmsHeaderActions({ virtualMcpId }: Props) {
           repo={repository.name}
           publishPolicy={normalizePublishPolicy(vm?.metadata?.publishPolicy)}
           draftPreviewUrl={draftPreviewUrl}
-          destinationHost={draftPreview.host}
-          previewServerUrl={previewServerUrl}
+          destinationHost={hostOf(productionUrl)}
+          previewServerUrl={productionUrl}
+          draftServerUrl={pullRequestDraft ? previewServerUrl : null}
+          pullRequestDraft={!!pullRequestDraft}
           compareDraft={
             draftPointer
               ? {
@@ -591,4 +621,13 @@ function CmsUnavailable({
       </Tooltip>
     </TooltipProvider>
   );
+}
+
+/** Where a publish lands, for "Publish to <host>": the live site's host. */
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
 }

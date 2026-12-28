@@ -13,24 +13,18 @@ import {
   DESTINATION_ROUTE,
   PROJECT_ROUTE,
 } from "@/hooks/use-destination-route";
-import { useT, type TFunction } from "@/i18n/use-t.ts";
+import { type SiteValue, spread } from "./aggregate";
+import { useT } from "@/i18n/use-t.ts";
 import { changeTone } from "@/layouts/main-panel-tabs/monitor-v8";
-import type { DeployVerdict, MonitorStatus } from "./board";
+import type { MonitorStatus } from "./board";
 
 export function MonitorStatusMark({ status }: { status: MonitorStatus }) {
   const t = useT();
   switch (status) {
     case "ok":
-      return (
-        <span className="flex items-center gap-1.5 text-meta">
-          <span className="size-1.5 rounded-full bg-success" />
-          {t("monitor.statusOk")}
-        </span>
-      );
+      return <Badge variant="success">{t("monitor.statusOk")}</Badge>;
     case "low-volume":
-      return (
-        <Badge variant="muted">{t("orderMonitor.status.lowVolume")}</Badge>
-      );
+      return <Badge variant="muted">{t("monitor.statusLowVolume")}</Badge>;
     case "warning":
       return (
         <Badge variant="warning">{t("orderMonitor.status.warning")}</Badge>
@@ -45,23 +39,6 @@ export function MonitorStatusMark({ status }: { status: MonitorStatus }) {
     }
   }
 }
-
-/** The dot alone, for rows and toggles. */
-export function StatusDot({ status }: { status: MonitorStatus }) {
-  return (
-    <span
-      aria-hidden
-      className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[status])}
-    />
-  );
-}
-
-const STATUS_DOT: Record<MonitorStatus, string> = {
-  ok: "bg-success",
-  warning: "bg-warning",
-  alert: "bg-destructive",
-  "low-volume": "bg-muted-foreground/50",
-};
 
 const TONE_TEXT = {
   good: "text-success",
@@ -99,7 +76,7 @@ export type ProjectScreen =
   | "monitoring"
   | "releases"
   | "experiments"
-  | "analytics"
+  | "experimentsApp"
   | "connectSources";
 
 export function projectLink(
@@ -114,9 +91,14 @@ export function projectLink(
     case "releases":
       return { to: PROJECT_ROUTE.releases, params };
     case "experiments":
+      return {
+        to: PROJECT_ROUTE.monitoring,
+        params,
+        search: { view: "experiments" },
+      };
+    // A Blocks v8 project's tests are edited in its Experiments app.
+    case "experimentsApp":
       return { to: PROJECT_ROUTE.experiments, params };
-    case "analytics":
-      return { to: PROJECT_ROUTE.analytics, params };
     case "connectSources":
       return { to: PROJECT_ROUTE.connectSources, params };
     default: {
@@ -126,31 +108,23 @@ export function projectLink(
   }
 }
 
-/** Sources connect from the project's connect flow, or from Context at org scope. */
 /** Local `YYYY-MM-DD` of a moment. */
 export const localDay = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/** Sources connect from the project's connect flow, or from Context › Connections at org scope. */
 export function connectLink(
   orgSlug: string,
   scopeId: string | null,
 ): LinkProps {
   return scopeId
     ? projectLink(orgSlug, scopeId, "connectSources")
-    : { to: DESTINATION_ROUTE.library, params: { org: orgSlug } };
+    : {
+        to: DESTINATION_ROUTE.library,
+        params: { org: orgSlug },
+        search: { section: "connections", tab: "all" },
+      };
 }
-
-export const fmtTime = (iso: string) =>
-  new Date(iso).toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-export const minutesSince = (iso: string) =>
-  Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
-
-export const minutesUntil = (iso: string) =>
-  Math.round((Date.parse(iso) - Date.now()) / 60_000);
 
 /**
  * Up or down against a reference, the board analytics way: an arrow and the
@@ -191,21 +165,30 @@ export function Trend({
   );
 }
 
-export function verdictName(verdict: DeployVerdict, t: TFunction): string {
-  switch (verdict) {
-    case "improvement":
-      return t("monitor.verdict.improvement");
-    case "neutral":
-      return t("monitor.verdict.neutral");
-    case "regression":
-      return t("monitor.verdict.regression");
-    case "settling":
-      return t("monitor.verdict.settling");
-    case "unmeasured":
-      return t("monitor.verdict.unmeasured");
-    default: {
-      const unhandled: never = verdict;
-      return unhandled;
-    }
-  }
+/** How a weighted total's sites differ, under its figure (see `aggregate.ts`). */
+export function Spread({
+  values,
+  format,
+  lowerIsBetter,
+}: {
+  values: readonly SiteValue[];
+  format: (value: number) => string;
+  lowerIsBetter: boolean;
+}) {
+  const t = useT();
+  const s = spread(values, format, lowerIsBetter);
+  if (!s) return null;
+  return (
+    <span className="text-meta truncate">
+      {s.kind === "all"
+        ? s.items.join(" · ")
+        : t("monitor.spread.range", { best: s.best, worst: s.worst })}
+    </span>
+  );
 }
+
+export const fmtTime = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });

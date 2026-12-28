@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DAEMON_UNREACHABLE_AFTER_MS,
+  DaemonSilence,
   buildDirectDaemonEventsUrl,
+  isDenoTaskCommand,
   isDirectDaemonEventsGoneStatus,
   isWorkingTreeReadyPhase,
 } from "./sandbox-events-context";
@@ -63,5 +66,69 @@ describe("isWorkingTreeReadyPhase", () => {
     expect(isWorkingTreeReadyPhase("install-failed")).toBe(true);
     expect(isWorkingTreeReadyPhase("start-failed")).toBe(true);
     expect(isWorkingTreeReadyPhase("crashed")).toBe(true);
+  });
+});
+
+/**
+ * A repo imported without a runtime picked still runs on Deno when it has a
+ * `deno.json`; its dev task's command is how the stream tells, so a Blocks
+ * save reloads its preview as a project set to Deno does.
+ */
+describe("isDenoTaskCommand", () => {
+  test("the daemon's Deno dev task", () => {
+    expect(
+      isDenoTaskCommand(
+        "export PATH=/opt/deno/bin:$PATH && cd /app/repo && deno task dev",
+      ),
+    ).toBe(true);
+    expect(isDenoTaskCommand("deno task start")).toBe(true);
+  });
+
+  test("any other runtime's task", () => {
+    expect(isDenoTaskCommand("cd /app/repo && bun run dev")).toBe(false);
+    expect(isDenoTaskCommand("cd /app/repo && npm run dev")).toBe(false);
+    expect(isDenoTaskCommand("node scripts/denotask.js")).toBe(false);
+  });
+});
+
+describe("DaemonSilence", () => {
+  const AFTER = DAEMON_UNREACHABLE_AFTER_MS;
+
+  test("a daemon that never answers is unreachable after the threshold, once", () => {
+    const silence = new DaemonSilence(0);
+    expect(silence.check(AFTER - 1)).toBe(false);
+    expect(silence.check(AFTER)).toBe(true);
+    expect(silence.check(AFTER + 5_000)).toBe(false);
+  });
+
+  test("a cold boot shorter than the threshold is never flagged", () => {
+    const silence = new DaemonSilence(0);
+    expect(silence.check(95_000)).toBe(false);
+    silence.heard();
+    expect(silence.check(10 * AFTER)).toBe(false);
+  });
+
+  test("hearing the daemon clears the flag and stops the clock", () => {
+    const silence = new DaemonSilence(0);
+    expect(silence.check(AFTER)).toBe(true);
+    expect(silence.heard()).toBe(true);
+    expect(silence.heard()).toBe(false);
+    expect(silence.check(AFTER * 3)).toBe(false);
+  });
+
+  test("a dropped stream starts the clock again, from the drop", () => {
+    const silence = new DaemonSilence(0);
+    silence.heard();
+    silence.lost(1_000);
+    expect(silence.check(1_000 + AFTER - 1)).toBe(false);
+    expect(silence.check(1_000 + AFTER)).toBe(true);
+  });
+
+  test("repeated drops don't push the clock forward", () => {
+    const silence = new DaemonSilence(0);
+    silence.heard();
+    silence.lost(1_000);
+    silence.lost(60_000);
+    expect(silence.check(1_000 + AFTER)).toBe(true);
   });
 });

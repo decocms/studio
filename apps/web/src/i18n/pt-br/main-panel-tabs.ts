@@ -35,10 +35,11 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.deployments": "Implantações",
   "mainPanelTabs.hostingTab.env": "Variáveis de ambiente",
   "mainPanelTabs.hostingTab.redirects": "Redirecionamentos",
-  "mainPanelTabs.hostingTab.noDeployments": "Nenhuma implantação ainda.",
-  "mainPanelTabs.hostingTab.noEnv": "Nenhuma variável de ambiente definida.",
-  "mainPanelTabs.hostingTab.noRedirects":
-    "Nenhum redirecionamento configurado.",
+  "mainPanelTabs.hostingTab.noDeployments": "Nenhuma implantação ainda",
+  "mainPanelTabs.hostingTab.noEnv": "Nenhuma variável de ambiente",
+  "mainPanelTabs.hostingTab.noEnvDescription":
+    "Adicione uma para configurar como o site faz o build ou roda.",
+  "mainPanelTabs.hostingTab.noRedirects": "Nenhum redirecionamento configurado",
   "mainPanelTabs.hostingTab.noSiteTitle": "Nenhum site vinculado",
   "mainPanelTabs.hostingTab.noSiteDescription":
     "Este projeto ainda não está vinculado a um site hospedado.",
@@ -109,13 +110,18 @@ export const mainPanelTabs = {
   // Segredos
   "mainPanelTabs.hostingTab.secrets": "Segredos",
   "mainPanelTabs.hostingTab.secretsError": "Falha ao carregar os segredos",
-  "mainPanelTabs.hostingTab.noSecrets": "Nenhum segredo definido.",
+  "mainPanelTabs.hostingTab.noSecrets": "Nenhum segredo",
+  "mainPanelTabs.hostingTab.noSecretsDescription":
+    "Guarde aqui chaves de API e tokens. Eles ficam criptografados.",
   "mainPanelTabs.hostingTab.addSecret": "Adicionar segredo",
   "mainPanelTabs.hostingTab.addSecretTitle": "Adicionar segredo",
   "mainPanelTabs.hostingTab.secretNamePlaceholder": "NOME",
   "mainPanelTabs.hostingTab.secretValuePlaceholder": "valor",
   "mainPanelTabs.hostingTab.secretValueHidden": "••••••",
-  "mainPanelTabs.hostingTab.secretOnWorker": "No worker",
+  "mainPanelTabs.hostingTab.secretOnWorker": "Direto no worker",
+  "mainPanelTabs.hostingTab.secretNotOnWorker": "Fora do worker",
+  "mainPanelTabs.hostingTab.secretNotOnWorkerHint":
+    "Salvo, mas o worker do Cloudflare ainda não tem esse segredo, então o site não consegue ler. Salve de novo para tentar.",
   "mainPanelTabs.hostingTab.secretScope": "Escopo",
   "mainPanelTabs.hostingTab.secretScopeRuntime": "Runtime",
   "mainPanelTabs.hostingTab.secretScopeBuild": "Build",
@@ -128,6 +134,8 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.confirmDeleteSecretDescription":
     "Excluir {name}? Isso o remove do site.",
   "mainPanelTabs.hostingTab.toastSecretSaved": "Segredo salvo",
+  "mainPanelTabs.hostingTab.toastSecretNotOnWorker":
+    "Segredo salvo, mas não chegou no worker do Cloudflare. Salve de novo para tentar.",
   "mainPanelTabs.hostingTab.toastSecretDeleted": "Segredo excluído",
   "mainPanelTabs.hostingTab.errorSecretNameRequired": "O nome é obrigatório",
   "mainPanelTabs.hostingTab.errorSecretValueRequired": "O valor é obrigatório",
@@ -156,7 +164,7 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.production": "Produção",
   "mainPanelTabs.hostingTab.deployHistory": "Histórico de implantações",
   "mainPanelTabs.hostingTab.noDeployHistory":
-    "Nenhum histórico de implantação ainda.",
+    "Nenhum histórico de implantação ainda",
   "mainPanelTabs.hostingTab.deployHistoryError":
     "Falha ao carregar o histórico de implantações",
   "mainPanelTabs.hostingTab.actionDeploy": "Implantar",
@@ -184,8 +192,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.hostingTab.buildLogsOpenFull": "Abrir log completo",
   "mainPanelTabs.hostingTab.domains": "Domínios",
   "mainPanelTabs.hostingTab.domainsError": "Falha ao carregar domínios",
-  "mainPanelTabs.hostingTab.noDomains":
-    "Nenhum domínio personalizado configurado.",
+  "mainPanelTabs.hostingTab.noDomains": "Nenhum domínio próprio",
+  "mainPanelTabs.hostingTab.noDomainsDescription":
+    "Adicione um domínio seu para o site responder nele.",
   "mainPanelTabs.hostingTab.addDomain": "Adicionar domínio",
   "mainPanelTabs.hostingTab.addDomainTitle":
     "Vincular um domínio personalizado",
@@ -310,15 +319,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.e2eTab.noArtifacts": "Nenhum artefato para esta execução.",
   "mainPanelTabs.e2eTab.openArtifact": "Abrir",
   "mainPanelTabs.e2eTab.viewScreenshot": "Ver captura de tela",
-  "mainPanelTabs.analyticsTab.title": "Analytics",
-  "mainPanelTabs.analyticsTab.subtitle": "Tráfego e uso de {site}",
-  "mainPanelTabs.analyticsTab.noSiteTitle": "Nenhum site vinculado",
-  "mainPanelTabs.analyticsTab.noSiteDescription":
-    "Este projeto ainda não está vinculado a um site hospedado.",
-  "mainPanelTabs.analyticsTab.notConnectedTitle":
-    "Análises ainda não conectadas",
-  "mainPanelTabs.analyticsTab.notConnectedDescription":
-    "As análises deste site aparecerão aqui quando a conexão com o control-plane estiver configurada.",
   "mainPanelTabs.analyticsTab.statusError":
     "Falha ao carregar o status das análises",
   "mainPanelTabs.analyticsTab.backendNotConfiguredTitle":
@@ -326,11 +326,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.backendNotConfiguredDescription":
     "O coletor de análises ainda não está conectado a este ambiente.",
   // Registro
-  "mainPanelTabs.analyticsTab.registerTitle": "Começar a coletar análises",
-  "mainPanelTabs.analyticsTab.registerDescription":
-    "Registra {host} no coletor do Deco Analytics para começar a registrar o tráfego.",
-  "mainPanelTabs.analyticsTab.registerHostFallback": "o domínio deste site",
-  "mainPanelTabs.analyticsTab.modules": "Módulos",
   "mainPanelTabs.analyticsTab.moduleCore": "Core",
   "mainPanelTabs.analyticsTab.moduleCoreHint":
     "Pageviews + eventos personalizados (sempre ativo)",
@@ -344,15 +339,10 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.moduleEngagement": "Engajamento",
   "mainPanelTabs.analyticsTab.moduleEngagementHint":
     "Profundidade de rolagem, permanência",
-  "mainPanelTabs.analyticsTab.hostLabel": "Nome do host",
-  "mainPanelTabs.analyticsTab.hostPlaceholder": "loja.com.br",
-  "mainPanelTabs.analyticsTab.hostHint":
-    "Este site não tem domínio de produção registrado — informe o host para coletar.",
-  "mainPanelTabs.analyticsTab.registerInstallHint":
-    "Depois de habilitar, o tráfego é coletado automaticamente — nada de código pra adicionar.",
-  "mainPanelTabs.analyticsTab.enableAnalytics": "Habilitar análises",
-  "mainPanelTabs.analyticsTab.enabling": "Habilitando…",
-  "mainPanelTabs.analyticsTab.toastRegistered": "Análises habilitadas",
+  "mainPanelTabs.analyticsTab.editModules": "Módulos",
+  "mainPanelTabs.analyticsTab.moduleHeatmap": "Heatmap",
+  "mainPanelTabs.analyticsTab.moduleHeatmapHint":
+    "Cliques, rolagem e atenção por página",
   // Visão registrada
   "mainPanelTabs.analyticsTab.collection": "Coleta",
   "mainPanelTabs.analyticsTab.active": "Ativa",
@@ -374,7 +364,6 @@ export const mainPanelTabs = {
     "Registro das análises cancelado",
   // Diálogo de edição
   "mainPanelTabs.analyticsTab.editTitle": "Editar análises",
-  "mainPanelTabs.analyticsTab.editModules": "Módulos",
   "mainPanelTabs.analyticsTab.editSampling": "Amostragem (%)",
   "mainPanelTabs.analyticsTab.editSamplingHint":
     "Percentual de eventos a manter, 1–100%.",
@@ -389,13 +378,17 @@ export const mainPanelTabs = {
     "Envie eventos personalizados do seu código via ",
   // Dashboard (views /data com escopo de tenant), em seções colapsáveis.
   "mainPanelTabs.analyticsTab.configSectionTitle": "Configuração",
-  "mainPanelTabs.analyticsTab.viewOverview": "Visão geral",
-  "mainPanelTabs.analyticsTab.viewLive": "Tempo real",
-  "mainPanelTabs.analyticsTab.viewBehaviour": "Páginas & origens",
+  "mainPanelTabs.analyticsTab.eventsHelp.title":
+    "Enviar eventos personalizados pelo código",
+  "mainPanelTabs.analyticsTab.eventsHelp.intro":
+    "O Analytics já vem ativo: as visualizações são coletadas sem código. Para eventos personalizados, use a API pública em",
+  "mainPanelTabs.analyticsTab.eventsHelp.pageview":
+    "Registra uma visualização manualmente (troca de rota em SPA).",
+  "mainPanelTabs.analyticsTab.eventsHelp.track":
+    "Um evento personalizado. name usa a–z minúsculas, dígitos e sublinhado, até 40 caracteres; props é um objeto simples opcional.",
+  "mainPanelTabs.analyticsTab.eventsHelp.purchase":
+    "Uma compra. transactionId evita contar duas vezes a mesma venda quando a página de confirmação é recarregada.",
   "mainPanelTabs.analyticsTab.viewEvents": "Eventos & props",
-  "mainPanelTabs.analyticsTab.viewErrors": "Erros",
-  "mainPanelTabs.analyticsTab.viewExperiments": "Experimentos",
-  "mainPanelTabs.analyticsTab.viewVitals": "Web Vitals",
   "mainPanelTabs.analyticsTab.heatmap.offTitle": "Módulo heatmap não ligado",
   "mainPanelTabs.analyticsTab.heatmap.offDescription":
     "Ligue o módulo heatmap em Configuração para registrar cliques, rolagem e atenção nas páginas deste site.",
@@ -405,6 +398,10 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.noDomainDescription":
     "Adicione o domínio do site no cadastro do analytics para ver o mapa sobre a página real.",
   "mainPanelTabs.analyticsTab.heatmap.page": "Página",
+  "mainPanelTabs.analyticsTab.heatmap.pageSearch":
+    "Busque uma página ou digite um caminho",
+  "mainPanelTabs.analyticsTab.heatmap.pageEmpty":
+    "Digite um caminho que comece com /",
   "mainPanelTabs.analyticsTab.heatmap.device": "Dispositivo",
   "mainPanelTabs.analyticsTab.heatmap.deviceViews":
     "{device}: {views} visitas na amostra",
@@ -415,6 +412,8 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.range24h": "24 h",
   "mainPanelTabs.analyticsTab.heatmap.range7d": "7 dias",
   "mainPanelTabs.analyticsTab.heatmap.range30d": "30 dias",
+  "mainPanelTabs.analyticsTab.heatmap.rangecustom": "Personalizado",
+  "mainPanelTabs.analyticsTab.heatmap.rangePick": "Escolher o período",
   "mainPanelTabs.analyticsTab.heatmap.map": "Mapa",
   "mainPanelTabs.analyticsTab.heatmap.clicks": "Cliques",
   "mainPanelTabs.analyticsTab.heatmap.clicksHint": "Onde as pessoas clicam",
@@ -423,9 +422,9 @@ export const mainPanelTabs = {
     "Quanto cada elemento vale, não só quanto é clicado",
   "mainPanelTabs.analyticsTab.heatmap.valueTitle": "Receita por elemento",
   "mainPanelTabs.analyticsTab.heatmap.valueBaseline":
-    "Esta página: {cvr} de {people} pessoas compraram",
+    "Média da página: {cvr} de {people} compraram",
   "mainPanelTabs.analyticsTab.heatmap.valueRowSub":
-    "{conv} de {people} pessoas compraram · {cvr}",
+    "{cvr} de {people} compraram",
   "mainPanelTabs.analyticsTab.heatmap.valueIndex": "{x}x a página",
   "mainPanelTabs.analyticsTab.heatmap.valueIndexHint":
     "Receita por pessoa que clicou, comparada à média da própria página. 1x significa que rende exatamente como a página.",
@@ -433,11 +432,8 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.valueSmallHint":
     "Ainda não clicaram o suficiente para a taxa significar algo, então fica fora do ranking abaixo.",
   "mainPanelTabs.analyticsTab.heatmap.valueLeaksTitle":
-    "Muito clicado, vende menos",
-  "mainPanelTabs.analyticsTab.heatmap.valueLeaksAside":
-    "pior retorno pelo espaço que ocupam",
-  "mainPanelTabs.analyticsTab.heatmap.valueLeakSub":
-    "{people} pessoas clicaram, {conv} compraram",
+    "Muito clicado, vende pouco",
+  "mainPanelTabs.analyticsTab.heatmap.valueLeakSub": "{conv} compraram",
   "mainPanelTabs.analyticsTab.heatmap.valueNone":
     "Nenhuma compra registrada nesta página no período.",
   "mainPanelTabs.analyticsTab.heatmap.valueOtherGoal":
@@ -476,12 +472,33 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.frameLoading":
     "Carregando a página real…",
   "mainPanelTabs.analyticsTab.heatmap.timeoutTitle": "O site não respondeu",
+  "mainPanelTabs.analyticsTab.heatmap.timeoutHint":
+    "A loja pode não permitir que o Studio a mostre aqui. Abra numa janela.",
+  "mainPanelTabs.analyticsTab.heatmap.timeoutRetry": "Tentar de novo",
+  "mainPanelTabs.analyticsTab.heatmap.timeoutWhy": "Por que isso acontece",
   "mainPanelTabs.analyticsTab.heatmap.timeoutDescription":
-    "A página ainda não iniciou o modo de visualização do analytics. Se o site só carrega o analytics depois de uma interação ou do aceite de cookies, passe o mouse sobre a página ou aceite os cookies. Se não, confira se ele roda o runtime atual do Deco Analytics e permite ser exibido no Studio.",
+    "Algumas lojas não permitem ser exibidas dentro de outro site, e a página não carrega aqui. Numa janela, o mapa funciona igual. Se a loja só carrega o analytics depois de uma interação ou do aceite de cookies, passe o mouse sobre a página ou aceite os cookies. Se não, confira se ela roda o runtime atual do Deco Analytics.",
+  "mainPanelTabs.analyticsTab.heatmap.openWindow": "Abrir em janela",
+  "mainPanelTabs.analyticsTab.heatmap.windowTitle":
+    "O mapa está aberto em outra janela",
+  "mainPanelTabs.analyticsTab.heatmap.windowShow": "Mostrar janela",
+  "mainPanelTabs.analyticsTab.heatmap.windowBack": "Mostrar aqui",
+  "mainPanelTabs.analyticsTab.heatmap.windowBlockedTitle":
+    "O navegador bloqueou a janela",
+  "mainPanelTabs.analyticsTab.heatmap.windowClosedTitle":
+    "A janela foi fechada",
+  "mainPanelTabs.analyticsTab.heatmap.windowTimeoutTitle":
+    "A loja não respondeu",
+  "mainPanelTabs.analyticsTab.heatmap.windowTimeoutDescription":
+    "Confira se a loja roda o runtime atual do Deco Analytics.",
   "mainPanelTabs.analyticsTab.heatmap.noViewsTitle":
     "Nenhuma visita com mapa de calor aqui",
   "mainPanelTabs.analyticsTab.heatmap.noViewsDescription":
     "Nenhuma visita desta página em {device} no período. Tente outro período ou dispositivo.",
+  "mainPanelTabs.analyticsTab.heatmap.failedTitle":
+    "Não foi possível carregar o mapa de calor",
+  "mainPanelTabs.analyticsTab.heatmap.failedDescription":
+    "O banco de analytics não respondeu. Tente de novo em alguns minutos.",
   "mainPanelTabs.analyticsTab.heatmap.tipClicks": "Cliques",
   "mainPanelTabs.analyticsTab.heatmap.tipShare": "Dos cliques da página",
   "mainPanelTabs.analyticsTab.heatmap.tipVisits": "Das visitas clicaram",
@@ -501,6 +518,13 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.legendMoreTime": "mais tempo",
   "mainPanelTabs.analyticsTab.heatmap.opacity": "Opacidade",
   "mainPanelTabs.analyticsTab.heatmap.colors": "Cores",
+  "mainPanelTabs.analyticsTab.heatmap.allClicks": "Todos os cliques",
+  "mainPanelTabs.analyticsTab.heatmap.display": "Exibição",
+  "mainPanelTabs.analyticsTab.heatmap.interact": "Interagir",
+  "mainPanelTabs.analyticsTab.heatmap.interactOn": "Cliques agem na página",
+  "mainPanelTabs.analyticsTab.heatmap.interactHint":
+    "Os cliques agem na loja de verdade: “ver mais” funciona, e “adicionar ao carrinho” muda o seu carrinho. Links para outras páginas continuam bloqueados.",
+  "mainPanelTabs.analyticsTab.heatmap.zoom": "Zoom",
   "mainPanelTabs.analyticsTab.heatmap.thermal": "Térmica",
   "mainPanelTabs.analyticsTab.heatmap.inferno": "Inferno",
   "mainPanelTabs.analyticsTab.heatmap.infernoHint":
@@ -508,19 +532,33 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.statClicks": "Cliques",
   "mainPanelTabs.analyticsTab.heatmap.statDepth": "Rolagem média",
   "mainPanelTabs.analyticsTab.heatmap.statFold": "dobra em {pct}",
-  "mainPanelTabs.analyticsTab.heatmap.statActive": "Tempo ativo por visita",
-  "mainPanelTabs.analyticsTab.heatmap.statRageDead": "Raiva e sem resposta",
-  "mainPanelTabs.analyticsTab.heatmap.statErrors": "{n} com erro",
+  "mainPanelTabs.analyticsTab.heatmap.statActive": "Tempo por visita",
   "mainPanelTabs.analyticsTab.heatmap.hideList": "Esconder a lista",
   "mainPanelTabs.analyticsTab.heatmap.showElements":
     "Ver os elementos mais clicados",
   "mainPanelTabs.analyticsTab.heatmap.showReach": "Ver o alcance da rolagem",
   "mainPanelTabs.analyticsTab.heatmap.showSections": "Ver as seções",
+  "mainPanelTabs.analyticsTab.heatmap.rankBy": "Ordenar por",
+  "mainPanelTabs.analyticsTab.heatmap.rankClicks": "Cliques",
+  "mainPanelTabs.analyticsTab.heatmap.rankCtr": "CTR",
+  "mainPanelTabs.analyticsTab.heatmap.topCtr": "Maior taxa de clique",
+  "mainPanelTabs.analyticsTab.heatmap.ctrHint":
+    "Taxa de clique: das visitas em que a seção apareceu na tela, quantas clicaram neste elemento.",
+  "mainPanelTabs.analyticsTab.heatmap.ctrSub": "CTR {pct}",
+  "mainPanelTabs.analyticsTab.heatmap.ctrSeen": "{n} viram a seção",
+  "mainPanelTabs.analyticsTab.heatmap.ctrMinNote":
+    "Só elementos de seções vistas em {n}+ visitas.",
+  "mainPanelTabs.analyticsTab.heatmap.funnelTitle": "Depois do clique",
+  "mainPanelTabs.analyticsTab.heatmap.backToList": "Todos os elementos",
+  "mainPanelTabs.analyticsTab.heatmap.funnelPeople": "{n} pessoas",
+  "mainPanelTabs.analyticsTab.heatmap.funnelVsPage": "Média da página {pct}",
+  "mainPanelTabs.analyticsTab.heatmap.funnel_viewed": "Viu um produto",
+  "mainPanelTabs.analyticsTab.heatmap.funnel_carted": "Adicionou ao carrinho",
+  "mainPanelTabs.analyticsTab.heatmap.funnel_checkout": "Iniciou o checkout",
+  "mainPanelTabs.analyticsTab.heatmap.funnel_bought": "Comprou",
   "mainPanelTabs.analyticsTab.heatmap.topElements": "Elementos mais clicados",
   "mainPanelTabs.analyticsTab.heatmap.topOfType": "Mais cliques: {type}",
-  "mainPanelTabs.analyticsTab.heatmap.nElements": "{n} elementos",
   "mainPanelTabs.analyticsTab.heatmap.noText": "Elemento sem texto",
-  "mainPanelTabs.analyticsTab.heatmap.ofClicks": "{pct} dos cliques",
   "mainPanelTabs.analyticsTab.heatmap.ofVisits": "{pct} das visitas",
   "mainPanelTabs.analyticsTab.heatmap.inSection": "na seção",
   "mainPanelTabs.analyticsTab.heatmap.inSectionHint":
@@ -549,35 +587,36 @@ export const mainPanelTabs = {
     "{page} junta várias páginas. Cole o caminho de uma delas para desenhar o mapa sobre ela.",
   "mainPanelTabs.analyticsTab.heatmap.samplePlaceholder": "/produto-exemplo/p",
   "mainPanelTabs.analyticsTab.heatmap.sampleShow": "Mostrar",
-  "mainPanelTabs.analyticsTab.viewHeatmap": "Heatmap",
-  "mainPanelTabs.analyticsTab.moduleHeatmap": "Heatmap",
-  "mainPanelTabs.analyticsTab.moduleHeatmapHint":
-    "Cliques, rolagem e atenção por página",
-  "mainPanelTabs.analyticsTab.viewQuality": "Qualidade dos dados",
-  "mainPanelTabs.analyticsTab.viewUsage": "Uso & limites",
-  "mainPanelTabs.analyticsTab.cardTopSources": "Principais origens",
-  "mainPanelTabs.analyticsTab.cardFunnel": "Funil",
-  "mainPanelTabs.analyticsTab.cardLiveFeed": "Ao vivo",
-  "mainPanelTabs.analyticsTab.cardPagesNow": "Páginas agora",
+  // Mapa ao vivo. Os quatro substantivos são os que o renderer imprime no
+  // próprio cartão de hover — ele os recebe como opção, não guarda inglês.
+  "mainPanelTabs.analyticsTab.globe.visitor": "visitante",
+  "mainPanelTabs.analyticsTab.globe.visitorPlural": "visitantes",
+  "mainPanelTabs.analyticsTab.globe.cart": "carrinho",
+  "mainPanelTabs.analyticsTab.globe.cartPlural": "carrinhos",
+  "mainPanelTabs.analyticsTab.globe.conversion": "conversão",
+  "mainPanelTabs.analyticsTab.globe.conversionPlural": "conversões",
+  "mainPanelTabs.analyticsTab.globe.countryLevel":
+    "nível de país: sem coordenada de cidade",
+  "mainPanelTabs.analyticsTab.globe.caption":
+    "{places} lugares no mapa · {approximate} no nível de país · {unplaced} sem localização",
+  "mainPanelTabs.analyticsTab.globe.replaying":
+    "Ninguém no site agora — reproduzindo o período selecionado ({range}).",
+  "mainPanelTabs.analyticsTab.globe.modeGlobe": "Globo",
+  "mainPanelTabs.analyticsTab.globe.modeMap": "Mapa",
+  // Legenda: capitalizada, ao contrário dos substantivos de meio de frase acima.
+  "mainPanelTabs.analyticsTab.globe.legend": "O que o mapa mostra",
+  "mainPanelTabs.analyticsTab.globe.legendVisits": "Visitas",
+  "mainPanelTabs.analyticsTab.globe.legendCarts": "Carrinhos",
+  "mainPanelTabs.analyticsTab.globe.legendConversions": "Conversões",
+  "mainPanelTabs.analyticsTab.globe.loadError":
+    "Não foi possível carregar o renderizador do mapa. Os números acima continuam ao vivo.",
   "mainPanelTabs.analyticsTab.monthlyQuota": "Cota mensal",
   "mainPanelTabs.analyticsTab.uncapped": "Sem limite",
-  "mainPanelTabs.analyticsTab.eventsPerMonthSuffix": "eventos / mês",
-  "mainPanelTabs.analyticsTab.acceptedInRange":
-    "{count} aceitos no período selecionado. A cota é reiniciada a cada mês civil; o coletor descarta eventos assim que o site é marcado como acima do limite. O consumo do mês até agora e o estado de excedente estão no detalhe de hospedagem do site.",
   "mainPanelTabs.analyticsTab.dataLoadError":
     "Não foi possível carregar esta visão.",
   "mainPanelTabs.analyticsTab.dataNotConfiguredDescription":
     "A superfície de dados de analytics ainda não está ligada a este ambiente — a configuração abaixo continua funcionando.",
   // Registro por token (chave)
-  "mainPanelTabs.analyticsTab.registerByKey":
-    "Registrar por token (site fora do nosso CDN)",
-  "mainPanelTabs.analyticsTab.registerByKeyHint":
-    "Para dev, staging ou site fora do CDN. A tag carrega um token público e os eventos não são faturáveis.",
-  "mainPanelTabs.analyticsTab.domainsLabel": "Domínios",
-  "mainPanelTabs.analyticsTab.domainsPlaceholder":
-    "loja.com.br, staging.loja.com.br",
-  "mainPanelTabs.analyticsTab.domainsHint":
-    "Domínios que o collector aceita (checagem de Origin); o primeiro é o principal. Obrigatório para um token.",
   "mainPanelTabs.analyticsTab.tokenTitle": "Token criado — copie agora",
   "mainPanelTabs.analyticsTab.tokenOnce":
     "Mostrado uma vez. É público (vai no script), então identifica mas nunca autentica — os eventos não são faturáveis.",
@@ -585,7 +624,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.copy": "Copiar",
   "mainPanelTabs.analyticsTab.copied": "Copiado",
   "mainPanelTabs.analyticsTab.dismiss": "Dispensar",
-  "mainPanelTabs.analyticsTab.liveHint": "Ao vivo · atualiza a cada 5s",
   "mainPanelTabs.analyticsTab.installHow":
     "O collector carrega async e nunca bloqueia a página. Um site é identificado pelo host (faturável) ou por um token público (para sites fora do nosso CDN).",
   "mainPanelTabs.analyticsTab.installHostTitle": "No nosso CDN (host)",
@@ -594,17 +632,11 @@ export const mainPanelTabs = {
     "O token é mostrado uma vez, no registro. Re-registre (desregistrar e habilitar por token) para gerar um novo.",
   "mainPanelTabs.analyticsTab.installSiteId": "Site ID (onde os eventos caem)",
   "mainPanelTabs.analyticsTab.toastTokenRotated": "Token rotacionado",
-  "mainPanelTabs.analyticsTab.emptyLive":
-    "Nenhum visitante nos últimos minutos.",
   "mainPanelTabs.analyticsTab.emptyView":
     "Nada coletado para este período ainda.",
-  "mainPanelTabs.cdnTab.title": "Monitor",
   "mainPanelTabs.cdnTab.noSiteTitle": "Nenhum site vinculado",
   "mainPanelTabs.cdnTab.noSiteBody":
     "Este projeto não está vinculado a um site, então não há tráfego de CDN para mostrar.",
-  "mainPanelTabs.cdnTab.unconfiguredTitle": "Analytics de CDN indisponível",
-  "mainPanelTabs.cdnTab.unconfiguredBody":
-    "O warehouse de analytics não está configurado neste deployment.",
   "mainPanelTabs.cdnTab.errorTitle":
     "Não foi possível carregar o analytics de CDN",
   "mainPanelTabs.cdnTab.requests": "Requisições",
@@ -612,88 +644,23 @@ export const mainPanelTabs = {
   "mainPanelTabs.cdnTab.cacheHit": "Taxa de cache hit",
   "mainPanelTabs.cdnTab.avgLatency": "Latência média",
   "mainPanelTabs.cdnTab.errors5xx": "Erros 5xx",
-  "mainPanelTabs.cdnTab.errors4xx": "Erros 4xx",
-  "mainPanelTabs.cdnTab.success2xx": "Respostas 2xx",
-  "mainPanelTabs.cdnTab.countries": "Países",
   "mainPanelTabs.cdnTab.usageOverTime": "Uso ao longo do tempo",
-  "mainPanelTabs.cdnTab.emptyRange": "Nada coletado para este período ainda.",
   "mainPanelTabs.cdnTab.cacheStatus": "Status de cache",
   "mainPanelTabs.cdnTab.statusCodes": "Códigos de status",
   "mainPanelTabs.cdnTab.topPaths": "Principais caminhos",
   "mainPanelTabs.cdnTab.topCountries": "Principais países",
-  "mainPanelTabs.cdnTab.status": "Status",
-  "mainPanelTabs.cdnTab.code": "Código",
-  "mainPanelTabs.cdnTab.path": "Caminho",
-  "mainPanelTabs.cdnTab.country": "País",
-  "mainPanelTabs.cdnTab.performance": "Performance",
-  "mainPanelTabs.cdnTab.audience": "Analytics",
-  "mainPanelTabs.cdnTab.directUnknown": "Direto/Desconhecido",
-  "mainPanelTabs.cdnTab.addFilter": "Adicionar filtro",
-  "mainPanelTabs.cdnTab.removeFilter": "Remover filtro",
-  "mainPanelTabs.cdnTab.filterValue": "valor",
-  "mainPanelTabs.cdnTab.apply": "Aplicar",
-  "mainPanelTabs.cdnTab.cancel": "Cancelar",
-  "mainPanelTabs.cdnTab.page": "Página",
-  "mainPanelTabs.cdnTab.referrer": "Referrer",
-  "mainPanelTabs.cdnTab.compare": "Comparar",
-  "mainPanelTabs.cdnTab.mapView": "Mapa",
-  "mainPanelTabs.cdnTab.listView": "Lista",
-  "mainPanelTabs.cdnTab.countryMapLabel": "Requisições por país",
   "mainPanelTabs.cdnTab.today": "Hoje",
   "mainPanelTabs.cdnTab.yesterday": "Ontem",
   "mainPanelTabs.cdnTab.last7d": "Últimos 7 dias",
-  "mainPanelTabs.cdnTab.last14d": "Últimos 14 dias",
   "mainPanelTabs.cdnTab.last30d": "Últimos 30 dias",
   "mainPanelTabs.cdnTab.last90d": "Últimos 90 dias",
-  "mainPanelTabs.cdnTab.last180d": "Últimos 180 dias",
-  "mainPanelTabs.cdnTab.lastYear": "Último ano",
-  "mainPanelTabs.cdnTab.op_equals": "igual a",
-  "mainPanelTabs.cdnTab.op_not_equals": "diferente de",
-  "mainPanelTabs.cdnTab.op_contains": "contém",
-  "mainPanelTabs.cdnTab.op_not_contains": "não contém",
   "mainPanelTabs.cdnTab.ignoreQueryString": "Ignorar query string",
-  "mainPanelTabs.cdnTab.moreHostnames": "+{count} outros hostnames",
   "mainPanelTabs.cdnTab.pageviews": "Pageviews",
-  "mainPanelTabs.cdnTab.visitors": "Visitantes",
-  "mainPanelTabs.cdnTab.sessions": "Sessões",
-  "mainPanelTabs.cdnTab.pageviewsOverTime": "Pageviews ao longo do tempo",
-  "mainPanelTabs.cdnTab.topSources": "Principais origens",
-  "mainPanelTabs.cdnTab.source": "Origem",
-  "mainPanelTabs.cdnTab.devices": "Dispositivos",
-  "mainPanelTabs.cdnTab.device": "Dispositivo",
   "mainPanelTabs.cdnTab.requestsPerPageview": "Requisições / Pageview",
   "mainPanelTabs.cdnTab.bandwidthPer10k": "Banda / 10k Pageviews",
-  "mainPanelTabs.cdnTab.usageSubtitle":
-    "Requisições e Pageviews (eixo esq.), Banda (eixo dir.)",
-  "mainPanelTabs.cdnTab.visits": "Visitas",
-  "mainPanelTabs.cdnTab.visitDuration": "Duração da visita",
-  "mainPanelTabs.cdnTab.bounceRate": "Taxa de rejeição",
-  "mainPanelTabs.cdnTab.mostViewedPages": "Páginas mais vistas",
-  "mainPanelTabs.cdnTab.referrers": "Origens (referrers)",
-  "mainPanelTabs.cdnTab.events": "Eventos",
-  "mainPanelTabs.cdnTab.cr": "CR",
-  "mainPanelTabs.cdnTab.unique": "Únicos",
-  "mainPanelTabs.cdnTab.total": "Total",
-  "mainPanelTabs.cdnTab.value": "Valor",
-  "mainPanelTabs.cdnTab.event": "Evento",
-  "mainPanelTabs.cdnTab.browser": "Navegador",
-  "mainPanelTabs.cdnTab.os": "SO",
-  "mainPanelTabs.cdnTab.utm": "UTM",
-  "mainPanelTabs.cdnTab.utm_campaign": "Campanha",
-  "mainPanelTabs.cdnTab.utm_source": "Origem",
-  "mainPanelTabs.cdnTab.utm_medium": "Meio",
-  "mainPanelTabs.cdnTab.utm_content": "Conteúdo",
-  "mainPanelTabs.cdnTab.utm_term": "Termo",
-  "mainPanelTabs.cdnTab.audienceUnconfiguredTitle":
-    "Analytics de audiência indisponível",
-  "mainPanelTabs.cdnTab.audienceUnconfiguredBody":
-    "A fonte de audiência (OneDollarStats) não está configurada neste deployment.",
   "mainPanelTabs.cdnTab.measureBy": "Medir por",
   "mainPanelTabs.cdnTab.showAll": "Ver tudo",
   "mainPanelTabs.cdnTab.showLess": "Ver menos",
-  "mainPanelTabs.cdnTab.cacheStatusSubtitle":
-    "Distribuição das respostas de cache",
-  "mainPanelTabs.cdnTab.statusCodesSubtitle": "Distribuição dos status HTTP",
   "mainPanelTabs.monitorV8.title": "Monitor",
   "mainPanelTabs.monitorV8.noSiteBody":
     "Este projeto ainda não está ligado a um site, então não há nada para monitorar.",
@@ -751,9 +718,9 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.errors.since.h": "há {count} h",
   "mainPanelTabs.monitorV8.errors.since.d": "há {count} d",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.title":
-    "As métricas de requisições estão a caminho",
+    "Os números de visitas ainda não chegam",
   "mainPanelTabs.monitorV8.empty.serverMetricMissing.body":
-    'Os dados de requisições começam no @decocms/blocks 8.5. Atualize o site para essa versão; em Next.js, adicione também um arquivo instrumentation.ts com: export { register } from "@decocms/nextjs/instrumentation". As chamadas a integrações e os erros já aparecem.',
+    "Este site está numa versão que ainda não manda esses números. Quando ele for atualizado, eles aparecem aqui. As chamadas a integrações e os erros já aparecem.",
   "mainPanelTabs.monitorV8.empty.seeUpstreams": "Ver chamadas a integrações",
   "mainPanelTabs.monitorV8.empty.noTelemetry.title":
     "Aguardando os primeiros dados deste site",
@@ -771,9 +738,6 @@ export const mainPanelTabs = {
   "mainPanelTabs.monitorV8.empty.errors.body":
     "Nada deu errado que o Monitor tenha visto. Os erros são amostrados, então um erro raro pode não aparecer.",
   "mainPanelTabs.monitorV8.loadError.title": "O Monitor não carregou agora",
-  "mainPanelTabs.monitorV8.loadError.body":
-    "Isso costuma se resolver sozinho. Tente de novo em instantes.",
-  "mainPanelTabs.monitorV8.loadError.retry": "Tentar de novo",
   "mainPanelTabs.mobileMainPanelTabSelect.chat": "Chat",
   "mainPanelTabs.mobileMainPanelTabSelect.library": "Biblioteca",
   "mainPanelTabs.mobileMainPanelTabSelect.mainView": "Visualização principal",
@@ -785,14 +749,25 @@ export const mainPanelTabs = {
     "Conecte um repositório do GitHub para construir e visualizar seu site aqui.",
   "mainPanelTabs.previewTab.noSourceToPreview": "Nenhuma fonte para visualizar",
   "mainPanelTabs.previewTab.localhostNoPreview.title":
-    "Inicie seu app para ver o preview",
+    "Ainda não há app para o preview",
   "mainPanelTabs.previewTab.localhostNoPreview.body":
-    "O deco serve não encontrou seu app. Inicie-o e reinicie o deco serve com `--preview` e o endereço dele, como `--preview localhost:3000`. Enquanto isso, você já pode editar o conteúdo.",
-  "mainPanelTabs.previewTab.localhostNoPreview.step.title":
-    "Reinicie o deco serve com o endereço do seu app",
+    "O Studio está conectado ao deco serve no seu computador, mas o deco serve não informou um app para o preview. Enquanto isso, você já pode editar o conteúdo.",
   "mainPanelTabs.previewTab.localAppWaiting.title": "Esperando seu app",
   "mainPanelTabs.previewTab.localAppWaiting.body":
     "Seu app em `{host}` ainda não está respondendo. Se ele não estiver rodando, inicie-o no seu computador. Enquanto isso, você pode editar seu conteúdo na aba Conteúdo.",
   "mainPanelTabs.previewTab.localAppWaiting.hint":
     "O preview carrega sozinho assim que seu app responder.",
+  "mainPanelTabs.hostingTab.viewsLabel": "Seções de hosting",
+  "mainPanelTabs.hostingTab.tabDeploys": "Deploys",
+  "mainPanelTabs.hostingTab.tabVariables": "Variáveis",
+  "mainPanelTabs.hostingTab.liveInProduction": "No ar em produção",
+  "mainPanelTabs.hostingTab.noLiveDeploy": "Nada em produção ainda",
+  "mainPanelTabs.hostingTab.noLiveDeployDescription":
+    "Faça o deploy do site para colocá-lo em produção.",
+  "mainPanelTabs.hostingTab.commitTitle": "Commit {sha}",
+  "mainPanelTabs.hostingTab.buildTook": "build de {duration}",
+  "mainPanelTabs.hostingTab.preview": "Preview",
+  "mainPanelTabs.hostingTab.statusReady": "Pronto",
+  "mainPanelTabs.hostingTab.statusFailed": "Falhou",
+  "mainPanelTabs.hostingTab.statusInProgress": "Em andamento",
 } satisfies Record<keyof typeof mainPanelTabsEn, string>;

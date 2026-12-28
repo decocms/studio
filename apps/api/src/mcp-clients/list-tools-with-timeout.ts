@@ -13,7 +13,7 @@ import type { StudioContext } from "../core/studio-context";
 import type { ConnectionEntity } from "../tools/connection/schema";
 import { clientFromConnection } from "./client";
 
-class ListToolsTimeoutError extends Error {
+export class ListToolsTimeoutError extends Error {
   constructor(connectionId: string, timeoutMs: number) {
     super(
       `listTools timed out after ${timeoutMs}ms for connection ${connectionId}`,
@@ -63,4 +63,18 @@ export async function listToolsWithTimeout(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * {@link listToolsWithTimeout} for a connection read without its credentials:
+ * loads the stored entity, token included, only when it actually connects.
+ */
+export async function listStoredConnectionTools(
+  connectionId: string,
+  ctx: StudioContext,
+  timeoutMs: number,
+): Promise<Tool[]> {
+  const connection = await ctx.storage.connections.findById(connectionId);
+  if (!connection) throw new Error(`Connection not found: ${connectionId}`);
+  return listToolsWithTimeout(connection, ctx, timeoutMs);
 }

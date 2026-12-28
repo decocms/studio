@@ -10,6 +10,7 @@
  * opt-in step, never part of import.
  */
 import { slugifyTitle, uniquePostSlug } from "./blog-data";
+import { localDay } from "./post-dates";
 
 /**
  * A parsed content section, before it is bound to the site's concrete block
@@ -21,7 +22,15 @@ export type ImportedSection =
   | { kind: "list"; items: string[]; ordered: boolean }
   | { kind: "quote"; text: string }
   | { kind: "divider" }
-  | { kind: "image"; url: string; alt: string; caption: string };
+  | { kind: "image"; url: string; alt: string; caption: string }
+  | { kind: "table"; headers: string[]; rows: string[][] }
+  | {
+      kind: "callout";
+      title: string;
+      body: string;
+      /** Its other class names. The one the site's block accepts is its variant. */
+      variants: string[];
+    };
 
 export interface ParsedImport {
   /** The first H1 (HTML) or first `#` (Markdown), used as the post title. */
@@ -41,9 +50,26 @@ export function looksLikeHtml(input: string): boolean {
 export function parseImportedContent(input: string): ParsedImport {
   const trimmed = input.trim();
   if (!trimmed) return { title: "", sections: [] };
-  return looksLikeHtml(trimmed)
+  return looksLikeHtml(trimmed) && !isMarkdownWithInlineHtml(trimmed)
     ? htmlToSections(trimmed)
     : markdownToSections(trimmed);
+}
+
+const BLOCK_HTML =
+  /<(?:h[1-6]|p|ul|ol|div|img|hr|blockquote|section|article|figure|table)\b/i;
+
+/**
+ * Markdown whose only HTML is inline, like a `<br>` inside a pipe table's cell.
+ * The HTML parser reads blocks from tags alone and would find none in it.
+ */
+function isMarkdownWithInlineHtml(input: string): boolean {
+  if (BLOCK_HTML.test(input)) return false;
+  const lines = input.split(/\r\n?|\n/);
+  return lines.some(
+    (line, index) =>
+      line.includes("|") &&
+      isTableDelimiter(lines[index + 1] ?? "", splitTableRow(line).length),
+  );
 }
 
 // ------------------ HTML ------------------------------------------------------
@@ -202,10 +228,173 @@ function attr(tag: string, name: string): string {
  * A flat, block-level scan. The content this imports is well-structured
  * ("bem mastigadinho" — h1/h2/p/ul/img), so matching block elements in document
  * order is enough and stays dependency-free. Deeply nested same-tag structures
- * (a list inside a list) are the known limitation; they degrade, never crash.
+ * (a list inside a list, a table inside a table) are the known limitation; they
+ * degrade, never crash. A div is matched only to find a callout.
  */
 const BLOCK_RE =
-  /<(h[1-6]|p|ul|ol|blockquote|figure)\b[^>]*>([\s\S]*?)<\/\1\s*>|<hr\b[^>]*\/?>|<img\b[^>]*>/gi;
+  /<(h[1-6]|p|ul|ol|blockquote|figure|table)\b[^>]*>([\s\S]*?)<\/\1\s*>|<hr\b[^>]*\/?>|<img\b[^>]*>|<div\b[^>]*>/gi;
+
+/** Where one block ends inside a prop that can only hold inline HTML. */
+const BLOCK_END = /<\/(?:p|li|div|h[1-6])\s*>|<br\b[^>]*>/gi;
+
+/** Sanitized inline HTML for a table cell or a callout body, its blocks kept apart by `<br>`. */
+function inlineHtml(inner: string): string {
+  const html = sanitizeInlineHtml(inner.replace(BLOCK_END, "<br>"))
+    .replace(/\s+/g, " ")
+    .replace(/(?:<br> ?)+/g, "<br>")
+    .replace(/^(?:<br>| )+|(?:<br>| )+$/g, "");
+  return stripTags(html) ? html : "";
+}
+
+/** Every row as wide as the widest, so a short one cannot shift its columns. */
+function tableSection(headers: string[], rows: string[][]): ImportedSection {
+  const head = headers.some(Boolean) ? headers : [];
+  const width = rows.reduce(
+    (max, row) => Math.max(max, row.length),
+    head.length,
+  );
+  const pad = (cells: string[]) => [
+    ...cells,
+    ...Array<string>(width - cells.length).fill(""),
+  ];
+  return {
+    kind: "table",
+    headers: head.length > 0 ? pad(head) : [],
+    rows: rows.map(pad),
+  };
+}
+
+// Rows and cells end at their close tag or where the next one opens: HTML lets
+// `</tr>`, `</td>` and `</th>` be left out.
+const TABLE_HEAD_RE =
+  /<thead\b[^>]*>[\s\S]*?(?=<\/thead\s*>|<tbody\b|<tfoot\b|$)/i;
+const TABLE_ROW_RE =
+  /<tr\b[^>]*>([\s\S]*?)(?=<tr\b|<\/tr\s*>|<\/t(?:head|body|foot)\s*>|$)/gi;
+const TABLE_CELL_RE = /<(th|td)\b[^>]*>([\s\S]*?)(?=<t[hd]\b|<\/t[hd]\s*>|$)/gi;
+
+/**
+ * A table's header and body rows. The header is the first row of `<thead>`, or
+ * a first row made only of `<th>`; a table with neither has none. Matching the
+ * whole table as one block also keeps a cell's paragraphs and lists from
+ * landing in the post as loose blocks. Merged cells are not expanded.
+ */
+function tableToSection(inner: string): ImportedSection | null {
+  const thead = TABLE_HEAD_RE.exec(inner);
+  const headStart = thead?.index ?? -1;
+  const headEnd = thead ? headStart + thead[0].length : -1;
+
+  let headers: string[] | null = null;
+  const rows: string[][] = [];
+  for (const row of inner.matchAll(TABLE_ROW_RE)) {
+    const cells = [...(row[1] ?? "").matchAll(TABLE_CELL_RE)];
+    if (cells.length === 0) continue;
+    const values = cells.map((cell) => inlineHtml(cell[2] ?? ""));
+    const inHead = row.index >= headStart && row.index < headEnd;
+    const allHeaderCells = cells.every((c) => c[1]?.toLowerCase() === "th");
+    const isHeader =
+      headers === null && (inHead || (rows.length === 0 && allHeaderCells));
+    if (isHeader) headers = values;
+    else if (values.some(Boolean)) rows.push(values);
+  }
+
+  const table = tableSection(headers ?? [], rows);
+  return table.kind === "table" &&
+    (table.headers.length > 0 || table.rows.length > 0)
+    ? table
+    : null;
+}
+
+/**
+ * The `</div>` closing the div whose opening tag ends at `from`, or null when
+ * it never closes. Divs nest, so the first `</div>` after it may be an inner
+ * one's.
+ */
+function closingDiv(
+  html: string,
+  from: number,
+): { start: number; end: number } | null {
+  const tags = /<(\/?)div\b[^>]*>/gi;
+  tags.lastIndex = from;
+  let depth = 1;
+  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
+    depth += tag[1] ? -1 : 1;
+    if (depth === 0) return { start: tag.index, end: tags.lastIndex };
+  }
+  return null;
+}
+
+/** A tag that starts or ends a line of a callout, kept beside the text it bounds. */
+const CALLOUT_LINE_TAG = /(<\/?(?:p|div|li|ul|ol|h[1-6])\b[^>]*>|<br\b[^>]*>)/i;
+
+/** A leading bold, and what follows it on the same line. */
+const LEADING_BOLD = /^\s*<(strong|b)\b[^>]*>([\s\S]*?)<\/\1\s*>([\s\S]*)$/i;
+
+/** `title`, `callout-title`, `callout__title`: a class that marks the title. */
+const TITLE_CLASS = /(?:^|[-_])title$/i;
+
+function opensTitle(tag: string): boolean {
+  return (
+    /^<h[1-6]\b/i.test(tag) ||
+    (!tag.startsWith("</") &&
+      attr(tag, "class")
+        .split(/\s+/)
+        .some((name) => TITLE_CLASS.test(name)))
+  );
+}
+
+/**
+ * A `<div class="callout">` as the Callout block stores it: a plain title, and
+ * a body of inline HTML the site renders as HTML.
+ *
+ * The title is the callout's first line when a heading or a `…-title` element
+ * holds it, when it is bold and nothing else, or when it opens with a bold
+ * label ending in a colon. A callout of one line has no title: that line is its
+ * body. An image or a table inside a callout is not carried over, because the
+ * block has nowhere to put it.
+ */
+function calloutToSection(
+  classes: string[],
+  inner: string,
+): ImportedSection | null {
+  const parts = inner.split(CALLOUT_LINE_TAG);
+  const lines: Array<{ html: string; titled: boolean }> = [];
+  for (let index = 0; index < parts.length; index += 2) {
+    const html = parts[index] ?? "";
+    if (stripTags(html)) {
+      lines.push({ html, titled: opensTitle(parts[index - 1] ?? "") });
+    }
+  }
+
+  let title = "";
+  let body = lines.map((line) => line.html);
+  const first = lines[0];
+  if (first && lines.length > 1 && first.titled) {
+    title = stripTags(first.html);
+    body = body.slice(1);
+  } else if (first) {
+    const bold = LEADING_BOLD.exec(first.html);
+    const label = stripTags(bold?.[2] ?? "");
+    const rest = bold?.[3] ?? "";
+    if (label && !stripTags(rest) && lines.length > 1) {
+      title = label.replace(/\s*:$/, "");
+      body = body.slice(1);
+    } else if (label.endsWith(":") && stripTags(rest)) {
+      title = label.replace(/\s*:$/, "");
+      body = [rest, ...body.slice(1)];
+    }
+  }
+
+  const html = inlineHtml(body.join("<br>"));
+  if (!html) return null;
+  return {
+    kind: "callout",
+    title,
+    body: html,
+    variants: classes
+      .filter((name) => name !== "callout")
+      .map((name) => name.replace(/^callout[-_]+/, "")),
+  };
+}
 
 function htmlToSections(html: string): ParsedImport {
   const clean = stripHostileMarkup(html);
@@ -213,7 +402,8 @@ function htmlToSections(html: string): ParsedImport {
   let title = "";
   const sections: ImportedSection[] = [];
 
-  for (const match of clean.matchAll(BLOCK_RE)) {
+  const blocks = new RegExp(BLOCK_RE.source, BLOCK_RE.flags);
+  for (let match = blocks.exec(clean); match; match = blocks.exec(clean)) {
     const tag = match[1]?.toLowerCase();
     const inner = match[2] ?? "";
     const whole = match[0];
@@ -228,6 +418,23 @@ function htmlToSections(html: string): ParsedImport {
             alt: attr(whole, "alt"),
             caption: "",
           });
+        }
+      } else if (/^<div/i.test(whole)) {
+        const classes = attr(whole, "class")
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        // An unclosed callout stays a wrapper, or it would swallow the rest of the post.
+        const close = classes.includes("callout")
+          ? closingDiv(clean, blocks.lastIndex)
+          : null;
+        if (close) {
+          const callout = calloutToSection(
+            classes,
+            clean.slice(blocks.lastIndex, close.start),
+          );
+          if (callout) sections.push(callout);
+          blocks.lastIndex = close.end;
         }
       } else {
         sections.push({ kind: "divider" });
@@ -256,7 +463,25 @@ function htmlToSections(html: string): ParsedImport {
     } else if (tag === "blockquote") {
       const text = stripTags(inner);
       if (text) sections.push({ kind: "quote", text });
+    } else if (tag === "table") {
+      const table = tableToSection(inner);
+      if (table) sections.push(table);
     } else if (tag === "figure") {
+      // A table some editors wrap in a figure. A cell can hold a figure of
+      // its own, which is where the lazy match above would have stopped, so
+      // the table is read from the document and the scan resumes after it.
+      const tableAt = inner.search(/<table\b/i);
+      if (tableAt >= 0) {
+        const wrapped = /<table\b[^>]*>([\s\S]*?)<\/table\s*>/gi;
+        wrapped.lastIndex = match.index + whole.indexOf(">") + 1 + tableAt;
+        const found = wrapped.exec(clean);
+        if (found) {
+          const table = tableToSection(found[1] ?? "");
+          if (table) sections.push(table);
+          blocks.lastIndex = wrapped.lastIndex;
+          continue;
+        }
+      }
       const imgTag = inner.match(/<img\b[^>]*>/i)?.[0];
       const url = imgTag ? attr(imgTag, "src") : "";
       const caption = stripTags(
@@ -286,6 +511,32 @@ function inlineMarkdown(text: string): string {
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
     .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+/** A pipe table row's cells, without the optional outer pipes. */
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replace(/\\\|/g, "|"));
+}
+
+/** The `|---|:--:|` row that makes the line above it a table header. */
+function isTableDelimiter(line: string, columns: number): boolean {
+  if (!line.includes("-") || !line.includes("|")) return false;
+  const cells = splitTableRow(line);
+  return (
+    cells.length === columns && cells.every((cell) => /^:?-+:?$/.test(cell))
+  );
+}
+
+/** A line that starts another block, ending a table that has no blank line after it. */
+const STARTS_MARKDOWN_BLOCK = /^(?:#{1,6}\s|>|\s*(?:[-*+]|\d+\.)\s)/;
+
+function markdownCell(cell: string): string {
+  return sanitizeInlineHtml(inlineMarkdown(cell));
 }
 
 function markdownToSections(md: string): ParsedImport {
@@ -324,8 +575,34 @@ function markdownToSections(md: string): ParsedImport {
     flushQuote();
   };
 
-  for (const raw of lines) {
-    const line = raw.trimEnd();
+  for (let index = 0; index < lines.length; index++) {
+    const line = (lines[index] ?? "").trimEnd();
+
+    if (line.includes("|")) {
+      const header = splitTableRow(line);
+      if (isTableDelimiter(lines[index + 1] ?? "", header.length)) {
+        flushAll();
+        const rows: string[][] = [];
+        index += 2;
+        for (; index < lines.length; index++) {
+          const row = lines[index] ?? "";
+          if (!row.trim() || !row.includes("|")) break;
+          if (
+            !row.trimStart().startsWith("|") &&
+            STARTS_MARKDOWN_BLOCK.test(row)
+          )
+            break;
+          // Cells past the last column have no header to sit under.
+          rows.push(
+            splitTableRow(row).slice(0, header.length).map(markdownCell),
+          );
+        }
+        index--;
+        sections.push(tableSection(header.map(markdownCell), rows));
+        continue;
+      }
+    }
+
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
     const listItem = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.*)$/);
@@ -378,22 +655,106 @@ const COMPONENT_FOR_KIND: Record<ImportedSection["kind"], string> = {
   quote: "Quote",
   divider: "Divider",
   image: "BlockImage",
+  table: "Table",
+  callout: "Callout",
 };
+
+/** A section the site has no block for: carried in another block it has, or left out. */
+export interface SkippedSection {
+  kind: Exclude<ImportedSection["kind"], "divider">;
+  /** The block it came in as, or null when the site had nothing to hold it. */
+  as: "List" | "Paragraph" | null;
+}
+
+export interface ImportedBlocks {
+  blocks: Array<Record<string, unknown>>;
+  /** What did not land as its own block, so the caller can tell the author. */
+  skipped: SkippedSection[];
+}
+
+/**
+ * A table row as one line, each cell led by its column's header so the row
+ * still reads once it is out of the grid. Cells and headers are already
+ * sanitized inline HTML, so they go in as-is.
+ */
+function tableRowLine(headers: string[], cells: string[]): string {
+  return cells
+    .map((cell, i) => {
+      if (!stripTags(cell)) return "";
+      const header = headers[i] ?? "";
+      return stripTags(header) ? `<strong>${header}:</strong> ${cell}` : cell;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * A table on a site with no Table block, kept as the rows' text in a List (or
+ * one Paragraph per row) instead of being dropped: the words and links the
+ * author pasted still reach the post.
+ */
+function tableFallback(
+  section: Extract<ImportedSection, { kind: "table" }>,
+  resolveTypes: Record<string, string>,
+): { blocks: Array<Record<string, unknown>>; as: SkippedSection["as"] } {
+  const lines = (
+    section.rows.length > 0
+      ? section.rows.map((row) => tableRowLine(section.headers, row))
+      : [section.headers.filter((h) => stripTags(h)).join(" · ")]
+  ).filter(Boolean);
+  if (lines.length === 0) return { blocks: [], as: null };
+  if (resolveTypes.List) {
+    return {
+      blocks: [
+        {
+          __resolveType: resolveTypes.List,
+          items: lines.join("\n"),
+          style: "unordered",
+        },
+      ],
+      as: "List",
+    };
+  }
+  if (resolveTypes.Paragraph) {
+    return {
+      blocks: lines.map((html) => ({
+        __resolveType: resolveTypes.Paragraph,
+        html,
+      })),
+      as: "Paragraph",
+    };
+  }
+  return { blocks: [], as: null };
+}
 
 /**
  * Bind parsed sections to concrete decofile blocks using the site's
  * component→resolveType map (see `sectionResolveTypes`). A kind the site does
- * not expose is dropped — better a shorter post than a block that renders empty,
- * matching how generated drafts are built.
+ * not expose never vanishes silently: a table comes in as a list of its rows,
+ * anything else is left out, and both are reported in `skipped` so the author
+ * is told instead of finding a shorter post.
  */
 export function sectionsToBlocks(
   sections: ImportedSection[],
   resolveTypes: Record<string, string>,
-): Array<Record<string, unknown>> {
+  /** The variants the site's Callout declares: one it does not know can break its render. */
+  calloutVariants: readonly string[] = [],
+): ImportedBlocks {
   const blocks: Array<Record<string, unknown>> = [];
+  const skipped: SkippedSection[] = [];
   for (const section of sections) {
     const __resolveType = resolveTypes[COMPONENT_FOR_KIND[section.kind]];
-    if (!__resolveType) continue;
+    if (!__resolveType) {
+      if (section.kind === "divider") continue;
+      if (section.kind === "table") {
+        const fallback = tableFallback(section, resolveTypes);
+        blocks.push(...fallback.blocks);
+        skipped.push({ kind: "table", as: fallback.as });
+      } else {
+        skipped.push({ kind: section.kind, as: null });
+      }
+      continue;
+    }
     switch (section.kind) {
       case "heading":
         blocks.push({
@@ -427,9 +788,30 @@ export function sectionsToBlocks(
           size: "normal",
         });
         break;
+      case "table":
+        blocks.push({
+          __resolveType,
+          headers: JSON.stringify(section.headers),
+          rows: JSON.stringify(section.rows),
+        });
+        break;
+      case "callout": {
+        const variant = section.variants
+          .map((name) =>
+            calloutVariants.find((known) => known.toLowerCase() === name),
+          )
+          .find((known) => known !== undefined);
+        blocks.push({
+          __resolveType,
+          title: section.title,
+          body: section.body,
+          ...(variant ? { variant } : {}),
+        });
+        break;
+      }
     }
   }
-  return blocks;
+  return { blocks, skipped };
 }
 
 /**
@@ -439,12 +821,13 @@ export function sectionsToBlocks(
  */
 export function buildImportedPostPayload({
   title,
-  blocks,
+  body,
   takenSlugs,
   now,
 }: {
   title: string;
-  blocks: Array<Record<string, unknown>>;
+  /** `{ sections }` of blocks, or `{ content }` HTML on the legacy format. */
+  body: { sections: Array<Record<string, unknown>> } | { content: string };
   takenSlugs: string[];
   now: Date;
 }): Record<string, unknown> {
@@ -452,13 +835,13 @@ export function buildImportedPostPayload({
   return {
     title: safeTitle,
     slug: safeTitle ? uniquePostSlug(safeTitle, takenSlugs) : slugifyTitle(""),
-    date: now.toISOString().slice(0, 10),
+    date: localDay(now),
     excerpt: "",
     image: "",
     alt: "",
     authors: [],
     categories: [],
-    sections: blocks,
+    ...body,
     status: "in_review",
   };
 }

@@ -87,6 +87,18 @@ export interface SelectCmsHeaderButtonInput {
   t: TFunction;
 }
 
+/**
+ * The publish entry point's label. It opens the review dialog, not a publish,
+ * so it names the review and, when known, how many changes it will list.
+ */
+function reviewChangesLabel(t: TFunction, count: number | null): string {
+  if (count === 1) return t("thread.cmsActions.reviewChangesOne");
+  if (count !== null && count > 1) {
+    return t("thread.cmsActions.reviewChangesCount", { count });
+  }
+  return t("thread.cmsActions.reviewChanges");
+}
+
 function viewChangeRequestItem(t: TFunction): CmsMenuItem {
   return {
     key: "view-change-request",
@@ -214,7 +226,7 @@ export function isCmsStateSettling(input: {
  *
  * Prefers the publish manifest's own count — the exact set the dialog lists,
  * auto-generated artifacts already excluded — so with a manifest the header
- * won't advertise "Review & publish" over a branch whose only drift is
+ * won't advertise "Review changes" over a branch whose only drift is
  * regenerated `*.gen.json` or tailwind output that the dialog drops (which
  * would open the dialog onto "Everything published" with a disabled Publish).
  * Falls back to the raw `aheadOfBase` commit count only when no manifest is
@@ -275,43 +287,8 @@ export function hostedHeaderState(
  */
 export function hostedCmsHeaderButton(
   button: CmsHeaderButton,
-  live?: { notLive: boolean; t: TFunction },
 ): CmsHeaderButton {
-  // Up to date against main, but visitors still see an older release (a
-  // Publish whose release failed, its "Try again" gone): Publish makes main
-  // live. Only in place of "Up to date": a busy or listed-changes state wins.
-  if (live?.notLive && !button.action && !button.loading) {
-    return {
-      label: live.t("thread.publishPopover.publish"),
-      action: "publish",
-      variant: "brand",
-      tooltip: live.t("thread.cmsActions.notLiveTooltip"),
-      status: live.t("thread.cmsActions.notLive"),
-      menu: [],
-    };
-  }
   return { ...button, menu: [] };
-}
-
-/**
- * Whether visitors see an older release than main's: latest.json names one
- * of main's earlier commits (on the first page of the Releases screen's
- * read), not its newest. A site without latest.json (never published from
- * Studio) is not behind: its own build is what visitors see. A release the
- * page doesn't list (a commit listing that lags a Publish that just made a
- * newer commit live) is not behind either, so a successful Publish never
- * shows "Not live yet". Unknown until read: false.
- */
-export function hostedReleaseBehindMain(
-  page:
-    | { current: { revision: string } | null; commits: { sha: string }[] }
-    | undefined,
-): boolean {
-  if (!page) return false;
-  // Destructured: a `.current` read looks like a React ref to the linter.
-  const { current: live, commits } = page;
-  if (!live) return false;
-  return commits.findIndex((commit) => commit.sha === live.revision) > 0;
 }
 
 /** Picks the Fast Preview header button; first match wins, so order is behavior. */
@@ -413,8 +390,16 @@ export function selectCmsHeaderButton(
       };
     }
 
-    // Blocked on a human; the primary opens the PR, the only place they act.
     if (mergeableState === "blocked" || reviews?.draft) {
+      // Review blocks merging, not sending new edits to the existing PR.
+      if (branch.workingTreeDirty || branch.unpushed > 0) {
+        return {
+          label: t("thread.headerActions.publishToBranch"),
+          action: "request-approval",
+          variant: "brand",
+          menu: withGetLatest([viewChangeRequestItem(t)], branch, t),
+        };
+      }
       return applyCheckTreatment(
         {
           label: t("thread.cmsActions.waitingForReview"),
@@ -431,7 +416,7 @@ export function selectCmsHeaderButton(
     // clean / unstable / behind / unknown — all publishable.
     return applyCheckTreatment(
       {
-        label: t("thread.cmsActions.reviewAndPublish"),
+        label: reviewChangesLabel(t, publishableChangeCount),
         action: "publish",
         variant: "brand",
         menu: withGetLatest([viewChangeRequestItem(t)], branch, t),
@@ -453,7 +438,7 @@ export function selectCmsHeaderButton(
 
   if (hasUnpublishedWork(branch, publishableChangeCount)) {
     return {
-      label: t("thread.cmsActions.reviewAndPublish"),
+      label: reviewChangesLabel(t, publishableChangeCount),
       action: "publish",
       variant: "brand",
       menu: withGetLatest(

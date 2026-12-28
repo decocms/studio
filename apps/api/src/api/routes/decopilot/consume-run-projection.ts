@@ -20,6 +20,8 @@ export interface ConsumeRunProjectionOptions {
   /** The turn's request message id — forwarded to the projector so the
    *  assistant base anchors right after this message (queue ordering). */
   messageId?: string;
+  /** The user message the run answers (`ProjectorWorkflowInput.turnId`). */
+  turnId?: string;
 }
 
 /**
@@ -87,6 +89,7 @@ export async function consumeRunProjection(
       runId,
       fenceToken,
       messageId: opts.messageId,
+      turnId: opts.turnId,
       idleTimeoutMs: opts.idleTimeoutMs ?? RUN_IDLE_TIMEOUT_MS,
     },
     rt,

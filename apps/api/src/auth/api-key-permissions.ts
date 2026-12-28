@@ -24,6 +24,25 @@ import type { Permission } from "../storage/types";
 const WILDCARD_RESOURCE = "*";
 
 /**
+ * Marks an in-process Better Auth call made for an API-key principal after
+ * `ctx.access.check()` authorized it against the key's allowlist. Only these
+ * calls get Better Auth's session for the key's owner: a key sent to
+ * `/api/auth/*`, or to a route that reads the session, is not a user session.
+ */
+export const API_KEY_SESSION_CALL = Symbol("studio.apiKeySessionCall");
+
+/** Better Auth's `customAPIKeyGetter`: the Bearer key of a marked call only. */
+export function apiKeyForSessionCall(ctx: {
+  headers?: Headers;
+}): string | null {
+  if (!(API_KEY_SESSION_CALL in ctx)) return null;
+  const header = ctx.headers?.get("Authorization");
+  return header?.startsWith("Bearer ")
+    ? header.slice("Bearer ".length).trim()
+    : null;
+}
+
+/**
  * Does a stored permission map grant the requested permission?
  *
  * Both are `{ resource: [tools] }` maps. Every (resource, tool) in `requested`

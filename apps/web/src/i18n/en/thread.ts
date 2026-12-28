@@ -1,6 +1,15 @@
 export const thread = {
   "thread.branchPicker.allLoaded": "All loaded",
   "thread.branchPicker.branchTooltip": "branch: {branch}",
+  "thread.branchPicker.codeDraftTooltip":
+    "Coding session: opens with this branch's code",
+  "thread.branchPicker.groupCode": "Code",
+  "thread.branchPicker.groupContent": "Content",
+  "thread.branchPicker.viaStudioUi": "by human via web",
+  "thread.branchPicker.storeDraftVia": "by agent via {via}",
+  "thread.branchPicker.discardStoreDraftConfirm":
+    'Discard "{name}" from the CMS? Its unpublished changes are deleted for everyone. Published content is not affected.',
+  "thread.branchPicker.discardStoreDraftError": "Couldn't discard the draft",
   "thread.branchPicker.branchesTab": "Branches",
   "thread.branchPicker.couldntLoadBranches":
     "Couldn't load branches from GitHub. You can still pick from your branches.",
@@ -11,7 +20,9 @@ export const thread = {
   "thread.branchPicker.advancedBack": "Back",
   "thread.branchPicker.cancel": "Cancel",
   "thread.branchPicker.defaultVersionName": "Draft",
+  "thread.branchPicker.blogDraftName": "Blog Draft",
   "thread.branchPicker.delete": "Delete",
+  "thread.branchPicker.keepOneDraft": "Keep at least one draft",
   "thread.branchPicker.deleteConfirm":
     'Delete "{name}"? This can\'t be undone.',
   "thread.branchPicker.deleteTitle": "Discard draft?",
@@ -23,12 +34,10 @@ export const thread = {
   "thread.branchPicker.localhost.label": "Localhost",
   "thread.branchPicker.localhost.connected": "Connected",
   "thread.branchPicker.localUrlLabel": "Local tunnel URL",
-  "thread.branchPicker.localUrlPlaceholder": "https://your-tunnel.example.com",
+  "thread.branchPicker.localUrlPlaceholder": "http://localhost:8000",
   "thread.branchPicker.localTurnOff": "Turn off",
   "thread.branchPicker.moreActions": "More actions",
   "thread.branchPicker.newVersion": "New draft",
-  "thread.branchPicker.capReached":
-    "Version limit reached ({max}). Delete a version to create a new one.",
   "thread.branchPicker.rename": "Rename",
   "thread.branchPicker.save": "Save",
   "thread.branchPicker.saveError": "Couldn't update your draft. Try again.",
@@ -40,11 +49,13 @@ export const thread = {
   "thread.branchPicker.last7Days": "Last 7 days",
   "thread.branchPicker.loadMoreBranches": "Load more branches",
   "thread.branchPicker.loadingMore": "Loading more…",
+  "thread.branchPicker.loadError": "Couldn't load your drafts. Try again.",
   "thread.branchPicker.loadingPullRequests": "Loading pull requests…",
   "thread.branchPicker.moreMatches":
     "{count} more match(es) — refine your search",
   "thread.branchPicker.new": "New",
   "thread.branchPicker.noBranchesFound": "No branches found.",
+  "thread.branchPicker.noDraftsFound": "No drafts found.",
   "thread.branchPicker.noPullRequestsFound":
     "No pull requests match your search.",
   "thread.branchPicker.noOpenPullRequests": "No open pull requests.",
@@ -52,6 +63,7 @@ export const thread = {
   "thread.branchPicker.otherBranchesInRepo": "Other branches in repo",
   "thread.branchPicker.prsTab": "PRs",
   "thread.branchPicker.searchBranches": "Search branches…",
+  "thread.branchPicker.searchDrafts": "Search by name or person",
   "thread.branchPicker.searchingBranches": "Searching branches…",
   "thread.branchPicker.searchPullRequests": "Search pull requests…",
   "thread.branchPicker.selectBranch": "Select branch…",
@@ -62,14 +74,13 @@ export const thread = {
   "thread.cmsActions.getLatest": "Get latest",
   "thread.cmsActions.getLatestTooltip": "Bring in new changes from production",
   "thread.cmsActions.moreActionsAriaLabel": "More actions",
-  "thread.cmsActions.notLive": "Not live yet",
-  "thread.cmsActions.notLiveTooltip":
-    "Your last changes are saved but not live yet. Publish to make them live.",
   "thread.cmsActions.publishing": "Publishing…",
   "thread.cmsActions.gettingLatest": "Getting latest…",
   "thread.cmsActions.retry": "Retry",
   "thread.cmsActions.resolveOnProvider": "Resolve on provider",
-  "thread.cmsActions.reviewAndPublish": "Review & Publish",
+  "thread.cmsActions.reviewChanges": "Review changes",
+  "thread.cmsActions.reviewChangesCount": "Review {count} changes",
+  "thread.cmsActions.reviewChangesOne": "Review 1 change",
   "thread.cmsActions.viewOnProvider": "View on provider",
   "thread.cmsActions.waitingForReview": "Waiting for review",
   "thread.headerActions.addressFeedback": "Address feedback",
@@ -104,9 +115,21 @@ export const thread = {
   "thread.headerActions.prMergedTooltip": "PR #{prNumber} merged into {base}",
   "thread.headerActions.publishAnyway": "Publish anyway",
   "thread.headerActions.publishedPr": "Published PR #{prNumber}",
+  "thread.headerActions.pushFailing":
+    "Changes since {since} are not saved to GitHub yet. Last attempt: {error}",
   "thread.headerActions.reconnectGithub": "Reconnect GitHub",
-  "thread.headerActions.review": "Review",
+  "thread.headerActions.review": "Ask the agent to review",
   "thread.headerActions.saving": "Saving…",
+  "thread.deletedBlocks.title": "Blocks deleted on {base}",
+  "thread.deletedBlocks.description":
+    "This draft edited them. Choose what happens to each one.",
+  "thread.deletedBlocks.renamed": "Renamed to {name}",
+  "thread.deletedBlocks.missingRefs":
+    "Points to {names}, which no longer exist",
+  "thread.deletedBlocks.drop": "Accept deletion",
+  "thread.deletedBlocks.restore": "Restore my version",
+  "thread.deletedBlocks.cancel": "Cancel",
+  "thread.deletedBlocks.continue": "Continue",
   "thread.headerActions.syncedWithBase": "Synced with {base}",
   "thread.headerActions.reopenPr": "Reopen PR",
   "thread.headerActions.reopenPrTooltip": "Reopen PR #{prNumber}",
@@ -117,6 +140,7 @@ export const thread = {
     "Starting the dev server — no committed work to review or publish yet",
   "thread.headerActions.startingSandbox": "Preparing sandbox…",
   "thread.headerActions.submitForReview": "Submit for review",
+  "thread.headerActions.publishToBranch": "Publish to branch",
   "thread.headerActions.switchingTo": "Switching to {branch}…",
   "thread.headerActions.unresolvedConversationsTooltip":
     "{count} unresolved conversation(s)",
@@ -168,37 +192,11 @@ export const thread = {
   "thread.publishPopover.chipRemoved": "Removed",
   "thread.publishPopover.emptyHint": "Your latest changes are already live.",
   "thread.publishPopover.everythingLive": "Everything is published",
-  "thread.publishPopover.notLive": "Not live yet",
-  "thread.publishPopover.notLiveBody":
-    "Your last changes are saved but not live yet.",
-  "thread.publishPopover.notLiveHint": "Publish to make them live.",
   "thread.publishPopover.abTests": "A/B tests",
   "thread.publishPopover.campaignDates": "Campaign dates",
   "thread.publishPopover.settings": "Settings",
   "thread.publishPopover.settingsDetail": "Telemetry and analytics",
   "thread.publishPopover.globalSection": "Global section",
-  "thread.publishPopover.alsoChangedOnMain":
-    "Your developer also changed {name}. Publishing keeps your version.",
-  "thread.publishPopover.missingTest":
-    "Uses a test that isn't in your A/B tests",
-  "thread.publishPopover.missingCampaign":
-    "Uses a campaign that isn't in your campaigns",
-  "thread.publishPopover.missingTestUsesOne":
-    "{places} uses a test that isn't in your A/B tests",
-  "thread.publishPopover.missingTestsUsesOne":
-    "{places} uses tests that aren't in your A/B tests",
-  "thread.publishPopover.missingTestUses":
-    "{places} use a test that isn't in your A/B tests",
-  "thread.publishPopover.missingTestsUses":
-    "{places} use tests that aren't in your A/B tests",
-  "thread.publishPopover.missingCampaignUsesOne":
-    "{places} uses a campaign that isn't in your campaigns",
-  "thread.publishPopover.missingCampaignsUsesOne":
-    "{places} uses campaigns that aren't in your campaigns",
-  "thread.publishPopover.missingCampaignUses":
-    "{places} use a campaign that isn't in your campaigns",
-  "thread.publishPopover.missingCampaignsUses":
-    "{places} use campaigns that aren't in your campaigns",
   "thread.publishPopover.lastPublished": "Last published {when}",
   "thread.publishPopover.lastPublishedBy": "Last published {when} by {name}",
   "thread.publishPopover.needsReviewGeneric":
@@ -241,6 +239,8 @@ export const thread = {
   "thread.publishPopover.submitting": "Submitting…",
   "thread.publishPopover.versionNote": "Release note",
   "thread.publishPopover.updatesPullRequest": "Updates pull request #{number}",
+  "thread.publishPopover.mergesPullRequest":
+    "Publishing puts all of pull request #{number} live, code changes included.",
   "thread.publishPopover.versionNotePlaceholder": "Describe this update…",
   "thread.publishCompare.sideBySide": "Side by side",
   "thread.publishCompare.before": "Before",
@@ -271,6 +271,10 @@ export const thread = {
   "thread.publishCompare.removedTitle": "Page removed",
   "thread.publishCompare.removedDescription":
     "This page will no longer be on the site.",
+  "thread.publishCompare.mobileAppBeforeTitle":
+    "The published app isn't shown here",
+  "thread.publishCompare.mobileAppBeforeDescription":
+    "See what changed in the Code tab, or use “View on phone” in the editor to check your changes in the app.",
   "thread.publishCompare.sideUnreadable": "This version can't be shown here.",
   "thread.analytics.title": "Chats & automations",
   "thread.analytics.notAdmin":

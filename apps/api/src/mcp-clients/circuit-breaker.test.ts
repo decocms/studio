@@ -32,15 +32,6 @@ describe("circuit-breaker", () => {
     expect(() => assertCircuitClosed("conn_a")).toThrow(CircuitOpenError);
   });
 
-  it("fail-fast while OPEN (no blocking)", () => {
-    for (let i = 0; i < 3; i++) recordFailure("conn_a");
-
-    const start = Date.now();
-    expect(() => assertCircuitClosed("conn_a")).toThrow(CircuitOpenError);
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeLessThan(10); // should be instant
-  });
-
   it("success resets failure count", () => {
     recordFailure("conn_a");
     recordFailure("conn_a");

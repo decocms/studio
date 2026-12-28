@@ -34,6 +34,8 @@ import {
 } from "@decocms/ui/components/alert-dialog.tsx";
 import { Avatar } from "@decocms/ui/components/avatar.tsx";
 import { Badge } from "@decocms/ui/components/badge.tsx";
+import { BotBadge } from "@/components/user/bot-badge.tsx";
+import { hasBotRole } from "@decocms/shared/auth/roles";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Card } from "@decocms/ui/components/card.tsx";
 
@@ -116,9 +118,16 @@ function RoleSelector({
   className,
 }: RoleSelectorProps) {
   const t = useT();
+  const isBot = hasBotRole(role);
+  const label = isBot ? t("orgs.members.botRole") : role;
   const roleColor = roleColorMap.get(role) ?? "bg-muted-foreground";
+  const lockedHint = isOwner
+    ? t("orgs.members.ownerRoleCannotBeChanged")
+    : isBot
+      ? t("orgs.members.botRoleManaged")
+      : null;
 
-  if (isOwner) {
+  if (lockedHint) {
     return (
       <TooltipProvider>
         <Tooltip>
@@ -127,7 +136,7 @@ function RoleSelector({
               <Select
                 value={role}
                 onValueChange={(newRole) => onRoleChange(memberId, newRole)}
-                disabled={isOwner}
+                disabled
               >
                 <SelectTrigger size={size} className={className}>
                   <SelectValue>
@@ -138,7 +147,7 @@ function RoleSelector({
                           roleColor,
                         )}
                       />
-                      <span className="capitalize truncate">{role}</span>
+                      <span className="capitalize truncate">{label}</span>
                     </div>
                   </SelectValue>
                 </SelectTrigger>
@@ -160,7 +169,7 @@ function RoleSelector({
             </div>
           </TooltipTrigger>
           <TooltipContent>
-            <p>{t("orgs.members.ownerRoleCannotBeChanged")}</p>
+            <p>{lockedHint}</p>
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
@@ -228,6 +237,7 @@ function MemberActionsDropdown({
 }: MemberActionsDropdownProps) {
   const t = useT();
   const isOwner = member.role === "owner";
+  const isBot = hasBotRole(member.role);
 
   // Filter out the current role and owner role from options
   const availableRoles = roles.filter(
@@ -248,7 +258,7 @@ function MemberActionsDropdown({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger disabled={isUpdating}>
+          <DropdownMenuSubTrigger disabled={isUpdating || isBot}>
             <SwitchHorizontal01 size={16} />
             {t("orgs.members.changeRole")}
           </DropdownMenuSubTrigger>
@@ -327,13 +337,21 @@ function MemberActionsDropdown({
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant="destructive"
+          disabled={isBot}
           onClick={(e) => {
             e.stopPropagation();
             onRemove(member.id);
           }}
         >
           <Trash01 size={16} />
-          {t("orgs.members.removeMember")}
+          <span className="flex flex-col">
+            <span>{t("orgs.members.removeMember")}</span>
+            {isBot && (
+              <span className="text-xs text-muted-foreground">
+                {t("orgs.members.botCannotBeRemoved")}
+              </span>
+            )}
+          </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -610,8 +628,11 @@ function OrgMembersContent() {
                 size="sm"
               />
               <div className="min-w-0">
-                <div className="text-sm font-medium text-foreground truncate">
-                  {row.data.user?.name || t("orgs.members.unknown")}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-medium text-foreground truncate">
+                    {row.data.user?.name || t("orgs.members.unknown")}
+                  </span>
+                  <BotBadge email={row.data.user?.email} />
                 </div>
                 <div className="text-sm text-muted-foreground truncate">
                   {row.data.user?.email}
@@ -952,9 +973,12 @@ function OrgMembersContent() {
                           className="shrink-0"
                         />
                         <div className="flex flex-col gap-2">
-                          <h3 className="text-base font-medium text-foreground truncate">
-                            {member.user?.name || "Unknown"}
-                          </h3>
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-base font-medium text-foreground truncate">
+                              {member.user?.name || "Unknown"}
+                            </h3>
+                            <BotBadge email={member.user?.email} />
+                          </div>
                           <p className="text-sm text-muted-foreground truncate">
                             {member.user?.email}
                           </p>

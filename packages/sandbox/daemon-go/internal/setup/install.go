@@ -62,9 +62,25 @@ func DepsCacheEnv(cfg *config.Enriched, repoDir string) map[string]string {
 	if cloneUrl == "" {
 		return nil
 	}
-	return map[string]string{
+	env := map[string]string{
 		"BUN_INSTALL_CACHE_DIR": filepath.Join(cacheRoot, "bun", repoCacheKey(cloneUrl)),
 	}
+	if cfg.PmName() == "yarn" && YarnDepsCacheEnabled() {
+		// The env var outranks a repo's `.yarnrc` `cache-folder`, which can
+		// otherwise park the whole download cache inside the checkout and evict
+		// the pod for exceeding the workdir's sizeLimit.
+		env["YARN_CACHE_FOLDER"] = filepath.Join(cacheRoot, "yarn", repoCacheKey(cloneUrl))
+	}
+	return env
+}
+
+const yarnDepsCacheEnvVar = "DEPS_CACHE_YARN"
+
+// YarnDepsCacheEnabled gates moving yarn's download cache to the node cache.
+// It changes the boot install path, so it ships off unless explicitly enabled.
+func YarnDepsCacheEnabled() bool {
+	v := os.Getenv(yarnDepsCacheEnvVar)
+	return v == "1" || v == "true"
 }
 
 // PkgCacheWarmth reports whether this repo's package-manager download cache was
@@ -96,10 +112,15 @@ func PkgCacheWarmth(cfg *config.Enriched, repoDir string) string {
 		dir = filepath.Join(cacheRoot, "deno", repoCacheKey(cloneUrl))
 	case "bun":
 		dir = filepath.Join(cacheRoot, "bun", repoCacheKey(cloneUrl))
+	case "yarn":
+		if !YarnDepsCacheEnabled() {
+			return "unpointed"
+		}
+		dir = filepath.Join(cacheRoot, "yarn", repoCacheKey(cloneUrl))
 	default:
-		// npm/pnpm/yarn are not pointed at the shared cache at all, so their
-		// installs always pay full price. Saying "cold" would read as a warmable
-		// miss; this is a different fact.
+		// npm/pnpm are not pointed at the shared cache at all, so their installs
+		// always pay full price. Saying "cold" would read as a warmable miss;
+		// this is a different fact.
 		return "unpointed"
 	}
 	entries, err := os.ReadDir(dir)
@@ -124,33 +145,45 @@ func DenoCacheEnv(cfg *config.Enriched, repoDir string) map[string]string {
 	return map[string]string{"DENO_DIR": filepath.Join(cacheRoot, "deno", repoCacheKey(cloneUrl))}
 }
 
-// SpawnInstall runs the package manager's install command. Returns
-// (exitCode, true) when an install ran, (0, false) when no install step
-// applies (no pm, no install command, or no manifest).
+// SpawnInstall runs the package manager's install command, or the project's
+// install override when one is configured. Returns (exitCode, true) when an
+// install ran, (0, false) when no install step applies (no pm, no install
+// command, or no manifest).
+//
+// The override runs in the same directory as the default install (the
+// configured package path, else the repo root), so `path` keeps meaning "where
+// the app lives" for install, dev and script lookup alike. A command that has
+// to start elsewhere says so itself (`cd ../.. && ...`). It skips the manifest
+// probe: the user asked for this exact command, and a wrong path fails loudly
+// at `cd` instead of being skipped in silence.
 func SpawnInstall(cfg *config.Enriched, repoDir string, env map[string]string, onChunk func(data string)) (int, bool) {
 	pm := cfg.PmName()
 	if pm == "" {
 		return 0, false
 	}
-	pmConfig, ok := PackageManagers[pm]
-	if !ok || pmConfig.Install == "" {
-		return 0, false
-	}
 	installRoot := paths.ResolvePmRoot(repoDir, cfg.PmPath())
-	hasManifest := false
-	for _, m := range pmConfig.Manifests {
-		if _, err := os.Stat(filepath.Join(installRoot, m)); err == nil {
-			hasManifest = true
-			break
+	install := cfg.InstallCommand()
+	if install == "" {
+		pmConfig, ok := PackageManagers[pm]
+		if !ok || pmConfig.Install == "" {
+			return 0, false
 		}
-	}
-	if !hasManifest {
-		onChunk(fmt.Sprintf("\r\n[install] no package manifest (%s) found at %s — skipping install\r\n",
-			joinOr(pmConfig.Manifests), installRoot))
-		return 0, false
+		hasManifest := false
+		for _, m := range pmConfig.Manifests {
+			if _, err := os.Stat(filepath.Join(installRoot, m)); err == nil {
+				hasManifest = true
+				break
+			}
+		}
+		if !hasManifest {
+			onChunk(fmt.Sprintf("\r\n[install] no package manifest (%s) found at %s — skipping install\r\n",
+				joinOr(pmConfig.Manifests), installRoot))
+			return 0, false
+		}
+		install = pmConfig.Install
 	}
 	corepack := "export COREPACK_ENABLE_DOWNLOAD_PROMPT=0 && (corepack enable 2>/dev/null || true) && "
-	cmd := fmt.Sprintf("%scd %s && %s%s", cfg.RuntimePathPrefix, installRoot, corepack, pmConfig.Install)
+	cmd := fmt.Sprintf("%scd %s && %s%s", cfg.RuntimePathPrefix, installRoot, corepack, install)
 	onChunk("\r\n$ " + cmd + "\r\n")
 	merged := map[string]string{}
 	for k, v := range DepsCacheEnv(cfg, repoDir) {

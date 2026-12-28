@@ -8,6 +8,29 @@ export const taskBoard = {
   "taskBoard.feed.eventDone": "Shipped",
   "taskBoard.feed.eventDelivered": "Moved forward",
   "taskBoard.feed.eventReview": "In review",
+  "taskBoard.taskDialog.commentReplyPlaceholder": "Leave a reply...",
+  "taskBoard.agentThread.reply": "Reply",
+  "taskBoard.agentThread.repliesCount": "{count} replies",
+  "taskBoard.agentThread.repliesCountOne": "1 reply",
+  "taskBoard.agentThread.hideReplies": "Hide replies",
+  "taskBoard.agentThread.replySteer": "Reply to the run",
+  "taskBoard.agentThread.replyRevive": "Continue this run",
+  "taskBoard.agentThread.replyToRunPlaceholder": "Message the Super Agent...",
+  "taskBoard.agentThread.statusRunning": "Running",
+  "taskBoard.agentThread.statusWaiting": "Waiting for you",
+  "taskBoard.agentThread.statusFailed": "Failed",
+  "taskBoard.agentThread.statusDone": "Done",
+  "taskBoard.agentThread.statusStopped": "Stopped",
+  "taskBoard.agentThread.stop": "Stop",
+  "taskBoard.agentThread.stopping": "Stopping…",
+  "taskBoard.agentThread.stopFailed": "Couldn't stop the run",
+  "taskBoard.agentThread.openRun": "Open the run",
+  "taskBoard.agentThread.routeStart": "Starts a new Super Agent run.",
+  "taskBoard.agentThread.routeSteer":
+    "The Super Agent reads this after its current step.",
+  "taskBoard.agentThread.routeRevive": "Picks this run up where it stopped.",
+  "taskBoard.agentThread.routeBusy":
+    "Another run is already working on this card.",
   "taskBoard.conversation.openChat": "Open chat",
   "taskBoard.conversation.reviewer": "Reviewer",
   "taskBoard.conversation.details": "Details",
@@ -99,41 +122,49 @@ export const taskBoard = {
   "taskBoard.taskBoard.newTaskInLaneTitle": "New task in {lane}",
   "taskBoard.taskBoard.noTasksMatch": "No tasks match these filters.",
   "taskBoard.taskBoard.noTasksYet": "No tasks yet. Start one with New task.",
-  "taskBoard.taskBoard.tasksTitle": "Tasks",
   "taskBoard.taskBoard.laneMenuAriaLabel": "More actions for {lane}",
   "taskBoard.taskBoard.selectAllInLane": "Select all",
-  "taskBoard.taskBoard.columnsLabel": "Columns",
   "taskBoard.taskBoard.hideColumn": "Hide",
   "taskBoard.taskBoard.collapseColumn": "Collapse",
   "taskBoard.taskBoard.collapseColumnAriaLabel": "Collapse {lane}",
   "taskBoard.taskBoard.expandColumn": "Expand",
   "taskBoard.taskBoard.expandColumnAriaLabel": "Expand {lane}",
-  "taskBoard.agenticSetup.button": "Agentic Setup",
-  "taskBoard.agenticSetup.message":
-    "Help me set up my board around the work I'm doing.",
-  "taskBoard.agenticSetup.failed": "Couldn't start the board setup chat",
   "taskBoard.dropHint.pickUp": "{names} will pick this card up",
   "taskBoard.dropHint.pickUpMany": "{names} will pick these cards up",
-  "taskBoard.columnRules.menuItem": "Rules and automations",
-  "taskBoard.columnRules.automationsLabel": "Automations",
-  "taskBoard.columnRules.toggleAutomation":
-    "Run {name} on cards that land here",
-  "taskBoard.columnRules.noAutomations":
-    "Nothing runs on the cards that land here.",
-  "taskBoard.columnRules.addAutomation": "Add an automation",
-  "taskBoard.columnRules.promptLabel": "Instructions",
-  "taskBoard.columnRules.promptPlaceholder":
-    "Conventions, tools to prefer, what never to touch",
-  "taskBoard.columnRules.skillsLabel": "Skills",
+  "taskBoard.columnRules.menuItem": "How this column works",
+  "taskBoard.columnRules.off": "Off",
+  "taskBoard.columnRules.runsHere": "Runs here",
+  "taskBoard.columnGuide.postDeployValidation":
+    "The change is in production. Once someone confirms it works there, the card moves to Done.",
+  "taskBoard.columnGuide.readyForDeployment":
+    "Approved and waiting to merge. Merging the pull request moves the card on.",
+  "taskBoard.columnGuide.customerApproval":
+    "The customer reviews the change, and their approval moves the card on.",
+  "taskBoard.columnGuide.qa":
+    "Someone on the team tests the change, then approves it or sends it back.",
+  "taskBoard.columnGuide.inReview":
+    "The agent reviews the pull request, fixes what it finds and approves it for QA.",
+  "taskBoard.columnGuide.inProgress":
+    "The agent implements the task and opens a pull request for review.",
+  "taskBoard.columnGuide.todo":
+    "Ready to start. Move a card to In Progress to hand it to the agent.",
+  "taskBoard.columnGuide.triage":
+    "New requests wait here until someone prioritizes them for To Do.",
+  "taskBoard.columnRules.newAutomation": "Create automation",
+  "taskBoard.columnRules.newAutomationName": "{column}: new automation",
+  "taskBoard.columnRules.newAutomationFailed": "Couldn't create the automation",
+  "taskBoard.columnRules.starter.board_column_transition":
+    "Runs when a card enters",
+  "taskBoard.columnRules.starter.board_pr_ready":
+    "Runs when the pull request is ready",
+  "taskBoard.columnRules.starter.board_pr_merged":
+    "Runs when the pull request is merged",
+  "taskBoard.columnRules.noAutomations": "Nothing runs here yet",
   "taskBoard.columnRules.removeSkill": "Remove {skill}",
   "taskBoard.columnRules.searchSkills": "Search skills",
   "taskBoard.columnRules.noSkills": "No skills found",
   "taskBoard.columnRules.inheritedHint":
     "Also available here, from Settings → Tasks:",
-  "taskBoard.columnRules.cancel": "Cancel",
-  "taskBoard.columnRules.save": "Save",
-  "taskBoard.columnRules.saved": "Column rules saved",
-  "taskBoard.columnRules.failed": "Couldn't save the column rules",
   "taskBoard.taskBoard.hiddenColumns": "Hidden columns",
   "taskBoard.taskBoard.showColumn": "Show",
   "taskBoard.taskBoard.selectedCount": "{count} selected",
@@ -227,6 +258,8 @@ export const taskBoard = {
   "taskBoard.taskDialog.noTagsFound": "No tags yet. Type a name to create one.",
   "taskBoard.taskDialog.assignButton": "Assign",
   "taskBoard.taskDialog.createdByLabel": "Created by",
+  "taskBoard.taskDialog.createdByFeedbackLabel": "Feedback",
+  "taskBoard.taskDialog.createdByProblemReportLabel": "Problem report",
   "taskBoard.taskDialog.createdBySystemLabel": "Deco Score",
   "taskBoard.taskDialog.unknownCreatorLabel": "Unknown",
   "taskBoard.taskDialog.projectButton": "Select project",
@@ -304,8 +337,6 @@ export const taskBoard = {
   "taskBoard.taskDialog.labelsLabel": "Labels",
   "taskBoard.taskDialog.projectLabel": "Project",
   "taskBoard.taskDialog.reviewsLabel": "Reviews",
-  "taskBoard.taskDialog.reportsContentLocked":
-    "Generated from your Deco Score — title, description, and priority are managed automatically",
   "taskBoard.taskDialog.savingLabel": "Saving...",
   "taskBoard.taskDialog.showMore": "Show more",
   "taskBoard.taskDialog.timelineFoldMore": "{count} more updates",
@@ -398,27 +429,6 @@ export const taskBoard = {
     "The Super Agent will start a fresh run on each of the {count} selected tasks. Any run still open on them will be stopped.",
   "taskBoard.rerun.cancel": "Cancel",
   "taskBoard.rerun.confirm": "Re-run",
-  "taskBoard.subscriptionPaywall.trialTitle": "Subscribe to keep auto-fixing",
-  "taskBoard.subscriptionPaywall.trialBenefitMonitoring":
-    "Your Deco Score kept up to date, catching new issues automatically",
-  "taskBoard.subscriptionPaywall.trialBenefitAutoFix":
-    "The agent fixes what it finds and opens a pull request for your review",
-  "taskBoard.subscriptionPaywall.trialBenefitRuns":
-    "10 auto-task runs every billing cycle",
-  "taskBoard.subscriptionPaywall.trialPrice": "$50",
-  "taskBoard.subscriptionPaywall.trialPricePeriod": "/month",
-  "taskBoard.subscriptionPaywall.previewAlt": "Preview of your task board",
-  "taskBoard.subscriptionPaywall.monthlyTitle": "Auto-task quota used up",
-  "taskBoard.subscriptionPaywall.monthlyDescription":
-    "This organization used its auto-task runs for this billing cycle. More become available at the start of the next one.",
-  "taskBoard.subscriptionPaywall.runsTitle": "This task reached its limit",
-  "taskBoard.subscriptionPaywall.runsDescription":
-    "This task has been re-run as many times as allowed. Create a new task to keep going.",
-  "taskBoard.subscriptionPaywall.subscribeButton": "Subscribe",
-  "taskBoard.subscriptionPaywall.notNowButton": "Not now",
-  "taskBoard.subscriptionPaywall.dismissButton": "Close",
-  "taskBoard.subscriptionPaywall.checkoutError":
-    "Couldn't start checkout: {message}",
   "taskBoard.config.typeBug": "Bug",
   "taskBoard.config.typeChore": "Chore",
   "taskBoard.config.typeFeature": "Feature",
@@ -471,8 +481,6 @@ export const taskBoard = {
   "taskBoard.feed.composerSubmit": "Add",
   "taskBoard.sprints.label": "Sprint",
   "taskBoard.sprints.backlog": "Backlog",
-  "taskBoard.sprints.manage": "Sprints",
-  "taskBoard.sprints.all": "All sprints",
   "taskBoard.sprints.manageItem": "Manage sprints…",
   "taskBoard.sprints.title": "Sprints",
   "taskBoard.sprints.description":

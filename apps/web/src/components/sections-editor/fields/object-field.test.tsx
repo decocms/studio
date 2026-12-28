@@ -6,6 +6,8 @@ import { fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import {
   ObjectFieldExpansionProvider,
+  type ObjectFieldExpansionStore,
+  togglePath,
   useObjectFieldExpansion,
 } from "../object-field-expansion";
 
@@ -57,5 +59,52 @@ describe("ObjectFieldExpansionProvider", () => {
     // Returning remounts the group — it must still read as expanded.
     fireEvent.click(getByText("remount"));
     expect(getByText("OPEN")).toBeInTheDocument();
+  });
+});
+
+/**
+ * The section editor re-reads the open section (someone else's change, a
+ * refused save) by remounting its form, provider included. `owned` hands the
+ * provider a store kept above that remount, as the editor does.
+ */
+function RemountHarness({ owned }: { owned: boolean }) {
+  const [formKey, setFormKey] = useState(0);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const store: ObjectFieldExpansionStore = {
+    isExpanded: (path) => open.has(path),
+    toggle: (path) => setOpen((prev) => togglePath(prev, path)),
+  };
+  return (
+    <>
+      <button type="button" onClick={() => setFormKey((k) => k + 1)}>
+        re-read
+      </button>
+      <ObjectFieldExpansionProvider
+        key={formKey}
+        store={owned ? store : undefined}
+      >
+        <Group path="advanced" />
+      </ObjectFieldExpansionProvider>
+    </>
+  );
+}
+
+describe("ObjectFieldExpansionProvider with a store its owner keeps", () => {
+  test("keeps a group open when the form remounts on a re-read", () => {
+    const { getByText } = render(<RemountHarness owned />);
+    fireEvent.click(getByText("toggle"));
+    expect(getByText("OPEN")).toBeInTheDocument();
+
+    fireEvent.click(getByText("re-read"));
+    expect(getByText("OPEN")).toBeInTheDocument();
+  });
+
+  test("without one, the remount closes the group (and the form loses its place)", () => {
+    const { getByText } = render(<RemountHarness owned={false} />);
+    fireEvent.click(getByText("toggle"));
+    expect(getByText("OPEN")).toBeInTheDocument();
+
+    fireEvent.click(getByText("re-read"));
+    expect(getByText("CLOSED")).toBeInTheDocument();
   });
 });

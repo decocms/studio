@@ -15,6 +15,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 // eslint-disable-next-line ban-use-effect/ban-use-effect
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { readHostStyles } from "./host-styles";
+import { frameUrlOrigin, OriginPinnedTransport } from "./origin-transport";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -64,6 +65,15 @@ export interface McpHostUser {
   avatarUrl?: string;
 }
 
+/** The project an app view is opened in, surfaced via hostContext.project. */
+export interface McpHostProject {
+  org: string;
+  site?: string;
+  /** Editor v8: the app section to open, surfaced as hostContext.view (not
+   *  inside `project`). */
+  view?: string;
+}
+
 function buildHostContext(
   displayMode: McpUiDisplayMode,
   toolInfo?: McpUiHostContext["toolInfo"],
@@ -75,6 +85,7 @@ function buildHostContext(
   locale?: string,
   // The logged-in user, so an app can attribute edits / show collaborators.
   user?: McpHostUser,
+  project?: McpHostProject,
 ): McpUiHostContext {
   return {
     theme: getDocumentTheme(),
@@ -90,7 +101,14 @@ function buildHostContext(
     }),
     ...(orgId != null && { orgId }),
     ...(user != null && { user }),
+    ...(project != null && { project: hostProject(project) }),
+    ...(project?.view != null && { view: project.view }),
   };
+}
+
+/** `project` as the app sees it: without the view, which has its own key. */
+function hostProject({ view: _view, ...project }: McpHostProject) {
+  return project;
 }
 
 // ---------------------------------------------------------------------------
@@ -149,6 +167,7 @@ interface BridgeStoreConfig {
   locale?: string;
   /** Logged-in Studio user, surfaced to the app as hostContext.user. */
   user?: McpHostUser;
+  project?: McpHostProject;
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;
@@ -226,10 +245,18 @@ class BridgeStore {
   /** Rebuild and push full host context to the bridge (e.g. on theme change). */
   private pushHostContext() {
     if (!this.bridge || this.disposed) return;
-    const { displayMode, maxHeight, toolInfo, orgId, locale, user } =
+    const { displayMode, maxHeight, toolInfo, orgId, locale, user, project } =
       this.config;
     this.bridge.setHostContext(
-      buildHostContext(displayMode, toolInfo, maxHeight, orgId, locale, user),
+      buildHostContext(
+        displayMode,
+        toolInfo,
+        maxHeight,
+        orgId,
+        locale,
+        user,
+        project,
+      ),
     );
   }
 
@@ -326,8 +353,16 @@ class BridgeStore {
     }
 
     try {
-      const { client, displayMode, maxHeight, toolInfo, orgId, locale, user } =
-        this.config;
+      const {
+        client,
+        displayMode,
+        maxHeight,
+        toolInfo,
+        orgId,
+        locale,
+        user,
+        project,
+      } = this.config;
       const hostContext = buildHostContext(
         displayMode,
         toolInfo,
@@ -335,6 +370,7 @@ class BridgeStore {
         orgId,
         locale,
         user,
+        project,
       );
 
       // Pass the MCP client directly — AppBridge auto-wires oncalltool,
@@ -471,10 +507,12 @@ class BridgeStore {
       return;
     }
 
-    const transport = new PostMessageTransport(
-      iframe.contentWindow,
-      iframe.contentWindow,
-    );
+    // An app loaded by URL (iframe `src`, an allowlisted origin) gets a
+    // transport pinned to that origin; srcdoc apps keep the SDK transport.
+    const appOrigin = frameUrlOrigin(iframe);
+    const transport = appOrigin
+      ? new OriginPinnedTransport(iframe.contentWindow, appOrigin)
+      : new PostMessageTransport(iframe.contentWindow, iframe.contentWindow);
     bridge.connect(transport).catch((err: unknown) => {
       if (this.disposed) return;
       this.clearTimeout();
@@ -501,6 +539,7 @@ interface UseAppBridgeOptions {
   locale?: string;
   /** Logged-in Studio user, surfaced to the app as hostContext.user. */
   user?: McpHostUser;
+  project?: McpHostProject;
   toolInfo?: McpUiHostContext["toolInfo"];
   toolInput?: Record<string, unknown>;
   toolResult?: CallToolResult;

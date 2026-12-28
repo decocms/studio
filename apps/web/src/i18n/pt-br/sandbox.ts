@@ -8,9 +8,24 @@ export const sandbox = {
     "Instalado. As configurações aparecem depois que o site for buildado com este app — o schema é gerado a partir do módulo do próprio app.",
   "sandbox.appEditor.installNeedsCodingSession":
     "Inicie uma sessão de código para instalar apps.",
-  "sandbox.appEditor.loadingSchema": "Carregando schema do app…",
   "sandbox.appEditor.noEditableSchema":
     "Nenhum schema editável foi encontrado para este app.",
+  "sandbox.appInstallPanel.flagOff":
+    "A instalação de apps está desligada nesta organização. Um admin pode ligar em Configurações → Geral → Editor do site.",
+  "sandbox.appInstallPanel.install": "Instalar",
+  "sandbox.appInstallPanel.oneAtATime":
+    "Outro app está instalando — espere terminar para instalar este.",
+  "sandbox.appInstallPanel.sessionLoading":
+    "Ainda lendo esta sessão — o botão volta em instantes.",
+  "sandbox.appInstallPanel.installing": "Instalando…",
+  "sandbox.appInstallPanel.notInstallable":
+    "Este app vem do código do próprio site, não do registro — não há o que instalar por aqui.",
+  "sandbox.appInstallPanel.unavailable":
+    "Instalar apps não está disponível nesta sessão.",
+  "sandbox.appInstallPanel.writesDeno":
+    "A instalação adiciona apps/{vendor}/{app}.ts e o bloco do app nesta branch.",
+  "sandbox.appInstallPanel.writesTanstack":
+    "A instalação adiciona src/apps/{vendor}/{app}.ts, o pacote do app, sua entrada no APP_REGISTRY e o bloco do app nesta branch.",
   "sandbox.availableSectionEditor.editingBreadcrumb":
     "Trilha de navegação de edição",
   "sandbox.availableSectionEditor.localEditsHint":
@@ -483,6 +498,9 @@ export const sandbox = {
   "sandbox.cmsSettings.contentEditing.offDescription":
     "Sem a visão Conteúdo nem o formulário de Blocos no Editor do Site. O site continua sendo pré-visualizado, e o projeto ainda pode editar o conteúdo.",
   "sandbox.cmsSettings.contentEditing.title": "Edição de conteúdo",
+  "sandbox.blogWorkspace.noBlogApp": "Este site não tem blog",
+  "sandbox.blogWorkspace.noBlogAppHint":
+    "Instale o app de blog, ou crie uma página com a seção de post, e seus posts, autores e categorias aparecem aqui.",
   "sandbox.collectionsSidebar.actions": "Ações",
   "sandbox.collectionsSidebar.advanced": "Avançado",
   "sandbox.collectionsSidebar.apps": "Apps",
@@ -598,6 +616,14 @@ export const sandbox = {
   "sandbox.envVarsField.title": "Variáveis de ambiente",
   "sandbox.envVarsField.valueLabel": "Valor",
   "sandbox.envVarsField.valuePlaceholder": "valor",
+  "sandbox.faqBlock.addAnswerBlock": "Adicionar bloco de resposta",
+  "sandbox.faqBlock.addQuestion": "Adicionar pergunta",
+  "sandbox.faqBlock.anchorIdLabel": "Id da âncora",
+  "sandbox.faqBlock.anchorIdPlaceholder": "opcional",
+  "sandbox.faqBlock.questionPlaceholder": "Pergunta",
+  "sandbox.faqBlock.removeQuestion": "Remover pergunta",
+  "sandbox.faqBlock.title": "FAQ",
+  "sandbox.faqBlock.toggleQuestion": "Mostrar ou esconder a resposta",
   "sandbox.fileExplorer.askTheAiPlaceholder": "Pergunte à IA...",
   "sandbox.fileExplorer.deleteFailed": "Falha ao deletar",
   "sandbox.fileExplorer.discardUnsavedChangesConfirm":
@@ -757,6 +783,7 @@ export const sandbox = {
   "sandbox.generatePost.title": "Gerar posts",
   "sandbox.itemActions.addVariant": "Adicionar variante",
   "sandbox.itemActions.delete": "Excluir",
+  "sandbox.itemActions.discardChanges": "Descartar alterações",
   "sandbox.itemActions.duplicate": "Duplicar",
   "sandbox.itemActions.editSeo": "Editar SEO",
   "sandbox.itemActions.moreActions": "Mais ações",
@@ -853,6 +880,8 @@ export const sandbox = {
   "sandbox.pathParamPickerChip.pickValueHeading": "Escolha um valor para",
   "sandbox.pathParamPickerChip.pickValueTitle":
     "Escolha um valor para {paramLabel}",
+  "sandbox.pathParamPickerChip.searchBlogPlaceholder":
+    "Busque posts, categorias ou autores, ou digite um valor…",
   "sandbox.pathParamPickerChip.searchPlaceholder":
     "Procurar {options} ou digite um valor…",
   "sandbox.pathParamPickerChip.useRawValue":
@@ -873,6 +902,17 @@ export const sandbox = {
   "sandbox.postBoard.collapse": "Recolher para o painel",
   "sandbox.postBoard.collapseLane": "Recolher {lane}",
   "sandbox.postBoard.delete": "Excluir",
+  "sandbox.postBoard.deleteArchived": "Excluir todos os posts arquivados",
+  "sandbox.postBoard.deleteArchivedConfirm": "Excluir todos",
+  "sandbox.postBoard.deleteArchivedConfirmTitle":
+    "Excluir todos os posts arquivados?",
+  "sandbox.postBoard.deleteArchivedConfirmBody":
+    "Os posts arquivados ({count}) serão removidos permanentemente. Isso não pode ser desfeito.",
+  "sandbox.postBoard.deleteArchivedConfirmBodyDraft":
+    "Os posts arquivados ({count}) serão removidos do seu rascunho. Nada vai ao ar até você publicar, e até lá você pode trazê-los de volta descartando esta alteração em Publicar.",
+  "sandbox.postBoard.deleteArchivedConfirmBodyNeverPublished":
+    "Os posts arquivados ({count}) serão removidos do seu rascunho. Eles nunca foram publicados, então nada muda no site no ar, e depois de removidos não dá para trazê-los de volta.",
+  "sandbox.postBoard.deletedArchived": "Posts arquivados excluídos ({count})",
   "sandbox.postBoard.emptyDescription":
     "Gere algumas ideias e transforme-as em posts publicados.",
   "sandbox.postBoard.emptyTitle": "Nenhum post ainda",
@@ -910,6 +950,19 @@ export const sandbox = {
   "sandbox.postBoard.importEmpty":
     "Nada para importar — o conteúdo estava vazio.",
   "sandbox.postBoard.imported": "Importado — revise e publique.",
+  "sandbox.postBoard.importAdjusted":
+    "Importado — parte do conteúdo não tinha bloco correspondente neste site.",
+  "sandbox.postBoard.importConverted": "{kind} ({count}) entrou como {as}.",
+  "sandbox.postBoard.importDropped": "{kind} ({count}) ficou de fora.",
+  "sandbox.postBoard.importAs.List": "lista",
+  "sandbox.postBoard.importAs.Paragraph": "parágrafos",
+  "sandbox.postBoard.importKind.heading": "Título",
+  "sandbox.postBoard.importKind.paragraph": "Parágrafo",
+  "sandbox.postBoard.importKind.list": "Lista",
+  "sandbox.postBoard.importKind.quote": "Citação",
+  "sandbox.postBoard.importKind.image": "Imagem",
+  "sandbox.postBoard.importKind.table": "Tabela",
+  "sandbox.postBoard.importKind.callout": "Destaque",
   "sandbox.postBoard.readyToSchedule": "Pronto para agendar",
   "sandbox.postBoard.selectPrompt": "Selecione um post para vê-lo aqui.",
   "sandbox.postBoard.untitled": "Post sem título",
@@ -940,13 +993,22 @@ export const sandbox = {
     "Descreve a imagem para leitores de tela e para quando ela não carrega. Vazio: o título do post é usado.",
   "sandbox.postEditor.coverAltLabel": "Texto alternativo da capa",
   "sandbox.postEditor.coverImageLabel": "Imagem de capa",
-  "sandbox.postEditor.dateLabel": "Data",
+  "sandbox.postEditor.dateLabel": "Data de publicação",
+  "sandbox.postEditor.dateModifiedLabel": "Data de atualização",
+  "sandbox.postEditor.markUpdatedToday": "Marcar como atualizado hoje",
+  "sandbox.postEditor.dateModifiedBeforeDate":
+    "A data de atualização é anterior à de publicação. Corrija para salvar o post.",
+  "sandbox.postEditor.notSavedDates": "Não salvo: confira as datas",
+  "sandbox.postEditor.dateInvalid": "Data inválida. Use DD/MM/AAAA.",
+  "sandbox.postEditor.datePlaceholder": "DD/MM/AAAA",
   "sandbox.postEditor.deletePost": "Excluir post",
   "sandbox.postEditor.deletePostCancel": "Cancelar",
   "sandbox.postEditor.deletePostConfirmBody":
     '"{title}" será removido permanentemente. Isso não pode ser desfeito.',
   "sandbox.postEditor.deletePostConfirmBodyDraft":
     '"{title}" será removido do seu rascunho. Nada vai ao ar até você publicar, e até lá você pode trazê-lo de volta descartando esta alteração em Publicar.',
+  "sandbox.postEditor.deletePostConfirmBodyLive":
+    '"{title}" está publicado ou agendado no site. Excluir tira a página dele do ar, e isso não pode ser desfeito. Para tirá-lo do site e mantê-lo, arquive em vez de excluir.',
   "sandbox.postEditor.deletePostConfirmBodyNeverPublished":
     '"{title}" será removido do seu rascunho. Ele nunca foi publicado, então nada muda no site no ar, e depois de removido não dá para trazer de volta.',
   "sandbox.postEditor.deletePostConfirmTitle": "Excluir este post?",
@@ -960,6 +1022,14 @@ export const sandbox = {
   "sandbox.postEditor.issuePlural": "problemas",
   "sandbox.postEditor.issueSingular": "problema",
   "sandbox.postEditor.keyPlaceholder": "chave",
+  "sandbox.postEditor.legacyCodeBlock": "Bloco de código",
+  "sandbox.postEditor.legacyContentPlaceholder": "Escreva o post…",
+  "sandbox.postEditor.legacyImageDataUrl":
+    "Dados de imagem colados não ficam no post. Envie a imagem ou use o endereço dela.",
+  "sandbox.postEditor.legacyInsertImage": "Inserir imagem da biblioteca",
+  "sandbox.postEditor.legacyInsertImageUrl": "Inserir imagem por URL",
+  "sandbox.postEditor.legacySectionsNotice":
+    "Este post também tem {count} blocos do editor de blocos. Eles são mantidos como estão; este editor só altera o corpo em HTML.",
   "sandbox.postEditor.missingFieldPlural":
     "Campos obrigatórios faltando: {fields}",
   "sandbox.postEditor.missingFieldSingular":
@@ -970,6 +1040,29 @@ export const sandbox = {
     "Nenhuma categoria ainda — crie algumas na coleção de categorias.",
   "sandbox.postEditor.noContentYet":
     "Este post ainda não tem conteúdo. Use ⊕ para adicionar seu primeiro bloco.",
+  "sandbox.postEditScreen.notFound": "Este post não existe mais",
+  "sandbox.postEditScreen.notFoundHint":
+    "Ele pode ter sido excluído, ou o link aponta para um id que este site não tem.",
+  "sandbox.postEditScreen.edit": "Editar",
+  "sandbox.postEditScreen.preview": "Visualizar",
+  "sandbox.postEditScreen.resizeSplit":
+    "Redimensionar o editor e a visualização",
+  "sandbox.postEditScreen.resizeSplitHint":
+    "Arraste para redimensionar. Clique duas vezes para voltar ao padrão.",
+  "sandbox.postPreview.desktop": "Desktop",
+  "sandbox.postPreview.frameTitle": "Visualização do post",
+  "sandbox.postPreview.missingParams": "Falta dado para montar a URL",
+  "sandbox.postPreview.missingParamsHint":
+    "Defina o slug do post e, quando a rota do blog usa uma, a categoria.",
+  "sandbox.postPreview.mobile": "Celular",
+  "sandbox.postPreview.noOrigin": "Esperando o site",
+  "sandbox.postPreview.noOriginHint":
+    "A visualização aparece assim que o site deste projeto estiver no ar.",
+  "sandbox.postPreview.noRoute": "Este site não tem página de post",
+  "sandbox.postPreview.noRouteHint":
+    "Crie uma página com a seção de post do blog, ou defina o pageSlug do app de blog, e a visualização passa a renderizar.",
+  "sandbox.postPreview.openInNewTab": "Abrir em nova aba",
+  "sandbox.postPreview.refresh": "Atualizar",
   "sandbox.postEditor.postTitlePlaceholder": "Título do post",
   "sandbox.postEditor.readTimeLabel": "Tempo de leitura (minutos)",
   "sandbox.postEditor.previewRequiresSlugAndCategory":
@@ -1038,6 +1131,9 @@ export const sandbox = {
   "sandbox.preview.expandTerminal": "Expandir terminal",
   "sandbox.preview.resizeTerminal": "Redimensionar terminal",
   "sandbox.preview.createNewPage": "Criar nova página",
+  "sandbox.preview.otherChat.body":
+    "Este preview mostra o rascunho do projeto. O chat ao lado edita uma cópia separada, então as mudanças dele não aparecem aqui.",
+  "sandbox.preview.otherChat.action": "Abrir o chat deste rascunho",
   "sandbox.preview.devServerPreviewTitle":
     "Visualização do servidor de desenvolvimento",
   "sandbox.preview.deviceDesktop": "Desktop",
@@ -1053,8 +1149,20 @@ export const sandbox = {
   "sandbox.preview.noPagesFound": "Nenhuma página encontrada neste site.",
   "sandbox.preview.noSearchResults":
     "Nenhum resultado corresponde à sua pesquisa.",
+  "sandbox.preview.moreResultsHint":
+    "Mais {count}. Digite para filtrar a lista.",
+  "sandbox.preview.siteRoutes": "Rotas do site",
   "sandbox.preview.noServerRunning": "Nenhum servidor em execução",
   "sandbox.preview.openInNewTab": "Abrir em nova aba",
+  "sandbox.preview.mobileApp.button": "Ver no celular",
+  "sandbox.preview.mobileApp.instruction":
+    "Escaneie com a câmera do celular que tem o app Dev",
+  "sandbox.preview.mobileApp.waiting":
+    "O QR code aparece assim que suas alterações estiverem prontas para abrir.",
+  "sandbox.preview.mobileApp.noProtocol":
+    "Configure o protocolo do app na Eitri nas configurações do projeto, em Preview.",
+  "sandbox.preview.mobileApp.copied": "Link copiado",
+  "sandbox.preview.mobileApp.new": "Novo: veja suas alterações no app",
   "sandbox.preview.pageAlreadyExists":
     'Uma página com o caminho "{path}" já existe.',
   "sandbox.preview.pageCreated": 'Página "{name}" criada',
@@ -1074,6 +1182,17 @@ export const sandbox = {
   "sandbox.preview.valueForParam": "Valor de {label}",
   "sandbox.preview.blocksEditor": "Editor de blocos",
   "sandbox.preview.visualEditor": "Editor visual",
+  "sandbox.preview.pullRequestPreviewBuilding":
+    "Construindo o preview do pull request",
+  "sandbox.preview.pullRequestPreviewBuildingHint":
+    "Enquanto isso, suas alterações aparecem com o código publicado. O código do pull request aparece quando o preview dele ficar pronto.",
+  "sandbox.preview.pullRequestPreviewFailed":
+    "O deploy do preview do pull request falhou",
+  "sandbox.preview.pullRequestPreviewNone": "Este pull request não tem preview",
+  "sandbox.preview.pullRequestPreviewMissingHint":
+    "Suas alterações aparecem com o código publicado. Para ver o código do pull request, abra em modo código.",
+  "sandbox.preview.openInCodeMode": "Abrir em modo código",
+  "sandbox.preview.viewPullRequest": "Ver pull request",
   "sandbox.productBlocks.addProductIdButton": "Adicionar ID do produto",
   "sandbox.productBlocks.addProductsButton": "Adicionar produtos",
   "sandbox.productBlocks.addProductsDescription":
@@ -1160,6 +1279,8 @@ export const sandbox = {
     "Um código de status explícito prevalece sobre o tipo.",
   "sandbox.redirectEditor.statusFromType": "Seguir o tipo ({status})",
   "sandbox.redirectEditor.statusLabel": "Código de status",
+  "sandbox.redirectEditor.typeHint":
+    "Use **Temporário** quando o redirecionamento pode mudar; **Permanente** permite que os navegadores façam cache.",
   "sandbox.redirectEditor.title": "Redirecionamento",
   "sandbox.redirectEditor.toDescription":
     "O destino — um caminho relativo ou uma URL absoluta.",
@@ -1178,12 +1299,32 @@ export const sandbox = {
     "Novos chats começam como sessões de CMS, pré-visualizadas no seu servidor de preview em vez de um sandbox. Chats existentes mantêm o modo com que foram criados.",
   "sandbox.cmsSettings.fastPreview.needsPreviewServerUrl":
     "Defina um servidor de preview acima para ativar o Preview Rápido.",
+  "sandbox.cmsSettings.editorV8.previewInEditor":
+    "O servidor de preview e o preview instantâneo são definidos no deco Editor.",
+  "sandbox.cmsSettings.editorV8.editInEditor": "Editar no deco Editor",
   "sandbox.cmsSettings.blocksV8.needsPreviewServerUrl":
     "Adicione o endereço do seu site acima para visualizar rascunhos. Até lá, novos chats começam uma sessão de código.",
   "sandbox.cmsSettings.fastPreviewInPlace.label":
     "Preview instantâneo (experimental)",
+  "sandbox.cmsSettings.backgroundCommit.label":
+    "Mostrar o salvamento antes do commit",
+  "sandbox.cmsSettings.backgroundCommit.description":
+    "O preview mostra cada edição assim que o Studio a recebe, e ela chega à branch alguns segundos depois. Vale para todos os projetos desta organização.",
   "sandbox.cmsSettings.fastPreviewInPlace.description":
     "Atualiza as edições no lugar, sem esperar o salvamento — bem mais rápido, mas só funciona em sites que têm a rota /live/previews.",
+  "sandbox.cmsSettings.mobileApp.label": "App mobile (Eitri)",
+  "sandbox.cmsSettings.mobileApp.description":
+    "Este projeto é um app mobile da Eitri: o canvas mostra uma aproximação, e quem edita vê as alterações de verdade no celular, com o app Dev.",
+  "sandbox.cmsSettings.mobileApp.protocolLabel": "Protocolo do app na Eitri",
+  "sandbox.cmsSettings.mobileApp.protocolHint":
+    "O mesmo do Console da Eitri → Configurações do aplicativo. O app Dev abre <protocolo>-dev://.",
+  "sandbox.cmsSettings.mobileApp.protocolInvalid":
+    "Use letras minúsculas, números, ponto, hífen ou +, começando com uma letra.",
+  "sandbox.cmsSettings.mobileApp.iosInstallUrlLabel": "Link de instalação iOS",
+  "sandbox.cmsSettings.mobileApp.androidInstallUrlLabel":
+    "Link de instalação Android",
+  "sandbox.cmsSettings.mobileApp.installHint":
+    "Opcional. O QR code abre uma página do Studio que abre o app ou, se ele não estiver instalado, mostra estes links. Os links de instalação precisam ser https.",
   "sandbox.cmsSettings.contentEditing.on": "Ativado",
   "sandbox.cmsSettings.contentEditing.onDescription":
     "O Editor do Site oferece Conteúdo e abre Blocos ao lado do Preview no desktop.",
@@ -1202,10 +1343,12 @@ export const sandbox = {
   "sandbox.fieldDescriptionTooltipsField.label": "Descrições compactas",
   "sandbox.fieldDescriptionTooltipsField.description":
     "No formulário de blocos, exibe a descrição do campo como um tooltip ao passar o mouse sobre o título, em vez de texto abaixo do título.",
-  "sandbox.repoRow.label": "Repositório",
-  "sandbox.repoRow.noRepositoryConnected": "Nenhum repositório conectado",
-  "sandbox.repoRow.tooltipContent":
-    "O repositório GitHub conectado para este projeto. Gerencie em Conexões.",
+  "sandbox.vtexMediaUploadField.label": "Mídia na VTEX da loja",
+  "sandbox.vtexMediaUploadField.description":
+    "Imagens de até 4 MB e vídeos MP4 de até 30 MB vão para o File Manager da VTEX da loja, pela única conexão VTEX do projeto. O resto, ou qualquer falha, fica no armazenamento do projeto.",
+  "sandbox.legacyBlogPostFormatField.label": "Editor de blogpost legado",
+  "sandbox.legacyBlogPostFormatField.description":
+    "Edita o corpo do post via HTML, num único editor de texto rico salvo no campo content, o formato que templates de blog mais antigos leem, em vez de em blocos.",
   "sandbox.runnableBlockEditor.availableModeDescription":
     "{typeLabel} — edições permanecem locais até que você salve como um {singular} global. Execute para invocar contra a visualização em tempo real.",
   "sandbox.runnableBlockEditor.closeJsonEditor": "Fechar editor JSON",
@@ -1265,6 +1408,15 @@ export const sandbox = {
   "sandbox.runtimeFields.packagePath": "Caminho do pacote",
   "sandbox.runtimeFields.packagePathDescription":
     "Caminho (relativo à raiz do repositório) do diretório que contém package.json. Deixe em branco para a raiz do repositório.",
+  "sandbox.runtimeCommands.advanced": "Avançado",
+  "sandbox.runtimeCommands.packageManagerDefault":
+    "Padrão do gerenciador de pacotes",
+  "sandbox.runtimeCommands.installCommand": "Comando de instalação",
+  "sandbox.runtimeCommands.installCommandDescription":
+    "Substitui a instalação do gerenciador de pacotes, por exemplo para instalar só o workspace que o preview usa. Roda no caminho do pacote. Deixe em branco para usar o padrão.",
+  "sandbox.runtimeCommands.devCommand": "Comando de dev",
+  "sandbox.runtimeCommands.devCommandDescription":
+    "Substitui o script dev ou start. Roda no caminho do pacote e precisa escutar em $PORT. Deixe em branco para usar o padrão.",
   "sandbox.runtimeApps.title": "Outros apps",
   "sandbox.runtimeApps.description":
     "Outros apps deste repositório para ver ao lado do principal, até {max}. Cada um roda o próprio servidor de desenvolvimento.",
@@ -1308,13 +1460,20 @@ export const sandbox = {
     "JSON inválido — as alterações não serão salvas até que seja processado.",
   "sandbox.savedSectionEditor.noEditableFields":
     "Nenhum campo editável para esta seção.",
+  "sandbox.schemaless.agentPrompt":
+    "O conteúdo deste site é editado no deco Studio, mas o Studio ainda não recebeu o schema do site, então os formulários de conteúdo mostram campos crus. Configure isso neste repositório:\n\n1. Garanta que o @decocms/blocks está na versão 8.11.0 ou mais nova (atualize se não estiver) e rode `npx deco skills install` para adicionar as skills do framework deco a este repositório.\n2. Carregue a skill deco-site-workflow e siga o references/schema.md dela: gere o schema com `npx deco schema` e faça commit de .deco/schema.gen.json; faça o DECO_SITE apontar para o site {site} do Studio; envie o schema ao Studio com `npx deco schema push`; e inclua `npx deco schema push` no deploy de produção (depois que o deploy der certo, com uma chave de API do Studio no secret DECO_TOKEN) para que todo deploy o envie.\n3. Rode `npx deco check` e me conte o que você mudou e o que cada comando imprimiu.",
+  "sandbox.schemaless.agentPromptSiteUnknown":
+    "que este projeto usa (me pergunte o nome se não encontrar)",
   "sandbox.schemaless.back": "Todos os blocos",
   "sandbox.schemaless.bannerBody":
-    "Até lá, cada bloco abre com campos simples criados a partir dos valores salvos, e salvar mantém todos os outros valores como estão. Gere o schema na pasta do seu site; esta página o detecta sozinha.",
+    "Este site ainda não enviou ao Studio o schema dele (a descrição dos campos de cada formulário), então cada bloco abre com campos simples criados a partir dos valores salvos. Salvar continua mantendo todo o resto como está. Peça ao agente de código que trabalha no seu site para configurar isso: copie o prompt e cole no agente. Leva um deploy, e os formulários aqui se atualizam sozinhos.",
   "sandbox.schemaless.bannerTitle":
-    "Os formulários ganham os campos certos assim que o schema existir",
-  "sandbox.schemaless.docsLink": "Sobre o deco schema",
+    "Os formulários de conteúdo estão mostrando campos crus",
+  "sandbox.schemaless.copyPrompt": "Copiar prompt para o seu agente",
+  "sandbox.schemaless.copyPromptFailed":
+    "Não foi possível copiar o prompt. Verifique se esta página pode usar a área de transferência e tente de novo.",
   "sandbox.schemaless.empty": "Vazio",
+  "sandbox.schemaless.installSkill": "Instalar a skill",
   "sandbox.schemaless.item": "Item {n}",
   "sandbox.schemaless.itemCount": "{count} itens",
   "sandbox.schemaless.listLabel": "Blocos salvos",
@@ -1325,7 +1484,11 @@ export const sandbox = {
     "Digite um número. O valor salvo continua até você digitar.",
   "sandbox.schemaless.notSet": "Sem valor",
   "sandbox.schemaless.pickBlock": "Escolha um bloco para ver o conteúdo.",
+  "sandbox.schemaless.promptCopied": "Copiado",
+  "sandbox.schemaless.promptCopiedAnnouncement":
+    "Prompt copiado para a área de transferência",
   "sandbox.schemaless.searchPlaceholder": "Buscar blocos",
+  "sandbox.schemaless.usesSkill": "Usa a skill deco-site-workflow",
   "sandbox.sectionRenameDialog.cancel": "Cancelar",
   "sandbox.sectionRenameDialog.description":
     "Atualiza o nome de exibição. A chave interna permanece a mesma para que as páginas que referem esta seção continuem funcionando.",
@@ -1348,6 +1511,9 @@ export const sandbox = {
   "sandbox.stateCard.resume": "Retomar",
   "sandbox.stateCard.resumeToContinue": "Retome para continuar.",
   "sandbox.stateCard.retry": "Tentar Novamente",
+  "sandbox.stateCard.sandboxUnavailableHeadline": "Este Studio não tem sandbox",
+  "sandbox.stateCard.sandboxUnavailableMessage":
+    "Este rascunho precisa de um sandbox, e este Studio roda sem um. Para editar conteúdo sem sandbox, defina a URL do servidor de preview nas configurações do projeto, ative o Fast Preview e crie um novo rascunho.",
   "sandbox.stateCard.suspendedHeadline": "O sandbox está pausado",
   "sandbox.tableBlock.addColumn": "Adicionar coluna",
   "sandbox.tableBlock.addRow": "Adicionar linha",
@@ -1399,20 +1565,26 @@ export const sandbox = {
   "sandbox.calendarView.loadFailedHint":
     "Nada foi alterado. Tente de novo em instantes.",
   "sandbox.dateCampaigns.intro":
-    "Toda data do seu site é uma campanha: uma variante com a regra “Campanha” aparece enquanto a campanha dela está rodando. As mudanças ficam salvas no seu rascunho e vão ao ar quando você publica.",
+    "Campanhas mudam o site numa janela de datas. As mudanças vão ao ar quando você publica.",
+  "sandbox.dateCampaigns.tabsLabel": "Campanhas a mostrar",
+  "sandbox.dateCampaigns.tabCurrent": "Campanhas",
+  "sandbox.dateCampaigns.tabEnded": "Encerradas",
+  "sandbox.dateCampaigns.colCampaign": "Campanha",
+  "sandbox.dateCampaigns.today": "Hoje",
+  "sandbox.dateCampaigns.colStatus": "Status",
+  "sandbox.dateCampaigns.noneCurrent": "Nenhuma campanha no ar ou agendada.",
+  "sandbox.dateCampaigns.noneEnded": "Nenhuma campanha encerrada ainda.",
+  "sandbox.dateCampaigns.edit": "Editar",
+  "sandbox.dateCampaigns.editNamed": "Editar {name}",
   "sandbox.dateCampaigns.new": "Nova campanha",
   "sandbox.dateCampaigns.empty.title": "Nenhuma campanha ainda",
   "sandbox.dateCampaigns.empty.desc":
     "Crie uma aqui ou a partir de uma variante no editor do site: escolha a regra “Campanha” e digite um nome.",
-  "sandbox.dateCampaigns.listMode": "Lista",
-  "sandbox.dateCampaigns.timelineMode": "Linha do tempo",
-  "sandbox.dateCampaigns.status.running": "Rodando",
-  "sandbox.dateCampaigns.status.upcoming": "Em breve",
+  "sandbox.dateCampaigns.status.running": "No ar",
+  "sandbox.dateCampaigns.status.upcoming": "Agendada",
   "sandbox.dateCampaigns.status.ended": "Encerrada",
   "sandbox.dateCampaigns.status.always": "Sempre ativa",
   "sandbox.dateCampaigns.status.unreadable": "Datas ilegíveis",
-  "sandbox.dateCampaigns.usedBy": "Usada em {count}",
-  "sandbox.dateCampaigns.notUsed": "Ainda não usada",
   "sandbox.dateCampaigns.state.new": "Ainda não publicada",
   "sandbox.dateCampaigns.state.changed": "Alterada no seu rascunho",
   "sandbox.dateCampaigns.removedTitle": "Removidas no seu rascunho",
@@ -1422,20 +1594,10 @@ export const sandbox = {
     "Uma das datas não pode ser lida, então as variantes dela não aparecem. Escolha novas datas e salve.",
   "sandbox.dateCampaigns.publishedWindow": "Publicado: {window}",
   "sandbox.dateCampaigns.saveDates": "Salvar datas",
-  "sandbox.dateCampaigns.renameHint":
-    "Toda variante que usa esta campanha é atualizada na mesma mudança.",
-  "sandbox.dateCampaigns.renameWholeHint":
-    "Seções que leem todas as campanhas no próprio código continuam procurando o nome antigo. Atualize-as no editor do site.",
   "sandbox.dateCampaigns.delete": "Excluir campanha",
   "sandbox.dateCampaigns.deleted": "Campanha “{name}” excluída do seu rascunho",
   "sandbox.dateCampaigns.deletedHint":
     "Ela sai do site quando você publicar. Desfazer traz ela de volta.",
-  "sandbox.dateCampaigns.renamed": "Campanha renomeada para “{name}”",
-  "sandbox.dateCampaigns.allCampaigns": "Todas as campanhas",
-  "sandbox.dateCampaigns.today": "Hoje",
-  "sandbox.dateCampaigns.previous": "Antes",
-  "sandbox.dateCampaigns.next": "Depois",
-  "sandbox.dateCampaigns.nothingInRange": "Nenhuma campanha roda nestes meses.",
   "sandbox.dateCampaigns.missing.title":
     "Seu site precisa de uma atualização para campanhas",
   "sandbox.dateCampaigns.missing.desc":
@@ -1461,6 +1623,8 @@ export const sandbox = {
   "sandbox.previewAs.testsHint":
     "Sem escolha: você vê o lado que a sua própria visita recebeu.",
   "sandbox.previewAs.noTests": "Nenhum teste A/B ainda.",
+  "sandbox.previewAs.testsLoadFailed": "Não foi possível carregar seus testes.",
+  "sandbox.previewAs.tryAgain": "Tentar de novo",
   "sandbox.previewAs.off": "Desligado",
   "sandbox.previewAs.on": "Ligado",
   "sandbox.previewAs.reset": "Mostrar como está agora",

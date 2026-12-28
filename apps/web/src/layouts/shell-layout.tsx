@@ -15,10 +15,12 @@ import {
 } from "@/components/command-palette-store";
 import { VersionCheckDialog } from "@/components/version-check-dialog";
 import { LanguageAnnouncementDialog } from "@/components/language-announcement-dialog";
+import { LegacyAdminWelcomeDialog } from "@/components/legacy-admin-welcome-dialog";
 import { isModKey, isTypingTarget } from "@/lib/keyboard-shortcuts";
 import RequiredAuthLayout from "@/layouts/required-auth-layout";
 import { authClient } from "@/lib/auth-client";
 import { AUTOSEND_QUERY_VALUE } from "@/lib/autosend";
+import { clearLastLocation, readLastLocation } from "@/lib/last-location";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { activeOrganizationQueryOptions } from "@/lib/active-organization";
 import { PostHogGroupSync } from "@/providers/posthog-group-sync";
@@ -46,6 +48,10 @@ import {
 } from "@/layouts/thread-route";
 import { useOptionalThreadManager } from "@/components/chat/store/hooks";
 import { resolveTaskSwitchSearch } from "@/layouts/resolve-task-switch-search";
+import { branchUserLabel } from "@decocms/shared/branch-name";
+import { blogThreadDefaults } from "@/lib/draft-kind";
+import { useBlogView } from "@/hooks/use-blog-view";
+import { useViewDraftKind } from "@/hooks/use-view-draft-kind";
 import {
   useActivePanelTabId,
   usePanelNavigate,
@@ -120,6 +126,9 @@ export function usePanelActions() {
   const currentTaskId = useRouteThreadId();
   const routeVirtualMcpId = useRouteVirtualMcpId();
   const navigateThread = useThreadNavigate();
+  const draftKind = useViewDraftKind();
+  const blogView = useBlogView();
+  const { data: session } = authClient.useSession();
 
   /**
    * Search-only navigation: `to: "."` re-interpolates the matched route's own
@@ -154,6 +163,14 @@ export function usePanelActions() {
     const savedLayout = isSameThread ? null : readThreadLayout(id);
     const decopilotId = getWellKnownDecopilotVirtualMCP(org.id).id;
 
+    // The org assistant's chat follows you across pages: opening one keeps the
+    // page you're on.
+    if (virtualMcpId === decopilotId && !opts?.panel) {
+      return navigateThread(id, () =>
+        opts?.autosend ? { autosend: AUTOSEND_QUERY_VALUE } : {},
+      );
+    }
+
     const target = resolveTaskSwitchSearch({
       /** The source agent is the one the ROUTE names, never a search param a previous navigation left behind — a stale one misreports the agent we're switching AWAY from, and the carry-forward view rides on that comparison. */
       prev: {
@@ -167,6 +184,8 @@ export function usePanelActions() {
       savedLayout,
       opts,
       autosendValue: AUTOSEND_QUERY_VALUE,
+      target: manager?.threads.get().find((thread) => thread.id === id),
+      blogView,
     });
 
     return navigateThread(
@@ -201,13 +220,19 @@ export function usePanelActions() {
   ) => {
     const newId = crypto.randomUUID();
     const targetVmcp = virtualMcpId ?? routeVirtualMcpId;
+    // A chat opened from Blog, on Blog's own agent, is a Blog draft. Another
+    // agent's "+" or a pinned landing view is not Blog work.
+    const blog =
+      draftKind === "blog" && targetVmcp === routeVirtualMcpId && !opts?.panel
+        ? blogThreadDefaults(branch, branchUserLabel(session?.user))
+        : null;
     try {
       // No manager (settings tree): skip the eager create and let the
       // /$org/$taskId route loader's ensure-fallback create the thread.
       await manager?.create({
         id: newId,
         virtual_mcp_id: targetVmcp,
-        ...(branch ? { branch } : {}),
+        ...(blog ?? (branch ? { branch } : {})),
       });
     } catch {
       // Toast already fired by useCollectionActions; navigate anyway so the
@@ -346,7 +371,7 @@ function ShellLayoutContent() {
 
   if (!activeOrg) {
     /** Not a member: figure out which screen to show (no-access / pending
-     *  invite / auto-domain-join / not-found). No boundary of its own — the
+     *  invite / join request / not-found). No boundary of its own — the
      *  brief access-status fetch suspends up to the app's single splash
      *  boundary, which is the same splash a local fallback used to draw and one
      *  element fewer to remount (`layouts/boot-gate.tsx`). */
@@ -355,10 +380,11 @@ function ShellLayoutContent() {
 
   const isArchivedOrg = isOrgArchived(activeOrg);
   if (isArchivedOrg) {
-    // Clear stale slug so /home redirect doesn't bounce the user back here
+    // Clear stale slugs so the "/" redirect doesn't bounce the user back here
     if (localStorage.getItem(LOCALSTORAGE_KEYS.lastOrgSlug()) === org) {
       localStorage.removeItem(LOCALSTORAGE_KEYS.lastOrgSlug());
     }
+    if (readLastLocation()?.org === org) clearLastLocation();
     return <ArchivedOrgScreen orgName={activeOrg.name} />;
   }
 
@@ -414,6 +440,7 @@ function ShellLayoutContent() {
       />
 
       <LanguageAnnouncementDialog />
+      <LegacyAdminWelcomeDialog />
     </ShellProjectProvider>
   );
 }

@@ -1,6 +1,15 @@
 import { setupComponentTest } from "../../../../../test/setup";
 setupComponentTest();
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { act, render, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -40,6 +49,9 @@ const BRUNO_END = "2026-12-16T18:00:00-03:00";
 const saves: Array<NamedRuleChange | null> = [];
 let saveAnswer = true;
 let holdsCopy = true;
+/** The campaign the list has open, and what it asked to open or close. */
+let openName: string | null = "bf";
+const opened: Array<string | null> = [];
 
 const realView = { ...realNamedRuleView };
 afterAll(() => {
@@ -48,19 +60,16 @@ afterAll(() => {
 mock.module("@/components/sections-editor/named-rule-view", () => ({
   ...realView,
   useNamedRuleView: () => ({
-    uses: null,
+    published: null,
     apply: async () => ({ ok: true }),
     reread: async () => null,
-    planStored: async () => null,
     isPending: false,
     holdsCopy,
-    openName: "bf",
-    setOpenName: () => {},
+    openName,
+    setOpenName: (name: string | null) => opened.push(name),
     creating: false,
     setCreating: () => {},
     blocked: null,
-    missing: [],
-    missingNames: 0,
     save: async (change: NamedRuleChange | null) => {
       saves.push(change);
       return saveAnswer;
@@ -76,6 +85,8 @@ beforeEach(() => {
   saves.length = 0;
   saveAnswer = true;
   holdsCopy = true;
+  openName = "bf";
+  opened.length = 0;
 });
 
 /**
@@ -97,14 +108,7 @@ function typeInto(element: HTMLElement, value: string) {
 }
 
 function view(decofile: Record<string, unknown>) {
-  return (
-    <CampaignsView
-      {...SCOPE}
-      decofile={decofile}
-      meta={meta as never}
-      onOpenUse={() => {}}
-    />
-  );
+  return <CampaignsView {...SCOPE} decofile={decofile} meta={meta as never} />;
 }
 
 function setup(decofile: Record<string, unknown>) {
@@ -180,5 +184,74 @@ describe("a campaign's dates elsewhere (Fast Preview, Localhost)", () => {
     const { ends, rerender } = setup(calendar(SEED_END));
     rerender(calendar(BRUNO_END));
     expect(ends().value).toBe(isoToLocalInput(SEED_END));
+  });
+});
+
+describe("the list", () => {
+  // Inside bf's window, whatever day CI runs on: its end is a fixed date.
+  beforeAll(() => setSystemTime(new Date("2026-11-28T12:00:00-03:00")));
+  afterAll(() => setSystemTime());
+
+  /** "bf" runs or starts soon; "old" ended years ago. */
+  const both = {
+    campaigns: {
+      __resolveType: "calendar",
+      bf: { start: START, end: SEED_END },
+      old: { start: "2020-01-01T00:00:00Z", end: "2020-02-01T00:00:00Z" },
+    },
+  };
+  const names = (body: ReturnType<typeof within>) =>
+    body
+      .getAllByTestId("campaign-row")
+      .map((row: HTMLElement) => row.querySelector("button")?.textContent);
+
+  test("a campaign opens in place and closes again", () => {
+    openName = null;
+    const closed = setup(both).body;
+    expect(names(closed)).toEqual(["bf"]);
+    expect(closed.queryByTestId("campaign-editor")).toBeNull();
+    act(() => closed.getByRole("button", { name: "bf" }).click());
+    expect(opened).toEqual(["bf"]);
+
+    openName = "bf";
+    const open = setup(both).body;
+    expect(open.getByTestId("campaign-editor")).toBeTruthy();
+    act(() => open.getByRole("button", { name: "bf" }).click());
+    expect(opened).toEqual(["bf", null]);
+  });
+
+  test("Ended lists only the ended campaigns", () => {
+    openName = null;
+    const { body } = setup(both);
+    act(() =>
+      body
+        .getByRole("radio", {
+          name: /^(Ended|sandbox\.dateCampaigns\.tabEnded)$/,
+        })
+        .click(),
+    );
+    expect(names(body)).toEqual(["old"]);
+  });
+
+  test("an ended campaign opened by a link opens on Ended", () => {
+    openName = "old";
+    const { body } = setup(both);
+    expect(names(body)).toEqual(["old"]);
+    expect(body.getByTestId("campaign-editor")).toBeTruthy();
+  });
+
+  test("the strip's months head the column, with today tagged", () => {
+    openName = null;
+    const { body } = setup(both);
+    const header = body.getByTestId("campaign-strip-months");
+    // Three months, less one the tag would cover, and the tag.
+    expect(header.children.length).toBeGreaterThanOrEqual(3);
+    expect(header.textContent).toMatch(/Today|sandbox\.dateCampaigns\.today/);
+  });
+
+  test("each row draws its window on the strip", () => {
+    openName = null;
+    const { body } = setup(both);
+    expect(body.getAllByTestId("campaign-strip")).toHaveLength(1);
   });
 });

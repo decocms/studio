@@ -1,6 +1,7 @@
 import { resolveTaskRunModel } from "./task-run-harness";
 import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
+import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { TaskBoardActivityAction, TaskBoardItem } from "@/storage/types";
@@ -25,13 +26,8 @@ import { isBoardRunThread, taskRunContextStore } from "./task-run-context";
 import { emitTaskBoardUpdated } from "./run-reactions";
 import { shipOnArrivalIfAutoMerge } from "./merge-pr";
 import { findChangeRequestIn } from "./change-request-extract";
-import { normalizePreviewRoutes } from "./preview-routes";
+import { acceptPreviewUrl, normalizePreviewRoutes } from "./preview-routes";
 import { invalidatePrCards } from "./prs-get";
-import {
-  ensureTaskExecutionAllowed,
-  isReportsTask,
-  userInitiatedTaskQuotaConfig,
-} from "../../billing/task-quota";
 
 /**
  * Fields whose change earns a from/to timeline entry, and the action it logs as.
@@ -72,6 +68,7 @@ const UPDATABLE_FIELDS = [
   "dueDate",
   "sortOrder",
   "previewRoutes",
+  "previewUrl",
   "tagIds",
   "sprintId",
   "parentId",
@@ -176,7 +173,8 @@ export function closesOwnReview(
 export const TASK_BOARD_ITEM_UPDATE = defineTool({
   name: "TASK_BOARD_ITEM_UPDATE",
   description:
-    "Update a task board item's fields (title, description, status, priority, assignee), and/or link a chat thread to it.",
+    "Update a task board item's fields (title, description, status, priority, assignee), and/or link a chat thread to it. " +
+    `Setting assigneeId to "${SUPER_AGENT_ASSIGNEE_ID}" starts a Super Agent run.`,
   annotations: {
     title: "Update Task Board Item",
     readOnlyHint: false,
@@ -198,7 +196,16 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     harnessId: TaskBoardHarnessSchema.optional().describe(
       "Runtime for future implementation runs and retries. Defaults to claude-code. Codex requires the task_board_codex organization flag and a linked ChatGPT plan or compatible Responses API provider. Does not change reviewer runs or an active run.",
     ),
-    assigneeId: z.string().nullable().optional(),
+    assigneeId: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        `A member's user id, "${SUPER_AGENT_ASSIGNEE_ID}" to hand the card to ` +
+          "the Super Agent, which puts it In Progress and starts a run, or " +
+          "null to unassign. On a card the Super Agent already has, use " +
+          "TASK_BOARD_ITEM_RERUN to run it again.",
+      ),
     repo: z.string().max(MAX_TASK_REPO_LENGTH).nullable().optional(),
     virtualMcpId: z
       .string()
@@ -221,6 +228,16 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
           "card joins each onto the pull request's deploy-preview origin so " +
           "a reviewer can open the pages directly. Replaces the previous set; " +
           "pass [] to clear.",
+      ),
+    previewUrl: z
+      .string()
+      .max(2000)
+      .nullable()
+      .optional()
+      .describe(
+        "The preview URL of this task's change, for a repository whose CI " +
+          "names none (its settings give a preview host). Must be https on " +
+          "exactly that host; the card's preview button opens it. null clears it.",
       ),
     parentId: z
       .string()
@@ -301,7 +318,10 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       );
       if (!target) throw new Error(`Task board item not found: ${input.id}`);
       const thread = await ctx.storage.threads.get(input.linkThreadId);
-      if (!thread) {
+      // Only the caller's own thread: a mention on the card nudges a linked
+      // thread as its owner, so linking a teammate's (or Dex's) would run a
+      // turn as them.
+      if (!thread || thread.created_by !== getUserId(ctx)) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
       await ctx.storage.taskBoard.linkThread(
@@ -348,7 +368,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       closesOwnReview(input.status, previous ?? undefined, true) &&
       isBoardRunThread(await ctx.storage.threads.get(runThreadId));
     if (closesOwnReview(input.status, previous ?? undefined, isBoardRun)) {
-      throw new Error(
+      throw new ConflictError(
         "This task is under review — the run working on it can't move it " +
           "past In Review. Leave it for the reviewer; only a person, or " +
           "TASK_BOARD_REVIEW_DECISION on a reviewer's own run, moves on a " +
@@ -363,34 +383,6 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     const becameSuperAgent = delegatesToSuperAgent(input.assigneeId, previous);
     const queuedStatus = becameSuperAgent ? LANES.progress : undefined;
     const nextStatus = queuedStatus ?? input.status;
-
-    if (previous && isReportsTask(previous)) {
-      // Reports-pushed tasks are the report's findings — their CONTENT is
-      // owned by the reports sync (which refreshes description/priority on
-      // open items), so users can't rewrite it. Board interactions stay
-      // free: status/drag, assignee (delegating IS how a run starts), due
-      // date, tags, thread links.
-      if (
-        input.title !== undefined ||
-        input.description !== undefined ||
-        input.priority !== undefined
-      ) {
-        throw new Error(
-          "This task was generated from your report and can't be edited — create your own task instead.",
-        );
-      }
-      // Paywall BEFORE the write: an exhausted quota must not leave the task
-      // delegated-but-never-running (the dispatch-side claim would throw
-      // after the assignee already persisted).
-      if (becameSuperAgent) {
-        // A human is delegating this card manually — the per-task run cap must not block it, only the period bucket.
-        await ensureTaskExecutionAllowed(
-          ctx,
-          previous,
-          userInitiatedTaskQuotaConfig(),
-        );
-      }
-    }
 
     if (
       previous &&
@@ -431,6 +423,16 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     // A pure link (no field edits) must not bump the task's updated_at — skip
     // the write and re-read the item, now carrying the newly linked thread.
     let item: TaskBoardItem;
+    const previewUrl =
+      input.previewUrl === undefined || input.previewUrl === null
+        ? input.previewUrl
+        : await acceptPreviewUrl(ctx, organizationId, input.previewUrl, {
+            repositoryId:
+              checkout.repositoryId !== undefined
+                ? checkout.repositoryId
+                : (previous?.repositoryId ?? null),
+            repo: checkout.repo !== undefined ? checkout.repo : previous?.repo,
+          });
     if (hasFieldUpdate) {
       item = await ctx.storage.taskBoard.update(
         input.id,
@@ -454,6 +456,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
           dueDate: input.dueDate,
           sortOrder: input.sortOrder,
           previewRoutes: normalizePreviewRoutes(input.previewRoutes),
+          previewUrl,
           sprintId: input.sprintId,
           parentId: input.parentId,
           isEpic: input.isEpic,
@@ -544,7 +547,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       if (released) emitTaskBoardUpdated(organizationId, released);
     }
     if (becameSuperAgent) {
-      await reactToSuperAgentDelegation(ctx, item, { userInitiated: true });
+      await reactToSuperAgentDelegation(ctx, item);
       return { item };
     }
 

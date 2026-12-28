@@ -107,7 +107,6 @@ export const orgs = {
   "orgs.connections.npmPackagePlaceholder": "@perplexity-ai/mcp-server",
   "orgs.connections.npxPackage": "NPX Package",
   "orgs.connections.openGitHubPatSettings": "Open GitHub PAT settings",
-  "orgs.connections.pageTitle": "Connections",
   "orgs.connections.saving": "Saving...",
   "orgs.connections.searchPlaceholder": "Search for a connection",
   "orgs.connections.sortDescription": "Description",
@@ -126,6 +125,10 @@ export const orgs = {
   "orgs.connections.workingDirectoryPlaceholder": "/path/to/project (optional)",
   "orgs.members.allConnections": "All connections",
   "orgs.members.allTools": "all tools",
+  "orgs.members.botCannotBeRemoved":
+    "Studio manages bot members; they can't be removed",
+  "orgs.members.botRole": "Bot",
+  "orgs.members.botRoleManaged": "Bot roles are managed by Studio",
   "orgs.members.cancel": "Cancel",
   "orgs.members.cancelInvitation": "Cancel Invitation",
   "orgs.members.cancelInvitationDescription":

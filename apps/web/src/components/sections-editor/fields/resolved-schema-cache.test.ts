@@ -1,9 +1,84 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
 import {
   cachedResolveSchema,
+  createSchemaCache,
   expandRecursiveSchema,
+  fillDepthCappedBranches,
 } from "./resolved-schema-cache";
 import type { LiveMeta, SchemaProperty } from "../resolve-schema";
+
+describe("createSchemaCache bounds", () => {
+  const meta: LiveMeta = { manifest: { blocks: {} }, schema: {} };
+
+  /** A cache on a manual clock whose builds take `buildMs[resolveType]`. */
+  function setup(
+    limits: { maxEntries: number; maxBuildMs: number; idleMs: number },
+    buildMs: Record<string, number> = {},
+  ) {
+    let clock = 0;
+    const builds: string[] = [];
+    const get = createSchemaCache({
+      ...limits,
+      now: () => clock,
+      resolve: (resolveType) => {
+        builds.push(resolveType);
+        clock += buildMs[resolveType] ?? 0;
+        return { type: "object", title: resolveType };
+      },
+    });
+    return {
+      get: (resolveType: string) => get(resolveType, meta),
+      builds,
+      wait: (ms: number) => {
+        clock += ms;
+      },
+    };
+  }
+
+  test("returns the same schema without rebuilding it", () => {
+    const cache = setup({ maxEntries: 4, maxBuildMs: 1000, idleMs: 10 });
+    const first = cache.get("a");
+    expect(cache.get("a")).toBe(first);
+    expect(cache.builds).toEqual(["a"]);
+  });
+
+  test("evicts the least recently used idle entry past the entry cap", () => {
+    const cache = setup({ maxEntries: 2, maxBuildMs: 1000, idleMs: 10 });
+    cache.get("a");
+    cache.get("b");
+    cache.wait(20);
+    cache.get("a");
+    cache.wait(20);
+    cache.get("c");
+    cache.get("a");
+    cache.get("b");
+    expect(cache.builds).toEqual(["a", "b", "c", "b"]);
+  });
+
+  test("evicts idle entries once their build time passes the budget", () => {
+    const cache = setup(
+      { maxEntries: 64, maxBuildMs: 100, idleMs: 10 },
+      { heavyA: 60, heavyB: 60 },
+    );
+    cache.get("heavyA");
+    cache.wait(20);
+    cache.get("heavyB");
+    cache.get("heavyA");
+    expect(cache.builds).toEqual(["heavyA", "heavyB", "heavyA"]);
+  });
+
+  test("keeps entries a screen still renders even over the limits", () => {
+    const cache = setup(
+      { maxEntries: 1, maxBuildMs: 100, idleMs: 1000 },
+      { heavyA: 60, heavyB: 60 },
+    );
+    for (let render = 0; render < 3; render++) {
+      cache.get("heavyA");
+      cache.get("heavyB");
+    }
+    expect(cache.builds).toEqual(["heavyA", "heavyB"]);
+  });
+});
 
 describe("cachedResolveSchema", () => {
   it("does not leak a resolveType's schema across different meta (site) instances", () => {
@@ -173,5 +248,90 @@ describe("a self-referencing menu, six levels deep (A9: main's behaviour)", () =
       expect(item?.properties?.[key]).toBeDefined();
     }
     expect(item?.titleBy).toBe("{{{label}}}");
+  });
+});
+
+describe("fillDepthCappedBranches", () => {
+  const branch = (resolveType: string, schema?: SchemaProperty) => ({
+    resolveType,
+    title: resolveType,
+    discriminatorValue: resolveType,
+    schema,
+  });
+  const imageSchema: SchemaProperty = {
+    type: "object",
+    properties: { image: { type: "string", format: "image-uri" } },
+  };
+  const videoSchema: SchemaProperty = {
+    type: "object",
+    properties: { video: { type: "string", format: "video-uri" } },
+  };
+  const media = (withSchemas: boolean): SchemaProperty => ({
+    type: "block-ref",
+    discriminatorKey: "type",
+    anyOfRefs: [
+      branch("image", withSchemas ? imageSchema : undefined),
+      branch("video", withSchemas ? videoSchema : undefined),
+    ],
+  });
+
+  test("fills discriminated branches the depth cap emptied", () => {
+    const capped: SchemaProperty = {
+      type: "object",
+      properties: { media: media(false) },
+    };
+    const shallow: SchemaProperty = {
+      type: "object",
+      properties: { media: media(true) },
+    };
+    const filled = fillDepthCappedBranches(capped, shallow);
+    const refs = filled.properties?.media?.anyOfRefs ?? [];
+    expect(refs.map((r) => r.schema)).toEqual([imageSchema, videoSchema]);
+    // Same inputs, same object: the form re-renders without churn.
+    expect(fillDepthCappedBranches(capped, shallow)).toBe(filled);
+  });
+
+  test("keeps what the schema already resolved", () => {
+    // `Product[]` built as a loader picker in one definition and as an inline
+    // list in the other: the picker stays.
+    const picker: SchemaProperty = {
+      type: "block-ref",
+      anyOfRefs: [{ resolveType: "site/loaders/products.ts", title: "List" }],
+    };
+    const resolved: SchemaProperty = {
+      type: "object",
+      properties: { media: media(true), shelf: picker },
+    };
+    const other: SchemaProperty = {
+      type: "object",
+      properties: {
+        media: media(true),
+        shelf: { type: "array", items: { type: "object" } },
+      },
+    };
+    expect(fillDepthCappedBranches(resolved, other)).toBe(resolved);
+  });
+
+  test("leaves empty branches of a module union to lazy resolution", () => {
+    const moduleUnion: SchemaProperty = {
+      type: "block-ref",
+      anyOfRefs: [{ resolveType: "site/sections/Hero.tsx", title: "Hero" }],
+    };
+    const shallow: SchemaProperty = {
+      type: "block-ref",
+      anyOfRefs: [
+        {
+          resolveType: "site/sections/Hero.tsx",
+          title: "Hero",
+          schema: imageSchema,
+        },
+      ],
+    };
+    expect(fillDepthCappedBranches(moduleUnion, shallow)).toBe(moduleUnion);
+  });
+
+  test("without a fallback returns the schema", () => {
+    const schema = media(false);
+    expect(fillDepthCappedBranches(schema, undefined)).toBe(schema);
   });
 });

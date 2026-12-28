@@ -6,6 +6,7 @@ import {
   buildContentTypes,
   entryName,
   entryStatus,
+  findLinkedEntry,
   FOLD_KEEP,
   foldSameDestination,
   humanizeTypeKey,
@@ -227,6 +228,22 @@ describe("buildContentTypes", () => {
     expect(tree.singletons.some((t) => t.id === "page")).toBe(false);
     expect(tree.singletons.some((t) => t.id === "redirect")).toBe(false);
     for (const type of tree.singletons) expect(type.entries.length).toBe(1);
+  });
+  test("a content link's block key opens its entry, in whatever type holds it", () => {
+    const linked = (key: string) => {
+      const found = findLinkedEntry(tree, key);
+      return found ? [found.type.id, found.entry.key] : null;
+    };
+    expect(linked("Footer")).toEqual(["site-footer", "Footer"]);
+    expect(linked("Mobile")).toEqual(["device", "Mobile"]);
+    expect(linked("Search")).toEqual(["vtex/loaders/search.ts", "Search"]);
+  });
+  test("a key no listed type holds opens nothing (the content list stays)", () => {
+    expect(findLinkedEntry(tree, "account-settings")).toBeNull();
+    // Pages and redirects have links of their own; the settings their page.
+    expect(findLinkedEntry(tree, "pages-home")).toBeNull();
+    expect(findLinkedEntry(tree, "redirect-a#0")).toBeNull();
+    expect(findLinkedEntry(tree, "CMS")).toBeNull();
   });
   test("the CMS settings are their own part, in no list of types", () => {
     expect(tree.all.some((t) => t.id === "cms-settings")).toBe(false);

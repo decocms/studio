@@ -286,6 +286,48 @@ describe("harnessStreamInputSchema (v3)", () => {
     }
   });
 
+  it("carries the CLI org slug and the editor v8 switch, and nothing else, on studioCli", () => {
+    const parse = (studioCli: unknown) =>
+      harnessStreamInputSchema.safeParse({ ...minimalV3, studioCli }).success;
+    expect(parse({ org: "acme" })).toBe(true);
+    expect(parse({ org: "" })).toBe(false);
+    expect(parse({ org: "acme", token: "secret" })).toBe(false);
+    expect(parse({ org: "acme", connectionApps: true })).toBe(true);
+    expect(parse({ org: "acme", connectionApps: false })).toBe(false);
+    expect(harnessStreamInputSchema.safeParse(minimalV3).success).toBe(true);
+  });
+
+  it("carries an optional credential per org slug on studioCli", () => {
+    const parse = (orgs: unknown) =>
+      harnessStreamInputSchema.safeParse({
+        ...minimalV3,
+        studioCli: { org: "acme", orgs },
+      }).success;
+    const credential = {
+      headers: { Authorization: "Bearer key_run", "x-org-id": "org_1" },
+      expiresAt: 1_900_000_000_000,
+    };
+    expect(parse({ acme: credential })).toBe(true);
+    expect(parse({})).toBe(true);
+    expect(parse(undefined)).toBe(true);
+    expect(parse({ "": credential })).toBe(false);
+    expect(parse({ acme: { headers: credential.headers } })).toBe(false);
+    expect(parse({ acme: { ...credential, expiresAt: 0 } })).toBe(false);
+    expect(parse({ acme: { ...credential, token: "secret" } })).toBe(false);
+    expect(parse([credential])).toBe(false);
+  });
+
+  it("carries memory as off, or on with a directory, and nothing else", () => {
+    const parse = (memory: unknown) =>
+      harnessStreamInputSchema.safeParse({ ...minimalV3, memory }).success;
+    expect(parse({ enabled: false })).toBe(true);
+    expect(parse({ enabled: true, directory: "users/user_1" })).toBe(true);
+    expect(parse({ enabled: true })).toBe(false);
+    expect(parse({ enabled: true, directory: "" })).toBe(false);
+    expect(parse({ enabled: false, directory: "users/user_1" })).toBe(false);
+    expect(parse({ directory: "users/user_1" })).toBe(false);
+  });
+
   it("rejects unknown harness modes", () => {
     const result = harnessStreamInputSchema.safeParse({
       ...minimalV3,

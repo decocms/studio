@@ -23,19 +23,30 @@ import { handleAuthError } from "./oauth-proxy";
 import { getMcpListCache } from "@/mcp-clients/mcp-list-cache";
 import { createLazyClient } from "@/mcp-clients/lazy-client";
 import { injectCSP } from "@decocms/shared/mcp-apps/csp-injector";
+import {
+  MCP_APP_ALLOW_HEADER,
+  permissionsToAllow,
+} from "@decocms/shared/mcp-apps/permissions";
 import type { McpUiResourceCsp } from "@decocms/shared/mcp-apps/types";
+import {
+  MCP_APP_URL_HEADER,
+  readMcpAppUrl,
+} from "@decocms/shared/mcp-apps/app-url";
 import {
   assertCircuitClosed,
   CircuitOpenError,
-  recordFailure,
   recordSuccess,
 } from "@/mcp-clients/circuit-breaker";
 import { getConnectionCircuitStore } from "@/mcp-clients/connection-circuit-store";
+import { recordConnectionFailure } from "@/mcp-clients/connection-failure";
 import { CONNECTION_ERROR_REPROBE_COOLDOWN_MS } from "@/core/constants";
 import { peekRpcMethod, probeDecision } from "./proxy-handshake";
 import { handleVirtualMcpRequest } from "./virtual-mcp";
 import { resolveDevConnection } from "./dev-connection";
-import { parseDevConnectionId } from "@decocms/shared/sdk";
+import {
+  parseDevConnectionId,
+  parseEditorConnectionId,
+} from "@decocms/shared/sdk";
 import type { ConnectionEntity } from "../../tools/connection/schema";
 export { toServerClient, type MCPProxyClient } from "./mcp-proxy-factory";
 
@@ -95,7 +106,9 @@ export const createProxyRoutes = () => {
    *
    * This is the GET counterpart to the JSON-RPC `resources/read` POST, which is
    * inherently uncacheable by the browser. The frontend renders the bytes into
-   * an iframe `srcDoc` (CSP already injected here).
+   * an iframe `srcDoc` (CSP already injected here). The browser capabilities
+   * the resource declares (`_meta.ui.permissions`) ride along in
+   * `X-MCP-App-Allow`, the value for the iframe's `allow` attribute.
    */
   app.get("/:connectionId/ui-resource", async (c) => {
     const ctx = c.get("studioContext");
@@ -138,16 +151,20 @@ export const createProxyRoutes = () => {
     );
     let text: string | undefined;
     let resourceCsp: McpUiResourceCsp | undefined;
+    let allow = "";
+    let appUrl: string | null = null;
     try {
       const result = (await client.readResource({ uri })) as {
         contents?: Array<{
           text?: string;
-          _meta?: { ui?: { csp?: McpUiResourceCsp } };
+          _meta?: { ui?: { csp?: McpUiResourceCsp; permissions?: unknown } };
         }>;
       };
       const content = result.contents?.[0];
+      appUrl = readMcpAppUrl(content?._meta);
       text = content?.text;
       resourceCsp = content?._meta?.ui?.csp;
+      allow = permissionsToAllow(content?._meta?.ui?.permissions);
     } catch (err) {
       return c.json({ error: (err as Error).message }, 502);
     } finally {
@@ -158,20 +175,22 @@ export const createProxyRoutes = () => {
     }
 
     const html = injectCSP(text, { resourceCsp });
-    const etag = `"${Bun.hash(html).toString(36)}"`;
-    const cacheControl = "private, no-cache";
+    // The allow value is part of the response, so it's part of the ETag.
+    // So is the advertised app URL, only when there is one (unchanged otherwise).
+    const etag = `"${Bun.hash(`${allow}\n${appUrl ? `${appUrl}\n` : ""}${html}`).toString(36)}"`;
+    const headers: Record<string, string> = {
+      ETag: etag,
+      "Cache-Control": "private, no-cache",
+      [MCP_APP_ALLOW_HEADER]: allow,
+    };
+    // The resource's `_meta["deco/appUrl"]`, for the client to decide (flag +
+    // origin allowlist) whether to load the app by URL instead of srcdoc.
+    if (appUrl) headers[MCP_APP_URL_HEADER] = appUrl;
     if (c.req.header("if-none-match") === etag) {
-      return new Response(null, {
-        status: 304,
-        headers: { ETag: etag, "Cache-Control": cacheControl },
-      });
+      return new Response(null, { status: 304, headers });
     }
     return new Response(html, {
-      headers: {
-        "Content-Type": "text/html; charset=utf-8",
-        ETag: etag,
-        "Cache-Control": cacheControl,
-      },
+      headers: { "Content-Type": "text/html; charset=utf-8", ...headers },
     });
   });
 
@@ -440,14 +459,22 @@ export const createProxyRoutes = () => {
             // they must NOT trip the breaker or disable the connection.
             return authResponse;
           }
-          // Non-auth failure (404 / 5xx / network) against a real downstream.
-          // Trip the per-replica breaker (latency guard) and the cross-replica
-          // failure window. Once failures are sustained fleet-wide, durably
-          // disable the connection so every replica stops probing it.
-          recordFailure(connectionId);
-          const { shouldDisable } =
-            await getConnectionCircuitStore().recordFailure(connectionId);
-          if (shouldDisable && connection.status === "active") {
+          // Non-auth failure against a real downstream. Load-related ones
+          // (outbound backpressure, deadlines, network, 429/5xx) only feed the
+          // per-replica breaker, or nothing at all for backpressure. Persistent
+          // ones (403/404, invalid URL) also feed the cross-replica window;
+          // once sustained fleet-wide the connection is durably disabled so
+          // every replica stops probing it. See connection-failure.ts.
+          const { shouldDisable } = await recordConnectionFailure(
+            connectionId,
+            error,
+          );
+          // The built-in Editor connection has no row to disable.
+          if (
+            shouldDisable &&
+            connection.status === "active" &&
+            !parseEditorConnectionId(connectionId)
+          ) {
             await ctx.storage.connections.update(connectionId, {
               status: "error",
             });

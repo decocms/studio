@@ -623,6 +623,10 @@ async function writableColumns(
 
 const INSERT_CHUNK = 500;
 
+/** Columns a restore never writes: a card's channel origin is set once by the
+ *  dispatcher, and the capture's (usually null) copy must not erase it. */
+const NOT_RESTORED = new Set(["channel_origin"]);
+
 async function insertRows(
   tx: Transaction<Database>,
   table: SnapshotTable,
@@ -632,7 +636,9 @@ async function insertRows(
   const first = rows[0];
   if (!first) return;
   const writable = await writableColumns(tx, table);
-  const columns = Object.keys(first).filter((c) => writable.has(c));
+  const columns = Object.keys(first).filter(
+    (c) => writable.has(c) && !NOT_RESTORED.has(c),
+  );
   const list = sql.join(columns.map((c) => sql.ref(c)));
   const onConflict = upsert
     ? sql`ON CONFLICT (id) DO UPDATE SET ${sql.join(

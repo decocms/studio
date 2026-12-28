@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { Task } from "@/components/chat/task/types";
-import { findAgentEntryThread, findReusableNewChat } from "./reusable-new-chat";
+import {
+  entryDraftBranches,
+  findAgentEntryThread,
+  findReusableNewChat,
+} from "./reusable-new-chat";
 
 const USER = "user-1";
 
@@ -250,5 +254,120 @@ describe("findAgentEntryThread", () => {
         true,
       )?.id,
     ).toBe("sandbox-empty");
+  });
+
+  describe("a CMS entry and `sandbox` drafts", () => {
+    const onCodeDraft = task({
+      id: "cms-on-code-draft",
+      metadata: { runtime: "cms" },
+      branch: "pr-branch",
+      updated_at: "2026-05-01T00:00:00Z",
+    });
+    const onContentDraft = task({
+      id: "cms-on-content-draft",
+      metadata: { runtime: "cms" },
+      branch: "content-draft",
+      updated_at: "2026-04-01T00:00:00Z",
+    });
+    const codeDrafts = new Set(["pr-branch"]);
+
+    it("skips a CMS thread on a `sandbox` draft for the next draft", () => {
+      expect(
+        findAgentEntryThread(
+          [onCodeDraft, onContentDraft],
+          "agent-1",
+          USER,
+          "cms",
+          true,
+          { baseBranch: "main", codeDrafts },
+        )?.id,
+      ).toBe("cms-on-content-draft");
+    });
+
+    it("mints a fresh draft when the only CMS thread is on a `sandbox` draft", () => {
+      expect(
+        findAgentEntryThread([onCodeDraft], "agent-1", USER, "cms", true, {
+          baseBranch: "main",
+          codeDrafts,
+        }),
+      ).toBeUndefined();
+    });
+
+    it("looks up the branches it could land on, the newest first", () => {
+      const threads = [
+        onContentDraft,
+        onCodeDraft,
+        task({ id: "same-branch", branch: "pr-branch" }),
+        task({ id: "production", branch: "main" }),
+        task({ id: "no-branch", branch: null }),
+        task({ id: "archived", branch: "archived", hidden: true }),
+        task({ id: "theirs", branch: "theirs", created_by: "someone-else" }),
+        task({ id: "other", branch: "other", virtual_mcp_id: "agent-2" }),
+      ];
+      expect(entryDraftBranches(threads, "agent-1", USER, "main")).toEqual([
+        "pr-branch",
+        "content-draft",
+      ]);
+    });
+
+    it("keeps a coding entry on its `sandbox` draft", () => {
+      const sandboxOnCodeDraft = task({
+        id: "sandbox-on-code-draft",
+        metadata: { runtime: "sandbox" },
+        branch: "pr-branch",
+        updated_at: "2026-05-01T00:00:00Z",
+      });
+      expect(
+        findAgentEntryThread(
+          [sandboxOnCodeDraft],
+          "agent-1",
+          USER,
+          "sandbox",
+          true,
+          { baseBranch: "main", codeDrafts },
+        )?.id,
+      ).toBe("sandbox-on-code-draft");
+    });
+  });
+});
+
+/**
+ * A Blog draft rarely gets a message, so it stays "New chat" forever. Without
+ * this, every other view's "New chat" would land on the Blog's draft, and Blog
+ * would reuse the site's empty chats.
+ */
+describe("findReusableNewChat and Blog drafts", () => {
+  const blogDraft = task({
+    id: "blog",
+    branch: "blog-draft-sacci-a",
+    metadata: { runtime: "sandbox" },
+  });
+  const siteChat = task({
+    id: "site",
+    branch: "sacci-a",
+    metadata: { runtime: "sandbox" },
+  });
+
+  it("never reuses a Blog draft outside Blog", () => {
+    expect(
+      findReusableNewChat([blogDraft], "agent-1", USER, "sandbox"),
+    ).toBeUndefined();
+    expect(
+      findReusableNewChat([blogDraft, siteChat], "agent-1", USER, "sandbox")
+        ?.id,
+    ).toBe("site");
+  });
+
+  it("from Blog, reuses only a Blog draft", () => {
+    expect(
+      findReusableNewChat([siteChat], "agent-1", USER, "sandbox", {
+        blogDrafts: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      findReusableNewChat([siteChat, blogDraft], "agent-1", USER, "sandbox", {
+        blogDrafts: true,
+      })?.id,
+    ).toBe("blog");
   });
 });

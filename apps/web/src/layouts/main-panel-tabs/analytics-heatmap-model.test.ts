@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
+  elementCtr,
   frameUrl,
   gateViews,
   parseHeatmap,
   pickView,
   rampCss,
+  rangeQuery,
   reachAt,
   readViewMessage,
   renderWidth,
@@ -155,6 +157,16 @@ describe("parseHeatmap", () => {
     expect(empty.scale).toBe(1);
     expect(empty.avgDepth).toBeNull();
     expect(empty.elements).toEqual([]);
+    expect(empty.failed).toBe(false);
+  });
+
+  it("marks the model failed only when a panel the map draws from failed", () => {
+    expect(parseHeatmap({ failedPanels: ["hmSummary"] }).failed).toBe(true);
+    expect(parseHeatmap({ failedPanels: ["hmGrid", "hmPages"] }).failed).toBe(
+      true,
+    );
+    expect(parseHeatmap({ failedPanels: ["hmFunnel"] }).failed).toBe(false);
+    expect(parseHeatmap({ failedPanels: "hmSummary" }).failed).toBe(false);
   });
 
   it("keys element money by the same key the element list uses", () => {
@@ -270,48 +282,59 @@ describe("siteOrigin / frameUrl", () => {
 describe("readViewMessage", () => {
   const frame = {};
   const origin = "https://www.example.com";
+  const origins = ["https://example.com", origin];
   const msg = (data: unknown, o = origin, source: unknown = frame) => ({
     source,
     origin: o,
     data,
   });
 
-  it("accepts the frame's window on the site origin with the protocol tag", () => {
+  it("accepts the frame's window on any registered origin with the protocol tag", () => {
     expect(
       readViewMessage(
-        msg({ dq: "hm", v: 1, t: "select", key: "a|1" }),
+        msg({ dq: "hm", v: 1, t: "select", key: "a|1" }, origins[0]),
         frame,
-        origin,
+        origins,
       ),
     ).toEqual({ t: "select", key: "a|1" });
     expect(
       readViewMessage(
         msg({ dq: "hm", v: 1, t: "ready", anchors: 3 }),
         frame,
-        origin,
+        origins,
       ),
-    ).toMatchObject({ t: "ready", anchors: 3 });
+    ).toMatchObject({ t: "ready", anchors: 3, features: [] });
+    expect(
+      readViewMessage(
+        msg({ dq: "hm", v: 1, t: "ready", features: ["interact", 7, null] }),
+        frame,
+        origins,
+      ),
+    ).toMatchObject({ features: ["interact"] });
+    expect(
+      readViewMessage(msg({ dq: "hm", v: 1, t: "leave" }), frame, origins),
+    ).toEqual({ t: "leave" });
   });
 
   it("refuses another window, another origin, another protocol or a malformed body", () => {
     const ok = { dq: "hm", v: 1, t: "select", key: "a|1" };
-    expect(readViewMessage(msg(ok, origin, {}), frame, origin)).toBeNull();
+    expect(readViewMessage(msg(ok, origin, {}), frame, origins)).toBeNull();
     expect(
-      readViewMessage(msg(ok, "https://evil.example"), frame, origin),
+      readViewMessage(msg(ok, "https://evil.example"), frame, origins),
     ).toBeNull();
-    expect(readViewMessage(msg({ ...ok, v: 2 }), frame, origin)).toBeNull();
-    expect(readViewMessage(msg({ ...ok, dq: "x" }), frame, origin)).toBeNull();
+    expect(readViewMessage(msg({ ...ok, v: 2 }), frame, origins)).toBeNull();
+    expect(readViewMessage(msg({ ...ok, dq: "x" }), frame, origins)).toBeNull();
     expect(
-      readViewMessage(msg({ dq: "hm", v: 1, t: "select" }), frame, origin),
+      readViewMessage(msg({ dq: "hm", v: 1, t: "select" }), frame, origins),
     ).toBeNull();
     expect(
       readViewMessage(
         msg({ dq: "hm", v: 1, t: "placed", items: "x" }),
         frame,
-        origin,
+        origins,
       ),
     ).toBeNull();
-    expect(readViewMessage(msg(ok), null, origin)).toBeNull();
+    expect(readViewMessage(msg(ok), null, origins)).toBeNull();
   });
 });
 
@@ -354,5 +377,88 @@ describe("heatmap tab gating", () => {
     expect(pickView(undefined, without)).toBe("overview");
     expect(pickView("vitals", without)).toBe("vitals");
     expect(pickView("heatmap", gateViews(views, ["heatmap"]))).toBe("heatmap");
+  });
+});
+
+describe("elementCtr", () => {
+  const m = parseHeatmap({
+    hmSummary: [{ views: "1000" }],
+    hmSections: [{ root: "fs:hero#0", seen_views: "400", reach_pct: 40 }],
+    hmElements: [
+      { root: "fs:hero#0", el: "1", clicks: "90", views: "60" },
+      { root: "", el: "2", clicks: "5", views: "5" },
+    ],
+  });
+
+  it("divides by the views that SAW the element's section, not by the page", () => {
+    const hero = m.elements.find((e) => e.el === "1");
+    expect(hero && elementCtr(m, hero)).toEqual({ ctr: 0.15, seen: 400 });
+  });
+
+  it("falls back to page views outside any section", () => {
+    const loose = m.elements.find((e) => e.el === "2");
+    expect(loose && elementCtr(m, loose)).toEqual({ ctr: 0.005, seen: 1000 });
+  });
+});
+
+describe("hmFunnel", () => {
+  it("splits the page baseline from the element rows", () => {
+    const m = parseHeatmap({
+      hmFunnel: [
+        {
+          root: "",
+          el: "0",
+          visitors: "50",
+          viewed: "20",
+          carted: "5",
+          checkout: "2",
+          bought: "1",
+        },
+        {
+          root: "fs:hero#0",
+          el: "1",
+          visitors: "10",
+          viewed: "8",
+          carted: "3",
+          checkout: "1",
+          bought: "1",
+        },
+      ],
+    });
+    expect(m.pageFunnel).toEqual({
+      visitors: 50,
+      viewed: 20,
+      carted: 5,
+      checkout: 2,
+      bought: 1,
+    });
+    expect(m.funnel.get("fs:hero#0|1")?.carted).toBe(3);
+    expect(m.funnel.size).toBe(1);
+  });
+
+  it("has no baseline when the panel is absent", () => {
+    expect(parseHeatmap({}).pageFunnel).toBeNull();
+  });
+});
+
+describe("rangeQuery", () => {
+  const w = { from: "2026-10-01", to: "2026-10-07" };
+  it("sends a preset as the range and a custom window as its days", () => {
+    expect(rangeQuery("7d", w)).toBe("range=7d");
+    expect(rangeQuery("custom", w)).toBe("from=2026-10-01&to=2026-10-07");
+    expect(rangeQuery("custom", { from: w.from, to: w.from })).toBe(
+      "from=2026-10-01&to=2026-10-01",
+    );
+  });
+
+  it("refuses a window the read surface would refuse", () => {
+    expect(rangeQuery("custom", { from: "", to: w.to })).toBeNull();
+    expect(rangeQuery("custom", { from: w.to, to: w.from })).toBeNull();
+    expect(
+      rangeQuery("custom", { from: "2026-10-01", to: "2026-11-01" }),
+    ).toBeNull();
+    expect(rangeQuery("custom", { from: "2026-10-01", to: "2026-10-31" })).toBe(
+      "from=2026-10-01&to=2026-10-31",
+    );
   });
 });

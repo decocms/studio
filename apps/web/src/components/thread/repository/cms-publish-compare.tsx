@@ -48,7 +48,10 @@ import {
   type CompareDraft,
 } from "./cms-publish-compare-path.ts";
 import { blockFileName } from "@decocms/blocks/protocol";
-import type { PublishChange } from "./publish-change-summary.ts";
+import {
+  isSecretChange,
+  type PublishChange,
+} from "./publish-change-summary.ts";
 import type { GitDiffResult } from "./sandbox-git-api.ts";
 
 /**
@@ -79,6 +82,9 @@ interface PublishCompareProps {
   bodyPending: boolean;
   /** Origin of the live site the draft renders against. */
   previewServerUrl: string | null;
+  /** Where the draft side renders instead, when not on the live site: a pull
+   *  request draft's deploy preview, which carries its code. */
+  draftServerUrl?: string | null;
   /** Where the changes render; null until Fast Preview stashes a grant. */
   draft: CompareDraft | null;
   lastPage: LastPreviewPage | null;
@@ -88,6 +94,23 @@ interface PublishCompareProps {
    * isolated-section route. Absent on v7.
    */
   v8?: { blocks: Record<string, unknown> | null };
+  /**
+   * v7: the site's current blocks. A changed block that renders inside
+   * sections (a loader, a setting) compares on a page that shows it: the
+   * site root can redirect, and a redirect drops `__draft`, so both sides
+   * would render the same page.
+   */
+  blocks?: Record<string, unknown>;
+  /** Page keys this publish adds: a block compares on one only when no
+   *  published page shows it. */
+  newPages?: ReadonlySet<string>;
+  /**
+   * The project is a mobile app (Settings › Preview): the site only
+   * approximates it, and with `__draft=off` it shows its own published
+   * pages, not the app's. The before side says so instead; both open on
+   * mobile.
+   */
+  mobileApp?: boolean;
   /**
    * Called once the pages this pane shows have loaded (or it has none), so
    * the panel can keep the previous pane on screen until then. v8 only.
@@ -123,14 +146,36 @@ function entryDiff(change: PublishChange, unreadable: string): GitDiffResult {
   };
 }
 
+/**
+ * A v7 secret block's raw diff entry, with its ciphertext masked. The diff
+ * reads the git blob's own text, bypassing `fromJson`/`toJson`'s masking
+ * (see {@link isSecretChange}), so it is re-rendered from the already-masked
+ * parsed sides instead of the raw blob.
+ */
+function redactedSecretEntry(
+  change: PublishChange,
+  raw: GitDiffResult["diffs"][string],
+) {
+  return {
+    from: change.fromJson
+      ? `${JSON.stringify(change.fromJson, null, 2)}\n`
+      : raw.from,
+    to: change.toJson ? `${JSON.stringify(change.toJson, null, 2)}\n` : raw.to,
+  };
+}
+
 export function PublishCompare({
   change,
   diff,
   bodyPending,
   previewServerUrl,
+  draftServerUrl,
   draft,
   lastPage,
   v8,
+  blocks,
+  newPages,
+  mobileApp = false,
   onReady,
 }: PublishCompareProps) {
   const t = useT();
@@ -142,8 +187,18 @@ export function PublishCompare({
   const v8Section = v8 ? savedSection : null;
   /** That page; null when no page shows the block, undefined until known. */
   const v8SectionPath = v8Section
-    ? blockComparePath(v8Section, v8?.blocks, lastPage)
+    ? blockComparePath(v8Section, v8?.blocks, lastPage, newPages)
     : undefined;
+  /** v7: the page a changed non-section block shows on, or null. */
+  const v7BlockPath =
+    !v8 &&
+    !savedSection &&
+    change.kind === "block" &&
+    !change.isSiteApp &&
+    change.blockKey &&
+    blocks
+      ? (blockComparePath(change.blockKey, blocks, lastPage, newPages) ?? null)
+      : null;
   /** A v8 saved section no page shows: nothing to preview, only the code. */
   const onNoPage = v8Section !== null && v8SectionPath === null;
   const canRender =
@@ -153,33 +208,44 @@ export function PublishCompare({
    *  and kind can still arrive after the pane mounts. */
   const [pickedView, setView] = useState<CompareView | null>(null);
   const view: CompareView = !canRender ? "code" : (pickedView ?? "split");
-  const [device, setDevice] = useState<CompareDevice>("desktop");
+  const [device, setDevice] = useState<CompareDevice>(
+    mobileApp ? "mobile" : "desktop",
+  );
   const [typedPath, setPath] = useState<string | null>(null);
   const path =
     typedPath ??
-    (v8Section ? (v8SectionPath ?? "") : initialComparePath(change, lastPage));
+    (v8Section
+      ? (v8SectionPath ?? "")
+      : (v7BlockPath ?? initialComparePath(change, lastPage)));
   const pathEditable = isComparePathEditable(change);
 
-  const url = !previewServerUrl
-    ? null
-    : compareUrl({
-        previewServerUrl,
-        sectionKey: savedSection,
-        path,
-        v8: !!v8,
-      });
+  const urlOn = (base: string | null | undefined) =>
+    base
+      ? compareUrl({
+          previewServerUrl: base,
+          sectionKey: savedSection,
+          path,
+          v8: !!v8,
+        })
+      : null;
+  const url = urlOn(previewServerUrl);
+  const draftUrl = urlOn(draftServerUrl) ?? url;
   const beforeUrl = url ? withDraftPointer(url.toString(), DRAFT_OFF) : null;
-  const afterUrl = url ? compareDraftUrl(url, draft) : null;
+  const afterUrl = draftUrl ? compareDraftUrl(draftUrl, draft) : null;
   /** "Open draft": the preview frame's `__draft` (compareDraftLink). */
-  const afterLink = url ? compareDraftLink(url, draft) : null;
+  const afterLink = draftUrl ? compareDraftLink(draftUrl, draft) : null;
 
+  const isSecret = isSecretChange(change);
   const rawDiff: GitDiffResult = change.entry
     ? entryDiff(change, t("thread.publishCompare.sideUnreadable"))
     : {
         diffs: Object.fromEntries(
           change.filepaths.flatMap((p) => {
             const entry = diff?.diffs[p];
-            return entry ? [[p, entry] as const] : [];
+            if (!entry) return [];
+            return [
+              [p, isSecret ? redactedSecretEntry(change, entry) : entry],
+            ] as const;
           }),
         ),
       };
@@ -187,7 +253,7 @@ export function PublishCompare({
 
   const pathHint = (() => {
     if (sectionKey !== null) return null;
-    if (v8Section !== null) {
+    if (v8Section !== null || v7BlockPath !== null) {
       const shown = path.trim();
       if (!shown) return null;
       return extractPathParams(shown).length > 0
@@ -218,7 +284,7 @@ export function PublishCompare({
   /** The pages this pane waits on: none on the code view or a placeholder. */
   const frameSrcs = canRender
     ? [
-        placeholder.before === "new" ? null : beforeUrl,
+        placeholder.before === "new" || mobileApp ? null : beforeUrl,
         placeholder.after === "removed" ? null : afterUrl,
       ].flatMap((u) => (u ? [withDeviceHint(u, device)] : []))
     : [];
@@ -236,6 +302,12 @@ export function PublishCompare({
         icon={<Plus className="size-5 text-brand" />}
         title={t("thread.publishCompare.newTitle")}
         description={t("thread.publishCompare.newDescription")}
+      />
+    ) : mobileApp ? (
+      <ComparePlaceholder
+        icon={<Phone01 className="size-5 text-muted-foreground" />}
+        title={t("thread.publishCompare.mobileAppBeforeTitle")}
+        description={t("thread.publishCompare.mobileAppBeforeDescription")}
       />
     ) : (
       frame({

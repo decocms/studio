@@ -5,12 +5,13 @@ import {
   type LiveMeta,
 } from "./resolve-schema";
 import { isPageResolveType } from "./page-types";
-import { normalizePagePath } from "./page-path-utils";
+import { extractPathParams, normalizePagePath } from "./page-path-utils";
 import {
   listSavedSectionBlocks,
   underlyingSectionResolveType,
 } from "./section-catalog";
 import { extractRedirects } from "@/components/sandbox/content/redirect-data";
+import { indexStubRefs, isIndexStub } from "@/cms/hosted-content";
 
 export interface PageEntry {
   key: string;
@@ -115,6 +116,38 @@ export function findPageForPath(
   return [...matches].sort((a, b) => a.key.localeCompare(b.key))[0] ?? null;
 }
 
+/**
+ * `findPageForPath`, but `/` falls back to the page every other page sits
+ * under (a blog whose `/` redirects to `/blog`), else the first page: a site
+ * without a home page (e.g. `/` redirects to `/en` or `/pt`) would otherwise
+ * open on "No page found".
+ */
+export function findPageForPathOrFirst(
+  pages: PageEntry[],
+  path: string,
+  preferredKey?: string | null,
+): PageEntry | null {
+  const page = findPageForPath(pages, path, preferredKey);
+  if (page || normalizePagePath(path) !== "/") return page;
+  return findRootPage(pages) ?? pages[0] ?? null;
+}
+
+function pathSegments(path: string): string[] {
+  return normalizePagePath(path).split("/").filter(Boolean);
+}
+
+/** The param-free page whose path prefixes every page's path, if any. */
+function findRootPage(pages: PageEntry[]): PageEntry | null {
+  const all = pages.map((p) => pathSegments(p.path));
+  return (
+    pages.find((page, i) => {
+      if (extractPathParams(page.path).length > 0) return false;
+      const root = all[i]!;
+      return all.every((other) => root.every((s, j) => other[j] === s));
+    }) ?? null
+  );
+}
+
 /** Canonical decofile block id for the site app (matches admin `SITE_APP_ID`). */
 const SITE_APP_BLOCK_KEY = "site";
 
@@ -200,10 +233,24 @@ function referencesAny(
 }
 
 /**
+ * Whether the block `value` references one of `keys`. A hosted index stub
+ * (a body not loaded, hosted-content.ts) answers from its index references.
+ */
+function blockReferencesAny(
+  value: unknown,
+  keys: ReadonlySet<string>,
+): boolean {
+  return isIndexStub(value)
+    ? indexStubRefs(value).some((ref) => keys.has(ref))
+    : referencesAny(value, keys);
+}
+
+/**
  * The pages whose content shows the saved block `blockKey`: those that
  * reference it (`{ "__resolveType": blockKey }` at any depth, inside a lazy
  * wrapper too) or reference another saved block that does. In decofile order.
- * Reads only the content already in hand: no request, no site code.
+ * Reads only the content already in hand: no request, no site code. On the
+ * hosted CMS a block not loaded counts by its index references.
  */
 export function pagesShowingBlock(
   decofile: Record<string, unknown>,
@@ -218,14 +265,15 @@ export function pagesShowingBlock(
     grew = false;
     for (const [key, value] of Object.entries(decofile)) {
       if (shown.has(key) || pageKeys.has(key)) continue;
-      if (referencesAny(value, shown)) {
+      if (blockReferencesAny(value, shown)) {
         shown.add(key);
         grew = true;
       }
     }
   }
   return pages.filter(
-    (page) => page.key !== blockKey && referencesAny(decofile[page.key], shown),
+    (page) =>
+      page.key !== blockKey && blockReferencesAny(decofile[page.key], shown),
   );
 }
 
@@ -233,12 +281,15 @@ export function pagesShowingBlock(
  * The page to preview a saved block on (a Blocks v8 site has no
  * isolated-section route): of the pages that show it
  * ({@link pagesShowingBlock}), the home page first, then static pages by
- * path, then dynamic ones by path. `null` when no page shows it.
+ * path, then dynamic ones by path. `null` when no page shows it. Pages in
+ * `avoid` (ones a draft adds, which its published side lacks) only when no
+ * other page shows it.
  */
 export function previewPageForBlock(
   decofile: Record<string, unknown>,
   blockKey: string,
   meta?: LiveMeta | null,
+  avoid?: ReadonlySet<string>,
 ): PageEntry | null {
   const rank = (page: PageEntry) =>
     normalizePagePath(page.path) === "/"
@@ -246,7 +297,9 @@ export function previewPageForBlock(
       : /:[A-Za-z0-9_-]|\*/.test(page.path)
         ? 2
         : 1;
-  const [first] = pagesShowingBlock(decofile, blockKey, meta).sort(
+  const showing = pagesShowingBlock(decofile, blockKey, meta);
+  const kept = avoid ? showing.filter((page) => !avoid.has(page.key)) : [];
+  const [first] = (kept.length > 0 ? kept : showing).sort(
     (a, b) =>
       rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );

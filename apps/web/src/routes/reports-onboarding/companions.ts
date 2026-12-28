@@ -1,6 +1,8 @@
 export interface CompanionCopy {
-  /** Registry item id pointer, e.g. "deco/vtex" — reliable resolution path. */
-  registryAppId: string;
+  /** Registry item id pointer, e.g. "deco/vtex" — reliable resolution path.
+   *  Absent for a card that links no MCP connection (GitHub links a
+   *  repository through the git provider accounts instead). */
+  registryAppId?: string;
   /** Business area this source opens up (e.g. "Funil", "Catálogo") — a scannable
    *  tag oriented to the merchant's business, not our internal check count. */
   area: string;
@@ -37,7 +39,6 @@ export const COMMERCE_COMPANION_MCPS: Record<string, CompanionCopy> = {
     headline: "O tráfego de busca que você deixa na mesa.",
   },
   github: {
-    registryAppId: "deco/github-mcp",
     area: "Engenharia",
     headline: "A saúde da entrega de código por trás da sua loja.",
   },

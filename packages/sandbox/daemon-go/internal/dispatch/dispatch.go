@@ -34,6 +34,11 @@ const maxDispatchBodyBytes = 32 * 1024 * 1024
 // `SANDBOX_GONE_TERMINAL_CODE` in packages/sandbox/dispatch/error-codes.ts.
 const sandboxGoneCode = "sandbox_gone"
 
+// Terminal code for a BODY that ended because its client asked to hand the run
+// to another one (HandleDetach). The run itself keeps going. TypeScript half:
+// `DETACHED_TERMINAL_CODE` in packages/sandbox/dispatch/error-codes.ts.
+const detachedCode = "detached"
+
 // How long a takeover waits for the run it displaced to actually exit before
 // starting the new one. The displaced harness holds `claude` processes writing
 // into the checkout the new run is about to read, so overlapping them is how
@@ -131,6 +136,11 @@ type Deps struct {
 	// contract as BeforeRun, and likewise bounded: it must not fail the run.
 	// Optional.
 	AfterRun func(RunInfo)
+	// MemoryDir resolves a run's memory folder, sent relative to the org home
+	// volume, to its absolute path on the mount, or "" when the run must go
+	// without memory. Bounded like BeforeRun, and called after it. Optional; nil
+	// turns memory off for every run that asks for a folder.
+	MemoryDir func(directory string) string
 }
 
 // RunInfo is what the daemon needs from a dispatched run's input to prepare the
@@ -247,6 +257,23 @@ func (a *activeRun) detach(body *bodyWriter) {
 	if a.sink == body {
 		a.detachLocked()
 	}
+}
+
+// handOff ends the attached client's body with a `detached` terminal and keeps
+// the run going. Unlike a dropped connection it loses nothing: under `a.mu`,
+// every frame is either before the terminal, where the leaving client reads it,
+// or in `pending`, where the next one does. False when no client is attached.
+func (a *activeRun) handOff() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sink == nil {
+		return false
+	}
+	sink := a.sink
+	sink.write(terminalFrame(detachedCode, "the client handed this run off"))
+	a.detachLocked()
+	close(sink.released)
+	return true
 }
 
 func (a *activeRun) detachLocked() {
@@ -550,11 +577,13 @@ type bodyWriter struct {
 	w       http.ResponseWriter
 	flusher http.Flusher
 	failed  bool
+	// released closes when the run no longer needs this body (handOff).
+	released chan struct{}
 }
 
 func newBodyWriter(w http.ResponseWriter) *bodyWriter {
 	flusher, _ := w.(http.Flusher)
-	return &bodyWriter{w: w, flusher: flusher}
+	return &bodyWriter{w: w, flusher: flusher, released: make(chan struct{})}
 }
 
 func (b *bodyWriter) write(data []byte) bool {
@@ -618,6 +647,39 @@ func rebaseInput(input json.RawMessage, appRoot string) json.RawMessage {
 	newWs, _ := json.Marshal(ws)
 	obj["workspace"] = newWs
 	out, _ := json.Marshal(obj)
+	return out
+}
+
+// resolveMemory rewrites the input's `memory` to what this pod can honor: the
+// folder's absolute path on the org mount, or off. An input without the field
+// is left alone, so the harness keeps its default. Anything it cannot read as
+// a folder to resolve becomes off, never the pod's own disk.
+func resolveMemory(input json.RawMessage, resolve func(directory string) string) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(input, &obj); err != nil {
+		return input
+	}
+	raw, ok := obj["memory"]
+	if !ok {
+		return input
+	}
+	var memory struct {
+		Enabled   bool   `json:"enabled"`
+		Directory string `json:"directory"`
+	}
+	resolved := json.RawMessage(`{"enabled":false}`)
+	if json.Unmarshal(raw, &memory) == nil && memory.Enabled && resolve != nil {
+		if dir := resolve(memory.Directory); dir != "" {
+			if enc, err := json.Marshal(map[string]any{"enabled": true, "directory": dir}); err == nil {
+				resolved = enc
+			}
+		}
+	}
+	obj["memory"] = resolved
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return input
+	}
 	return out
 }
 
@@ -712,6 +774,9 @@ func (reg *Registry) HandleDispatch(w http.ResponseWriter, r *http.Request, deps
 
 	select {
 	case <-entry.done:
+	case <-sink.released:
+		slog.Info("dispatch handed off; run continues detached",
+			"harness", harnessId, "run_id", runId)
 	case <-r.Context().Done():
 		// This client left; the run has NOT. Detach before returning — net/http
 		// forbids touching the ResponseWriter afterwards — and the harness
@@ -773,6 +838,12 @@ func (reg *Registry) runHarness(
 	var prepMs map[string]int64
 	if deps.BeforeRun != nil {
 		prepMs = deps.BeforeRun(info)
+	}
+	// After BeforeRun: the folder lives on the home mount it waits for.
+	memoryStarted := time.Now()
+	input = resolveMemory(input, deps.MemoryDir)
+	if prepMs != nil {
+		prepMs["memory"] = time.Since(memoryStarted).Milliseconds()
 	}
 	// Deferred, not placed after RunHarness: every terminal path below returns
 	// early (crash, cancel, unavailable runner), and the run that crashed
@@ -988,6 +1059,25 @@ func (reg *Registry) HandleCancel(w http.ResponseWriter, r *http.Request, tokenF
 	}
 	reg.tombstones[runId] = time.Now().Add(tombstoneTTL)
 	reg.mu.Unlock()
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.WriteHeader(204)
+}
+
+// HandleDetach lets a client that is going away leave a run without losing or
+// stopping it (POST /_sandbox/runs/{runId}/detach): its dispatch body ends with
+// a `detached` terminal, and the next dispatch of the same runId reattaches.
+func (reg *Registry) HandleDetach(w http.ResponseWriter, r *http.Request, tokenFn func() string) {
+	if !auth.TokenOK(r, tokenFn()) {
+		jsonError(w, 401, map[string]string{"error": "unauthorized"})
+		return
+	}
+	reg.mu.Lock()
+	entry := reg.activeRuns[r.PathValue("runId")]
+	reg.mu.Unlock()
+	if entry == nil || !entry.handOff() {
+		jsonError(w, 409, map[string]string{"error": "not_attached"})
+		return
+	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.WriteHeader(204)
 }

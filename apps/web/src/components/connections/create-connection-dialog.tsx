@@ -85,7 +85,9 @@ export function CreateConnectionDialog({
   const isMobile = useIsMobile();
   const actions = useConnectionActions();
 
-  const catalog = useRegistryCatalog("");
+  // Mounted closed inside every chat composer (via AddConnectionDialog), so
+  // fetch the catalog only while the dialog is open.
+  const catalog = useRegistryCatalog("", { enabled: open });
   const registryItems = catalog.items;
 
   const form = useForm<ConnectionFormData>({

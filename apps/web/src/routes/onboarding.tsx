@@ -25,29 +25,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
-const GENERIC_EMAIL_DOMAINS = new Set([
-  "gmail.com",
-  "googlemail.com",
-  "outlook.com",
-  "hotmail.com",
-  "live.com",
-  "yahoo.com",
-  "yahoo.co.uk",
-  "icloud.com",
-  "me.com",
-  "mac.com",
-  "aol.com",
-  "protonmail.com",
-  "proton.me",
-  "zoho.com",
-  "yandex.com",
-  "mail.com",
-  "gmx.com",
-  "gmx.net",
-  "tutanota.com",
-  "fastmail.com",
-]);
-
 function slugify(input: string): string {
   return input
     .toLowerCase()
@@ -62,12 +39,13 @@ interface DomainLookupOrganization {
   name: string;
   slug: string;
   logo: string | null;
-  joinMode: "off" | "auto" | "request";
+  joinMode: "off" | "request";
 }
 
 interface DomainLookupResult {
   found: boolean;
   organizations: DomainLookupOrganization[];
+  corporate: boolean;
 }
 
 interface DomainSetupResult {
@@ -160,13 +138,8 @@ function OnboardingContent({
 }) {
   const t = useT();
   const emailDomain = email.split("@")[1]?.toLowerCase() ?? "";
-  const isCorporateEmail =
-    !!emailDomain && !GENERIC_EMAIL_DOMAINS.has(emailDomain);
   const domainName = emailDomain.split(".")[0] ?? "";
   const domainLabel = domainName.charAt(0).toUpperCase() + domainName.slice(1);
-  const defaultName = isCorporateEmail
-    ? domainLabel
-    : (userName?.split(" ")[0] ?? "");
 
   const {
     data: domainLookup,
@@ -184,8 +157,13 @@ function OnboardingContent({
       }
       return res.json();
     },
-    enabled: isCorporateEmail,
+    enabled: !!emailDomain,
   });
+  // The server owns the public/disposable domain list.
+  const isCorporateEmail = domainLookup?.corporate === true;
+  const defaultName = isCorporateEmail
+    ? domainLabel
+    : (userName?.split(" ")[0] ?? "");
 
   // Track which orgs the user has already requested, per-slug, to prevent
   // duplicate access requests across the shared organization picker.
@@ -229,24 +207,24 @@ function OnboardingContent({
     );
   }
 
-  // domain-lookup only returns verified domains in a discoverable join mode
-  // (auto/request) — "off" and unverified claims are filtered server-side.
+  // domain-lookup only returns verified domains in request mode — "off" and
+  // unverified claims are filtered server-side. Anything that is not "off"
+  // is a request: an API pod from the previous release can still say "auto".
   const matchingOrgs = domainLookup?.organizations ?? [];
   const discoverableOrgs: OrganizationChoiceItem[] = matchingOrgs.flatMap(
     (org) =>
-      org.joinMode === "auto" || org.joinMode === "request"
-        ? [
+      org.joinMode === "off"
+        ? []
+        : [
             {
               id: org.id,
               name: org.name,
               slug: org.slug,
               logo: org.logo,
-              joinMode: org.joinMode,
+              joinMode: "request",
             },
-          ]
-        : [],
+          ],
   );
-  const canAutoJoin = discoverableOrgs.some((o) => o.joinMode === "auto");
 
   if (creatingNewOrg) {
     return (
@@ -261,26 +239,15 @@ function OnboardingContent({
     );
   }
 
-  // One picker over every discoverable org. Auto → one-click Join; request →
-  // Request to join (needs admin approval). Both kinds can match the same
-  // domain, so they share a single list.
+  // One picker over every org that claims the domain. Joining needs an
+  // admin's approval, so each card offers "Request to join".
   if (discoverableOrgs.length > 0) {
     return (
       <AuthSplitLayout>
         <div className="grid gap-10">
           <OnboardingHeader
-            title={
-              canAutoJoin
-                ? discoverableOrgs.length === 1
-                  ? t("routes.onboarding.accessSingle")
-                  : t("routes.onboarding.accessMultiple")
-                : t("routes.onboarding.requestAccess")
-            }
-            description={
-              canAutoJoin
-                ? t("routes.onboarding.emailMatchesOrg")
-                : t("routes.onboarding.emailMatchesOrgApproval")
-            }
+            title={t("routes.onboarding.requestAccess")}
+            description={t("routes.onboarding.emailMatchesOrgApproval")}
           />
           <OrganizationChoice
             organizations={discoverableOrgs}
@@ -602,7 +569,7 @@ const SETUP_STEPS_CONFIG = [
   },
   {
     icon: Users03,
-    labelKey: "routes.onboarding.step.enablingAutoJoin",
+    labelKey: "routes.onboarding.step.enablingJoinRequests",
     claimOnly: true,
   },
 ] as const;

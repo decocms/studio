@@ -1,6 +1,11 @@
 import type { filePicker as filePickerEn } from "../en/file-picker.ts";
 
 export const filePicker = {
+  "filePicker.filePickerDialog.listingDenied":
+    "As permissões do bucket não permitem listar os arquivos existentes. Você ainda pode tentar enviar um novo arquivo.",
+  "filePicker.filePickerDialog.listingFailed":
+    "Não foi possível carregar os arquivos deste bucket. Tente novamente. Você ainda pode tentar enviar um novo arquivo.",
+  "filePicker.filePickerDialog.retryListing": "Tentar listar novamente",
   "filePicker.filePickerDialog.assetActions": "Ações do ativo",
   "filePicker.filePickerDialog.commonMediaTypes":
     "Tipos comuns de imagem, vídeo, áudio e documentos.",
@@ -42,4 +47,16 @@ export const filePicker = {
   "filePicker.filePickerDialog.uploadSizeLimit": "Até 100 MB.",
   "filePicker.filePickerDialog.uploading": "Enviando…",
   "filePicker.filePickerDialog.useThis": "Usar este",
+  "filePicker.upload.vtexUploaded": "Salvo na VTEX da loja",
+  "filePicker.upload.savedToStudio": "Salvo no armazenamento do Studio",
+  "filePicker.upload.bucketRefused": "Seu bucket recusou o arquivo.",
+  "filePicker.upload.vtexMissingPermission": "A loja recusou a chave VTEX.",
+  "filePicker.upload.vtexTooLarge":
+    "A VTEX aceita imagens de até 4 MB e vídeos MP4 de até 30 MB.",
+  "filePicker.upload.vtexUnsupportedType":
+    "A VTEX não aceita esse formato de arquivo.",
+  "filePicker.upload.vtexFailed": "A VTEX não aceitou o arquivo.",
+  "filePicker.upload.optimizingVideo": "Comprimindo vídeo… {percent}%",
+  "filePicker.upload.tooLarge":
+    "Passa de 100 MB mesmo comprimido. Encurte ou comprima e envie de novo.",
 } satisfies Record<keyof typeof filePickerEn, string>;

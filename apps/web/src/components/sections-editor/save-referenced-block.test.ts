@@ -1,24 +1,34 @@
 import { describe, expect, it } from "bun:test";
 import { assertSafeDecoBlockKey } from "./deco-block-key";
-import { createReferencedBlockSaver } from "./save-referenced-block";
+import { referencedBlockSource } from "./save-referenced-block";
 
-describe("save-referenced-block", () => {
-  it("validates block keys before saving", () => {
-    const saved: Array<{ key: string; data: Record<string, unknown> }> = [];
-    const save = createReferencedBlockSaver((blockKey, data) => {
-      saved.push({ key: blockKey, data });
+describe("referencedBlockSource", () => {
+  it("an edit is made on the exact copy its form displayed", () => {
+    const opened = { text: "Hello", color: "blue" };
+    const blocks = { Header: opened };
+    expect(referencedBlockSource(blocks, "Header", true)).toEqual({
+      base: { value: opened, fromCache: true },
+      create: false,
     });
-
-    save("Header", { text: "Hello" });
-    expect(saved).toEqual([{ key: "Header", data: { text: "Hello" } }]);
-
-    expect(() => save("../Header", {})).toThrow(/Invalid block key/);
-    expect(saved).toHaveLength(1);
+    expect(referencedBlockSource(blocks, "Header", true).base.value).toBe(
+      opened,
+    );
   });
 
-  it("rejects encoded path traversal in block keys", () => {
-    const save = createReferencedBlockSaver(() => {});
-    expect(() => save("%2e%2e%2fHeader", {})).toThrow(/Invalid block key/);
+  it("v8 saves a block the listing doesn't hold as a create", () => {
+    expect(referencedBlockSource({}, "Header", true)).toEqual({
+      base: { value: undefined, fromCache: true },
+      create: true,
+    });
+  });
+
+  it("legacy never sends a create", () => {
+    expect(
+      referencedBlockSource({ Header: { text: "old" } }, "Header", false),
+    ).toEqual({ base: { value: { text: "old" }, fromCache: true } });
+    expect(referencedBlockSource({}, "New", false)).toEqual({
+      base: { value: undefined, fromCache: true },
+    });
   });
 });
 

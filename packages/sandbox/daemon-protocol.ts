@@ -62,6 +62,13 @@ export interface GitConfig {
 export interface PackageManagerConfig {
   readonly name: PackageManager;
   readonly path?: string;
+  /**
+   * Replaces the package manager's install command; runs in `path`. "" clears
+   * an override (absent keeps the current one, like every other field).
+   */
+  readonly installCommand?: string;
+  /** Replaces the main app's dev-script lookup; runs in `path`. "" clears it. */
+  readonly devCommand?: string;
 }
 
 export interface Application {
@@ -172,6 +179,10 @@ export type BranchMeta =
       aheadOfBase: number;
       behindBase: number;
       headSha: string;
+      /** The last checkpoint push failed and work is still only in the sandbox. */
+      pushError?: string;
+      /** ISO time of the first failure in the current run of failures. */
+      pushFailingSince?: string;
     };
 
 /** Active task summary surfaced for Studio's Run/Restart UI. */

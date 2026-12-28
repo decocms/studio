@@ -31,7 +31,7 @@ the clock.
 | AI features out of the box | No provider key is seeded, so preview LLM spend is zero by construction. Add your own key in org settings. |
 | Google / GitHub sign-in | OAuth callbacks cannot be registered for a per-PR hostname. Email/password only. |
 | Monitoring dashboard, billing, outbound email | No ClickHouse, no Stripe, no mail provider. |
-| Multi-pod behaviour | A preview is one pod. Use `tests/multi-pod/` for anything about pod handoff, DBOS replay, or dispatch ownership. |
+| Multi-pod behaviour | A preview is one pod: it says nothing about pod handoff, DBOS replay, or dispatch ownership. |
 
 A preview proving something works is **not** evidence about any of the above.
 

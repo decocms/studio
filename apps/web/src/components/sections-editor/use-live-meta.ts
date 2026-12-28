@@ -1,6 +1,7 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
-import { exponentialBackoffWithJitter } from "@decocms/shared/std";
+import { contentReadRetryDelay } from "./content-response-error";
 import { KEYS } from "@/lib/query-keys";
+import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
 import { decoRepoPath } from "./deco-repo-path";
 import {
   readCommittedJson,
@@ -10,13 +11,13 @@ import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { usePackagePath } from "./use-package-path";
 import type { LiveMeta } from "./resolve-schema";
-import { useContentBackend } from "./use-content-backend";
+import { useContentBackend } from "@/cms/use-content-backend";
 import { useDecofileCacheKey } from "./use-decofile";
 import {
   pollProtocolContent,
   protocolMetaQueryKey,
   protocolUnavailableError,
-} from "./content-protocol-api";
+} from "@/cms/content-protocol-api";
 
 interface UseLiveMetaParams {
   orgSlug: string;
@@ -48,14 +49,26 @@ export type MetaSource =
  *
  * Sandbox-less Fast Preview reads `committed` from the branch via the GitHub
  * API (`readCommittedMetaViaGit`), not a dev server/daemon.
+ *
+ * A pull request draft whose preview is up reads the deployed schema first:
+ * Studio answers it from that preview, which runs the pull request's code,
+ * where a committed snapshot can be a build behind it.
  */
 export function metaSourceOrder(input: {
   fetchEnabled: boolean;
   previewUrl: string | null | undefined;
   productionUrl: string | null;
   fastPreviewActive: boolean;
+  pullRequestPreviewReady?: boolean;
 }): MetaSource[] {
   const sources: MetaSource[] = [];
+  if (input.fastPreviewActive && input.pullRequestPreviewReady) {
+    if (input.productionUrl) {
+      sources.push({ kind: "production", baseUrl: input.productionUrl });
+    }
+    sources.push({ kind: "committed" });
+    return sources;
+  }
   if (input.fastPreviewActive) {
     sources.push({ kind: "committed" });
   } else {
@@ -78,6 +91,38 @@ export function metaSourceOrder(input: {
 const LOCAL_META_POLL_MS = 5_000;
 
 /**
+ * The URL a runtime source is read from. The sandbox dev server and a local
+ * tunnel answer in the browser. The deployed site goes through Studio, which
+ * holds the token its edge requires for `/live/_meta`.
+ */
+export function metaSourceUrl(
+  source: Exclude<MetaSource, { kind: "committed" }>,
+  ref: SandboxProxyRef,
+): string {
+  return source.kind === "live"
+    ? new URL("/live/_meta", source.baseUrl).href
+    : buildSandboxUrl(ref, "site-meta");
+}
+
+/**
+ * What each site's runtime turned out to do with `If-None-Match`, learned by
+ * asking. A failed cross-origin request reads exactly like a dev server that
+ * is down, so the two are told apart the only way the browser allows: ask
+ * again plainly, and see whether THAT works.
+ *
+ * Remembering the answer is what keeps the cost at one request. Without it a
+ * runtime that refuses the header pays a rejected preflight on every single
+ * read, and — worse, because it is the common case — every read taken while
+ * the dev server restarts sends two failing requests instead of one.
+ *
+ * Keyed by the meta URL, which names the pod (or Studio's proxy for the
+ * deployed site): a different sandbox re-learns.
+ */
+export type ConditionalSupport = Map<string, "ok" | "refused">;
+
+const conditionalSupport: ConditionalSupport = new Map();
+
+/**
  * A running site's `/live/_meta`, or `null` when it can't answer. With the
  * schema already held, asks with its `etag`; a deco runtime then answers 304
  * instead of the whole schema, and the held one is returned. A dev server on
@@ -85,16 +130,30 @@ const LOCAL_META_POLL_MS = 5_000;
  * (CORS); the held schema is kept then too, as before polling.
  */
 export async function fetchLiveMeta(
-  baseUrl: string,
+  url: string,
   previous?: LiveMeta,
+  /** What this browser has learned about each runtime; see above. */
+  support: ConditionalSupport = conditionalSupport,
 ): Promise<LiveMeta | null> {
-  const url = new URL("/live/_meta", baseUrl).href;
-  const headers: Record<string, string> = previous?.etag
-    ? { "If-None-Match": previous.etag }
-    : {};
-  const res = await fetch(url, { cache: "no-store", headers }).catch(
-    () => null,
-  );
+  const known = support.get(url);
+  const etag = known === "refused" ? undefined : previous?.etag;
+  const first = await fetch(url, {
+    cache: "no-store",
+    headers: etag ? { "If-None-Match": etag } : {},
+  }).catch(() => null);
+  // Only while it is still unknown. Once a conditional request has worked
+  // against this runtime, a failure is the server being unreachable and
+  // asking again plainly just doubles the cost of a dev server that is down.
+  const retryPlainly = !first && !!etag && known === undefined;
+  const res = retryPlainly
+    ? await fetch(url, { cache: "no-store", headers: {} }).catch(() => null)
+    : first;
+  if (etag) {
+    // The plain request answering where the conditional one could not is the
+    // only evidence that the HEADER, not the server, was the problem.
+    if (retryPlainly && res) support.set(url, "refused");
+    else if (first) support.set(url, "ok");
+  }
   if (previous && (!res || res.status === 304)) return previous;
   if (!res?.ok) return null;
   // A repo that doesn't use the deco framework for sites still answers
@@ -149,9 +208,8 @@ export function useLiveMeta(
    * the sandbox `/read` proxy and the git route go through gated/absent surfaces
    * a tunnel-only project doesn't have.
    */
-  // A saved Local tunnel waits for main's answer (v7 uses it, v8 never).
-  const { url: localPreviewUrl, undecided: tunnelUndecided } =
-    useLocalPreviewUrl(params?.virtualMcpId);
+  // A saved Local tunnel (v7 only; a v8 project reads it as off).
+  const { url: localPreviewUrl } = useLocalPreviewUrl(params?.virtualMcpId);
   const localOverride = !!localPreviewUrl;
   const fetchEnabled = localOverride || (options?.fetchEnabled ?? true);
   const previewUrl = localPreviewUrl ?? params?.previewUrl;
@@ -159,9 +217,11 @@ export function useLiveMeta(
   // (`metadata.runtime.path`) when the project isn't at the repo root; the live
   // `/live/_meta` route already resolves relative to the dev-server cwd.
   const packagePath = usePackagePath(params?.virtualMcpId);
-  const { previewServerUrl: productionUrl, runtime } = useSessionRuntime(
-    params?.virtualMcpId,
-  );
+  const {
+    previewServerUrl: productionUrl,
+    runtime,
+    pullRequestDraft,
+  } = useSessionRuntime(params?.virtualMcpId);
   const fastPreviewActive = !localOverride && runtime === "cms";
   // Next-major Blocks sites read the committed schema over the content
   // protocol: never from the running site.
@@ -212,6 +272,7 @@ export function useLiveMeta(
               previewUrl,
               productionUrl,
               fastPreviewActive,
+              pullRequestPreviewReady: pullRequestDraft?.state === "ready",
             });
       for (const source of sources) {
         if (source.kind === "committed") {
@@ -219,12 +280,19 @@ export function useLiveMeta(
           if (committed.kind === "data") return committed.data;
           continue;
         }
-        // Only Local polls, so only it revalidates what it holds.
+        // Revalidate what we hold whenever the runtime gave us an etag to
+        // revalidate WITH. Two reasons, both measured against a sandbox dev
+        // server: the schema is ~1 MB and a 304 is ~0, and a dev server that
+        // misses a beat (a restart, a paused VM waking) must not drop the CMS
+        // back onto the committed snapshot, which is a build behind — an app
+        // installed into the working tree is in one and not the other, so the
+        // editor flips between "no editable schema" and "appears after the
+        // build" every couple of seconds. An etag is also what says the
+        // runtime is new enough to accept the conditional request at all.
+        const held = queryClient.getQueryData<LiveMeta>(queryKey);
         const meta = await fetchLiveMeta(
-          source.baseUrl,
-          localOverride
-            ? queryClient.getQueryData<LiveMeta>(queryKey)
-            : undefined,
+          metaSourceUrl(source, params!),
+          localOverride || held?.etag ? held : undefined,
         );
         if (meta) return meta;
       }
@@ -234,7 +302,7 @@ export function useLiveMeta(
       (err as { status?: number }).status = 502;
       throw err;
     },
-    enabled: !!params && backend.kind !== "pending" && !tunnelUndecided,
+    enabled: !!params && backend.kind !== "pending",
     // On the protocol, the decofile's poll refreshes the schema too.
     refetchInterval: protocol
       ? false
@@ -249,13 +317,13 @@ export function useLiveMeta(
     // retrying just hammers a known-down endpoint. Sandbox-less Fast Preview
     // has no lifecycle event coming — a transient failure of the production
     // /live/_meta fetch would stick as a terminal error card, so bounded
-    // retries ARE the recovery there.
+    // retries ARE the recovery there. Provider rate limits retain their own
+    // retry deadline through contentReadRetryDelay.
     // Local mode, like sandbox-less Fast Preview, has no lifecycle event to re-invalidate a 502, so bounded retries are its recovery.
     retry: (failureCount, error) =>
       protocol || fastPreviewActive || localOverride
         ? failureCount < 3
         : (error as { status?: number }).status !== 502 && failureCount < 3,
-    retryDelay: (attempt) =>
-      exponentialBackoffWithJitter(5000, 1000, attempt, 2, 0),
+    retryDelay: contentReadRetryDelay,
   });
 }

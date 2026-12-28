@@ -4,6 +4,7 @@
  * Create a new MCP connection (organization-scoped) with collection binding compliance.
  */
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { restoreSecretConfiguration } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
@@ -14,6 +15,8 @@ import {
 } from "../../core/studio-context";
 import { getSettings } from "../../settings";
 import { getMcpListCache } from "../../mcp-clients/mcp-list-cache";
+import { assertConnectionUrlAllowed } from "../../mcp-clients/outbound";
+import { provisionOrderIngest } from "../../monitoring/order-ingest-install";
 import { notifyMcpConfiguration } from "./on-configuration";
 import {
   deriveCredentialGrants,
@@ -21,6 +24,8 @@ import {
   validateConfiguration,
 } from "./credential-grants";
 import { fetchToolsFromMCP } from "./fetch-tools";
+import { toPublicConnection } from "./public-connection";
+import { connectionSecretFields } from "./secret-fields";
 import {
   buildVirtualUrl,
   ConnectionCreateDataSchema,
@@ -123,6 +128,11 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
       );
     }
 
+    assertConnectionUrlAllowed(
+      connectionData.connection_type,
+      connectionData.connection_url,
+    );
+
     // Fetch tools and configuration scopes from the MCP server before creating the connection
     // VIRTUAL connections return null since tools are fetched dynamically
     const fetchResult = await fetchToolsFromMCP({
@@ -137,7 +147,10 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
     const configurationScopes = fetchResult?.scopes?.length
       ? fetchResult.scopes
       : (connectionData.configuration_scopes ?? null);
-    const configurationState = connectionData.configuration_state ?? null;
+    // Nothing is stored yet, so a copied connection's placeholders are dropped.
+    const configurationState = connectionData.configuration_state
+      ? restoreSecretConfiguration(connectionData.configuration_state, null)
+      : null;
 
     if (configurationState && configurationScopes?.length) {
       injectSelfSentinel(
@@ -161,6 +174,11 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
       tools: null,
       configuration_state: configurationState,
       configuration_scopes: configurationScopes,
+      configuration_secret_fields: connectionSecretFields(
+        connectionData,
+        fetchResult?.secretFields,
+      ),
+      configuration_secret_delivery: fetchResult?.secretDelivery ?? null,
     });
 
     const credentialGrants =
@@ -220,6 +238,8 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
         .catch(() => {});
     }
 
+    await provisionOrderIngest(ctx, { organization, userId, connection });
+
     posthog.capture({
       distinctId: userId,
       event: "connection_created",
@@ -234,7 +254,7 @@ export const COLLECTION_CONNECTIONS_CREATE = defineTool({
     });
 
     return {
-      item: connection,
+      item: toPublicConnection(connection),
     };
   },
 });

@@ -1,23 +1,24 @@
 /**
- * Releases tab (the `releases` route) — a hosted v8 site's timeline: main's
- * commits, newest first. A commit with a companion release is a version that
- * can be reapplied: that publishes a NEW version with its content (the API
- * commits it and runs Publish's release path), never moves the site back.
- * "Latest" marks the version latest.json names (releases-status.ts). A commit
- * without a companion (a developer push, or a Publish whose release write
- * failed) is listed with no pill and no action, as "Site update" (its own
- * message, which may name git, is developer detail in the tooltip).
+ * Releases tab (the `releases` route) — a hosted v8 site's releases on the
+ * hosted CMS, newest first: one row per revision, opening in place to its
+ * note, who published it and a preview link. "Make current" on any
+ * other than the latest publishes a NEW release with its content (a
+ * rollback, or a roll-forward), never moves the site back. "Latest" marks
+ * the release latest.json names (releases-status.ts). A release whose
+ * details couldn't be read is a plain row with its date only: no actions.
  *
- * Business-user copy: no sha, CDN or git words on screen, and calm words: a
- * version made for an earlier design is reapplied all the same, and the
- * dialog (and the toast) only add how to go back. One toast per action
+ * Business-user copy: no id, CDN or git words on screen. The author is a
+ * Studio user id, shown by the org member's name. One toast per action
  * (shared with Publish), with the error's own text behind Details.
  */
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { DotsVertical, Eye, RefreshCcw01 } from "@untitledui/icons";
+import { ChevronRight, ClockRewind, Eye, File02 } from "@untitledui/icons";
+import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
+import { Card } from "@decocms/ui/components/card.tsx";
+import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,12 +29,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@decocms/ui/components/alert-dialog.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@decocms/ui/components/dropdown-menu.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
@@ -47,14 +42,14 @@ import {
   errorDetail,
   toastPublishFailed,
 } from "@/components/sections-editor/site-editor-toast.tsx";
-import { notifySavedNotPublished } from "@/components/thread/repository/hosted-publish-feedback.ts";
+import { CmsRequestError } from "@/cms/cms-api";
+import type { OrgMemberRow } from "@/components/sections-editor/conflict-author";
+import { useMembersQuery } from "@/hooks/use-members";
 import {
-  HostedRequestError,
-  type ReleaseCommit,
+  type ReadableRelease,
+  type ReleaseRevision,
   useReapply,
-  useReapplyCheck,
   useReleases,
-  useRetryRelease,
 } from "./releases-api";
 import { releasePreviewUrl } from "@/components/sections-editor/preview-link";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
@@ -63,22 +58,56 @@ import {
   canReapply,
   formatWhen,
   isLatest,
-  latestSha,
+  isUnreadable,
   releaseTitle,
-  titleLine,
+  revisionTime,
 } from "./releases-status";
 
-const short = (sha: string) => sha.slice(0, 7);
+const short = (id: string) => id.slice(0, 12);
 
-function LatestPill() {
+/** Release, who and when, status, action: the list's columns. */
+const ROW_GRID =
+  "grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)_5.5rem_7.5rem] items-center gap-4";
+
+/** A note's lines after its title: what a Publish wrote about the change. */
+function noteBody(message: string): string[] {
+  return message
+    .split("\n")
+    .slice(1)
+    .map((line) => line.replace(/^\s*[-*•]\s*/, "").trim())
+    .filter(Boolean);
+}
+
+/**
+ * A release whose details (its meta.json) couldn't be read: no note, author
+ * or actions, only the date its id carries.
+ */
+function UnreadableRow({ revision }: { revision: ReleaseRevision }) {
   const t = useT();
+  const [{ language }] = usePreferences();
+  const when = revisionTime(revision.id);
   return (
-    <span
-      data-badge="latest"
-      className="flex shrink-0 items-center rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+    <li
+      id={`release-${revision.id}`}
+      data-testid="release-unreadable"
+      className={cn(ROW_GRID, "px-4 py-3")}
     >
-      {t("releases.latest")}
-    </span>
+      <div
+        className="flex min-w-0 items-center gap-2 pl-6"
+        title={short(revision.id)}
+      >
+        <span
+          aria-hidden
+          className="size-2 shrink-0 rounded-full bg-muted-foreground/30"
+        />
+        <p className="truncate text-sm text-muted-foreground">
+          {t("releases.unreadable")}
+        </p>
+      </div>
+      <p className="truncate text-xs text-muted-foreground">
+        {when ? formatWhen(when, language) : null}
+      </p>
+    </li>
   );
 }
 
@@ -88,20 +117,17 @@ export function ReleasesTab({ virtualMcpId }: { virtualMcpId: string }) {
   const { org } = useProjectContext();
   const releases = useReleases(org.slug, virtualMcpId);
   const reapply = useReapply(org.slug, virtualMcpId);
-  const retryRelease = useRetryRelease(org.slug, virtualMcpId);
+  // An author is a Studio user id: its name comes from the org's members.
+  const membersQuery = useMembersQuery();
+  const members =
+    (membersQuery.data as { data?: { members?: OrgMemberRow[] } } | undefined)
+      ?.data?.members ?? [];
   // "Preview this version": the site's own page reading that release, from
   // the same address Studio's preview uses (its preview hosts honour it).
   const { previewServerUrl } = useSessionRuntime(virtualMcpId);
-  const [confirm, setConfirm] = useState<ReleaseCommit | null>(null);
+  const [confirm, setConfirm] = useState<ReadableRelease | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
-  // Whether the version in the dialog was made for another design: only
-  // adds how to go back; the dialog never waits for it.
-  const check = useReapplyCheck(
-    org.slug,
-    virtualMcpId,
-    confirm?.sha ?? null,
-    latestSha(releases.data?.pages[0]),
-  );
+  const [openId, setOpenId] = useState<string | null>(null);
 
   if (releases.isPending) {
     return (
@@ -135,56 +161,51 @@ export function ReleasesTab({ virtualMcpId }: { virtualMcpId: string }) {
     );
   }
 
-  const commits = releases.data.pages.flatMap((page) => page.commits);
-  // What latest.json names, as the first page read it.
-  const { current } = releases.data.pages[0]!;
-  const bySha = new Map(commits.map((c) => [c.sha, c]));
-  const titleOf = (commit: ReleaseCommit) => releaseTitle(t, commit, language);
+  const revisions = releases.data.pages.flatMap((page) => page.revisions);
+  const byId = new Map(
+    revisions.flatMap((r) => (isUnreadable(r) ? [] : [[r.id, r] as const])),
+  );
+  const live = releases.data.pages[0]?.live ?? null;
+  const titleOf = (revision: ReadableRelease) =>
+    releaseTitle(t, revision.meta, language);
+  const authorOf = (revision: ReadableRelease) =>
+    members
+      .find((m) => m.userId === revision.meta.author)
+      ?.user?.name?.trim() || null;
 
-  /** "Try again" when the content was saved but wasn't released. */
-  const tryAgainRelease = async () => {
-    try {
-      await retryRelease.mutateAsync();
-      toast.success(t("releases.reapplied"), {
-        ...FRESH_TOAST,
-        id: SITE_EDITOR_PUBLISH_TOAST,
-        description: undefined,
-      });
-    } catch (error) {
-      notifySavedNotPublished(t, error, () => void tryAgainRelease());
-    }
-  };
-
-  const runReapply = async (commit: ReleaseCommit) => {
-    const retry = () => void runReapply(commit);
+  const runReapply = async (revision: ReadableRelease) => {
+    const retry = () => void runReapply(revision);
     toast.loading(t("releases.reapplying"), {
       ...FRESH_TOAST,
       id: SITE_EDITOR_PUBLISH_TOAST,
       description: undefined,
     });
     try {
-      const result = await reapply.mutateAsync({ sha: commit.sha });
+      const result = await reapply.mutateAsync({ id: revision.id });
       if (result.result === "up-to-date") {
         toast.message(t("releases.alreadyShown"), {
           ...FRESH_TOAST,
           id: SITE_EDITOR_PUBLISH_TOAST,
           description: undefined,
         });
-      } else if (result.release === "current") {
+      } else {
         toast.success(t("releases.reapplied"), {
           ...FRESH_TOAST,
           id: SITE_EDITOR_PUBLISH_TOAST,
-          description: result.schemaChanged
-            ? t("releases.reappliedUndoHint")
-            : undefined,
+          description: undefined,
         });
-      } else {
-        // Saved as a new version, not released yet: Publish's own "Try again".
-        notifySavedNotPublished(t, null, () => void tryAgainRelease());
       }
     } catch (error) {
-      const code = error instanceof HostedRequestError ? error.code : null;
-      if (code === "main-moved") {
+      const code = error instanceof CmsRequestError ? error.code : null;
+      if (code === "not_published") {
+        // Never published: nothing to make current over (contract §4.11).
+        toastPublishFailed(t, {
+          tone: "warning",
+          headline: t("releases.notPublished"),
+        });
+        return;
+      }
+      if (code === "production_moved") {
         toastPublishFailed(t, {
           tone: "warning",
           headline: t("releases.publishedMeanwhile"),
@@ -208,161 +229,261 @@ export function ReleasesTab({ virtualMcpId }: { virtualMcpId: string }) {
     if (pending) void runReapply(pending);
   };
 
-  const showRow = (sha: string) => {
+  const showRow = (id: string) => {
     document
-      .getElementById(`release-${sha}`)
+      .getElementById(`release-${id}`)
       ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    setHighlight(sha);
+    setHighlight(id);
     setTimeout(
-      () => setHighlight((shown) => (shown === sha ? null : shown)),
+      () => setHighlight((shown) => (shown === id ? null : shown)),
       2_000,
     );
   };
 
-  const header = current
-    ? t("releases.lastPublished", {
-        when: formatRelativeTime(new Date(current.publishedAt), language),
-      })
-    : t("releases.nothingPublished");
-
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-4">
+    <div className="flex h-full min-h-0 flex-col gap-4 p-4">
       <div className="min-w-0 shrink-0">
         <h2 className="text-sm font-semibold">{t("releases.title")}</h2>
         <p className="text-xs text-muted-foreground">
           {t("releases.subtitle")}
         </p>
-        <p
-          className="mt-2 text-sm text-muted-foreground"
-          data-testid="releases-status"
-        >
-          {header}
-        </p>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <ul className="divide-y divide-border/60">
-          {commits.map((commit) => {
-            const latest = commit.hasRelease && isLatest(commit.sha, current);
-            // The original's row, when it is loaded (else plain text).
-            const originalRow = commit.reapplyOf
-              ? bySha.get(commit.reapplyOf.sha)
-              : undefined;
-            const originalDate =
-              originalRow?.date ?? commit.reapplyOf?.date ?? null;
-            const sameContentAs = originalDate
-              ? t("releases.sameContentAs", {
-                  when: formatWhen(new Date(originalDate), language),
-                })
-              : null;
-            return (
-              <li
-                key={commit.sha}
-                id={`release-${commit.sha}`}
-                className={cn(
-                  "flex items-center gap-3 px-1 py-2 transition-colors",
-                  latest && "bg-muted/40",
-                  highlight === commit.sha && "bg-primary/10",
-                )}
-              >
-                {/* The sha (and a developer push's own message) is developer
-                    detail: a tooltip, never on screen. */}
-                <div
-                  className="min-w-0 flex-1"
-                  title={
-                    commit.hasRelease
-                      ? short(commit.sha)
-                      : `${short(commit.sha)} ${titleLine(commit.message)}`
-                  }
-                >
-                  <p className="truncate text-sm">{titleOf(commit)}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {[
-                      commit.author,
-                      formatRelativeTime(new Date(commit.date), language),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                  {sameContentAs && originalRow ? (
-                    <button
-                      type="button"
-                      className="truncate text-left text-xs text-muted-foreground underline-offset-2 hover:underline"
-                      onClick={() => showRow(originalRow.sha)}
-                    >
-                      {sameContentAs}
-                    </button>
-                  ) : sameContentAs ? (
-                    <p className="truncate text-xs text-muted-foreground">
-                      {sameContentAs}
-                    </p>
-                  ) : null}
-                </div>
-                {latest ? <LatestPill /> : null}
-                {canReapply(commit, current) ||
-                (canPreviewRelease(commit) &&
-                  releasePreviewUrl(previewServerUrl, commit.sha)) ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={t("releases.actions")}
-                      >
-                        <DotsVertical size={14} />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      {canPreviewRelease(commit) &&
-                      releasePreviewUrl(previewServerUrl, commit.sha) ? (
-                        <DropdownMenuItem
-                          data-testid="release-preview"
-                          onSelect={() => {
-                            const url = releasePreviewUrl(
-                              previewServerUrl,
-                              commit.sha,
-                            );
-                            if (url) window.open(url, "_blank", "noopener");
-                          }}
-                        >
-                          <Eye size={14} />
-                          {t("releases.preview")}
-                        </DropdownMenuItem>
-                      ) : null}
-                      {canReapply(commit, current) ? (
-                        <DropdownMenuItem
-                          disabled={reapply.isPending}
-                          onSelect={() => setConfirm(commit)}
-                        >
-                          <RefreshCcw01 size={14} />
-                          {t("releases.reapply")}
-                        </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-        {releases.hasNextPage ? (
-          <div className="flex justify-center py-4">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={releases.isFetchingNextPage}
-              onClick={() => void releases.fetchNextPage()}
+      {revisions.length === 0 && !live ? (
+        <Card size="flush" data-testid="releases-status">
+          <EmptyState
+            icon={<ClockRewind />}
+            title={t("releases.nothingPublished")}
+            description={t("releases.nothingPublishedDescription")}
+          />
+        </Card>
+      ) : null}
+
+      {revisions.length > 0 ? (
+        <div className="-mt-1 min-h-0 flex-1 overflow-y-auto px-px pt-1">
+          <Card size="flush" className="gap-0 overflow-hidden">
+            <div
+              className={cn(
+                ROW_GRID,
+                "border-b border-border px-4 py-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground",
+              )}
             >
-              {releases.isFetchingNextPage ? (
-                <Spinner className="size-3.5" />
-              ) : null}
-              {t("releases.loadMore")}
-            </Button>
-          </div>
-        ) : null}
-      </div>
+              <span className="pl-6">{t("releases.colRelease")}</span>
+              <span>{t("releases.colWho")}</span>
+              <span>{t("releases.colStatus")}</span>
+              <span />
+            </div>
+            <ul className="divide-y divide-border">
+              {revisions.map((revision) => {
+                if (isUnreadable(revision))
+                  return (
+                    <UnreadableRow key={revision.id} revision={revision} />
+                  );
+                const latest = isLatest(revision);
+                const expanded = openId === revision.id;
+                // The original's row, when it is loaded (else plain text).
+                const original = revision.meta.reapplyOf;
+                const originalRow = original ? byId.get(original) : undefined;
+                const originalDate = originalRow
+                  ? new Date(originalRow.meta.publishedAt)
+                  : original
+                    ? revisionTime(original)
+                    : null;
+                const sameContentAs = originalDate
+                  ? t("releases.sameContentAs", {
+                      when: formatWhen(originalDate, language),
+                    })
+                  : null;
+                const previewUrl = canPreviewRelease(revision)
+                  ? releasePreviewUrl(previewServerUrl, revision.id)
+                  : null;
+                const published = new Date(revision.meta.publishedAt);
+                const who = [
+                  authorOf(revision),
+                  formatRelativeTime(published, language),
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const body = noteBody(revision.meta.message);
+                return (
+                  <li
+                    key={revision.id}
+                    id={`release-${revision.id}`}
+                    data-testid="release-row"
+                    className={cn(
+                      "transition-colors",
+                      highlight === revision.id && "bg-primary/10",
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        ROW_GRID,
+                        "relative px-4 py-3 transition-colors hover:bg-muted/50",
+                        expanded && "bg-muted/30",
+                      )}
+                    >
+                      {/* The revision id is developer detail: a tooltip,
+                          never on screen. */}
+                      <div
+                        className="flex min-w-0 items-center gap-2"
+                        title={short(revision.id)}
+                      >
+                        <ChevronRight
+                          size={14}
+                          aria-hidden
+                          className={cn(
+                            "shrink-0 text-muted-foreground transition-transform",
+                            expanded && "rotate-90",
+                          )}
+                        />
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            latest ? "bg-success" : "bg-muted-foreground/40",
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() =>
+                              setOpenId(expanded ? null : revision.id)
+                            }
+                            className="block max-w-full truncate text-left text-sm font-medium after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+                          >
+                            {titleOf(revision)}
+                          </button>
+                          {sameContentAs ? (
+                            <p className="truncate text-xs text-muted-foreground">
+                              {sameContentAs}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {who}
+                      </p>
+                      <div>
+                        {latest ? (
+                          <Badge variant="success" data-badge="latest">
+                            {t("releases.latest")}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <div className="flex justify-end">
+                        {canReapply(revision, live) ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="relative"
+                            disabled={reapply.isPending}
+                            onClick={() => setConfirm(revision)}
+                          >
+                            {t("releases.reapply")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {expanded ? (
+                      <div
+                        className="grid gap-6 border-t border-border bg-muted/30 px-4 py-4 pl-12 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
+                        data-testid="release-details"
+                      >
+                        <section className="flex min-w-0 flex-col gap-2">
+                          <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                            {t("releases.note")}
+                          </h3>
+                          {body.length > 0 ? (
+                            <ul className="flex flex-col gap-1.5">
+                              {body.map((line, i) => (
+                                <li
+                                  // Note lines can repeat; their order is their identity.
+                                  key={i}
+                                  className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                                >
+                                  <File02
+                                    size={14}
+                                    className="shrink-0 text-muted-foreground"
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    {line}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-sm text-muted-foreground">
+                              {t("releases.noNote")}
+                            </p>
+                          )}
+                          {sameContentAs && originalRow ? (
+                            <button
+                              type="button"
+                              className="w-fit text-left text-xs text-muted-foreground underline-offset-2 hover:underline"
+                              onClick={() => {
+                                setOpenId(originalRow.id);
+                                showRow(originalRow.id);
+                              }}
+                            >
+                              {sameContentAs}
+                            </button>
+                          ) : null}
+                        </section>
+                        <section className="flex min-w-0 flex-col gap-2">
+                          <h3 className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                            {t("releases.publishedBy")}
+                          </h3>
+                          <p className="text-sm">
+                            {[
+                              authorOf(revision),
+                              formatWhen(published, language),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                          {previewUrl ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="w-fit"
+                              data-testid="release-preview"
+                              onClick={() =>
+                                window.open(previewUrl, "_blank", "noopener")
+                              }
+                            >
+                              <Eye size={14} />
+                              {t("releases.preview")}
+                            </Button>
+                          ) : null}
+                        </section>
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+          {releases.hasNextPage ? (
+            <div className="flex justify-center py-4">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={releases.isFetchingNextPage}
+                onClick={() => void releases.fetchNextPage()}
+              >
+                {releases.isFetchingNextPage ? (
+                  <Spinner className="size-3.5" />
+                ) : null}
+                {t("releases.loadMore")}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <AlertDialog
         open={confirm !== null}
@@ -378,14 +499,6 @@ export function ReleasesTab({ virtualMcpId }: { virtualMcpId: string }) {
                 ? t("releases.reapplyBody", { title: titleOf(confirm) })
                 : null}
             </AlertDialogDescription>
-            {confirm && check.data?.schemaChanged ? (
-              <p
-                className="text-sm text-muted-foreground"
-                data-testid="reapply-undo-hint"
-              >
-                {t("releases.reapplyUndoHint")}
-              </p>
-            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("releases.cancel")}</AlertDialogCancel>

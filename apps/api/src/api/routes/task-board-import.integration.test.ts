@@ -4,10 +4,8 @@
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { DBOS } from "@dbos-inc/dbos-sdk";
 import { sql } from "kysely";
 import { auth } from "../../auth";
-import type { FireAutomationOutcome } from "../../automations/dbos-workflow";
 import type { StudioDatabase } from "../../database";
 import {
   closeTestPgDatabase,
@@ -350,7 +348,7 @@ describe("Task Board Import Route", () => {
     expect(rows).toHaveLength(1);
   });
 
-  it("an externalKey matching an open item refreshes it instead of duplicating", async () => {
+  it("an externalKey matching an open item preserves its content instead of duplicating", async () => {
     const key = "diag:shop.com:GEO-001";
     const run1 = await app.fetch(
       post("org_board", "svc-secret", {
@@ -374,8 +372,7 @@ describe("Task Board Import Route", () => {
     });
 
     // A month later the diagnostic re-runs, finds the same issue with fresh
-    // evidence and a worse severity — the card is refreshed, not duplicated,
-    // and the human-facing title is left alone.
+    // evidence and a worse severity. The original card stays unchanged.
     const run2 = await app.fetch(
       post("org_board", "svc-secret", {
         items: [
@@ -403,8 +400,8 @@ describe("Task Board Import Route", () => {
       .execute();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.title).toBe("Liberar o GPTBot no WAF");
-    expect(rows[0]?.description).toBe("403 no WAF (run 2).");
-    expect(rows[0]?.priority).toBe("high");
+    expect(rows[0]?.description).toBe("403 no WAF (run 1).");
+    expect(rows[0]?.priority).toBe("medium");
     expect(rows[0]?.external_key).toBe(key);
   });
 
@@ -680,7 +677,7 @@ describe("Task Board Import Route", () => {
     expect(row.repository_id).toBe("repo_board");
   });
 
-  it("a refresh picks up a repository the card was created without", async () => {
+  it("a reimport leaves the existing repository binding unchanged", async () => {
     const now = new Date().toISOString();
     await sql`
       INSERT INTO repositories
@@ -721,7 +718,7 @@ describe("Task Board Import Route", () => {
       .select(["repository_id"])
       .where("external_key", "=", key)
       .executeTakeFirstOrThrow();
-    expect(after.repository_id).toBe("repo_board");
+    expect(after.repository_id).toBeNull();
   });
 
   it("refuses a repository belonging to another org, writing nothing", async () => {
@@ -809,7 +806,7 @@ describe("Task Board Import Route", () => {
     });
   });
 
-  it("an exact title match is refreshed by the deterministic pass, never offered to the model", async () => {
+  it("an exact title match preserves content and is never offered to the model", async () => {
     await app.fetch(
       post("org_board", "svc-secret", {
         items: [{ title: "LCP acima de 4s", description: "v1" }],
@@ -831,7 +828,7 @@ describe("Task Board Import Route", () => {
       .select(["description"])
       .where("organization_id", "=", "org_board")
       .execute();
-    expect(rows).toEqual([{ description: "v2" }]);
+    expect(rows).toEqual([{ description: "v1" }]);
     const activity = await database.db
       .selectFrom("task_board_activity")
       .select(["action"])
@@ -856,7 +853,7 @@ describe("Task Board Import Route", () => {
       delegated: 0,
       items: [entry(0, "created", card), entry(1, "updated", card)],
     });
-    expect(card.description).toBe("v2");
+    expect(card.description).toBe("v1");
     const rows = await database.db
       .selectFrom("task_board_items")
       .select(["id"])
@@ -899,7 +896,7 @@ describe("Task Board Import Route", () => {
     });
   });
 
-  it("a semantic match names the matched card, and refreshes it only when reports owns it", async () => {
+  it("a semantic match preserves both human and report card content", async () => {
     const storage = new TaskBoardStorage(database.db);
     const human = await storage.create({
       organizationId: "org_board",
@@ -965,7 +962,7 @@ describe("Task Board Import Route", () => {
     expect((await cardTitled(human.title)).description).toBe(
       "Escrito por uma pessoa.",
     );
-    expect((await cardTitled(reports.title)).description).toBe("LCP 4.8s.");
+    expect((await cardTitled(reports.title)).description).toBe("LCP 4.2s.");
     const reported = await database.db
       .selectFrom("task_board_activity")
       .select(["task_board_item_id"])
@@ -974,6 +971,60 @@ describe("Task Board Import Route", () => {
     expect(reported.map((r) => r.task_board_item_id).sort()).toEqual(
       [human.id, reports.id].sort(),
     );
+  });
+
+  it("never lands a finding on a conversation epic, by title or by meaning", async () => {
+    const storage = new TaskBoardStorage(database.db);
+    const epic = await storage.create({
+      organizationId: "org_board",
+      title: "LCP alto na home",
+      isEpic: true,
+      externalKey: "channel:conn_1:1203@g.us",
+      assigneeId: "user_1",
+      by: "user_1",
+    });
+
+    const byTitle = await app.fetch(
+      post("org_board", "svc-secret", {
+        items: [{ title: "LCP alto na home", tags: ["Report"] }],
+      }),
+    );
+    const titleReply = (await byTitle.json()) as {
+      items: { outcome: string; id: string }[];
+    };
+    expect(titleReply.items[0]?.outcome).toBe("created");
+    expect(titleReply.items[0]?.id).not.toBe(epic.id);
+
+    const bySense = await withFastModel(
+      JSON.stringify({
+        matches: [
+          {
+            draft: 0,
+            duplicateOf: epic.id,
+            confidence: "high",
+            reason: "Same change.",
+          },
+        ],
+      }),
+      () =>
+        app.fetch(
+          post("org_board", "svc-secret", {
+            items: [{ title: "Home demora para carregar", tags: ["Report"] }],
+          }),
+        ),
+    );
+    const senseReply = (await bySense.json()) as {
+      items: { outcome: string; id: string }[];
+    };
+    expect(senseReply.items[0]?.outcome).toBe("created");
+    expect(senseReply.items[0]?.id).not.toBe(epic.id);
+
+    const epicTags = await database.db
+      .selectFrom("task_board_item_tags")
+      .select("id")
+      .where("task_board_item_id", "=", epic.id)
+      .execute();
+    expect(epicTags).toHaveLength(0);
   });
 
   /** The fake model's answer: item 1 repeats item 0. */
@@ -1177,7 +1228,10 @@ describe("Task Board Import Route", () => {
     expect((await second.json()).items).toEqual([
       entry(0, "updated", { id: old.id, key_seq: old.keySeq }),
     ]);
-    expect((await cardTitled("Adicionar H1 na home")).description).toBe("v2");
+    // Matching reuses the card without rewriting its content.
+    const card = await cardTitled("Adicionar H1 na home");
+    expect(card.id).toBe(old.id);
+    expect(card.description).toBeNull();
   });
 
   it("a key joins the keyless card the semantic pass matches, dismissed ones included", async () => {
@@ -1258,38 +1312,5 @@ describe("Task Board Import Route", () => {
     );
     expect((await res.json()).items).toEqual([entry(0, "updated", card)]);
     expect(await keyOf(card.id)).toBe("diag:shop.com:ONPG-001");
-  });
-
-  it("a Super Agent delegation the task quota refuses reports quota_blocked for its card", async () => {
-    // The delegation is a fire of the Implementer, and DBOS is not launched
-    // here: the fire answers with the refusal its dispatch claim returns.
-    const refused: FireAutomationOutcome = {
-      skipped: "rejected",
-      error: { message: "out of runs", quotaReason: "trial_exhausted" },
-    };
-    vi.spyOn(DBOS, "startWorkflow").mockReturnValue(async () => ({
-      getResult: async () => refused,
-    }));
-    const res = await app.fetch(
-      post("org_board", "svc-secret", {
-        items: [
-          { title: "Adicionar sinônimos à busca", assigneeId: "super-agent" },
-          { title: "Tarefa comum" },
-        ],
-      }),
-    );
-    const blocked = await cardTitled("Adicionar sinônimos à busca");
-    expect(await res.json()).toEqual({
-      created: 2,
-      updated: 0,
-      delegated: 0,
-      quota_blocked: 1,
-      items: [
-        entry(0, "quota_blocked", blocked),
-        entry(1, "created", await cardTitled("Tarefa comum")),
-      ],
-    });
-    // Unassigned, so the card does not look delegated with no run behind it.
-    expect(blocked.assignee_id).toBeNull();
   });
 });

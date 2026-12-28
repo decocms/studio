@@ -35,7 +35,11 @@ export const AI_PLAN_ENTITLEMENTS = defineTool({
     // The wallet, in dollars — deliberately the ONE amount on this payload.
     // The bar stays a percent; this is money the org bought and can spend once
     // the bar is full. Null when the gateway could not read usage.
-    credits: z.object({ remainingUsd: z.number() }).nullable(),
+    // `remainingUsd` is null on a contract (Custom) plan, whose credit deco
+    // puts there and does not show; `available` says whether any is left.
+    credits: z
+      .object({ remainingUsd: z.number().nullable(), available: z.boolean() })
+      .nullable(),
     tasks: z.object({
       allowed: z.boolean(),
       remaining: z.number().nullable(),

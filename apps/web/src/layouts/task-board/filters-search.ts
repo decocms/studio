@@ -8,6 +8,10 @@
 
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
+  DESTINATION_ROUTE,
+  PROJECT_ROUTE,
+} from "@/hooks/use-destination-route";
+import {
   UNASSIGNED_FILTER,
   type DueFilter,
   type TaskFilters,
@@ -203,15 +207,6 @@ export function boardSearchParams(
 }
 
 /**
- * The layout a reader is actually allowed to be in.
- *
- * Feed is a flag-only view, so a reader without the flag falls back to Board.
- */
-export function enabledLayout(layout: Layout, feedEnabled: boolean): Layout {
-  return layout === "feed" && !feedEnabled ? "board" : layout;
-}
-
-/**
  * The selection a bulk action is allowed to touch: only cards currently on
  * screen. The project scope is not the board's own control — it can change
  * under a live selection — so a stale id must never reach an update or a
@@ -224,6 +219,10 @@ export function visibleSelection(
   const visible = new Set(visibleItems.map((item) => item.id));
   return new Set([...selection].filter((id) => visible.has(id)));
 }
+
+export type BoardLocation =
+  | { kind: "org"; org: string }
+  | { kind: "project"; org: string; projectId: string };
 
 /**
  * `useState`-shaped replacement for the board's view state. `saveAssignee`
@@ -249,6 +248,11 @@ export function useBoardSearch(
       // Typing in the search box would otherwise push a history entry per key.
       replace: true,
     });
+  const searchWith =
+    (filters: TaskFilters) => (prev: Record<string, unknown>) => ({
+      ...prev,
+      ...boardSearchParams({ ...view, filters }, defaults),
+    });
 
   return {
     ...view,
@@ -256,6 +260,29 @@ export function useBoardSearch(
       if (filters.assignee !== view.filters.assignee)
         saveAssignee(filters.assignee);
       write({ filters });
+    },
+    /** Moves to another board — the org's, or a project's — carrying the
+     *  view along; a history entry, since the page changes. */
+    setFiltersOn: (filters: TaskFilters, board: BoardLocation) => {
+      if (filters.assignee !== view.filters.assignee)
+        saveAssignee(filters.assignee);
+      if (board.kind === "org") {
+        navigate({
+          to: DESTINATION_ROUTE.tasks,
+          params: { org: board.org, taskKey: undefined },
+          search: searchWith(filters),
+        });
+        return;
+      }
+      navigate({
+        to: PROJECT_ROUTE.tasks,
+        params: {
+          org: board.org,
+          agentId: board.projectId,
+          taskKey: undefined,
+        },
+        search: searchWith(filters),
+      });
     },
     setLayout: (layout: Layout) => write({ layout }),
     /** Picking the sub-group's criterion as the group swaps the two. */

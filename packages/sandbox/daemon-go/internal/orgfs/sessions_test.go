@@ -2,6 +2,8 @@ package orgfs
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -389,15 +391,15 @@ func TestAWedgedTransferDoesNotPoisonTheNextOne(t *testing.T) {
 }
 
 // A save that lost its race must leave the winner alone. Without the
-// generation check the older flight's swap deletes the newer transcript and
-// writes the older id over it — a conversation rewound by a turn, or a resume
+// generation check the older flight publishes the older transcript over the
+// newer one and writes the older id over it — a conversation rewound by a turn, or a resume
 // that fails the run.
 func TestASupersededSaveKeepsTheNewerSession(t *testing.T) {
 	l, local := sessionFixture(t)
 	writeLocalSession(t, local, "thread1", "sess-old", `{"turn":1}`)
 
 	// Claim a generation the way an in-flight save does, then let a later save
-	// finish. The first flight's swap must decline.
+	// finish. The first flight must not publish.
 	gen := saveGen.Add(1)
 	writeLocalSession(t, local, "thread1", "sess-new", `{"turn":1}{"turn":2}`)
 	l.SaveSession("claude-code", "thread1")
@@ -420,6 +422,69 @@ func TestASupersededSaveKeepsTheNewerSession(t *testing.T) {
 	}
 	if string(body) != `{"turn":1}{"turn":2}` {
 		t.Fatalf("stored transcript = %q", body)
+	}
+}
+
+// Each file goes live as soon as it is copied, not as one staged tree renamed
+// after the whole copy: on org-fs, renaming a file whose upload rclone already
+// started leaves a full copy at the staging path, one per turn.
+func TestPublishLandsEachFileBeforeCopyingTheNext(t *testing.T) {
+	src, live, staging := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"a.jsonl", "b.jsonl"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Sampled between each file's copy and its rename: copying everything
+	// before renaming anything would show both files in staging at once.
+	var seen []string
+	current := func() bool {
+		inLive, _ := os.ReadDir(live)
+		inStaging, _ := os.ReadDir(staging)
+		seen = append(seen, fmt.Sprintf("live=%d staging=%d", len(inLive), len(inStaging)))
+		return true
+	}
+	if err := publishTree(src, live, staging, 1<<20, current); err != nil {
+		t.Fatal(err)
+	}
+	if want := "[live=0 staging=1 live=1 staging=1]"; fmt.Sprint(seen) != want {
+		t.Fatalf("between copy and rename: %v, want %s", seen, want)
+	}
+	if left, _ := os.ReadDir(staging); len(left) != 0 {
+		t.Fatalf("staging kept %d entries", len(left))
+	}
+}
+
+// A transcript over the limit leaves the stored one whole, not half-replaced.
+func TestPublishOverTheLimitTouchesNothing(t *testing.T) {
+	src, live, staging := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "a.jsonl"), []byte("new-and-long"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, "a.jsonl"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishTree(src, live, staging, 4, func() bool { return true }); !errors.Is(err, errSkillBudget) {
+		t.Fatalf("err = %v, want the budget error", err)
+	}
+	if body, _ := os.ReadFile(filepath.Join(live, "a.jsonl")); string(body) != "old" {
+		t.Fatalf("stored transcript = %q, want it untouched", body)
+	}
+}
+
+// A transcript that grows past the limit after the size check is still
+// refused: the limit is charged on the bytes actually copied.
+func TestCopyFileUpToRefusesWhatOutgrewTheLimit(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "a.jsonl")
+	if err := os.WriteFile(src, []byte("12345"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "a.jsonl")
+	if _, err := copyFileUpTo(src, dst, 4); !errors.Is(err, errSkillBudget) {
+		t.Fatalf("err = %v, want the budget error", err)
+	}
+	if n, err := copyFileUpTo(src, dst, 5); err != nil || n != 5 {
+		t.Fatalf("at the limit: n=%d err=%v, want 5 bytes copied", n, err)
 	}
 }
 

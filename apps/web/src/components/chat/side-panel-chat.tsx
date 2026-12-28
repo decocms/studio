@@ -1,4 +1,3 @@
-import { supportsCodex } from "@decocms/shared/harness/codex-models";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useProjectContext } from "@/sdk";
 import { use, useState } from "react";
@@ -7,12 +6,12 @@ import { MainPanelBoundary } from "@/layouts/main-panel-boundary";
 import { useT } from "@/i18n/use-t.ts";
 
 import { Chat } from "./index";
+import { ChatEmptyState } from "./empty-state";
 import { useChatStream } from "./context";
 import { useOptionalChatTask } from "./chat-context";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useNeedsRuntimeSetup } from "./use-needs-runtime-setup";
 import { ChatContextPanel } from "./context-panel";
-import { AgentHome } from "./agent-home";
 import { ThreadFilesPanel } from "./thread-files-panel";
 import { wasCreditsEmptyDismissed } from "./credits-empty-state";
 
@@ -55,13 +54,7 @@ function ChatSidePanelBody() {
       <Chat className="animate-in fade-in-0 duration-200">
         <Chat.Main className="flex flex-col items-center">
           <Chat.EmptyState>
-            {needsRuntimeSetup === "codex-provider" ? (
-              <Chat.NoAiProviderEmptyState
-                title={t("settings.codexSubscription.setupHeading")}
-                description={t("settings.codexSubscription.setupDescription")}
-                providerFilter={supportsCodex}
-              />
-            ) : needsRuntimeSetup === "claude-code-provider" ? (
+            {needsRuntimeSetup === "claude-code-provider" ? (
               <Chat.NoAiProviderEmptyState
                 title={t("chat.noAiProviderEmptyState.supportedHeading")}
                 description={t("chat.noAiProviderEmptyState.supportedSubtitle")}
@@ -103,7 +96,14 @@ function ChatSidePanelBody() {
           )}
         >
           {isChatEmpty && runtime !== "cms" ? (
-            <AgentHome onOpenContextPanel={() => setActivePanel("context")} />
+            <>
+              <ChatEmptyState />
+              <Chat.Footer>
+                <Chat.Input
+                  onOpenContextPanel={() => setActivePanel("context")}
+                />
+              </Chat.Footer>
+            </>
           ) : (
             <>
               {/* @container: the files panel floats in the right gutter on

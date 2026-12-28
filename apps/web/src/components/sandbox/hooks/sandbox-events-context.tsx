@@ -78,6 +78,13 @@ export interface SandboxEventsValue {
   branch: BranchMeta;
   /** True after a `gone` event — handle gone, reprovision via SANDBOX_START. */
   notFound: boolean;
+  /**
+   * True once no daemon has answered for `DAEMON_UNREACHABLE_AFTER_MS`: a
+   * paused VM, or a rebooted daemon that refuses the sandbox's token. Studio's
+   * own `phase` events don't count, since Studio sends them before it reaches
+   * the daemon. Cleared by the next daemon event.
+   */
+  unreachable: boolean;
   scripts: string[];
   activeProcesses: string[];
   getBuffer: (source: string) => string;
@@ -93,6 +100,7 @@ const DEFAULT_VALUE: SandboxEventsValue = {
   status: { state: "running" },
   branch: { kind: "unknown" },
   notFound: false,
+  unreachable: false,
   scripts: [],
   activeProcesses: [],
   getBuffer: () => "",
@@ -122,9 +130,59 @@ class ChunkBuffer {
   }
 }
 
+/**
+ * How long the daemon may stay silent before the sandbox counts as
+ * unreachable. Longer than a cold boot (which can pass 90 s), so a sandbox
+ * that is still starting is never treated as stuck.
+ */
+export const DAEMON_UNREACHABLE_AFTER_MS = 150_000;
+const UNREACHABLE_CHECK_MS = 5_000;
+
+/**
+ * Tracks how long the daemon has been silent across the Studio and direct
+ * streams. Only daemon events (and `gone`) count as hearing it: Studio sends
+ * `phase` before it ever reaches the daemon, so a paused VM still gets those.
+ */
+export class DaemonSilence {
+  /** Since when no daemon answered; null while one is live. */
+  private quietSince: number | null;
+  private flagged = false;
+
+  constructor(
+    now: number,
+    private readonly after: number = DAEMON_UNREACHABLE_AFTER_MS,
+  ) {
+    // A stream that never hears the daemon counts from the start.
+    this.quietSince = now;
+  }
+
+  /** The daemon answered. Returns true when this clears an `unreachable`. */
+  heard(): boolean {
+    this.quietSince = null;
+    const was = this.flagged;
+    this.flagged = false;
+    return was;
+  }
+
+  /** A stream dropped; the clock starts unless it already runs. */
+  lost(now: number): void {
+    this.quietSince ??= now;
+  }
+
+  /** Returns true once, when the silence first passes the threshold. */
+  check(now: number): boolean {
+    if (this.flagged || this.quietSince === null) return false;
+    if (now - this.quietSince < this.after) return false;
+    this.flagged = true;
+    return true;
+  }
+}
+
 const BASE_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const DIRECT_EVENTS_PROBE_TIMEOUT_MS = 3_000;
+/** From a `.deco/` write's `file-changed` to a Deno site's preview reload. */
+const DENO_BLOCKS_RELOAD_MS = 1_500;
 
 const DAEMON_EVENT_TYPES: readonly DaemonEventName[] = [
   "lifecycle",
@@ -151,6 +209,11 @@ export function buildDirectDaemonEventsUrl(
 
 export function isDirectDaemonEventsGoneStatus(status: number): boolean {
   return status === 404;
+}
+
+/** A dev task the daemon runs with Deno (`… && deno task dev`). */
+export function isDenoTaskCommand(command: string): boolean {
+  return /(?:^|[\s;&|(])deno\s+task\b/.test(command);
 }
 
 async function probeDirectDaemonEventsGone(url: string): Promise<boolean> {
@@ -227,6 +290,7 @@ function useSandboxEventsValue({
   const [status, setStatus] = useState<DaemonStatus>({ state: "running" });
   const [branchMeta, setBranchMeta] = useState<BranchMeta>({ kind: "unknown" });
   const [notFound, setNotFound] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const [scripts, setScripts] = useState<string[]>([]);
   const [activeProcesses, setActiveProcesses] = useState<string[]>([]);
   // Bumped on log chunks so getBuffer/hasData consumers re-render; buffer
@@ -242,7 +306,10 @@ function useSandboxEventsValue({
   /**
    * Deno/Fresh dev servers don't watch `.deco/blocks/*`, so unlike the Vite
    * runtime they never reload the preview on a Blocks save (#6430 handed that
-   * refresh to the dev server). We drive the iframe reload ourselves for Deno.
+   * refresh to the dev server). We drive the iframe reload ourselves for Deno:
+   * a project set to Deno, or a dev server the sandbox runs with `deno task`
+   * (its `tasks` event, read in the stream below), which is how a repo
+   * imported without a runtime picked shows it.
    * A dep of the SSE effect below; stable per project (reconnects at most once
    * if the VM metadata resolves after mount).
    */
@@ -271,6 +338,7 @@ function useSandboxEventsValue({
     setBranchMeta({ kind: "unknown" });
     prevPortRef.current = null;
     setNotFound(false);
+    setUnreachable(false);
     setScripts([]);
     setActiveProcesses([]);
     buffers.current.clear();
@@ -287,12 +355,59 @@ function useSandboxEventsValue({
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let liveMetaDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let decofileDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let denoReloadTimer: ReturnType<typeof setTimeout> | null = null;
     let studioEs: EventSource | null = null;
     let directEs: EventSource | null = null;
+    const silence = new DaemonSilence(Date.now());
+    /** A daemon event (or `gone`): the sandbox answered. */
+    const heardDaemon = () => {
+      if (silence.heard()) setUnreachable(false);
+    };
+    const lostDaemon = () => silence.lost(Date.now());
+    const unreachableTimer = setInterval(() => {
+      if (!disposed && silence.check(Date.now())) setUnreachable(true);
+    }, UNREACHABLE_CHECK_MS);
     // Tracks the dev-server lifecycle so we can invalidate the CMS queries once
     // it comes up (switching them from the committed `.deco/*.gen.json` snapshot
     // to the live `/.decofile` + `/live/_meta` routes).
     let prevLifecyclePhase: LifecycleState["phase"] | null = null;
+    // The dev server runs on Deno, by its task's command (see `isDenoRuntime`).
+    let devServerOnDeno = false;
+
+    /**
+     * Re-read the schema, after a pause: the dev server needs a moment to
+     * rebuild before `/live/_meta` answers with the new one, and rapid
+     * successive writes reset the wait.
+     */
+    const scheduleLiveMetaInvalidate = () => {
+      if (liveMetaDebounceTimer) clearTimeout(liveMetaDebounceTimer);
+      liveMetaDebounceTimer = setTimeout(() => {
+        liveMetaDebounceTimer = null;
+        void queryClient.invalidateQueries({
+          queryKey: KEYS.liveMeta(org.slug, virtualMcpId, branch),
+        });
+      }, 1_000);
+    };
+
+    /**
+     * Reload a Deno site's preview once its runtime has the write. deco reads
+     * `.deco/blocks` with its own watcher (300 ms after the last change, then
+     * a re-read and a hash of the whole decofile); a reload that lands first
+     * renders the old content, and nothing reloads it again.
+     */
+    const scheduleDenoReload = () => {
+      if (denoReloadTimer) clearTimeout(denoReloadTimer);
+      denoReloadTimer = setTimeout(() => {
+        denoReloadTimer = null;
+        for (const fn of reloadHandlers.current) {
+          try {
+            fn();
+          } catch {
+            // swallow
+          }
+        }
+      }, DENO_BLOCKS_RELOAD_MS);
+    };
 
     const handleClaimPhase = (e: MessageEvent) => {
       try {
@@ -315,6 +430,7 @@ function useSandboxEventsValue({
     };
 
     const handleGone = () => {
+      heardDaemon();
       // The sandbox is gone (idle-evicted, SANDBOX_DELETE'd, or its pod terminated
       // and studio has stopped finding the handle). Everything we've cached is
       // about to be stale, so reset.
@@ -329,6 +445,7 @@ function useSandboxEventsValue({
     };
 
     const handleLog = (e: MessageEvent) => {
+      heardDaemon();
       try {
         const data = JSON.parse(e.data) as { source: string; data: string };
         if (typeof data.data !== "string") return;
@@ -351,6 +468,7 @@ function useSandboxEventsValue({
     };
 
     const handleDaemonEvent = (e: MessageEvent) => {
+      heardDaemon();
       const name = e.type as DaemonEventName;
       try {
         const payload = JSON.parse(e.data);
@@ -403,10 +521,8 @@ function useSandboxEventsValue({
               void queryClient.invalidateQueries({
                 queryKey: KEYS.decofile(cacheKeyForBranch),
               });
-              // Prefix key — the entry also carries preview/production URL suffixes.
-              void queryClient.invalidateQueries({
-                queryKey: KEYS.liveMeta(org.slug, virtualMcpId, branch),
-              });
+              // After a render: an immediate refetch runs the pre-`running` queryFn.
+              scheduleLiveMetaInvalidate();
             }
             prevLifecyclePhase = lp.state.phase;
             // Detect dev server port change (running phase carries port);
@@ -430,6 +546,9 @@ function useSandboxEventsValue({
             return;
           case "tasks": {
             const tp = payload as DaemonEventPayload<"tasks">;
+            devServerOnDeno = tp.active.some((j) =>
+              isDenoTaskCommand(j.command),
+            );
             // Map active task `logName`s to the activeProcesses array so the
             // UI's Run/Restart button can render against running script tabs.
             const active = tp.active
@@ -482,8 +601,16 @@ function useSandboxEventsValue({
               // truth until the lifecycle→running transition re-invalidates.
               const devServerRunning = prevLifecyclePhase === "running";
               if (!devServerRunning) return;
-              // Debounce decofile invalidation for the same reason as liveMeta
-              // below: writing a `.deco/` block emits `file-changed`, but the
+              // `.deco/meta.gen.json` IS the schema, not a block: a rebuild
+              // that regenerates it means the form the CMS holds is older
+              // than the site — an app installed into this branch is exactly
+              // that case. Its own timer, so a block write right after does
+              // not cancel it.
+              if (filePath.endsWith(".deco/meta.gen.json")) {
+                scheduleLiveMetaInvalidate();
+              }
+              // Debounce decofile invalidation for the same reason as the
+              // schema: writing a `.deco/` block emits `file-changed`, but the
               // dev server needs a moment to rebuild before `/.decofile`
               // reflects the write. Refetching immediately re-reads the stale
               // pre-rebuild config and clobbers the optimistic cache update from
@@ -496,28 +623,11 @@ function useSandboxEventsValue({
                 void queryClient.invalidateQueries({
                   queryKey: KEYS.decofile(cacheKey),
                 });
-                // Deno-only: the dev server won't refresh the preview itself.
-                if (isDenoRuntime) {
-                  for (const fn of reloadHandlers.current) {
-                    try {
-                      fn();
-                    } catch {
-                      // swallow
-                    }
-                  }
-                }
               }, 500);
+              // Deno-only: the dev server won't refresh the preview itself.
+              if (isDenoRuntime || devServerOnDeno) scheduleDenoReload();
             } else {
-              // Debounce liveMeta invalidation so the dev server has time to
-              // rebuild before we hit /live/_meta. Rapid successive
-              // file-changed events reset the timer.
-              if (liveMetaDebounceTimer) clearTimeout(liveMetaDebounceTimer);
-              liveMetaDebounceTimer = setTimeout(() => {
-                liveMetaDebounceTimer = null;
-                void queryClient.invalidateQueries({
-                  queryKey: KEYS.liveMeta(org.slug, virtualMcpId, branch),
-                });
-              }, 1_000);
+              scheduleLiveMetaInvalidate();
             }
             return;
           }
@@ -544,6 +654,9 @@ function useSandboxEventsValue({
 
       candidate.onerror = () => {
         if (studioEs !== candidate) return;
+        // The browser may reconnect on its own (CONNECTING); either way the
+        // daemon is not reaching us through this stream right now.
+        lostDaemon();
         if (candidate.readyState !== EventSource.CLOSED) return;
         scheduleReconnect("studio");
       };
@@ -595,6 +708,7 @@ function useSandboxEventsValue({
 
       candidate.close();
       directEs = null;
+      lostDaemon();
 
       if (gone) {
         handleGone();
@@ -639,11 +753,13 @@ function useSandboxEventsValue({
 
     return () => {
       disposed = true;
+      clearInterval(unreachableTimer);
       studioEs?.close();
       directEs?.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (liveMetaDebounceTimer) clearTimeout(liveMetaDebounceTimer);
       if (decofileDebounceTimer) clearTimeout(decofileDebounceTimer);
+      if (denoReloadTimer) clearTimeout(denoReloadTimer);
     };
   }, [
     virtualMcpId,
@@ -664,6 +780,7 @@ function useSandboxEventsValue({
     status,
     branch: branchMeta,
     notFound,
+    unreachable,
     scripts,
     activeProcesses,
     getBuffer: (source: string) => buffers.current.get(source)?.get() ?? "",

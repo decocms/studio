@@ -5,8 +5,12 @@ import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useChatTask } from "@/components/chat/context";
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
+import { useContentLink } from "@/components/sections-editor/content-link";
 import { hasEditableDecoContent } from "@/components/sections-editor/page-list";
-import { useDecofile } from "@/components/sections-editor/use-decofile";
+import {
+  useDecofile,
+  useDecofileCacheKey,
+} from "@/components/sections-editor/use-decofile";
 import { useLiveMeta } from "@/components/sections-editor/use-live-meta";
 import {
   lastPreviewPageKey,
@@ -25,8 +29,12 @@ import {
   isSiteNotOwned,
   SiteNotOwnedState,
 } from "@/layouts/main-panel-tabs/blocks-tab-states";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
-import { isProtocolProject } from "@/components/sections-editor/content-backend";
+import { useContentBackend } from "@/cms/use-content-backend";
+import {
+  isProtocolProject,
+  isSandboxProtocol,
+} from "@/components/sections-editor/content-backend";
+import { isSandboxWarming } from "@/components/sandbox/content/content-sandbox-gate";
 import { PanelLoading } from "@/layouts/main-panel-boundary";
 import { isNoSchemaMeta } from "@/components/sections-editor/schemaless";
 import { SchemalessEditor } from "@/components/sandbox/content/schemaless-editor";
@@ -41,6 +49,7 @@ const SectionsEditor = lazy(() =>
 export function BlocksPanel({
   virtualMcpId,
   externalSelection = null,
+  onSectionPicked,
   onViewJsonFile,
 }: {
   virtualMcpId: string;
@@ -50,6 +59,8 @@ export function BlocksPanel({
    * distinct selections, so re-clicking one reopens its form.
    */
   externalSelection?: { index: number; seq: number } | null;
+  /** A section picked in the list: the preview scrolls it into view. */
+  onSectionPicked?: (index: number) => void;
   /**
    * Open the page's raw JSON in a side panel (Preview owns the slot). When
    * omitted the editor falls back to its local modal.
@@ -57,6 +68,7 @@ export function BlocksPanel({
   onViewJsonFile?: () => void;
 }) {
   const { org } = useProjectContext();
+  const contentLink = useContentLink();
   const { currentBranch, taskId } = useChatTask();
   const sandboxEvents = useSandboxEvents();
   const lifecycle = useSandboxLifecycle();
@@ -77,6 +89,7 @@ export function BlocksPanel({
     : null;
   const contentBackend = useContentBackend(virtualMcpId, currentBranch);
   const decofile = useDecofile(fetchParams, { fetchEnabled: devServerReady });
+  const editorScope = useDecofileCacheKey(fetchParams);
   const meta = useLiveMeta(fetchParams, { fetchEnabled: devServerReady });
   const state = resolveBlocksTabState({
     lifecyclePhase: sandboxEvents.lifecycle.phase,
@@ -86,6 +99,9 @@ export function BlocksPanel({
     fastPreviewActive:
       useSessionRuntime(virtualMcpId).runtime === "cms" ||
       isProtocolProject(contentBackend),
+    sandboxWarming:
+      isSandboxProtocol(contentBackend) &&
+      isSandboxWarming(sandboxEvents.lifecycle.phase),
   });
 
   // Which editor this site gets (v8: the new one) waits on the same
@@ -116,7 +132,11 @@ export function BlocksPanel({
       target?.kind === "page" || target?.kind === "section" ? target.key : null;
     return panel(
       <SchemalessEditor
-        key={initialKey ?? ""}
+        key={
+          contentBackend.kind === "legacy"
+            ? (initialKey ?? "")
+            : `${editorScope}:${initialKey ?? ""}`
+        }
         orgSlug={org.slug}
         virtualMcpId={virtualMcpId}
         branch={currentBranch ?? ""}
@@ -150,6 +170,7 @@ export function BlocksPanel({
   if (target?.kind === "loader" && decofile.data && meta.data) {
     return editorPanel(
       <GlobalLoaderEditor
+        key={contentBackend.kind === "legacy" ? undefined : editorScope}
         orgSlug={org.slug}
         virtualMcpId={virtualMcpId}
         branch={currentBranch ?? ""}
@@ -196,7 +217,11 @@ export function BlocksPanel({
       }
     >
       <SectionsEditor
-        key={editorKey}
+        key={
+          contentBackend.kind === "legacy"
+            ? editorKey
+            : `${editorScope}:${editorKey}`
+        }
         orgSlug={org.slug}
         virtualMcpId={virtualMcpId}
         branch={currentBranch ?? ""}
@@ -206,6 +231,7 @@ export function BlocksPanel({
         activePageBlockKey={activePageBlockKey}
         activeGlobalBlockKey={activeGlobalBlockKey}
         externalSelection={activeGlobalBlockKey ? null : externalSelection}
+        onSectionPicked={activeGlobalBlockKey ? undefined : onSectionPicked}
         initialEditSeo={
           !!activePageBlockKey &&
           workspace.state.editSeoPageKey === activePageBlockKey
@@ -214,6 +240,7 @@ export function BlocksPanel({
         onVariantPreviewOverride={workspace.setVariantOverride}
         onFocusedBlockChange={workspace.setFocusedBlock}
         onViewJsonFile={onViewJsonFile}
+        contentLink={contentLink}
       />
     </Suspense>,
   );

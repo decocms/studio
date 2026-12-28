@@ -1,3 +1,4 @@
+import { cachedProductionVersion } from "./draft-version";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   notifyManager,
@@ -7,16 +8,17 @@ import {
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useDecofileCacheKey } from "./use-decofile";
-import { useContentBackend } from "./use-content-backend";
+import { useContentBackend } from "@/cms/use-content-backend";
 import {
   applyProtocolPatch,
+  protocolUnavailableError,
   draftCopiesNow,
   neverPublishedBlock,
   protocolMetaQueryKey,
   protocolBlockVersion,
   reloadProtocolBlock,
   rereadProtocolContent,
-} from "./content-protocol-api";
+} from "@/cms/content-protocol-api";
 import {
   conflictFields,
   planFormConflict,
@@ -75,11 +77,9 @@ import {
   type HeldEdit,
   heldCopyVersion,
 } from "./held-copy";
+import { autosaveDelay } from "./autosave-delay";
 
-/** Debounce window for form-driven block autosaves (ms). */
-export const AUTOSAVE_DELAY = 700;
-
-interface UseSaveBlockParams {
+export interface UseSaveBlockParams {
   orgSlug: string;
   virtualMcpId: string;
   branch: string;
@@ -106,7 +106,12 @@ interface UseSaveBlockOptions {
  * content-protocol backend sends it; the others have no versions.
  */
 export interface SaveGuard {
-  ifMatch: (blockKey: string) => Record<string, string | null> | undefined;
+  ifMatch: (
+    blockKey: string,
+  ) =>
+    | Record<string, string | null>
+    | undefined
+    | Promise<Record<string, string | null> | undefined>;
   /** `versions`: what `blocks.apply` answered, each written block's new version. */
   onApplied?: (versions: Record<string, string | null>) => void;
   /** A save the guard refused (or any failed guarded save): re-read the content. */
@@ -121,10 +126,25 @@ export interface SaveGuard {
 }
 
 /** The block a write was built from; `value: undefined` when there was none. */
-interface SaveBlockBase {
+export interface SaveBlockBase {
   value: unknown;
   /** Taken from the cache by default rather than handed in by the caller. */
   fromCache?: boolean;
+}
+
+/** Newest value per cache+block (a started save or a shown edit); older saves never write over it. */
+const newestEdits = new Map<string, unknown>();
+
+function newestEditKey(cacheKey: string, blockKey: string): string {
+  return `${cacheKey}\u0000${blockKey}`;
+}
+
+/** A newer value than `data` was given to the block since `data`'s save started. */
+function supersededSave(key: string, data: unknown): boolean {
+  if (!newestEdits.has(key)) return false;
+  if (newestEdits.get(key) !== data) return true;
+  newestEdits.delete(key);
+  return false;
 }
 
 interface SaveBlockVariables {
@@ -453,8 +473,20 @@ export function useSaveBlock(
     let ifMatch: Record<string, string | null> = create
       ? { [blockKey]: null }
       : shown
-        ? { [blockKey]: await heldCopyVersion(shown) }
-        : await hostedIfMatch(ctx, [blockKey]);
+        ? {
+            [blockKey]: await heldCopyVersion(
+              shown,
+              cachedProductionVersion(queryClient, cacheKey, blockKey),
+            ),
+          }
+        : await hostedIfMatch(
+            ctx,
+            [blockKey],
+            // The copy the save was built on: guarded by it, never by the
+            // version the index lists (a poll lists theirs before their copy
+            // is loaded).
+            base ? { [blockKey]: base.value } : undefined,
+          );
     for (let round = 0; ; round++) {
       try {
         const result = await applyProtocolPatch(
@@ -625,6 +657,9 @@ export function useSaveBlock(
       create = false,
       edit,
     }: SaveBlockVariables) => {
+      if (backend.kind === "pending" || backend.kind === "unavailable") {
+        throw protocolUnavailableError("CMS storage");
+      }
       // Fail closed before any write path: a raw secret must never be
       // persisted. A hosted save checks nothing (the site's CI runs `deco
       // check`); secrets live in the deploy platform there.
@@ -659,7 +694,7 @@ export function useSaveBlock(
         // guard of its own means the draft's version. Either way a refusal
         // opens the reconcile flow rather than failing.
         if (hosted && guard && !guard.reloadOnConflict) {
-          const own = guard.ifMatch(blockKey);
+          const own = await guard.ifMatch(blockKey);
           const creates = create || (!!own && own[blockKey] === null);
           try {
             const result = await saveHostedBlock(
@@ -678,7 +713,7 @@ export function useSaveBlock(
             throw error;
           }
         }
-        let ifMatch = guard?.ifMatch(blockKey);
+        let ifMatch = await guard?.ifMatch(blockKey);
         if (guard && !ifMatch && hosted) {
           // Every hosted save carries its precondition: an unknown version
           // is read first (the draft's changes come with the content).
@@ -690,7 +725,7 @@ export function useSaveBlock(
           ).catch(() => {
             throw new HostedDraftUnreadError();
           });
-          ifMatch = guard.ifMatch(blockKey);
+          ifMatch = await guard.ifMatch(blockKey);
           // Still unknown: fail rather than write unguarded.
           if (!ifMatch) throw new HostedDraftUnreadError();
         }
@@ -765,13 +800,16 @@ export function useSaveBlock(
           [blockKey]: data,
         }),
       );
+      newestEdits.set(newestEditKey(cacheKey, blockKey), data);
       return { queryKey, blockKey, hadKey, previousValue };
     },
     // Restore only this mutation's own key so a concurrent sibling save isn't clobbered.
     // A stale-copy refusal already re-read the block; restoring would put the stale copy back.
-    onError: (error, _variables, context) => {
+    onError: (error, { blockKey, data }, context) => {
       // A hosted dead end says what to do, wherever its message shows.
       inPlainWords(t, error);
+      // A newer edit of the block is already shown: restoring would hide it.
+      if (supersededSave(newestEditKey(cacheKey, blockKey), data)) return;
       if (!context || error instanceof BlockConflictError) return;
       // Refused because the content changed on disk: load what is there now.
       if (isSaveConflict(error)) {
@@ -790,6 +828,11 @@ export function useSaveBlock(
       );
     },
     onSuccess: (result, { blockKey, data }) => {
+      // A newer edit of the block is already shown, and its save follows.
+      const superseded = supersededSave(
+        newestEditKey(cacheKey, blockKey),
+        data,
+      );
       /**
        * The draft now holds something else than the editor's copy (their
        * version, their deletion, a merge): an editor keeping its own copy
@@ -811,6 +854,7 @@ export function useSaveBlock(
         showDraft();
         return;
       }
+      if (superseded) return;
       // A save replayed on a newer copy stored more than this edit's `data`.
       const stored =
         result && typeof result === "object" && "written" in result
@@ -842,6 +886,8 @@ export function useSaveBlock(
 
   return {
     ...mutation,
+    /** The existing backend selector returns legacy whenever the v8 project gate is off. */
+    v8: backend.kind !== "legacy",
     mutate: (
       variables: SaveBlockVariables,
       options?: Parameters<typeof mutation.mutate>[1],
@@ -860,6 +906,23 @@ export function useSaveBlock(
     hold: (blockKey: string) => heldCopies?.hold(blockKey),
     /** True while saves are guarded by the editor's own copy (hosted v8). */
     holdsCopy: held !== null,
+    /** This backend's debounce window for autosaves ({@link autosaveDelay}). */
+    autosaveDelay: autosaveDelay(protocol !== null),
+    /** Shows an edit in the cache before its save is sent; earlier saves won't overwrite it. */
+    showEdit: (blockKey: string, data: unknown) => {
+      queryClient.setQueryData(
+        KEYS.decofile(cacheKey),
+        (current: Record<string, unknown> | undefined) => ({
+          ...(current ?? {}),
+          [blockKey]: data,
+        }),
+      );
+      newestEdits.set(newestEditKey(cacheKey, blockKey), data);
+    },
+    /** An edit shown with `showEdit` won't be saved (a discard dropped it). */
+    forgetShownEdit: (blockKey: string) => {
+      newestEdits.delete(newestEditKey(cacheKey, blockKey));
+    },
     /**
      * An edit of `blockKey` is made now (holdsCopy): the copy it is built
      * on, for its save's `edit`. Undefined when saves aren't guarded by the
@@ -887,28 +950,50 @@ type SaveData =
   | Record<string, unknown>
   | (() => Record<string, unknown> | null);
 
+/** What an edit of a block was made on, for an editor that shows its edits. */
+export interface SaveFrom {
+  base: SaveBlockBase;
+  /** The block didn't exist yet (see {@link SaveBlockVariables.create}). */
+  create?: boolean;
+}
+
 /**
  * Wraps {@link useSaveBlock} with the standard debounced-autosave loop shared by
  * every form-driven block editor (section forms, the SEO editor, the SEO
  * sheets). Call `save(blockKey, data)` on each change; the latest payload is
- * persisted once edits settle for {@link AUTOSAVE_DELAY}ms, with a toast on
+ * persisted once edits settle for {@link autosaveDelay}ms, with a toast on
  * failure. `data` may be a builder (see {@link SaveData}) that returns null to
  * abort the save.
  */
 export function useDebouncedSaveBlock(
   params: UseSaveBlockParams,
-  opts?: { onSaved?: () => void; guard?: SaveGuard; holdsCopy?: boolean },
+  opts?: {
+    onSaved?: () => void;
+    guard?: SaveGuard;
+    holdsCopy?: boolean;
+    /** Fields read the cache: show each edit there now; `save` names its `from`. */
+    showEdits?: boolean;
+  },
 ) {
   const saveBlock = useSaveBlock(params, { holdsCopy: opts?.holdsCopy });
   const pendingRef = useRef<Map<string, SaveData>>(new Map());
   // The copy each pending edit was made on (holdsCopy): the first edit of
   // the window, so one made before the form was reseeded keeps its guard.
   const editsRef = useRef<Map<string, HeldEdit>>(new Map());
+  // showEdits: what each block's next save builds on (`from`, then the last sent value).
+  const buildsOnRef = useRef<Map<string, SaveFrom>>(new Map());
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
   );
+  // A save writes the whole block, so edits made during one wait as one: the newest.
+  const sendingRef = useRef<Set<string>>(new Set());
+  const waitingRef = useRef<Set<string>>(new Set());
 
   const runPendingSave = (blockKey: string) => {
+    if (sendingRef.current.has(blockKey)) {
+      waitingRef.current.add(blockKey);
+      return;
+    }
     const pending = pendingRef.current.get(blockKey);
     if (!pending) return;
     const resolved = typeof pending === "function" ? pending() : pending;
@@ -916,13 +1001,42 @@ export function useDebouncedSaveBlock(
     const edit = editsRef.current.get(blockKey);
     editsRef.current.delete(blockKey);
     if (!resolved) return;
-    saveBlock.mutate(
-      { blockKey, data: resolved, guard: opts?.guard, edit },
-      {
-        onSuccess: () => opts?.onSaved?.(),
-        onError: saveBlock.reportError,
-      },
-    );
+    sendingRef.current.add(blockKey);
+    const from = buildsOnRef.current.get(blockKey);
+    // The edits made while this one is on its way build on it.
+    if (from) {
+      buildsOnRef.current.set(blockKey, {
+        base: { value: resolved, fromCache: true },
+      });
+    }
+    const editsWait = () =>
+      pendingRef.current.has(blockKey) || waitingRef.current.has(blockKey);
+    // mutate's callbacks skip all but the latest call; the waiting edit needs this one's end.
+    void saveBlock
+      .mutateAsync({
+        blockKey,
+        data: resolved,
+        guard: opts?.guard,
+        edit,
+        ...(from
+          ? { base: from.base, ...(from.create ? { create: true } : {}) }
+          : {}),
+      })
+      .then(
+        () => {
+          if (!editsWait()) buildsOnRef.current.delete(blockKey);
+          opts?.onSaved?.();
+        },
+        (error: Error) => {
+          // Not stored: the next save builds on what this one did.
+          if (from) buildsOnRef.current.set(blockKey, from);
+          saveBlock.reportError(error);
+        },
+      )
+      .finally(() => {
+        sendingRef.current.delete(blockKey);
+        if (waitingRef.current.delete(blockKey)) runPendingSave(blockKey);
+      });
   };
 
   const flush = () => {
@@ -944,8 +1058,22 @@ export function useDebouncedSaveBlock(
       timersRef.current.delete(blockKey);
       pendingRef.current.delete(blockKey);
       editsRef.current.delete(blockKey);
+      waitingRef.current.delete(blockKey);
+      buildsOnRef.current.delete(blockKey);
+      if (opts?.showEdits) saveBlock.forgetShownEdit(blockKey);
     }
   });
+
+  // oxlint-disable-next-line ban-use-effect/ban-use-effect — warns before unload drops unsent edits
+  useEffect(() => {
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
+      if (pendingRef.current.size > 0 || sendingRef.current.size > 0) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, []);
 
   // Cancel pending debounced saves on unmount so they can't fire against a torn
   // -down editor after navigation. Call `flush()` explicitly when closing a sheet
@@ -954,8 +1082,9 @@ export function useDebouncedSaveBlock(
   // it unmounts when the draft's copy replaces its form (a reconcile, a
   // deletion), and a pending edit is reconciled against it, never dropped.
   const flushHeldOnUnmount = useEffectEvent(() => {
-    if (saveBlock.holdsCopy) flush();
-    return saveBlock.holdsCopy;
+    const keep = saveBlock.holdsCopy || !!opts?.showEdits;
+    if (keep) flush();
+    return keep;
   });
   // oxlint-disable-next-line ban-use-effect/ban-use-effect — timer lifecycle cleanup on unmount
   useEffect(() => {
@@ -968,10 +1097,16 @@ export function useDebouncedSaveBlock(
     };
   }, []);
 
-  const save = (blockKey: string, data: SaveData) => {
+  const save = (blockKey: string, data: SaveData, from?: SaveFrom) => {
     if (!editsRef.current.has(blockKey)) {
       const edit = saveBlock.edited(blockKey);
       if (edit) editsRef.current.set(blockKey, edit);
+    }
+    if (from && !buildsOnRef.current.has(blockKey)) {
+      buildsOnRef.current.set(blockKey, from);
+    }
+    if (opts?.showEdits && typeof data !== "function") {
+      saveBlock.showEdit(blockKey, data);
     }
     pendingRef.current.set(blockKey, data);
     const existing = timersRef.current.get(blockKey);
@@ -981,7 +1116,7 @@ export function useDebouncedSaveBlock(
       setTimeout(() => {
         timersRef.current.delete(blockKey);
         runPendingSave(blockKey);
-      }, AUTOSAVE_DELAY),
+      }, saveBlock.autosaveDelay),
     );
   };
 
@@ -989,7 +1124,9 @@ export function useDebouncedSaveBlock(
     save,
     flush,
     isPending: saveBlock.isPending,
+    isError: saveBlock.isError,
     hold: saveBlock.hold,
+    v8: saveBlock.v8,
   };
 }
 

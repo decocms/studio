@@ -23,6 +23,30 @@ export interface Redactor {
 }
 
 // ============================================================================
+// File bytes
+// ============================================================================
+
+/** Arguments that carry a file's bytes in base64 (a channel send's `image`). */
+const BASE64_KEYS = new Set(["image"]);
+const BASE64_SHAPE = /^[A-Za-z0-9+/=\s]+$/;
+/** Shorter values are left alone: they hold no file worth hiding. */
+const MIN_BASE64_LENGTH = 256;
+
+/**
+ * `JSON.stringify` replacer that logs a file's base64 as its length, never
+ * its content: a send's image is message content, and its size alone would
+ * fill the log's cap.
+ */
+export function base64Replacer(key: string, value: unknown): unknown {
+  return BASE64_KEYS.has(key) &&
+    typeof value === "string" &&
+    value.length >= MIN_BASE64_LENGTH &&
+    BASE64_SHAPE.test(value)
+    ? `[base64 ${value.length} chars]`
+    : value;
+}
+
+// ============================================================================
 // Regex-Based Redactor (Default Implementation)
 // ============================================================================
 
@@ -37,6 +61,7 @@ const REDACTION_TYPES = [
   "email",
   "credit_card",
   "ssn",
+  "phone",
 ] as const;
 
 // The email lookbehind keeps this linear. Without it the local part retried at
@@ -45,6 +70,11 @@ const REDACTION_TYPES = [
 // seconds on the synchronous emit path. Since the local part is greedy over a
 // contiguous class, a match reachable from an inner offset is always reachable
 // from the run's first character, so anchoring the start loses no match.
+//
+// A phone needs a sign that it is one: a `+`, an area code in parentheses, or
+// Brazil's 55 with a valid length. Any other long number is more likely an
+// order or a SKU. A bare number right after `:`, `,` or `[` is left alone, so a
+// JSON number stays valid JSON.
 const COMBINED_PII_REGEX = new RegExp(
   [
     `(?<jwt>eyJ[A-Za-z0-9-_]+\\.eyJ[A-Za-z0-9-_]+\\.[A-Za-z0-9-_.+/=]*)`,
@@ -52,6 +82,7 @@ const COMBINED_PII_REGEX = new RegExp(
     `(?<email>(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})`,
     `(?<credit_card>\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b)`,
     `(?<ssn>\\b\\d{3}-\\d{2}-\\d{4}\\b)`,
+    `(?<phone>(?<!\\w)\\+\\d[\\d ()-]{7,17}\\d\\b|\\(\\d{2,3}\\) ?\\d{3,5}[ -]?\\d{4}\\b|(?<![\\w:,[.-])55[1-9]\\d9?\\d{8}\\b)`,
   ].join("|"),
   "gi",
 );

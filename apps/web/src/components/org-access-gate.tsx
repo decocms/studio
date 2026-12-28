@@ -1,4 +1,3 @@
-import { AutoDomainJoinScreen } from "@/components/auto-domain-join-screen";
 import { NoAccessScreen } from "@/components/no-access-screen";
 import { PendingInviteScreen } from "@/components/pending-invite-screen";
 import { RequestPendingScreen } from "@/components/request-pending-screen";
@@ -10,32 +9,29 @@ import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 /**
  * Renders the right "you can't enter here yet" screen when the shell layout's
  * activeOrg fetch comes back null. Hits /api/auth/custom/org-access-status to
- * differentiate no-access / pending-invite / auto-domain-join / can-request /
- * request-pending / not-found.
+ * differentiate no-access / pending-invite / can-request / request-pending /
+ * not-found.
  */
 export function OrgAccessGate({ orgSlug }: { orgSlug: string }) {
   const { data } = useOrgAccessStatus(orgSlug);
 
-  // We render only when the user is NOT a member. orgLayout's beforeLoad
-  // optimistically recorded this slug as the user's last location (before
-  // membership was known), so the home loader — and every gate screen's "Go to
-  // home" → "/" — would bounce them straight back here. Undo that optimistic
-  // write for every non-member status so leaving actually leaves.
+  // Non-member: a cached slug naming this org is stale; drop it so "/" stops bouncing back here.
   if (data.status !== "member") {
-    if (readLastLocation()?.org === orgSlug) clearLastLocation();
+    const lastLocationMatches = readLastLocation()?.org === orgSlug;
+    if (lastLocationMatches) clearLastLocation();
 
-    const cachedSlugMatches =
+    const lastOrgSlugMatches =
       localStorage.getItem(LOCALSTORAGE_KEYS.lastOrgSlug()) === orgSlug;
-    if (cachedSlugMatches) {
+    if (lastOrgSlugMatches) {
       localStorage.removeItem(LOCALSTORAGE_KEYS.lastOrgSlug());
     }
 
     // not-found / no-access have nothing actionable here. If the user only
-    // landed here via the stale cached slug, bounce back to "/" so the loader
+    // landed here via a stale cached slug, bounce back to "/" so the loader
     // picks a valid destination instead of dead-ending. A deliberate visit to a
     // bad org (e.g. a shared link) still shows the screen rather than bouncing.
     if (
-      cachedSlugMatches &&
+      (lastLocationMatches || lastOrgSlugMatches) &&
       (data.status === "not-found" || data.status === "no-access")
     ) {
       window.location.href = "/";
@@ -54,17 +50,6 @@ export function OrgAccessGate({ orgSlug }: { orgSlug: string }) {
         orgName={data.organization.name}
         orgSlug={data.organization.slug}
         orgLogo={data.organization.logo}
-      />
-    );
-  }
-
-  if (data.status === "auto-domain-join") {
-    return (
-      <AutoDomainJoinScreen
-        orgName={data.organization.name}
-        orgSlug={data.organization.slug}
-        orgLogo={data.organization.logo}
-        domain={data.organization.domain ?? ""}
       />
     );
   }
@@ -100,6 +85,7 @@ export function OrgAccessGate({ orgSlug }: { orgSlug: string }) {
   return (
     <NoAccessScreen
       orgSlug={orgSlug}
+      orgId={data.organization.id}
       orgName={data.organization.name}
       reason="no-access"
     />

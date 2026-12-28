@@ -8,22 +8,27 @@
 
 import type { ReactNode } from "react";
 import { EmptyState } from "@decocms/ui/components/empty-state.tsx";
+import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
 import { Page } from "@/components/page";
 import { useOptionalChatTask } from "@/components/chat/chat-context";
 import { useConflictMembers } from "@/components/sections-editor/conflict-author";
-import { useContentBackend } from "@/components/sections-editor/use-content-backend";
-import { useDecofile } from "@/components/sections-editor/use-decofile";
+import { useContentBackend } from "@/cms/use-content-backend";
+import { NAMED_RULE_BLOCKS } from "@/components/sections-editor/named-rules";
+import {
+  useDecofile,
+  useEnsureDecofileBlocks,
+} from "@/components/sections-editor/use-decofile";
 import type { LiveMeta } from "@/components/sections-editor/resolve-schema";
 import { useLiveMeta } from "@/components/sections-editor/use-live-meta";
 import { useT } from "@/i18n/use-t.ts";
 import { useProjectContext } from "@/sdk";
 import { isSiteNotOwned, SiteNotOwnedState } from "./blocks-tab-states";
 import { usePanelNavigate } from "./use-panel-navigate";
-import { preloadSiteEditorContentOnShow } from "./preload-site-editor-content";
 
 export interface SiteDraftGuideAction {
   label: string;
   onClick: () => void;
+  disabled?: boolean;
 }
 
 /** One calm step: what's missing and the one thing to do about it. */
@@ -48,7 +53,11 @@ export function SiteDraftGuide({
             description={description}
             buttonProps={
               action
-                ? { children: action.label, onClick: action.onClick }
+                ? {
+                    children: action.label,
+                    onClick: action.onClick,
+                    disabled: action.disabled,
+                  }
                 : undefined
             }
           />
@@ -56,6 +65,19 @@ export function SiteDraftGuide({
       </Page.Content>
     </Page>
   );
+}
+
+/**
+ * The site draft a chat points at, or `null`. A bare sandbox key (`ephemeral`,
+ * `thread:<id>`) is a repo-less run, such as an org chat left open beside a
+ * project's screen: it holds no site content, so reading a draft through it
+ * would wait on a sandbox that never answers.
+ */
+export function siteDraftBranch(
+  branch: string | null | undefined,
+): string | null {
+  if (!branch) return null;
+  return isSyntheticBranch(branch) && !branch.includes("/") ? null : branch;
 }
 
 export interface SiteDraftViewReady {
@@ -90,7 +112,7 @@ export function SiteDraftView({
   const t = useT();
   const { org } = useProjectContext();
   const task = useOptionalChatTask();
-  const branch = task?.currentBranch ?? null;
+  const branch = siteDraftBranch(task?.currentBranch);
   const backend = useContentBackend(virtualMcpId, branch);
   // An A/B test or campaign save's reconcile window names who made the
   // other change from the members read here (hosted v8 only).
@@ -125,7 +147,7 @@ export function SiteDraftView({
   }
   return (
     <SiteDraftLoaded
-      key={branch}
+      key={JSON.stringify([org.slug, virtualMcpId, branch])}
       orgSlug={org.slug}
       virtualMcpId={virtualMcpId}
       branch={branch}
@@ -164,9 +186,15 @@ function SiteDraftLoaded({
   const metaQuery = useLiveMeta(params);
   const decofile = decofileQuery.data as Record<string, unknown> | undefined;
   const meta = metaQuery.data;
+  // Hosted v8: these views read the `experiments` and `campaigns` blocks
+  // only. They say nowhere where a name is used, so no other body loads.
+  const load = useEnsureDecofileBlocks(
+    { orgSlug, virtualMcpId, branch },
+    NAMED_RULE_BLOCKS,
+  );
 
-  if (!decofile || !meta) {
-    if (decofileQuery.isError || metaQuery.isError) {
+  if (!decofile || !meta || !load.ready) {
+    if (decofileQuery.isError || metaQuery.isError || load.failed) {
       return (
         <SiteDraftGuide
           icon={icon}
@@ -175,8 +203,9 @@ function SiteDraftLoaded({
           action={{
             label: t("sectionsEditor.namedRules.tryAgain"),
             onClick: () => {
-              void decofileQuery.refetch();
-              void metaQuery.refetch();
+              if (decofileQuery.isError) void decofileQuery.refetch();
+              if (metaQuery.isError) void metaQuery.refetch();
+              if (load.failed) load.retry();
             },
           }}
         />
@@ -185,9 +214,6 @@ function SiteDraftLoaded({
     return <>{skeleton}</>;
   }
   return (
-    // Their "Used by" opens the site editor: its code is ready by the click.
-    <div className="contents" ref={preloadSiteEditorContentOnShow}>
-      {children({ orgSlug, virtualMcpId, branch, threadId, decofile, meta })}
-    </div>
+    <>{children({ orgSlug, virtualMcpId, branch, threadId, decofile, meta })}</>
   );
 }

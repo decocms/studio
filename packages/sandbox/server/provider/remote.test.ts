@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { once } from "node:events";
+import { type AddressInfo, createServer } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { z } from "zod";
 import { ConfigRequestError } from "../daemon-client";
 import type { ClaimPhase } from "./agent-sandbox/lifecycle-types";
 import { RemoteSandboxProvider, SandboxHostError } from "./remote";
-import { SANDBOX_WATCH_PATH } from "./sandbox-api";
+import { SANDBOX_TOOLS, SANDBOX_WATCH_PATH } from "./sandbox-api";
 import {
   PushedCredentials,
   sandboxTools,
@@ -27,13 +29,19 @@ const HANDLE = computeHandle(ID);
 const calls: string[] = [];
 let ensureFails: Error | null = null;
 let ensureWaitMs = 0;
+/** Holds an ensure open until it settles, when set. */
+let ensureGate: Promise<void> | null = null;
 let lastEnsureOpts: unknown = null;
+let hostRecovered: "restarted" | undefined;
 const store = new PushedCredentials();
 const TENANT = { orgId: "o1", userId: "u1" };
 const REPO = { connectionId: "c1", repo: "acme/site" };
 const CLONE = "https://x-access-token:ghs_1@github.com/acme/site.git";
 /** MCP requests the host turns away with 503, as a leaderless follower does. */
 let mcpUnavailable = 0;
+/** What the host answers as the sandbox's daemon. Port 1 refuses connections. */
+const DEAD_DAEMON = "http://127.0.0.1:1";
+let daemonUrl = DEAD_DAEMON;
 /** Replaces the watch route when set. */
 let watchRoute: ((req: Request) => Response) | null = null;
 const phases: ClaimPhase[] = [
@@ -47,6 +55,7 @@ const fake = {
     calls.push("ensure");
     lastEnsureOpts = opts;
     if (ensureWaitMs) await Bun.sleep(ensureWaitMs);
+    if (ensureGate) await ensureGate;
     if (ensureFails) throw ensureFails;
     return {
       handle: HANDLE,
@@ -54,9 +63,18 @@ const fake = {
       previewUrl: null,
       warmPoolAdopted: true,
       provider: "kubernetes",
+      recovered: hostRecovered,
     };
   },
-  daemonEndpoint: async () => ({ url: "http://127.0.0.1:1", token: "d-tok" }),
+  daemonEndpoint: async () => {
+    calls.push("daemonEndpoint");
+    return { url: daemonUrl, token: "d-tok" };
+  },
+  wake: async () => void calls.push("wake"),
+  stale: async () => {
+    calls.push("stale");
+    return true;
+  },
   delete: async () => void calls.push("delete"),
   alive: async () => {
     calls.push("alive");
@@ -166,8 +184,10 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  daemonUrl = DEAD_DAEMON;
   watchRoute = null;
   ensureWaitMs = 0;
+  ensureGate = null;
   ensureFails = null;
 });
 
@@ -214,6 +234,15 @@ describe("RemoteSandboxProvider against the host tools", () => {
     );
   });
 
+  it("carries what to do about a silent sandbox, and what the host did", async () => {
+    const recover = { step: "restart" as const, silentSince: 1 };
+    hostRecovered = "restarted";
+    const sandbox = await provider.ensure(ID, { recover });
+    hostRecovered = undefined;
+    expect(lastEnsureOpts).toEqual({ recover });
+    expect(sandbox.recovered).toBe("restarted");
+  });
+
   it("surfaces a rejected bootstrap as the daemon's own error", async () => {
     ensureFails = new ConfigRequestError(409, "token already rotated");
     const err = await provider.ensure(ID).catch((e: unknown) => e);
@@ -245,6 +274,16 @@ describe("RemoteSandboxProvider against the host tools", () => {
     await provider.renewTtl(HANDLE);
     await provider.releaseAfter(HANDLE, 1500.4);
     expect(calls).toEqual(["renew", "release:1500"]);
+  });
+
+  it("asks the host for staleness over the status tool", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    expect(await provider.stale(HANDLE)).toBe(true);
+    expect(calls).toContain("stale");
+    calls.length = 0;
+    await provider.alive(HANDLE);
+    expect(calls).not.toContain("stale");
   });
 
   it("retries a call the host turned away with 503", async () => {
@@ -424,17 +463,39 @@ describe("RemoteSandboxProvider against the host tools", () => {
   });
 
   it("waits out a long ensure while the host's watch keeps talking", async () => {
-    ensureWaitMs = STALL_MS * 3;
-    watchRoute = () =>
-      sse(async (send) => {
-        send(data({ kind: "pulling-image", since: 1 }));
-        for (let i = 0; i < 12; i++) {
-          await Bun.sleep(STALL_MS / 4);
-          send(": keepalive\n\n");
-        }
-      });
-    const sandbox = await provider.ensure(ID);
-    expect(sandbox.handle).toBe(HANDLE);
+    // Keepalives come 20 times faster than the idle cut, so a busy runner
+    // that delays a timer does not read as a silent host. The ensure answers
+    // only once the watch has talked for longer than the stall bound.
+    const stallMs = 1_000;
+    const patient = new RemoteSandboxProvider({
+      baseUrl: `http://127.0.0.1:${host.port}`,
+      token: TOKEN,
+      stallMs,
+    });
+    let talking = true;
+    let release = () => {};
+    ensureGate = new Promise<void>((pastStall) => {
+      release = pastStall;
+      watchRoute = () =>
+        sse(async (send) => {
+          send(data({ kind: "pulling-image", since: 1 }));
+          const opened = Date.now();
+          while (talking) {
+            await Bun.sleep(stallMs / 40);
+            if (!talking) return;
+            if (Date.now() - opened > stallMs * 1.5) pastStall();
+            send(": keepalive\n\n");
+          }
+        });
+    });
+    try {
+      const sandbox = await patient.ensure(ID);
+      expect(sandbox.handle).toBe(HANDLE);
+    } finally {
+      talking = false;
+      release();
+      patient.close();
+    }
   });
 
   it("gives up on an ensure once the host goes silent", async () => {
@@ -490,6 +551,13 @@ describe("RemoteSandboxProvider against the host tools", () => {
   });
 
   it("cuts a watch that goes silent and reconnects it", async () => {
+    // Half of `stallMs` is the silence. The other half is how late a busy
+    // runner may cut it, and how long the second connection may take.
+    const patient = new RemoteSandboxProvider({
+      baseUrl: `http://127.0.0.1:${host.port}`,
+      token: TOKEN,
+      stallMs: STALL_MS * 5,
+    });
     let connections = 0;
     watchRoute = () => {
       connections++;
@@ -498,9 +566,124 @@ describe("RemoteSandboxProvider against the host tools", () => {
         : sse(async (send) => send(data({ kind: "ready" })));
     };
     const seen: ClaimPhase[] = [];
-    for await (const phase of provider.watchClaimLifecycle(HANDLE)) {
-      seen.push(phase);
+    try {
+      for await (const phase of patient.watchClaimLifecycle(HANDLE)) {
+        seen.push(phase);
+      }
+    } finally {
+      patient.close();
     }
     expect(seen).toEqual([{ kind: "ready" }]);
+  });
+});
+
+describe("RemoteSandboxProvider daemon traffic", () => {
+  const post = () => ({
+    method: "POST",
+    headers: new Headers(),
+    body: "{}",
+  });
+
+  it("re-reads a refused daemon and retries against the address the host moved it to", async () => {
+    const live = Bun.serve({ port: 0, fetch: () => new Response("moved") });
+    try {
+      await provider.ensure(ID);
+      daemonUrl = `http://127.0.0.1:${live.port}`;
+      const resp = await provider.proxyDaemonRequest(HANDLE, "/x", post());
+      expect(resp.status).toBe(200);
+      expect(await resp.text()).toBe("moved");
+    } finally {
+      live.stop(true);
+    }
+  });
+
+  it("does not dial the same dead address again when the host repeats it", async () => {
+    let dials = 0;
+    const broken = createServer((socket) => {
+      dials++;
+      socket.on("data", () => socket.destroy());
+    }).listen(0);
+    try {
+      await once(broken, "listening");
+      const { port } = broken.address() as AddressInfo;
+      daemonUrl = `http://127.0.0.1:${port}`;
+      await provider.ensure(ID);
+      calls.length = 0;
+      const err = await provider
+        .proxyDaemonRequest(HANDLE, "/x", {
+          method: "GET",
+          headers: new Headers(),
+          body: null,
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      // A GET may be resent, but the re-read answered the same address.
+      expect(calls.filter((c) => c === "daemonEndpoint")).toHaveLength(1);
+      expect(dials).toBe(1);
+    } finally {
+      broken.close();
+    }
+  });
+
+  it("asks the host to wake the sandbox when a request can't be resent", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    const err = await provider
+      .proxyDaemonRequest(HANDLE, "/read", post())
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    for (let i = 0; i < 50 && !calls.includes("wake"); i++) await Bun.sleep(10);
+    expect(calls).toContain("wake");
+  });
+
+  it("doesn't wake for a caller that went away", async () => {
+    await provider.ensure(ID);
+    calls.length = 0;
+    const aborted = new AbortController();
+    aborted.abort();
+    await provider
+      .proxyDaemonRequest(HANDLE, "/read", {
+        ...post(),
+        signal: aborted.signal,
+      })
+      .catch(() => {});
+    await Bun.sleep(100);
+    expect(calls).not.toContain("wake");
+  });
+});
+
+describe("the status tool", () => {
+  const tool = () => {
+    const status = sandboxTools(() => fake, store).find(
+      (t) => t.id === SANDBOX_TOOLS.status,
+    );
+    if (!status) throw new Error("no status tool");
+    return status;
+  };
+
+  it("wakes the sandbox before a resurrecting read", async () => {
+    calls.length = 0;
+    await tool().execute({ handle: HANDLE, resurrect: true } as never);
+    expect(calls.indexOf("wake")).toBe(0);
+    expect(calls).toContain("daemonEndpoint");
+  });
+
+  it("leaves a plain read alone", async () => {
+    calls.length = 0;
+    await tool().execute({ handle: HANDLE, resurrect: false } as never);
+    expect(calls).not.toContain("wake");
+    expect(calls).not.toContain("stale");
+  });
+
+  it("asks the provider for staleness only when the caller does", async () => {
+    calls.length = 0;
+    const out = (await tool().execute({
+      handle: HANDLE,
+      stale: true,
+    } as never)) as {
+      stale: boolean;
+    };
+    expect(out.stale).toBe(true);
+    expect(calls).toContain("stale");
   });
 });

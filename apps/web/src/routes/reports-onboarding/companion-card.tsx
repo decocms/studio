@@ -1,7 +1,8 @@
 import { siteUrlToHost } from "@decocms/shared/reports/site-url";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { IntegrationIcon } from "@/components/integration-icon";
-import { KEYS } from "@/lib/query-keys";
+import { RepositoryPicker } from "@/components/repository-picker";
+import { KEYS, invalidateVirtualMcpQueries } from "@/lib/query-keys";
 import { useT } from "@/i18n/use-t.ts";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
@@ -17,15 +18,16 @@ import {
   TooltipTrigger,
 } from "@decocms/ui/components/tooltip.tsx";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { useMCPClient } from "@/sdk";
+import { useMCPClient, WellKnownOrgMCPId } from "@/sdk";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SlashCircle01 } from "@untitledui/icons";
-import { Suspense, useState } from "react";
+import { type ReactNode, Suspense, useState } from "react";
 import { toast } from "sonner";
 import type { CompanionCardModel } from "./companions-core.ts";
 import {
   getConfigurationSummaryEntries,
   shouldAutoOpenCompanionConfig,
+  unwrapToolResult,
 } from "./companions-core.ts";
 import {
   CompanionCardView,
@@ -139,7 +141,16 @@ export function CompanionCard({
   const needsConfig = card.satisfied && !card.configured;
 
   const action =
-    useSaFlow && saProvider ? (
+    card.bindingType === "github" ? (
+      <RepositoryConnectAction
+        card={card}
+        org={org}
+        selfClient={selfClient}
+        disabled={disabled}
+        disconnecting={disconnecting}
+        onDisconnect={onDisconnect}
+      />
+    ) : useSaFlow && saProvider ? (
       <SaConnectAction
         card={card}
         provider={saProvider}
@@ -232,6 +243,110 @@ export function CompanionCard({
         attention={needsConfig}
         action={action}
       />
+    </>
+  );
+}
+
+/** GitHub's action: "Conectar" (or "Conectado" + gear to change) opens the
+ *  org's RepositoryPicker, and the pick is written server-side by
+ *  REPORTS_SET_REPOSITORY — the Reports connection's `repository`, the legacy
+ *  `github_repo` for a github.com repo, and the Report Agent's binding. No MCP
+ *  connection is created: the repository's own git provider account reads and
+ *  clones it. */
+function RepositoryConnectAction({
+  card,
+  org,
+  selfClient,
+  disabled,
+  disconnecting,
+  onDisconnect,
+}: {
+  card: CompanionCardModel;
+  org: { id: string; slug: string };
+  selfClient: Client;
+  disabled: boolean;
+  disconnecting: boolean;
+  onDisconnect: () => void;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const cdConnectionId = WellKnownOrgMCPId.REPORTS(org.id);
+  const link = useMutation({
+    mutationFn: async (repositoryId: string) =>
+      unwrapToolResult(
+        await selfClient.callTool({
+          name: "REPORTS_SET_REPOSITORY",
+          arguments: { repositoryId },
+        }),
+      ),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: KEYS.reportsConnection(org.id, cdConnectionId),
+      });
+      await queryClient.invalidateQueries({
+        queryKey: KEYS.reportsCompanionConnectionsPrefix(org.id),
+      });
+      invalidateVirtualMcpQueries(queryClient, org.id);
+    },
+  });
+
+  const picker = (
+    <RepositoryPicker
+      open={open}
+      onOpenChange={setOpen}
+      title={t("reportsOnboarding.repositoryCard.pickTitle")}
+      onPicked={async ({ repository }) => {
+        await link.mutateAsync(repository.id);
+        setOpen(false);
+        toast.success(
+          t("reportsOnboarding.repositoryCard.linked", {
+            name: repository.path,
+          }),
+        );
+      }}
+    />
+  );
+
+  if (card.satisfied) {
+    return (
+      <>
+        <ConnectedAction
+          detail={card.connectedDetail}
+          controls={
+            <>
+              <ConnectedConfigButton
+                ariaLabel={t(
+                  "reportsOnboarding.companionCard.configureAriaLabel",
+                  {
+                    title: card.title,
+                  },
+                )}
+                onClick={() => setOpen(true)}
+              />
+              <UnlinkButton
+                title={card.title}
+                disconnecting={disconnecting}
+                disabled={disabled}
+                onDisconnect={onDisconnect}
+              />
+            </>
+          }
+        />
+        {picker}
+      </>
+    );
+  }
+  return (
+    <>
+      <ConnectAction
+        connecting={link.isPending}
+        disabled={disabled}
+        title={card.title}
+        primary={card.required}
+        onConnect={() => setOpen(true)}
+      />
+      {picker}
     </>
   );
 }
@@ -539,15 +654,59 @@ export function CompanionConfigDialog({
     return null;
   }
 
-  const handleDialogOpenChange = (next: boolean) => {
-    if (!next && isSavePending) {
-      return;
-    }
-    onOpenChange(next);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+    <CompanionFormDialog
+      card={card}
+      open={open}
+      onOpenChange={onOpenChange}
+      locked={isSavePending}
+    >
+      <FormComponent
+        card={card}
+        connectionId={connectionId}
+        companionClient={companionClient}
+        selfClient={selfClient}
+        org={org}
+        contextSiteUrl={contextSiteUrl}
+        onDone={() => onOpenChange(false)}
+        onDisconnect={() => disconnectMutation.mutate()}
+        onIsPendingChange={setIsSavePending}
+      />
+    </CompanionFormDialog>
+  );
+}
+
+/**
+ * The dialog a companion's config form opens in: the source's icon and name
+ * over the form. Shared by `CompanionConfigDialog` and by the Monitor, which
+ * opens the same form for a connection that may not exist yet.
+ */
+export function CompanionFormDialog({
+  card,
+  description,
+  open,
+  onOpenChange,
+  locked,
+  children,
+}: {
+  card: Pick<CompanionCardModel, "icon" | "title">;
+  /** In place of the reports app's own line under the name. */
+  description?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** A save is under way: the dialog doesn't close under it. */
+  locked: boolean;
+  children: ReactNode;
+}) {
+  const t = useT();
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && locked) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader className="flex-row items-center gap-3 space-y-0 text-left">
           <IntegrationIcon
@@ -560,23 +719,14 @@ export function CompanionConfigDialog({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle>{card.title}</DialogTitle>
             <DialogDescription>
-              {t("reportsOnboarding.companionCard.configureDescription", {
-                title: card.title,
-              })}
+              {description ??
+                t("reportsOnboarding.companionCard.configureDescription", {
+                  title: card.title,
+                })}
             </DialogDescription>
           </div>
         </DialogHeader>
-        <FormComponent
-          card={card}
-          connectionId={connectionId}
-          companionClient={companionClient}
-          selfClient={selfClient}
-          org={org}
-          contextSiteUrl={contextSiteUrl}
-          onDone={() => onOpenChange(false)}
-          onDisconnect={() => disconnectMutation.mutate()}
-          onIsPendingChange={setIsSavePending}
-        />
+        {children}
       </DialogContent>
     </Dialog>
   );

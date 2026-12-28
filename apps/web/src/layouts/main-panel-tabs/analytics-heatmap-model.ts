@@ -12,11 +12,35 @@
 export type HeatDevice = "desktop" | "tablet" | "mobile";
 export type HeatMode = "clicks" | "value" | "scroll" | "attention" | "sections";
 export type ClickType = "all" | "rage" | "dead" | "error" | "first";
-export type HeatRange = "24h" | "7d" | "30d";
+export type HeatRange = "24h" | "7d" | "30d" | "custom";
 export type HeatRamp = "thermal" | "inferno";
 
 export const HEAT_DEVICES: HeatDevice[] = ["desktop", "tablet", "mobile"];
-export const HEAT_RANGES: HeatRange[] = ["24h", "7d", "30d"];
+export const HEAT_RANGES: HeatRange[] = ["24h", "7d", "30d", "custom"];
+/** The read surface's cap on a custom window, in days. */
+export const HEAT_MAX_DAYS = 31;
+
+const DAY_MS = 86_400_000;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `YYYY-MM-DD` of the UTC day `ms` falls in: the heatmap facts are UTC days. */
+export function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** The query string for a period, or null for a custom window the read
+ *  surface would refuse (malformed, reversed, or longer than the cap). */
+export function rangeQuery(
+  range: HeatRange,
+  window: { from: string; to: string },
+): string | null {
+  if (range !== "custom") return `range=${range}`;
+  const { from, to } = window;
+  if (!ISO_DAY.test(from) || !ISO_DAY.test(to)) return null;
+  const days = (Date.parse(to) - Date.parse(from)) / DAY_MS + 1;
+  if (!(days >= 1 && days <= HEAT_MAX_DAYS)) return null;
+  return `from=${from}&to=${to}`;
+}
 export const HEAT_MODES: HeatMode[] = [
   "clicks",
   // Second, next to the clicks it qualifies: "what gets clicked" and "what
@@ -67,6 +91,8 @@ export interface HeatElement {
 
 interface HeatSection {
   root: string;
+  /** Views in which the section came on screen: the denominator of its CTR. */
+  seenViews: number;
   reachPct: number;
   avgS: number;
   ctrPct: number;
@@ -101,6 +127,21 @@ export interface HeatElementValue {
   /** Below the sample the ranking needs; the rate is noise, not news. */
   smallSample: boolean;
 }
+
+/**
+ * Where the people who clicked an element went next (`hmFunnel`), each step
+ * inside the money facts' 30-minute window. People, not views; association,
+ * not cause; and not a strict sequence (a buyer need not have carted).
+ */
+export interface HeatFunnel {
+  visitors: number;
+  viewed: number;
+  carted: number;
+  checkout: number;
+  bought: number;
+}
+
+export const FUNNEL_STEPS = ["viewed", "carted", "checkout", "bought"] as const;
 
 /** The page's own money, which every element figure is read against. */
 export interface HeatValueSummary {
@@ -156,6 +197,9 @@ export interface HeatmapModel {
   grid: { fixed: boolean; xb: number; yb: number; clicks: number }[];
   /** hmScroll: views by max depth and the share that reached it (percent). */
   scroll: { depth: number; views: number; reachPct: number }[];
+  /** hmScrollPx: views by max depth in document px, in 100 px steps. Empty
+   *  until the site's tag sends pixels; the page then paints from `scroll`. */
+  scrollPx: { px: number; views: number }[];
   attention: { band: number; ds: number }[];
   sections: HeatSection[];
   /** Per element, keyed by `HeatElement.key`. Empty when the site sells nothing. */
@@ -166,12 +210,29 @@ export interface HeatmapModel {
   valueLeaks: HeatElementValue[];
   /** What all of the above assumes. Null when the payload predates it. */
   valueModel: HeatValueModel | null;
+  /** Post-click funnel per element, keyed by `HeatElement.key`. */
+  funnel: Map<string, HeatFunnel>;
+  /** The same steps for every view of the page — the baseline. Null when absent. */
+  pageFunnel: HeatFunnel | null;
+  /** A panel the map is drawn from failed upstream: its zeros are not "no visits". */
+  failed: boolean;
 }
+
+/** The panels the map itself is drawn from; the side lists degrade on their own. */
+const MAP_PANELS = [
+  "hmSummary",
+  "hmDevices",
+  "hmElements",
+  "hmGrid",
+  "hmScroll",
+  "hmAttention",
+];
 
 const isDevice = (v: unknown): v is HeatDevice =>
   v === "desktop" || v === "tablet" || v === "mobile";
 
-/** Normalise the `view=heatmap` payload; absent panels read as empty. */
+/** Normalise the `view=heatmap` payload; absent panels read as empty, and
+ *  failed ones (`failedPanels`) mark the model `failed`. */
 export function parseHeatmap(data: Row): HeatmapModel {
   const s = rows(data.hmSummary)[0] ?? {};
   const views = num(s.views);
@@ -181,6 +242,9 @@ export function parseHeatmap(data: Row): HeatmapModel {
     const page = str(r.page_key);
     pages.set(page, (pages.get(page) ?? 0) + num(r.views));
   }
+  const failedPanels: unknown[] = Array.isArray(data.failedPanels)
+    ? data.failedPanels
+    : [];
   return {
     views,
     scale: num(s.scale) || 1,
@@ -237,12 +301,17 @@ export function parseHeatmap(data: Row): HeatmapModel {
       views: num(r.views),
       reachPct: num(r.reach_pct),
     })),
+    scrollPx: rows(data.hmScrollPx).map((r) => ({
+      px: num(r.px),
+      views: num(r.views),
+    })),
     attention: rows(data.hmAttention).map((r) => ({
       band: num(r.band),
       ds: num(r.ds),
     })),
     sections: rows(data.hmSections).map((r) => ({
       root: str(r.root),
+      seenViews: num(r.seen_views),
       reachPct: num(r.reach_pct),
       avgS: num(r.avg_s),
       ctrPct: num(r.ctr_pct),
@@ -257,7 +326,49 @@ export function parseHeatmap(data: Row): HeatmapModel {
     valueSummary: valueSummaryOf(rows(data.hmValueSummary)[0]),
     valueLeaks: rows(data.hmValueLeaks).map(elementValue),
     valueModel: valueModelOf(data.heatmapValue),
+    ...funnelOf(rows(data.hmFunnel)),
+    failed: MAP_PANELS.some((k) => failedPanels.includes(k)),
   };
+}
+
+/** The page row is `root = ''` and `el = "0"`; every other row is an element. */
+function funnelOf(rs: Row[]): {
+  funnel: Map<string, HeatFunnel>;
+  pageFunnel: HeatFunnel | null;
+} {
+  const funnel = new Map<string, HeatFunnel>();
+  let pageFunnel: HeatFunnel | null = null;
+  for (const r of rs) {
+    const f: HeatFunnel = {
+      visitors: num(r.visitors),
+      viewed: num(r.viewed),
+      carted: num(r.carted),
+      checkout: num(r.checkout),
+      bought: num(r.bought),
+    };
+    if (!str(r.root) && str(r.el) === "0") pageFunnel = f.visitors ? f : null;
+    else funnel.set(`${str(r.root)}|${str(r.el)}`, f);
+  }
+  return { funnel, pageFunnel };
+}
+
+/** Views of its section a CTR needs before it is ranked rather than shown:
+ *  below this a single curious visitor moves it by whole points. */
+export const CTR_MIN_SEEN = 100;
+
+/**
+ * Click rate of one element: views that clicked it over views in which its
+ * section came on screen — "of the people who SAW this banner, how many
+ * clicked", not "of everyone who opened the page". An element outside any
+ * section, or in one the payload has no exposure for, falls back to page views.
+ */
+export function elementCtr(
+  m: HeatmapModel,
+  e: HeatElement,
+): { ctr: number; seen: number } {
+  const seen =
+    (e.root && m.sections.find((s) => s.root === e.root)?.seenViews) || m.views;
+  return { ctr: seen ? Math.min(1, e.views / seen) : 0, seen };
 }
 
 const elementValue = (r: Row): HeatElementValue => ({
@@ -426,7 +537,7 @@ export interface PlacedBlock {
 }
 
 type ViewMessage =
-  | { t: "ready"; url?: string; anchors?: number }
+  | { t: "ready"; url?: string; anchors?: number; features: string[] }
   | {
       t: "placed";
       items: PlacedItem[];
@@ -441,26 +552,40 @@ type ViewMessage =
       x?: number;
       y?: number;
       pct?: number;
+      /** Share of views that scrolled this far, when the page has it in pixels. */
+      reach?: number;
     }
-  | { t: "select"; key: string };
+  | { t: "select"; key: string }
+  /** The reader flipped the switch the page shows in a window. */
+  | { t: "interact"; on: boolean }
+  /** The page is unloading: what the viewer shows no longer describes it. */
+  | { t: "leave" };
 
 /**
  * A message from the framed site, or null. Trust is the frame's window AND
- * the site's registered origin AND the protocol tag: a page that navigated
- * the frame elsewhere, or any other window, is ignored.
+ * one of the site's registered origins AND the protocol tag: a page that
+ * navigated the frame elsewhere, or any other window, is ignored.
  */
 export function readViewMessage(
   e: { source: unknown; origin: string; data: unknown },
   frame: unknown,
-  origin: string,
+  origins: readonly string[],
 ): ViewMessage | null {
-  if (!frame || e.source !== frame || e.origin !== origin) return null;
+  if (!frame || e.source !== frame || !origins.includes(e.origin)) return null;
   const d = e.data as Row | null;
   if (!d || typeof d !== "object" || d.dq !== "hm" || d.v !== VIEW_PROTOCOL)
     return null;
   switch (d.t) {
     case "ready":
-      return { t: "ready", url: str(d.url), anchors: num(d.anchors) };
+      return {
+        t: "ready",
+        url: str(d.url),
+        anchors: num(d.anchors),
+        // Optional messages the page's runtime understands; older ones send none.
+        features: Array.isArray(d.features)
+          ? d.features.filter((f): f is string => typeof f === "string")
+          : [],
+      };
     case "placed":
       return Array.isArray(d.items) && Array.isArray(d.blocks)
         ? (d as unknown as ViewMessage)
@@ -473,9 +598,14 @@ export function readViewMessage(
         x: typeof d.x === "number" ? d.x : undefined,
         y: typeof d.y === "number" ? d.y : undefined,
         pct: typeof d.pct === "number" ? d.pct : undefined,
+        reach: typeof d.reach === "number" ? d.reach : undefined,
       };
     case "select":
       return typeof d.key === "string" ? { t: "select", key: d.key } : null;
+    case "interact":
+      return typeof d.on === "boolean" ? { t: "interact", on: d.on } : null;
+    case "leave":
+      return { t: "leave" };
     default:
       return null;
   }
@@ -503,6 +633,7 @@ export function viewData(
     // The coordinate grid holds every click, not one type: only the "all" map uses it.
     grid: o.type === "all" ? m.grid : [],
     depth: m.scroll.map((r) => ({ depth: r.depth, views: r.views })),
+    depthPx: m.scrollPx,
     attention: m.attention,
     sections: m.sections.map((s) => ({
       root: s.root,

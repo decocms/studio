@@ -15,6 +15,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import { createMiddleware } from "hono/factory";
+import { z } from "zod";
 import { composeSandboxRef } from "@decocms/sandbox/provider";
 import type {
   SandboxProvider,
@@ -36,6 +37,7 @@ import { liveSandboxForBranch } from "../../tools/sandbox/live-sandbox-for-branc
 import { stampRuntimeIfAbsent } from "../../tools/thread/stamp-runtime-if-absent";
 import { getAgentSandboxProvider } from "../../sandbox/lifecycle";
 import { assertAiBudget } from "../../core/plan-feature-gate";
+import { callerMayReachProject } from "../../core/project-scope";
 import {
   getUserId,
   requireAuth,
@@ -57,22 +59,46 @@ import {
   contentClientForProjectRepo,
   repoErrorStatus,
   repoRateLimitRetryAfterMs,
+  type RepoContentClient,
 } from "@/git-providers";
 import { GitProviderError } from "../../git-providers/types";
 import {
+  BLOCKS_DELETED_ON_BASE,
+  BlocksDeletedOnBaseError,
+  DEFAULT_BRANCH_READ_ONLY,
+  DefaultBranchWriteError,
   repoGitDiff,
   repoGitDiscard,
   repoGitRebase,
   repoGitStatus,
+  withPendingDiff,
+  withPendingStatus,
 } from "../../decofile/git-compat";
+import {
+  commitPendingBlocks,
+  pendingFiles,
+  pendingVersion,
+} from "../../decofile/pending-blocks";
+import { coAuthorFromStudioContext } from "../../lib/co-author-identity";
+import type { PendingBranchScope } from "../../storage/decofile-pending-blocks";
 import {
   buildLoaderInvokeUrl,
   isCatalogLoaderResolveType,
   parseLoaderInvokeRequest,
 } from "../../lib/loader-invoke";
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
+import {
+  buildSiteMetaRequest,
+  isJsonContentType,
+  projectSiteSlug,
+  resolveSiteMetaTargets,
+  siteMetaResponseHeaders,
+} from "../../lib/site-meta-request";
+import { guardAgainstPrivateUrl } from "../../mcp-clients/url-security";
 import { sandboxContentHandler } from "../../sandbox/content-storage";
 import { projectPackagePath } from "../../hosted/blocks-major";
+import { resolvePullRequestMetaTarget } from "../../lib/pull-request-site-meta";
+import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import {
   GitPushAuthError,
   parseRepositoryBinding,
@@ -142,6 +168,11 @@ const CONTENT_RPC_MAX_BODY_BYTES = 8 * 1024 * 1024 + 64 * 1024;
 /** One daemon file call made for the content protocol. */
 const DAEMON_FILE_CALL_TIMEOUT_MS = 30_000;
 const PREVIEW_INVOKE_MAX_BODY_BYTES = 64 * 1024;
+/** `base` plus one resolution per conflicting block: never a large body. */
+const REBASE_MAX_BODY_BYTES = 64 * 1024;
+/** A TenantConfig (git/operator/application) or a `{ base }` / `{ filepaths }`
+ *  git request: a handful of strings, never a large body. */
+const SMALL_SANDBOX_REQUEST_MAX_BODY_BYTES = 64 * 1024;
 
 /**
  * Quick interactive file ops (read/write/mkdir/unlink/rename/glob) must fail
@@ -205,6 +236,17 @@ const resolveVmClaim = createMiddleware<VmEnv>(async (c, next) => {
   const virtualMcp = await ctx.storage.virtualMcps.findById(virtualMcpId);
   if (!virtualMcp || virtualMcp.organization_id !== organization.id) {
     return c.json({ error: "Virtual MCP not found" }, 404);
+  }
+  // A member whose role is scoped to some of the org's projects reaches only
+  // those projects' sandboxes, as the org's project tools enforce.
+  if (!(await callerMayReachProject(ctx, virtualMcpId))) {
+    return c.json(
+      {
+        error: "This project is outside your access",
+        code: "project_not_allowed",
+      },
+      403,
+    );
   }
 
   const projectRef = composeSandboxRef({
@@ -417,6 +459,20 @@ function fastPreviewGitError(c: Context<VmEnv>, err: unknown): Response {
         : { "Retry-After": String(Math.ceil(retryAfterMs / 1000)) }),
     });
   }
+  if (err instanceof DefaultBranchWriteError) {
+    return c.json(
+      { error: message, code: DEFAULT_BRANCH_READ_ONLY },
+      409,
+      SANDBOX_PROXY_CACHE_HEADERS,
+    );
+  }
+  if (err instanceof BlocksDeletedOnBaseError) {
+    return c.json(
+      { error: message, code: BLOCKS_DELETED_ON_BASE, blocks: err.blocks },
+      409,
+      SANDBOX_PROXY_CACHE_HEADERS,
+    );
+  }
   if (err instanceof RepoWriteConflict) {
     return c.json({ error: message }, 409, SANDBOX_PROXY_CACHE_HEADERS);
   }
@@ -433,22 +489,63 @@ function fastPreviewGitError(c: Context<VmEnv>, err: unknown): Response {
   return c.json({ error: message }, 502, SANDBOX_PROXY_CACHE_HEADERS);
 }
 
+/** Redirect hops `proxyPreviewUpstream` follows before giving up. */
+const PREVIEW_MAX_REDIRECTS = 5;
+
+/**
+ * The URL a preview redirect may be followed to, or `null` when it must not
+ * be. Only a same-origin `Location` qualifies: the origin was vetted (or
+ * derived from the authed claim) before the first request, and any other
+ * origin is a host nothing has checked.
+ */
+export function sameOriginRedirectTarget(
+  currentUrl: string,
+  location: string | null,
+): string | null {
+  if (!location) return null;
+  try {
+    const current = new URL(currentUrl);
+    const next = new URL(location, current);
+    return next.origin === current.origin ? next.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetches an upstream preview response and relays its body/status, mapping
  * both a failed fetch and a failed body read to the same 502 shape. Shared by
- * `preview-fetch` and `preview-invoke`, which otherwise repeated this
- * fetch-or-502 / text-or-502 dance verbatim.
+ * `preview-fetch`, `preview-invoke` and `catalog-invoke`.
+ *
+ * Redirects are followed by hand: a GET follows same-origin hops only, and any
+ * other method refuses them, so a preview cannot steer Studio's request to an
+ * address that was never vetted.
  */
 async function proxyPreviewUpstream(
   c: Context<VmEnv>,
   url: string,
   init?: RequestInit,
 ): Promise<Response> {
+  const isGet = !init?.method || init.method.toUpperCase() === "GET";
+  let currentUrl = url;
   let upstream: Response;
-  try {
-    upstream = await fetch(url, init);
-  } catch {
-    return c.json({ error: "Preview unreachable" }, 502);
+  for (let hop = 0; ; hop++) {
+    try {
+      upstream = await fetch(currentUrl, { ...init, redirect: "manual" });
+    } catch {
+      return c.json({ error: "Preview unreachable" }, 502);
+    }
+    if (upstream.status < 300 || upstream.status >= 400) break;
+
+    await upstream.body?.cancel();
+    const next =
+      isGet && hop < PREVIEW_MAX_REDIRECTS
+        ? sameOriginRedirectTarget(currentUrl, upstream.headers.get("location"))
+        : null;
+    if (!next) {
+      return c.json({ error: "Preview redirect not followed" }, 502);
+    }
+    currentUrl = next;
   }
 
   let text: string;
@@ -467,10 +564,70 @@ async function proxyPreviewUpstream(
   });
 }
 
+/** The session's branch, as the pending-saves store addresses it. */
+function fastPreviewPendingScope(c: Context<VmEnv>): PendingBranchScope {
+  const claim = c.get("vmClaim");
+  return {
+    organizationId: requireOrganization(c.var.studioContext).id,
+    virtualMcpId: claim.virtualMcpId,
+    branch: claim.branch,
+  };
+}
+
+/** The branch's pending saves with the file each one touches at `headSha`. */
+async function fastPreviewPendingFiles(
+  c: Context<VmEnv>,
+  client: RepoContentClient,
+  headSha: string,
+) {
+  const pending = await c.var.studioContext.storage.decofilePendingBlocks.list(
+    fastPreviewPendingScope(c),
+  );
+  const files = await pendingFiles(
+    client,
+    headSha,
+    projectPackagePath(c.get("vmClaim").virtualMcpMetadata),
+    pending,
+  );
+  return { pending, files };
+}
+
+/** `repoGitStatus` plus the saves held in Studio, as uncommitted work. */
+async function fastPreviewStatusPayload(
+  c: Context<VmEnv>,
+  client: RepoContentClient,
+) {
+  const status = await repoGitStatus(client, c.get("vmClaim").branch);
+  const { pending, files } = await fastPreviewPendingFiles(
+    c,
+    client,
+    status.headSha,
+  );
+  return withPendingStatus(
+    status,
+    files,
+    pendingVersion(status.headSha, pending),
+  );
+}
+
+/** `repoGitDiff` with the saves held in Studio as the new side. */
+async function fastPreviewDiffPayload(
+  c: Context<VmEnv>,
+  client: RepoContentClient,
+  base?: string,
+) {
+  const { branch } = c.get("vmClaim");
+  const diff = await repoGitDiff(client, branch, base);
+  const head = await client.getBranch(branch);
+  if (!head) return diff;
+  const { files } = await fastPreviewPendingFiles(c, client, head.sha);
+  return withPendingDiff(client, diff, files);
+}
+
 async function fastPreviewGitStatus(c: Context<VmEnv>): Promise<Response> {
   try {
     const client = await fastPreviewGitClient(c);
-    const status = await repoGitStatus(client, c.get("vmClaim").branch);
+    const status = await fastPreviewStatusPayload(c, client);
     return c.json(status, 200, SANDBOX_PROXY_CACHE_HEADERS);
   } catch (err) {
     return fastPreviewGitError(c, err);
@@ -510,10 +667,22 @@ export function withClaimGitLock<T>(
 // ---- Proxy helpers ----------------------------------------------------------
 
 /** Sandbox runtime responses must never be cached — 410 Gone was getting stuck in disk cache. */
+/** `POST …/git/rebase`: the base to sync onto, and per deleted block whether it comes back. */
+const rebaseBodySchema = z.object({
+  base: z.string().min(1).optional(),
+  resolutions: z.record(z.string(), z.enum(["restore", "drop"])).optional(),
+});
+
 const SANDBOX_PROXY_CACHE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
   Pragma: "no-cache",
 } as const;
+
+const smallSandboxRequestBodyLimit = bodyLimit({
+  maxSize: SMALL_SANDBOX_REQUEST_MAX_BODY_BYTES,
+  onError: (c) =>
+    c.json({ error: "Payload too large" }, 413, SANDBOX_PROXY_CACHE_HEADERS),
+});
 
 async function proxyDaemon(
   c: Context<VmEnv>,
@@ -780,12 +949,40 @@ export async function fetchDaemonJson<T>(
 
 // ---- Setup validation -------------------------------------------------------
 
+/** `?force` as a boolean, or null when it is neither absent nor recognised. */
+export function parseSetupForce(raw: string | undefined): boolean | null {
+  if (raw === undefined || raw === "0") return false;
+  if (raw === "1") return true;
+  return null;
+}
+
 const SETUP_STEPS = ["clone", "install", "start"] as const;
 type SetupStep = (typeof SETUP_STEPS)[number];
 
 function isSetupStep(value: string): value is SetupStep {
   return (SETUP_STEPS as readonly string[]).includes(value);
 }
+
+/**
+ * A sandbox-less session of a Blocks v8 site (its "Blocks v8 site" switch) has
+ * no git-shaped popover: its content lives on the hosted CMS
+ * (`/api/cms/:site`), so its `/git/*` routes answer 404 without reaching
+ * GitHub. A sandbox's own git (the daemon) and v7 sessions keep theirs.
+ */
+export const hostedV8GitGone = createMiddleware<VmEnv>(async (c, next) => {
+  const claim = c.get("vmClaim");
+  if (claim.runtime === "cms" && isBlocksV8Project(claim.virtualMcpMetadata)) {
+    return c.json(
+      {
+        error: "A Blocks v8 site's content is on the hosted CMS, not git",
+        code: "hosted_cms",
+      },
+      404,
+      SANDBOX_PROXY_CACHE_HEADERS,
+    );
+  }
+  return next();
+});
 
 // ---- Route factory ----------------------------------------------------------
 
@@ -794,6 +991,7 @@ export const createSandboxRoutes = () => {
 
   // Apply middleware to all sub-routes
   app.use("/:virtualMcpId/:branch/*", resolveVmClaim);
+  app.use("/:virtualMcpId/:branch/git/*", hostedV8GitGone);
 
   // -- File write/read (base64-encoded body) --------------------------------
   app.post("/:virtualMcpId/:branch/write", (c) =>
@@ -839,6 +1037,14 @@ export const createSandboxRoutes = () => {
     }),
   );
 
+  // One shell command, awaited: no stdin, no TTY, the daemon caps it at 120s.
+  app.post("/:virtualMcpId/:branch/bash", (c) =>
+    proxyDaemon(c, "/_sandbox/bash", {
+      forwardJsonBody: true,
+      signal: c.req.raw.signal,
+    }),
+  );
+
   // -- Script exec/kill -----------------------------------------------------
   app.post("/:virtualMcpId/:branch/exec/:script", async (c) => {
     const script = c.req.param("script");
@@ -880,7 +1086,7 @@ export const createSandboxRoutes = () => {
       redactRepoDir: true,
     }),
   );
-  app.put("/:virtualMcpId/:branch/config", (c) =>
+  app.put("/:virtualMcpId/:branch/config", smallSandboxRequestBodyLimit, (c) =>
     proxyDaemon(c, "/_sandbox/config", {
       method: "PUT",
       forwardJsonBody: true,
@@ -906,6 +1112,15 @@ export const createSandboxRoutes = () => {
         400,
       );
     }
+    // `?force=1` reaches the daemon as the step's body, where install and
+    // start each decide what it bypasses. Rejected rather than coerced when it
+    // is anything else: a `?force=true` read as false is an install that
+    // answers 200 and does nothing, which is the failure this flag exists to
+    // make impossible.
+    const force = parseSetupForce(c.req.query("force"));
+    if (force === null) {
+      return c.json({ error: 'force must be "1" or "0"' }, 400);
+    }
     // Pod-addressed means a pod that EXISTS. Without the liveness
     // check a sandbox-less session would proxy to a daemon that was never
     // provisioned and get a 410 where it used to get a clean 404.
@@ -923,12 +1138,20 @@ export const createSandboxRoutes = () => {
         SANDBOX_PROXY_CACHE_HEADERS,
       );
     }
-    // On "start", refresh the daemon's env from the virtual MCP's current
-    // `metadata.runtime.env`. The dev script inherits env at spawn time, so
-    // edits made after the last SANDBOX_START don't reach a running process
-    // unless we push the freshly-resolved env to /config before the
-    // orchestrator restarts it.
-    if (step === "start") {
+    // Before a step that ends in a dev spawn, refresh the daemon's env from
+    // the virtual MCP's current `metadata.runtime.env`. The dev script inherits
+    // env at spawn time, so edits made after the last SANDBOX_START don't reach
+    // a running process unless we push the freshly-resolved env to /config
+    // first.
+    //
+    // A FORCED install counts: it is the one that always stops the dev task,
+    // and the orchestrator cascades straight into the start that respawns it.
+    // An unforced one does not — it no-ops whenever the fingerprint matches,
+    // which is most of the time, and the push is not free either way: it mints
+    // the caller's secrets, answers 502 when one cannot be resolved, and an env
+    // that DID change is itself a transition the daemon restarts dev for. That
+    // is the healthy dev server this flag exists to stop tearing down.
+    if (step === "start" || (step === "install" && force)) {
       {
         const organization = requireOrganization(c.var.studioContext);
         const entries = readValidatedRuntimeEnv(claim.virtualMcpMetadata);
@@ -956,6 +1179,7 @@ export const createSandboxRoutes = () => {
       signal: c.req.raw.signal,
       map404to410: true,
       runner: podRunner,
+      jsonBody: JSON.stringify({ force }),
     });
   });
 
@@ -1014,30 +1238,31 @@ export const createSandboxRoutes = () => {
       ]),
     });
   });
-  app.post("/:virtualMcpId/:branch/git/diff", async (c) => {
-    const claim = c.get("vmClaim");
-    if (claim.runtime === "cms") {
-      try {
-        const body = (await c.req.json().catch(() => ({}))) as {
-          base?: string;
-        };
-        const client = await fastPreviewGitClient(c);
-        const diff = await repoGitDiff(client, claim.branch, body.base);
-        return c.json(diff, 200, SANDBOX_PROXY_CACHE_HEADERS);
-      } catch (err) {
-        return fastPreviewGitError(c, err);
+  app.post(
+    "/:virtualMcpId/:branch/git/diff",
+    smallSandboxRequestBodyLimit,
+    async (c) => {
+      const claim = c.get("vmClaim");
+      if (claim.runtime === "cms") {
+        try {
+          const body = (await c.req.json().catch(() => ({}))) as {
+            base?: string;
+          };
+          const client = await fastPreviewGitClient(c);
+          const diff = await fastPreviewDiffPayload(c, client, body.base);
+          return c.json(diff, 200, SANDBOX_PROXY_CACHE_HEADERS);
+        } catch (err) {
+          return fastPreviewGitError(c, err);
+        }
       }
-    }
-    return proxyDaemon(c, "/_sandbox/git/diff", {
-      forwardJsonBody: true,
-      map404to410: true,
-    });
-  });
+      return proxyDaemon(c, "/_sandbox/git/diff", {
+        forwardJsonBody: true,
+        map404to410: true,
+      });
+    },
+  );
   app.post("/:virtualMcpId/:branch/git/publish", async (c) => {
-    // Sandbox-less: every save is already a commit on the remote branch, so
-    // "sync local work" has nothing to do. Answering OK keeps the publish
-    // dialog's flow (push → rebase → PR/merge via the GitHub connection)
-    // working with no working tree behind it.
+    // Sandbox-less: "sync local work" only commits the saves held in Studio.
     //
     // Deliberately does NOT flush a coding session's pod on the same branch:
     // the daemon's publish commits its ENTIRE working tree, while the gate that
@@ -1045,8 +1270,26 @@ export const createSandboxRoutes = () => {
     // flushing would push unreviewed code past a `smart`/`code-review` policy.
     // A teammate's unpushed work staying invisible here is a pre-existing blind
     // spot, and the honest fix is to widen the GATE, not to widen the push.
-    if (c.get("vmClaim").runtime === "cms") {
-      return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
+    const publishClaim = c.get("vmClaim");
+    if (publishClaim.runtime === "cms") {
+      return withClaimGitLock(publishClaim.claimName, async () => {
+        try {
+          const client = await fastPreviewGitClient(c);
+          await commitPendingBlocks(
+            c.var.studioContext.storage.decofilePendingBlocks,
+            fastPreviewPendingScope(c),
+            {
+              client,
+              branch: publishClaim.branch,
+              packagePath: projectPackagePath(publishClaim.virtualMcpMetadata),
+              coAuthor: coAuthorFromStudioContext(c.var.studioContext),
+            },
+          );
+          return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
+        } catch (err) {
+          return fastPreviewGitError(c, err);
+        }
+      });
     }
     const runner = requireRunner(c);
     if (runner instanceof Response) return runner;
@@ -1087,86 +1330,133 @@ export const createSandboxRoutes = () => {
       });
     });
   });
-  app.post("/:virtualMcpId/:branch/git/discard", async (c) => {
-    const claim = c.get("vmClaim");
-    if (claim.runtime === "cms") {
-      // No working tree: discarding a COMMITTED change is itself a commit.
-      return withClaimGitLock(claim.claimName, async () => {
-        const body = (await c.req.json().catch(() => ({}))) as {
-          filepaths?: unknown;
-        };
-        const filepaths = Array.isArray(body.filepaths)
-          ? body.filepaths.filter((p): p is string => typeof p === "string")
-          : [];
-        if (filepaths.length === 0) {
-          return c.json(
-            { error: "filepaths is required" },
-            400,
-            SANDBOX_PROXY_CACHE_HEADERS,
-          );
-        }
-        try {
-          const client = await fastPreviewGitClient(c);
-          await repoGitDiscard(client, claim.branch, filepaths);
-          return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
-        } catch (err) {
-          const status =
-            repoErrorStatus(err) === 409 || err instanceof RepoWriteConflict
-              ? 409
-              : 502;
-          const message = err instanceof Error ? err.message : String(err);
-          return c.json(
-            { error: message },
-            status,
-            SANDBOX_PROXY_CACHE_HEADERS,
-          );
-        }
-      });
-    }
-    return withClaimGitLock(claim.claimName, () =>
-      proxyDaemon(c, "/_sandbox/git/discard", {
-        forwardJsonBody: true,
-        map404to410: true,
-      }),
-    );
-  });
-  app.post("/:virtualMcpId/:branch/git/rebase", async (c) => {
-    const claim = c.get("vmClaim");
-    if (claim.runtime === "cms") {
-      return withClaimGitLock(claim.claimName, async () => {
-        try {
+  app.post(
+    "/:virtualMcpId/:branch/git/discard",
+    smallSandboxRequestBodyLimit,
+    async (c) => {
+      const claim = c.get("vmClaim");
+      if (claim.runtime === "cms") {
+        // No working tree: discarding a COMMITTED change is itself a commit.
+        return withClaimGitLock(claim.claimName, async () => {
           const body = (await c.req.json().catch(() => ({}))) as {
-            base?: string;
+            filepaths?: unknown;
           };
-          const client = await fastPreviewGitClient(c);
-          const base = body.base ?? (await client.getDefaultBranch());
-          await repoGitRebase(client, claim.branch, base);
-          return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
-        } catch (err) {
-          return fastPreviewGitError(c, err);
-        }
-      });
-    }
-    const runner = requireRunner(c);
-    if (runner instanceof Response) return runner;
-
-    const { claimName } = c.get("vmClaim");
-    const ctx = c.var.studioContext;
-
-    return withClaimGitLock(claimName, async () => {
-      try {
-        await patchSandboxOperator(ctx, runner, claimName);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return c.json({ error: message }, 502, SANDBOX_PROXY_CACHE_HEADERS);
+          const filepaths = Array.isArray(body.filepaths)
+            ? body.filepaths.filter((p): p is string => typeof p === "string")
+            : [];
+          if (filepaths.length === 0) {
+            return c.json(
+              { error: "filepaths is required" },
+              400,
+              SANDBOX_PROXY_CACHE_HEADERS,
+            );
+          }
+          try {
+            const client = await fastPreviewGitClient(c);
+            // A held save is discarded by dropping it; a committed one below.
+            const head = await client.getBranch(claim.branch);
+            if (head) {
+              const { files } = await fastPreviewPendingFiles(
+                c,
+                client,
+                head.sha,
+              );
+              const wanted = new Set(filepaths);
+              await c.var.studioContext.storage.decofilePendingBlocks.deleteKeys(
+                fastPreviewPendingScope(c),
+                files
+                  .filter((f) => wanted.has(f.path))
+                  .map((f) => f.block.blockKey),
+              );
+            }
+            await repoGitDiscard(client, claim.branch, filepaths);
+            return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
+          } catch (err) {
+            if (err instanceof DefaultBranchWriteError) {
+              return fastPreviewGitError(c, err);
+            }
+            const status =
+              repoErrorStatus(err) === 409 || err instanceof RepoWriteConflict
+                ? 409
+                : 502;
+            const message = err instanceof Error ? err.message : String(err);
+            return c.json(
+              { error: message },
+              status,
+              SANDBOX_PROXY_CACHE_HEADERS,
+            );
+          }
+        });
       }
+      return withClaimGitLock(claim.claimName, () =>
+        proxyDaemon(c, "/_sandbox/git/discard", {
+          forwardJsonBody: true,
+          map404to410: true,
+        }),
+      );
+    },
+  );
+  app.post(
+    "/:virtualMcpId/:branch/git/rebase",
+    bodyLimit({
+      maxSize: REBASE_MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json(
+          { error: "Payload too large" },
+          413,
+          SANDBOX_PROXY_CACHE_HEADERS,
+        ),
+    }),
+    async (c) => {
+      const claim = c.get("vmClaim");
+      if (claim.runtime === "cms") {
+        return withClaimGitLock(claim.claimName, async () => {
+          try {
+            const parsed = rebaseBodySchema.safeParse(
+              await c.req.json().catch(() => ({})),
+            );
+            if (!parsed.success) {
+              return c.json(
+                { error: "Invalid body", details: parsed.error.issues },
+                400,
+                SANDBOX_PROXY_CACHE_HEADERS,
+              );
+            }
+            const client = await fastPreviewGitClient(c);
+            const base = parsed.data.base ?? (await client.getDefaultBranch());
+            await repoGitRebase(
+              client,
+              claim.branch,
+              base,
+              parsed.data.resolutions,
+            );
+            return c.json({ ok: true }, 200, SANDBOX_PROXY_CACHE_HEADERS);
+          } catch (err) {
+            return fastPreviewGitError(c, err);
+          }
+        });
+      }
+      const runner = requireRunner(c);
+      if (runner instanceof Response) return runner;
 
-      return proxyDaemon(c, "/_sandbox/git/rebase", {
-        forwardJsonBody: true,
-        map404to410: true,
+      const { claimName } = c.get("vmClaim");
+      const ctx = c.var.studioContext;
+
+      return withClaimGitLock(claimName, async () => {
+        try {
+          await patchSandboxOperator(ctx, runner, claimName);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return c.json({ error: message }, 502, SANDBOX_PROXY_CACHE_HEADERS);
+        }
+
+        return proxyDaemon(c, "/_sandbox/git/rebase", {
+          forwardJsonBody: true,
+          map404to410: true,
+        });
       });
-    });
-  });
+    },
+  );
   // Smart-review judge: the client sends the full publish payload (status +
   // combined diff) and the cheap "fast" model tier decides whether the changes
   // need PR review. Backfills status/diff from the daemon when omitted. On any
@@ -1236,8 +1526,8 @@ export const createSandboxRoutes = () => {
                 await (async () => {
                   const client = await fastPreviewGitClient(c);
                   return Promise.all([
-                    repoGitStatus(client, claim.branch),
-                    repoGitDiff(client, claim.branch),
+                    fastPreviewStatusPayload(c, client),
+                    fastPreviewDiffPayload(c, client),
                   ]);
                 })();
         // The only route under /sandbox that spends real money: one model call
@@ -1398,6 +1688,12 @@ export const createSandboxRoutes = () => {
       if (!previewUrl) {
         return c.json({ error: "Preview not available" }, 502);
       }
+      // Without a runner the origin is project metadata any editor can set,
+      // so it gets the same private-network check as `site-meta`.
+      if (!runner) {
+        const blocked = await guardAgainstPrivateUrl(previewUrl);
+        if (blocked) return c.json({ error: blocked }, 403);
+      }
 
       let body: unknown;
       try {
@@ -1429,6 +1725,102 @@ export const createSandboxRoutes = () => {
       });
     },
   );
+
+  // The deployed site's schema, for the CMS's last-resort meta source. The
+  // edge rejects `/live/_meta` on public hosts without the admin token, which
+  // only Studio holds, so the browser cannot read it directly.
+  app.get("/:virtualMcpId/:branch/site-meta", async (c) => {
+    const {
+      virtualMcpId: projectId,
+      virtualMcpMetadata: metadata,
+      connectionIds,
+      branch,
+    } = c.get("vmClaim");
+    const organizationId = requireOrganization(c.var.studioContext).id;
+    const siteSlug = projectSiteSlug(metadata);
+    const orgOwnsSite = siteSlug
+      ? await c.var.studioContext.storage.orgSites.isOwnedBy(
+          siteSlug,
+          organizationId,
+        )
+      : false;
+    // A pull request draft's preview runs its code: its schema before production's.
+    const pullRequestTarget = await resolvePullRequestMetaTarget(
+      c.var.studioContext,
+      {
+        organizationId,
+        projectId,
+        metadata,
+        connectionIds,
+        branch,
+        siteSlug,
+        orgOwnsSite,
+      },
+    );
+    const targets = [
+      ...(pullRequestTarget ? [pullRequestTarget] : []),
+      ...resolveSiteMetaTargets(metadata, orgOwnsSite),
+    ];
+    if (targets.length === 0) {
+      return c.json(
+        { error: "Project has no preview server configured" },
+        404,
+        SANDBOX_PROXY_CACHE_HEADERS,
+      );
+    }
+
+    let lastStatus = 404;
+    for (const target of targets) {
+      const request = buildSiteMetaRequest({
+        target,
+        ifNoneMatch: c.req.header("if-none-match"),
+        adminToken: process.env.DECO_SITE_ADMIN_TOKEN,
+      });
+      const blocked = await guardAgainstPrivateUrl(request.url);
+      if (blocked) {
+        return c.json({ error: blocked }, 403, SANDBOX_PROXY_CACHE_HEADERS);
+      }
+
+      let upstream: Response;
+      try {
+        upstream = await fetch(request.url, {
+          headers: request.headers,
+          redirect: "manual",
+          signal: AbortSignal.any([
+            c.req.raw.signal,
+            AbortSignal.timeout(30_000),
+          ]),
+        });
+      } catch {
+        // A host that times out is not retried elsewhere, so the wait stays bounded.
+        return c.json(
+          { error: "Site unreachable" },
+          502,
+          SANDBOX_PROXY_CACHE_HEADERS,
+        );
+      }
+
+      const headers = siteMetaResponseHeaders(upstream.headers);
+      if (upstream.status === 304) {
+        await upstream.body?.cancel();
+        return new Response(null, { status: 304, headers });
+      }
+      if (
+        upstream.ok &&
+        isJsonContentType(upstream.headers.get("content-type"))
+      ) {
+        return new Response(upstream.body, { status: 200, headers });
+      }
+      // Redirects are not followed: they would leave the project's origin.
+      await upstream.body?.cancel();
+      lastStatus = upstream.status;
+    }
+    return c.json(
+      { error: `Site answered ${lastStatus} without a schema` },
+      lastStatus === 404 ? 404 : 502,
+      SANDBOX_PROXY_CACHE_HEADERS,
+    );
+  });
 
   return app;
 };

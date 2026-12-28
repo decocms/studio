@@ -15,7 +15,7 @@ export const projects = {
   "projects.card.updated": "Updated {time}",
 
   // Empty state
-  "projects.empty.title": "Your commerce, one project at a time",
+  "projects.empty.title": "Your business, one project at a time",
   "projects.empty.description":
     "A site, an app, a store. Each one keeps its own connections, report and board.",
   "projects.empty.readOnly": "Ask an admin to create the first project.",
@@ -63,14 +63,13 @@ export const projects = {
   "projects.identity.storeUrlDescription":
     "The live storefront. Reports run against this address.",
   "projects.apps.reports": "Report",
+  "projects.apps.blog": "Blog",
   "projects.apps.siteEditor": "Site editor",
   "projects.apps.assets": "Assets",
   "projects.apps.releases": "Releases",
   "projects.apps.hosting": "Hosting",
   "projects.apps.e2e": "End-to-end tests",
-  "projects.apps.analytics": "Analytics",
-  "projects.apps.cdn": "Monitor",
   "projects.apps.automations": "Automations",
-  "projects.apps.experiments": "Experiments",
   "projects.apps.calendar": "Calendar",
+  "projects.apps.experiments": "Experiments",
 } as const;

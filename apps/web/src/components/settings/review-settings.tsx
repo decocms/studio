@@ -5,14 +5,18 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
 import {
+  BookOpen01,
   Coins01,
   Columns02,
   Cube01,
   FileSearch02,
   GitBranch01,
+  Flag01,
+  GitCommit,
   GitMerge,
   Microphone01,
   LayoutAlt01,
+  PackagePlus,
   Pilcrow01,
   SearchLg,
   Stars02,
@@ -381,18 +385,6 @@ export function ChatSettings() {
     <SettingsSection title={t("settings.agentTools.chatRuntimeSection")}>
       <SettingsCard>
         <FlagToggle
-          flag="chat_harness_sandbox_only"
-          icon={<Terminal size={16} />}
-          titleKey="settings.agentTools.chatHarnessSandboxOnlyTitle"
-          descriptionKey="settings.agentTools.chatHarnessSandboxOnlyDescription"
-        />
-        <FlagToggle
-          flag="coding_agents_claude_code"
-          icon={<Terminal size={16} />}
-          titleKey="settings.agentTools.codingAgentsClaudeCodeTitle"
-          descriptionKey="settings.agentTools.codingAgentsClaudeCodeDescription"
-        />
-        <FlagToggle
           flag="chat_harness_codex"
           icon={<Terminal size={16} />}
           titleKey="settings.agentTools.chatHarnessCodexTitle"
@@ -410,17 +402,41 @@ export function ChatSettings() {
 }
 
 /**
- * What the blog is, for this org: whether writers reach for the built-in post
- * blocks or only the site's own, and whether the agentic half exists at all.
+ * What the blog is, for this org: where it is edited, whether writers reach for
+ * the built-in post blocks or only the site's own, and whether the agentic half
+ * exists at all.
  *
  * One section rather than two. They are both answers to "how does this org
  * blog", and a heading per toggle makes the page read like a changelog.
  */
+/** The Plan page: the store goal and the business-case composer. */
+export function PlanSettings() {
+  const t = useT();
+  return (
+    <SettingsSection title={t("settings.plan.sectionTitle")}>
+      <SettingsCard>
+        <FlagToggle
+          flag="plan_goals_enabled"
+          icon={<Flag01 size={16} />}
+          titleKey="settings.plan.goalsTitle"
+          descriptionKey="settings.plan.goalsDescription"
+        />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 export function BlogSettings() {
   const t = useT();
   return (
     <SettingsSection title={t("settings.blog.sectionTitle")}>
       <SettingsCard>
+        <FlagToggle
+          flag="blog_view_enabled"
+          icon={<BookOpen01 size={16} />}
+          titleKey="settings.blogView.title"
+          descriptionKey="settings.blogView.description"
+        />
         <FlagToggle
           flag="blog_ai_enabled"
           icon={<Stars02 size={16} />}
@@ -439,10 +455,20 @@ export function BlogSettings() {
 }
 
 /**
- * Which blocks editor the org's members get. Not a `FlagToggle`: any member may
- * switch it (ORGANIZATION_BLOCKS_EDITOR_SET), not only org:manage holders.
+ * Which blocks editor the org's members get, and what the editor may do.
+ *
+ * The editor switch is not a `FlagToggle`: any member may change it
+ * (ORGANIZATION_BLOCKS_EDITOR_SET), not only org:manage holders. The rest are
+ * org flags, written through ORGANIZATION_SETTINGS_UPDATE, so they are shown
+ * only to a member who can actually save them — a switch whose every click
+ * ends in a permission error reads as broken.
  */
-export function BlocksEditorSettings() {
+export function BlocksEditorSettings({
+  manageable = false,
+}: {
+  /** The viewer holds `org:manage`, so the org-flag switches can save. */
+  manageable?: boolean;
+}) {
   const t = useT();
   // The org's own choice, not one site's editor (v8 sites always get it).
   const enabled = useOrgFlag("new_blocks_editor");
@@ -468,12 +494,28 @@ export function BlocksEditorSettings() {
             />
           }
         />
-        <FlagToggle
-          flag="multi_app_preview"
-          icon={<Columns02 size={16} />}
-          titleKey="settings.multiAppPreview.title"
-          descriptionKey="settings.multiAppPreview.description"
-        />
+        {manageable && (
+          <>
+            <FlagToggle
+              flag="site_apps_install_enabled"
+              icon={<PackagePlus size={16} />}
+              titleKey="settings.siteAppsInstall.title"
+              descriptionKey="settings.siteAppsInstall.description"
+            />
+            <FlagToggle
+              flag="multi_app_preview"
+              icon={<Columns02 size={16} />}
+              titleKey="settings.multiAppPreview.title"
+              descriptionKey="settings.multiAppPreview.description"
+            />
+            <FlagToggle
+              flag="cms_auto_commit"
+              icon={<GitCommit size={16} />}
+              titleKey="settings.cmsAutoCommit.title"
+              descriptionKey="settings.cmsAutoCommit.description"
+            />
+          </>
+        )}
       </SettingsCard>
     </SettingsSection>
   );

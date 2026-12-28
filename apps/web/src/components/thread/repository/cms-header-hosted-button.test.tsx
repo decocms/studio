@@ -13,7 +13,6 @@ import type { TFunction } from "@/i18n/use-t.ts";
 import {
   hostedCmsHeaderButton,
   hostedHeaderState,
-  hostedReleaseBehindMain,
   selectCmsHeaderButton,
   type SelectCmsHeaderButtonInput,
 } from "./cms-panel-state";
@@ -79,7 +78,7 @@ const STATES: Record<string, Partial<SelectCmsHeaderButtonInput>> = {
     pr: openPr,
     reviews: reviews({ mergeableState: "blocked" }),
   },
-  reviewAndPublish: { branch: ready({ aheadOfBase: 1 }) },
+  reviewChanges: { branch: ready({ aheadOfBase: 1 }) },
   getLatest: { branch: ready({ behindBase: 2 }) },
   upToDate: {},
 };
@@ -142,21 +141,21 @@ describe("hosted v8 header button", () => {
     );
   });
 
-  test("with unpublished work, Review & Publish has no chevron", () => {
-    const selected = select(STATES.reviewAndPublish ?? {});
+  test("with unpublished work, Review changes has no chevron", () => {
+    const selected = select(STATES.reviewChanges ?? {});
     // The item a hosted draft used to filter out by hand.
     expect(selected.menu.map((item) => item.key)).toEqual(["request-approval"]);
     const view = renderHeaderButton(hostedCmsHeaderButton(selected));
     const primary = view.getByRole("button", {
-      name: en["thread.cmsActions.reviewAndPublish"],
+      name: en["thread.cmsActions.reviewChanges"],
     });
     // Only its own label: nothing else reserves width.
-    expect(primary.textContent).toBe(en["thread.cmsActions.reviewAndPublish"]);
+    expect(primary.textContent).toBe(en["thread.cmsActions.reviewChanges"]);
     expect(view.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 
   test("v7 keeps the split button and its menu", () => {
-    const view = renderHeaderButton(select(STATES.reviewAndPublish ?? {}));
+    const view = renderHeaderButton(select(STATES.reviewChanges ?? {}));
     const trigger = view.getByRole("button", { name: "More actions" });
     expect(trigger).toBeInTheDocument();
     expect(trigger).not.toBeDisabled();
@@ -188,7 +187,7 @@ describe("hosted v8 header state (changes.list, never git)", () => {
     );
   };
 
-  test("listed changes are the count: Review & Publish", () => {
+  test("listed changes are the count: Review 2 changes", () => {
     expect(hostedHeaderState(list(["Home", "Footer"]), "draft-1")).toEqual({
       branchMeta: {
         kind: "ready",
@@ -202,14 +201,15 @@ describe("hosted v8 header state (changes.list, never git)", () => {
       },
       publishableChangeCount: 2,
     });
-    expect(button(["Home", "Footer"]).label).toBe(
-      en["thread.cmsActions.reviewAndPublish"],
+    expect(button(["Home", "Footer"]).label).toBe("Review 2 changes");
+    expect(button(["Home"]).label).toBe(
+      en["thread.cmsActions.reviewChangesOne"],
     );
   });
 
   test("no changes: nothing to publish, and nothing to get", () => {
     const empty = button([]);
-    expect(empty.label).not.toBe(en["thread.cmsActions.reviewAndPublish"]);
+    expect(empty.label).not.toBe(en["thread.cmsActions.reviewChanges"]);
     expect(empty.menu).toEqual([]);
   });
 
@@ -221,77 +221,16 @@ describe("hosted v8 header state (changes.list, never git)", () => {
   });
 });
 
-/**
- * A Publish whose release failed, its "Try again" toast gone (a reload,
- * another editor): the draft lists nothing (its changes are on main), but
- * visitors still see an older release. The header says so calmly and offers
- * Publish, which makes main live; v7 and a v8 sandbox never read it.
- */
-describe("hosted v8 header: saved but not live yet", () => {
-  const page = (current: string | null, commits: string[]) => ({
-    current: current
-      ? { revision: current, schemaHash: "h", publishedAt: "t" }
-      : null,
-    commits: commits.map((sha) => ({ sha })),
-  });
-
-  test("behind only when latest.json names one of main's earlier commits", () => {
-    expect(hostedReleaseBehindMain(page("m1", ["m2", "m1"]))).toBe(true);
-    expect(hostedReleaseBehindMain(page("m2", ["m2", "m1"]))).toBe(false);
-    // Never published from Studio: its own build is what visitors see.
-    expect(hostedReleaseBehindMain(page(null, ["m2"]))).toBe(false);
-    expect(hostedReleaseBehindMain(page("m1", []))).toBe(false);
-    // The commit listing lags a Publish that just made m3 live: not behind,
-    // so a successful Publish never flashes "Not live yet".
-    expect(hostedReleaseBehindMain(page("m3", ["m2", "m1"]))).toBe(false);
-    // Not read yet: nothing is said.
-    expect(hostedReleaseBehindMain(undefined)).toBe(false);
-  });
-
-  const hostedEmpty = (notLive: boolean, over = {}) =>
-    hostedCmsHeaderButton(
-      select({ branch: ready(), publishableChangeCount: 0, ...over }),
-      { notLive, t },
+/** A publish is live once it answers: nothing listed is Up to date. */
+describe("hosted v8 header: nothing listed", () => {
+  test("nothing listed: Up to date, with no menu", () => {
+    const button = hostedCmsHeaderButton(
+      select({ branch: ready(), publishableChangeCount: 0 }),
     );
-
-  test("nothing listed and behind: Not live yet, with Publish", () => {
-    const button = hostedEmpty(true);
-    expect(button).toEqual({
-      label: en["thread.publishPopover.publish"],
-      action: "publish",
-      variant: "brand",
-      tooltip: en["thread.cmsActions.notLiveTooltip"],
-      status: en["thread.cmsActions.notLive"],
-      menu: [],
-    });
-    expect(en["thread.cmsActions.notLive"]).toBe("Not live yet");
-    const view = renderHeaderButton(button);
-    expect(
-      view.getByRole("button", { name: en["thread.publishPopover.publish"] }),
-    ).not.toBeDisabled();
-  });
-
-  test("live: Up to date, as before", () => {
-    const button = hostedEmpty(false);
     expect(button.label).toBe(en["thread.headerActions.upToDate"]);
     expect(button.action).toBeUndefined();
     expect(button.status).toBeUndefined();
-  });
-
-  test("a busy state or listed changes win over Not live yet", () => {
-    expect(hostedEmpty(true, { saving: true }).label).toBe(
-      en["thread.headerActions.saving"],
-    );
-    expect(hostedEmpty(true, { publishing: true }).label).toBe(
-      en["thread.cmsActions.publishing"],
-    );
-    expect(hostedEmpty(true, { loading: true }).status).toBeUndefined();
-    const listed = hostedCmsHeaderButton(
-      select({ branch: ready({ aheadOfBase: 1 }), publishableChangeCount: 1 }),
-      { notLive: true, t },
-    );
-    expect(listed.label).toBe(en["thread.cmsActions.reviewAndPublish"]);
-    expect(listed.status).toBeUndefined();
+    expect(button.menu).toEqual([]);
   });
 
   test("v7 and a v8 sandbox (not hosted) keep main's Up to date", () => {

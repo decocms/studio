@@ -101,6 +101,14 @@ export const MONITORING_LOG_TYPE_LLM_CALL = "llm_call";
 /** Connection ID used for all LLM calls emitted by Decopilot. */
 export const DECOPILOT_CONNECTION_ID = "decopilot";
 
+/**
+ * Connection ID for LLM calls the AI service (the Plan engine's store
+ * diagnosis) makes on the org's behalf. It is the distinguishing marker that
+ * lets Studio monitoring separate AI-service spend from Decopilot and MCP
+ * tool-call spend — the same role `connection_id` already plays for Decopilot.
+ */
+export const AI_SERVICE_CONNECTION_ID = "ai-service";
+
 /** Minimal log-record-like input for conversion. */
 export interface LogRecordInput {
   id: string;

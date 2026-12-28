@@ -9,6 +9,10 @@ on:
       # fix there ships nothing without a rebuild. The version gate below still
       # applies: bump packages/sandbox/package.json or the tag is reused.
       - "packages/harness-runner/**"
+      # So are the `decocms` CLI and its skill.
+      - "apps/api/src/cli.ts"
+      - "apps/api/src/cli/**"
+      - "apps/api/plugin/**"
   workflow_dispatch:
 
 # One release at a time, in push order. A merge and the bot's version bump
@@ -121,6 +125,37 @@ jobs:
         if: steps.tag-check.outputs.exists != 'true'
         uses: docker/setup-buildx-action@v3
 
+      # The smoke build below loads a multi-GB image into the local daemon on
+      # top of the builder's cache, and the multi-arch push follows on the same
+      # runner; the preinstalled toolchains are what stand in the way.
+      - name: Free disk space
+        if: steps.tag-check.outputs.exists != 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # Smoke-test the amd64 image before anything is pushed. Loaded into the
+      # local daemon only; the push below reuses these amd64 layers from the
+      # same builder, so it adds just the arm64 build.
+      - name: Build the amd64 image for the smoke test
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./packages/sandbox
+          file: ./packages/sandbox/image/Dockerfile
+          load: true
+          tags: studio-sandbox-go:smoke
+          build-args: |
+            STUDIO_SANDBOX_IMAGE_VERSION=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          platforms: linux/amd64
+
+      - name: Smoke-test the image
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: ./.github/actions/sandbox-smoke
+        with:
+          image: studio-sandbox-go:smoke
+
       - name: Build and push Docker image
         id: build
         if: steps.tag-check.outputs.exists != 'true'
@@ -131,6 +166,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Read back by the harness runner, which records it with every run.
+          build-args: |
+            STUDIO_SANDBOX_IMAGE_VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Multi-arch to match every sibling image (Studio API, orgfs-sidecar,
@@ -273,23 +311,21 @@ jobs:
     # packages/sandbox that reuse the existing tag).
     if: needs.build-push.result == 'success' && needs.build-push.outputs.image-exists != 'true'
     runs-on: ubuntu-latest
-    # Reuses DEPLOY_REPO_TOKEN — the decobot machine-user PAT (admin on
-    # decocms/deco-apps-cd), same token release-studio uses. The bump is a
-    # convenience and must never red the release: absent token → no-op, job passes.
-    env:
-      DISPATCH_TOKEN: ${{ secrets.DEPLOY_REPO_TOKEN }}
     steps:
-      - name: Skip notice (dispatch token not configured)
-        if: env.DISPATCH_TOKEN == ''
-        run: echo "::notice::DEPLOY_REPO_TOKEN not set — skipping the deco-apps-cd bump."
+      - name: Generate deco-apps-cd token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_APP_PRIVATE_KEY }}
+          owner: decocms
+          repositories: deco-apps-cd
       - name: Dispatch image-bump to deco-apps-cd
-        if: env.DISPATCH_TOKEN != ''
         uses: peter-evans/repository-dispatch@v3
         with:
-          token: ${{ secrets.DEPLOY_REPO_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
           repository: decocms/deco-apps-cd
           event-type: image-bump
           client-payload: '{"version": "${{ needs.build-push.outputs.version }}", "repository": "decocms/studio/studio-sandbox-go", "files": ["apps/studio-sandbox-stg/values.yaml", "apps/studio-sandbox-prod/values.yaml"]}'
       - name: Summary
-        if: env.DISPATCH_TOKEN != ''
         run: echo "Dispatched \`image-bump\` (studio-sandbox-go ${{ needs.build-push.outputs.version }}) to decocms/deco-apps-cd" >> "$GITHUB_STEP_SUMMARY"

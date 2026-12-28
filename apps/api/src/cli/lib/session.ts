@@ -9,6 +9,9 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+/** Studio the CLI talks to when no `--target` is given. */
+export const DEFAULT_TARGET = "https://studio.decocms.com";
+
 export interface Session {
   /** OAuth issuer / decocms target (e.g. https://studio.decocms.com). */
   target: string;
@@ -24,6 +27,11 @@ export interface Session {
   expiresAt?: number;
   /** ISO timestamp when this session was minted. */
   createdAt: string;
+  /**
+   * A token per org slug, used instead of `accessToken` for requests to that
+   * org. Only a Studio sandbox run's session has it.
+   */
+  orgTokens?: Record<string, { accessToken: string; expiresAt?: number }>;
 }
 
 /**
@@ -50,7 +58,7 @@ async function readSessionFile(path: string): Promise<Session | null> {
     const raw = await readFile(path, "utf8");
     const parsed = JSON.parse(raw) as unknown;
     if (!isSession(parsed)) return null;
-    return parsed;
+    return withValidOrgTokens(parsed);
   } catch {
     return null;
   }
@@ -69,9 +77,10 @@ async function listSessionPaths(dataDir: string): Promise<string[]> {
 }
 
 /**
- * Reads the host-keyed session for `target`. With no `target`, returns the
- * first host-keyed session on disk for target-agnostic callers like `whoami`
- * and `logout`.
+ * Reads the host-keyed session for `target`. With no `target`, prefers the
+ * default studio's session, then falls back to the first host-keyed session
+ * on disk. Without the preference, a stale session for another host (e.g. a
+ * local dev studio) that sorts first would shadow a valid prod login.
  */
 export async function readSession(
   dataDir: string,
@@ -80,6 +89,8 @@ export async function readSession(
   if (target) {
     return readSessionFile(sessionPath(dataDir, target));
   }
+  const preferred = await readSessionFile(sessionPath(dataDir, DEFAULT_TARGET));
+  if (preferred) return preferred;
   for (const path of await listSessionPaths(dataDir)) {
     const session = await readSessionFile(path);
     if (session) return session;
@@ -116,6 +127,47 @@ export async function clearSession(
   for (const path of await listSessionPaths(dataDir)) {
     await rm(path, { force: true });
   }
+}
+
+/** The token for requests to `org`: its own when the session has one, else `accessToken`. */
+export function accessTokenFor(session: Session, org: string | undefined) {
+  const own =
+    org !== undefined &&
+    session.orgTokens &&
+    Object.hasOwn(session.orgTokens, org)
+      ? session.orgTokens[org]
+      : undefined;
+  return own?.accessToken ?? session.accessToken;
+}
+
+/**
+ * Drops `orgTokens` entries that are not a token, and the field when it is not
+ * a map: a bad entry falls back to `accessToken` instead of failing the load.
+ */
+function withValidOrgTokens(session: Session): Session {
+  const { orgTokens, ...rest } = session;
+  if (orgTokens === undefined) return session;
+  if (!orgTokens || typeof orgTokens !== "object" || Array.isArray(orgTokens)) {
+    return rest;
+  }
+  const valid = Object.entries(orgTokens as Record<string, unknown>).flatMap(
+    ([org, entry]) => {
+      if (!entry || typeof entry !== "object") return [];
+      const { accessToken, expiresAt } = entry as Record<string, unknown>;
+      if (typeof accessToken !== "string" || accessToken === "") return [];
+      return [
+        [
+          org,
+          typeof expiresAt === "number"
+            ? { accessToken, expiresAt }
+            : { accessToken },
+        ] as const,
+      ];
+    },
+  );
+  return valid.length > 0
+    ? { ...rest, orgTokens: Object.fromEntries(valid) }
+    : rest;
 }
 
 function isSession(value: unknown): value is Session {

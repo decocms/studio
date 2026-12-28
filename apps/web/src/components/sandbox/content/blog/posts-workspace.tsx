@@ -1,9 +1,10 @@
 /**
  * The Posts area: one workspace with two views of the same lifecycle — a Kanban
  * Board (lanes by status, drag to advance) and a grouped List (by status by
- * default). Opening a post swaps to the editor;
- * the caller renders that with a Back button. Statuses are the blog app's own
- * `PostStatus` vocabulary; deleting a post is a soft delete into Archived.
+ * default). In the Content tab an open post shows beside the list or in the
+ * board's drawer (`renderDetail`); Blog leaves for the post's own screen,
+ * `/blog/posts/<id>`, and lists posts full width. Statuses are the blog app's
+ * own `PostStatus` vocabulary; a delete is confirmed, archiving is a lane move.
  */
 import { Fragment, type ReactNode, Suspense, useRef, useState } from "react";
 import {
@@ -38,9 +39,16 @@ import { Checkbox } from "@decocms/ui/components/checkbox.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
 import { useT } from "@/i18n/use-t.ts";
 import { useBlogAi } from "@/hooks/use-blog-ai";
+import { useLegacyBlogPostFormat } from "@/hooks/use-legacy-blog-post-format";
 import { useHideDefaultBlogBlocks } from "@/hooks/use-hide-default-blog-blocks";
 import { useHostedAiProviderKeys } from "@/hooks/collections/use-ai-providers";
 import { useSaveBlock } from "@/components/sections-editor/use-save-block";
+import { useMoveBlocks } from "@/components/sections-editor/use-move-blocks";
+import { HostedKeptTheirsError } from "@/components/sections-editor/hosted-reconcile";
+import { useNeverPublished } from "@/components/sections-editor/use-never-published";
+import { useContentBackend } from "@/cms/use-content-backend";
+import { deleteConfirmKey } from "../delete-copy";
+import { DeletePostDialog } from "./delete-post-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -52,7 +60,10 @@ import { GeneratePostDialog } from "./generate-post-dialog";
 import { useGeneratePost } from "./use-generate-post";
 import { POST_STATUS_LABEL, type PostStatusMove } from "./use-post-status-move";
 import {
+  blockPropChoices,
   buildPlanningPostBlock,
+  canDeletePost,
+  customBlogSectionPaths,
   emptyDraftPostPayload,
   getBlogPayload,
   listAllPostsWithMeta,
@@ -70,7 +81,9 @@ import {
   looksLikeHtml,
   parseImportedContent,
   sectionsToBlocks,
+  type SkippedSection,
 } from "./import-content";
+import { importAsLegacyContent } from "./legacy-content/legacy-content";
 import { MonacoCodeEditor } from "@/components/monaco-editor";
 import { str } from "./blocks/primitives";
 import {
@@ -139,6 +152,8 @@ export function PostsWorkspace({
   /** The open post — a highlighted row in list mode, an open drawer in board mode. */
   selectedKey?: string | null;
   onViewChange: (view: PostsView) => void;
+  /** Open a post by decofile block key: select it (with `renderDetail`) or
+   *  leave for its screen. */
   onOpen: (key: string) => void;
   /** Close the board's post drawer. */
   onClose?: () => void;
@@ -146,7 +161,8 @@ export function PostsWorkspace({
   move: PostStatusMove;
   /** Live schema — which section kinds generation may write. */
   meta: LiveMeta;
-  /** Renders the open post — the list's right pane or the board's floating panel. */
+  /** Renders the open post — the list's right pane or the board's floating
+   *  panel. Without it, the list takes the whole width. */
   renderDetail?: (
     key: string,
     controls?: {
@@ -161,6 +177,9 @@ export function PostsWorkspace({
   const hasAi = useHostedAiProviderKeys().length > 0;
   const blogAi = useBlogAi();
   const hideDefaults = useHideDefaultBlogBlocks();
+  const legacyFormat = useLegacyBlogPostFormat(virtualMcpId);
+  // Generation writes blocks, which a project on the HTML body format never shows.
+  const canGenerate = blogAi && !legacyFormat;
 
   const [dragOverLane, setDragOverLane] = useState<PostStatus | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -199,21 +218,89 @@ export function PostsWorkspace({
       decofile[key] as Record<string, unknown> | undefined,
       "posts",
     );
-  // List mode shows the first post by default, so the detail pane is never empty.
-  const detailKey =
-    selectedKey && posts.some((p) => p.key === selectedKey)
-      ? selectedKey
-      : (posts[0]?.key ?? null);
 
-  /**
-   * Delete is a soft delete: the post moves to Archived, off every working
-   * lane but still recoverable by dragging it back out.
-   */
-  const archivePost = async (post: PostMeta) => {
-    if (await move.apply(post.key, "archived")) {
-      toast.success(t("sandbox.postBoard.archived"));
+  // -- Delete: one post, or the whole Archived lane ---------------------------
+
+  const blockMove = useMoveBlocks({ orgSlug, virtualMcpId, branch });
+  const contentBackend = useContentBackend(virtualMcpId, branch);
+  /** A hosted v8 draft: a delete is a draft change, undone by discarding it. */
+  const hostedDraft =
+    contentBackend.kind === "protocol" && contentBackend.source === "github";
+  const neverPublished = useNeverPublished({ orgSlug, virtualMcpId, branch });
+  const [deleteTarget, setDeleteTarget] = useState<
+    { kind: "post"; post: PostMeta } | { kind: "archived" } | null
+  >(null);
+
+  const archivedPosts = posts.filter((p) => p.status === "archived");
+
+  /** Drops `keys` in one atomic write; resolves to whether they are gone. */
+  const deletePosts = async (keys: string[]) => {
+    try {
+      await blockMove.move({ writes: {}, deletes: keys });
+    } catch (err) {
+      // The user kept their version: `move` said so in its own toast.
+      if (!(err instanceof HostedKeptTheirsError)) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : t("sandbox.postEditor.deletePostFailed"),
+        );
+      }
+      return false;
     }
+    if (selectedKey && keys.includes(selectedKey)) onClose?.();
+    return true;
   };
+
+  const confirmDelete = async () => {
+    if (deleteTarget?.kind === "post") {
+      const { post } = deleteTarget;
+      if (await deletePosts([post.key])) {
+        toast.success(
+          t("sandbox.postEditor.deletePostSuccess", { title: post.title }),
+        );
+      }
+    } else if (deleteTarget?.kind === "archived") {
+      // Read at confirm: a post dragged out of Archived since opening stays.
+      const keys = archivedPosts
+        .filter((p) => !move.isMoving(p.key))
+        .map((p) => p.key);
+      if (keys.length > 0 && (await deletePosts(keys))) {
+        toast.success(
+          t("sandbox.postBoard.deletedArchived", {
+            count: String(keys.length),
+          }),
+        );
+      }
+    }
+    setDeleteTarget(null);
+  };
+
+  const deleteCopy =
+    deleteTarget?.kind === "archived"
+      ? {
+          title: t("sandbox.postBoard.deleteArchivedConfirmTitle"),
+          description: t(
+            deleteConfirmKey("archivedPosts", hostedDraft, {
+              neverPublished: archivedPosts.every((p) => neverPublished(p.key)),
+            }),
+            { count: String(archivedPosts.length) },
+          ),
+          confirmLabel: t("sandbox.postBoard.deleteArchivedConfirm"),
+        }
+      : {
+          title: t("sandbox.postEditor.deletePostConfirmTitle"),
+          description: deleteTarget
+            ? t(
+                deleteConfirmKey("post", hostedDraft, {
+                  neverPublished: neverPublished(deleteTarget.post.key),
+                  live: isDatedStatus(deleteTarget.post.status),
+                }),
+                { title: deleteTarget.post.title },
+              )
+            : "",
+          confirmLabel: t("sandbox.postEditor.deletePost"),
+        };
 
   // -- List view: filter, sort, selection -------------------------------------
 
@@ -281,6 +368,12 @@ export function PostsWorkspace({
       return sort === "date-asc" ? cmp : -cmp;
     });
 
+  // Default to the currently-visible list's first post, not the unfiltered one.
+  const detailKey =
+    selectedKey && posts.some((p) => p.key === selectedKey)
+      ? selectedKey
+      : (listedPosts[0]?.key ?? null);
+
   const selectionActive = selectedKeys.size > 0;
   const toggleSelect = (key: string) =>
     setSelectedKeys((prev) => {
@@ -312,36 +405,91 @@ export function PostsWorkspace({
 
   const writePost = () => {
     const key = planningPostKey(newPostId());
-    const payload = emptyDraftPostPayload({ title: "", now: new Date() });
+    const payload = emptyDraftPostPayload({
+      title: "",
+      now: new Date(),
+      legacyContent: legacyFormat,
+    });
     save.mutate({ blockKey: key, data: buildPlanningPostBlock(key, payload) });
     onOpen(key);
   };
 
+  /** The pasted text as a title and a body in the project's format, or null when empty. */
+  const importedPost = (text: string) => {
+    if (legacyFormat) {
+      const { title, content } = importAsLegacyContent(text);
+      return content || title.trim()
+        ? { title, body: { content }, skipped: [] }
+        : null;
+    }
+    const parsed = parseImportedContent(text);
+    const resolveTypes = sectionResolveTypes(meta, {
+      hideDefaults,
+      customPaths: customBlogSectionPaths(decofile),
+    });
+    const { blocks, skipped } = sectionsToBlocks(
+      parsed.sections,
+      resolveTypes,
+      resolveTypes.Callout
+        ? blockPropChoices(resolveTypes.Callout, "variant", meta)
+        : [],
+    );
+    return blocks.length > 0 || parsed.title.trim()
+      ? { title: parsed.title, body: { sections: blocks }, skipped }
+      : null;
+  };
+
+  /** One sentence per kind that did not land as its own block: what it came in as, or that it was left out. */
+  const skippedSummary = (skipped: SkippedSection[]) => {
+    const groups = new Map<string, { item: SkippedSection; count: number }>();
+    for (const item of skipped) {
+      const key = `${item.kind}:${item.as ?? ""}`;
+      const group = groups.get(key);
+      if (group) group.count += 1;
+      else groups.set(key, { item, count: 1 });
+    }
+    return [...groups.values()]
+      .map(({ item, count }) => {
+        const kind = t(`sandbox.postBoard.importKind.${item.kind}`);
+        return item.as
+          ? t("sandbox.postBoard.importConverted", {
+              kind,
+              count,
+              as: t(`sandbox.postBoard.importAs.${item.as}`),
+            })
+          : t("sandbox.postBoard.importDropped", { kind, count });
+      })
+      .join(" ");
+  };
+
   /**
    * Import externally-authored HTML/Markdown into a review-ready post — no AI,
-   * no credits. Parsed onto the site's own blocks so it renders on-brand.
+   * no credits. Parsed onto the site's own blocks so it renders on-brand, or
+   * kept as one HTML document on the legacy body format.
    */
   const importContent = () => {
-    const parsed = parseImportedContent(importText);
-    const blocks = sectionsToBlocks(
-      parsed.sections,
-      sectionResolveTypes(meta, { hideDefaults }),
-    );
-    if (blocks.length === 0 && !parsed.title.trim()) {
+    const imported = importedPost(importText);
+    if (!imported) {
       toast.error(t("sandbox.postBoard.importEmpty"));
       return;
     }
+    const { skipped, ...post } = imported;
     const key = planningPostKey(newPostId());
     const payload = buildImportedPostPayload({
-      title: parsed.title,
-      blocks,
+      ...post,
       takenSlugs: posts.map((p) => p.slug).filter(Boolean),
       now: new Date(),
     });
     save.mutate({ blockKey: key, data: buildPlanningPostBlock(key, payload) });
     setImportOpen(false);
     setImportText("");
-    toast.success(t("sandbox.postBoard.imported"));
+    if (skipped.length > 0) {
+      toast.warning(t("sandbox.postBoard.importAdjusted"), {
+        description: skippedSummary(skipped),
+      });
+    } else {
+      toast.success(t("sandbox.postBoard.imported"));
+    }
     onOpen(key);
   };
 
@@ -374,7 +522,7 @@ export function PostsWorkspace({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-              {blogAi && (
+              {canGenerate && (
                 <DropdownMenuItem onClick={() => setGenerateOpen(true)}>
                   <Stars02 size={14} />
                   <div className="flex flex-col">
@@ -405,8 +553,9 @@ export function PostsWorkspace({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          {blogAi && (
+          {canGenerate && (
             <GeneratePostDialog
+              virtualMcpId={virtualMcpId}
               open={generateOpen}
               onOpenChange={setGenerateOpen}
               decofile={decofile}
@@ -544,9 +693,26 @@ export function PostsWorkspace({
                           <ChevronDown size={14} className="shrink-0" />
                           <span className="truncate">{laneLabel}</span>
                         </button>
-                        <span className="text-xs tabular-nums text-muted-foreground">
-                          {lanePosts.length}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {lanePosts.length}
+                          </span>
+                          {status === "archived" && lanePosts.length > 0 && (
+                            <Button
+                              variant="ghost-destructive"
+                              size="icon-xs"
+                              type="button"
+                              disabled={blockMove.isPending}
+                              aria-label={t("sandbox.postBoard.deleteArchived")}
+                              title={t("sandbox.postBoard.deleteArchived")}
+                              onClick={() =>
+                                setDeleteTarget({ kind: "archived" })
+                              }
+                            >
+                              <Trash01 className="size-3.25" />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-2">
                         {lanePosts.length === 0 ? (
@@ -561,10 +727,11 @@ export function PostsWorkspace({
                               payload={payloadOf(post.key)}
                               moving={move.isMoving(post.key)}
                               onOpen={() => onOpen(post.key)}
-                              onArchive={
-                                post.status === "archived"
-                                  ? undefined
-                                  : () => void archivePost(post)
+                              onDelete={
+                                canDeletePost(post.status)
+                                  ? () =>
+                                      setDeleteTarget({ kind: "post", post })
+                                  : undefined
                               }
                             />
                           ))
@@ -585,7 +752,12 @@ export function PostsWorkspace({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <div className="flex w-80 shrink-0 flex-col border-r">
+          <div
+            className={cn(
+              "flex flex-col",
+              renderDetail ? "w-80 shrink-0 border-r" : "min-w-0 flex-1",
+            )}
+          >
             <PostSearchInput value={query} onChange={setQuery} />
             {selectionActive ? (
               <PostSelectionToolbar
@@ -616,36 +788,38 @@ export function PostsWorkspace({
             <div className="min-h-0 flex-1 overflow-y-auto">
               <PostList
                 posts={listedPosts}
-                selectedKey={detailKey}
+                selectedKey={renderDetail ? detailKey : null}
                 selectionActive={selectionActive}
                 selectedKeys={selectedKeys}
                 onToggleSelect={toggleSelect}
                 onOpen={onOpen}
                 isMoving={move.isMoving}
-                onArchive={(post) => void archivePost(post)}
+                onDelete={(post) => setDeleteTarget({ kind: "post", post })}
               />
             </div>
           </div>
-          <div className="min-w-0 flex-1 overflow-hidden">
-            {detailKey && renderDetail ? (
-              <Suspense
-                fallback={
-                  <div className="flex h-full items-center justify-center">
-                    <Loading02
-                      size={20}
-                      className="animate-spin text-muted-foreground"
-                    />
-                  </div>
-                }
-              >
-                {renderDetail(detailKey)}
-              </Suspense>
-            ) : (
-              <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
-                {t("sandbox.postBoard.selectPrompt")}
-              </div>
-            )}
-          </div>
+          {renderDetail && (
+            <div className="min-w-0 flex-1 overflow-hidden">
+              {detailKey ? (
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center">
+                      <Loading02
+                        size={20}
+                        className="animate-spin text-muted-foreground"
+                      />
+                    </div>
+                  }
+                >
+                  {renderDetail(detailKey)}
+                </Suspense>
+              ) : (
+                <div className="flex h-full items-center justify-center px-6 text-center text-sm text-muted-foreground">
+                  {t("sandbox.postBoard.selectPrompt")}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -698,6 +872,14 @@ export function PostsWorkspace({
           ) : null}
         </DialogContent>
       </Dialog>
+
+      <DeletePostDialog
+        open={deleteTarget !== null}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void confirmDelete()}
+        pending={blockMove.isPending}
+        {...deleteCopy}
+      />
     </div>
   );
 }
@@ -738,17 +920,21 @@ function PostList({
   onToggleSelect,
   onOpen,
   isMoving,
-  onArchive,
+  onDelete,
 }: {
   /** Already filtered and sorted by the toolbar — rendered in order. */
   posts: PostMeta[];
+  /**
+   * The post open beside the list. Its editor owns its delete: an autosave
+   * pending there would write the post back after a delete from its row.
+   */
   selectedKey?: string | null;
   selectionActive: boolean;
   selectedKeys: Set<string>;
   onToggleSelect: (key: string) => void;
   onOpen: (key: string) => void;
   isMoving: (key: string) => boolean;
-  onArchive: (post: PostMeta) => void;
+  onDelete: (post: PostMeta) => void;
 }) {
   const t = useT();
   if (posts.length === 0) {
@@ -770,8 +956,10 @@ function PostList({
           onToggleSelect={() => onToggleSelect(post.key)}
           moving={isMoving(post.key)}
           onOpen={() => onOpen(post.key)}
-          onArchive={
-            post.status === "archived" ? undefined : () => onArchive(post)
+          onDelete={
+            canDeletePost(post.status) && post.key !== selectedKey
+              ? () => onDelete(post)
+              : undefined
           }
         />
       ))}
@@ -787,7 +975,7 @@ function PostRow({
   onToggleSelect,
   moving,
   onOpen,
-  onArchive,
+  onDelete,
 }: {
   post: PostMeta;
   selected: boolean;
@@ -798,8 +986,8 @@ function PostRow({
   /** A move for this post is in flight — freeze the delete action. */
   moving: boolean;
   onOpen: () => void;
-  /** Omitted for a post that is already archived — there is nothing to archive. */
-  onArchive?: () => void;
+  /** Omitted for a post that can't be deleted from its row. */
+  onDelete?: () => void;
 }) {
   const t = useT();
   const hasIssues =
@@ -822,9 +1010,9 @@ function PostRow({
           aria-label={post.title || t("sandbox.postBoard.untitled")}
         />
       </span>
-      {onArchive && !selectionActive && (
-        <ArchiveButton
-          onArchive={onArchive}
+      {onDelete && !selectionActive && (
+        <DeleteButton
+          onDelete={onDelete}
           disabled={moving}
           className="top-2.5"
         />
@@ -881,15 +1069,15 @@ function PostCard({
   payload,
   moving,
   onOpen,
-  onArchive,
+  onDelete,
 }: {
   post: PostMeta;
   payload: Record<string, unknown>;
   /** A move for this post is in flight — freeze it so a second one can't race. */
   moving: boolean;
   onOpen: () => void;
-  /** Omitted for a post that is already archived — there is nothing to archive. */
-  onArchive?: () => void;
+  /** Omitted for a post that can't be deleted ({@link canDeletePost}). */
+  onDelete?: () => void;
 }) {
   const t = useT();
   const draggable = post.status !== "generating" && !moving;
@@ -902,12 +1090,8 @@ function PostCard({
         !draggable && "opacity-80",
       )}
     >
-      {onArchive && (
-        <ArchiveButton
-          onArchive={onArchive}
-          disabled={moving}
-          className="top-2"
-        />
+      {onDelete && (
+        <DeleteButton onDelete={onDelete} disabled={moving} className="top-2" />
       )}
       <button
         type="button"
@@ -966,23 +1150,18 @@ function PostCard({
   );
 }
 
-/**
- * Delete affordance for a post. Deleting is a soft delete — the post moves to
- * the Archived lane, so nothing is lost and no confirmation is warranted.
- */
-function ArchiveButton({
-  label,
-  onArchive,
+/** Hover delete for a post; it only asks — the board's dialog does the deleting. */
+function DeleteButton({
+  onDelete,
   disabled,
   className,
 }: {
-  label?: string;
-  onArchive: () => void;
+  onDelete: () => void;
   disabled?: boolean;
   className?: string;
 }) {
   const t = useT();
-  const text = label ?? t("sandbox.postBoard.delete");
+  const text = t("sandbox.postBoard.delete");
   return (
     <Button
       variant="ghost-destructive"
@@ -993,7 +1172,7 @@ function ArchiveButton({
       title={text}
       onClick={(e) => {
         e.stopPropagation();
-        onArchive();
+        onDelete();
       }}
       className={cn(
         "absolute right-2 z-10 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/card:opacity-100 group-hover/row:opacity-100",

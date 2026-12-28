@@ -28,31 +28,8 @@ export const reportsOnboarding = {
   "reportsOnboarding.connectSourceDialog.signInFailed":
     "Não foi possível entrar em {title}: {error}",
   "reportsOnboarding.connectSourceDialog.title": "Conectar fonte de dados",
-  "reportsOnboarding.githubConfigForm.cancel": "Cancelar",
-  "reportsOnboarding.githubConfigForm.failedToSave":
-    "Não foi possível salvar a configuração",
-  "reportsOnboarding.githubConfigForm.githubConnectionNotFound":
-    "Conexão do GitHub não encontrada.",
-  "reportsOnboarding.githubConfigForm.invalidRepository":
-    'Repositório inválido: "{repo}". Use o formato owner/nome.',
-  "reportsOnboarding.githubConfigForm.loadingRepositories":
-    "Carregando repositórios...",
-  "reportsOnboarding.githubConfigForm.noGithubInstallation":
-    'Nenhuma instalação do GitHub encontrada para "{owner}".',
-  "reportsOnboarding.githubConfigForm.noRepositoriesFound":
-    "Nenhum repositório encontrado. Digite o nome do repositório (owner/nome) para buscar.",
-  "reportsOnboarding.githubConfigForm.save": "Salvar",
-  "reportsOnboarding.githubConfigForm.saving": "Salvando...",
-  "reportsOnboarding.githubConfigForm.searchFailedPartial":
-    "Parte da busca falhou — alguns repositórios podem não ter aparecido. Tente novamente ou digite owner/nome.",
-  "reportsOnboarding.githubConfigForm.searchFailedTotal":
-    "Não foi possível buscar os repositórios (erro ou tempo esgotado). Tente novamente ou digite o repositório no formato owner/nome.",
-  "reportsOnboarding.githubConfigForm.searchRepositoryLabel":
-    "Buscar repositório",
-  "reportsOnboarding.githubConfigForm.searchRepositoryPlaceholder":
-    "Buscar repositório",
-  "reportsOnboarding.githubConfigForm.selectRepository":
-    "Selecione um repositório",
+  "reportsOnboarding.repositoryCard.linked": "{name} vinculado",
+  "reportsOnboarding.repositoryCard.pickTitle": "Escolha o repositório da loja",
   "reportsOnboarding.saBindingForm.bind": "Conectar",
   "reportsOnboarding.saBindingForm.bindError": "Não foi possível conectar.",
   "reportsOnboarding.saBindingForm.cancel": "Cancelar",
@@ -155,11 +132,23 @@ export const reportsOnboarding = {
     "minha-loja.myshopify.com",
   "reportsOnboarding.shopifyConfigForm.storeDomainRequired":
     "Informe o domínio da loja",
+  "reportsOnboarding.shopifyConfigForm.storeDomainInvalid":
+    "Use o domínio myshopify.com da loja, como minha-loja.myshopify.com",
   "reportsOnboarding.shopifyConfigForm.accessTokenLabel":
     "Access token da Admin API",
-  "reportsOnboarding.shopifyConfigForm.accessTokenRequired":
-    "Informe o Admin API access token",
   "reportsOnboarding.shopifyConfigForm.accessTokenPlaceholder": "shpat_...",
+  "reportsOnboarding.shopifyConfigForm.clientCredentialsHint":
+    "Um app criado a partir de 1º de dezembro de 2026 não tem access token: informe o Client ID e o Client secret dele. Em um app mais antigo, o Client secret (API secret key) junto do token permite verificar os webhooks de pedidos.",
+  "reportsOnboarding.shopifyConfigForm.clientIdLabel": "Client ID",
+  "reportsOnboarding.shopifyConfigForm.clientSecretLabel": "Client secret",
+  "reportsOnboarding.shopifyConfigForm.clientSecretStoredPlaceholder":
+    "Deixe em branco para manter o secret salvo",
+  "reportsOnboarding.shopifyConfigForm.credentialsRequired":
+    "Informe o access token da Admin API, ou o Client ID e o Client secret do app",
+  "reportsOnboarding.shopifyConfigForm.clientSecretRequired":
+    "Informe o Client secret deste Client ID",
+  "reportsOnboarding.shopifyConfigForm.clientSecretAlone":
+    "O Client secret precisa do Client ID dele, ou do access token do mesmo app",
   "reportsOnboarding.shopifyConfigForm.apiVersionLabel":
     "Versão da API (opcional)",
   "reportsOnboarding.shopifyConfigForm.apiVersionPlaceholder": "2026-07",

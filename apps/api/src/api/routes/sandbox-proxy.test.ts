@@ -6,9 +6,43 @@ import {
 } from "../../lib/bounded-text";
 import {
   fetchDaemonJson,
+  parseSetupForce,
   redactRepoDir,
+  sameOriginRedirectTarget,
   withClaimGitLock,
 } from "./sandbox-proxy";
+
+describe("sameOriginRedirectTarget", () => {
+  const from = "https://preview.example.com/deco/invoke/x";
+
+  it("follows a relative or absolute same-origin location", () => {
+    expect(sameOriginRedirectTarget(from, "/pt-br/")).toBe(
+      "https://preview.example.com/pt-br/",
+    );
+    expect(
+      sameOriginRedirectTarget(from, "https://preview.example.com/a?b=1"),
+    ).toBe("https://preview.example.com/a?b=1");
+  });
+
+  it("refuses a location on any other origin", () => {
+    for (const location of [
+      "http://169.254.169.254/latest/meta-data/",
+      "http://127.0.0.1:8080/",
+      "//internal.example.com/",
+      "http://preview.example.com/",
+      "https://preview.example.com:8443/",
+      "file:///etc/passwd",
+    ]) {
+      expect(sameOriginRedirectTarget(from, location)).toBeNull();
+    }
+  });
+
+  it("refuses a missing or unparseable location", () => {
+    expect(sameOriginRedirectTarget(from, null)).toBeNull();
+    expect(sameOriginRedirectTarget(from, "")).toBeNull();
+    expect(sameOriginRedirectTarget(from, "http://[::1")).toBeNull();
+  });
+});
 
 describe("redactRepoDir", () => {
   it("nulls a container-internal repoDir while preserving other fields", () => {
@@ -128,5 +162,21 @@ describe("fetchDaemonJson", () => {
     await expect(
       fetchDaemonJson(runner, "claim-a", "/_sandbox/git/status"),
     ).rejects.toThrow("SANDBOX_GONE");
+  });
+});
+
+describe("parseSetupForce", () => {
+  it("reads the two recognised values, and absence as unforced", () => {
+    expect(parseSetupForce(undefined)).toBe(false);
+    expect(parseSetupForce("0")).toBe(false);
+    expect(parseSetupForce("1")).toBe(true);
+  });
+
+  it("refuses anything else instead of reading it as unforced", () => {
+    // A `?force=true` coerced to false is an install that answers 200 and
+    // installs nothing — the failure the flag exists to make impossible.
+    for (const raw of ["true", "yes", "", "01", "TRUE"]) {
+      expect(parseSetupForce(raw)).toBeNull();
+    }
   });
 });

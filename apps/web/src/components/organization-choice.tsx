@@ -10,7 +10,7 @@ export interface OrganizationChoiceItem {
   name: string;
   slug: string;
   logo: string | null;
-  joinMode?: "auto" | "request";
+  joinMode?: "request";
 }
 
 export interface OrganizationChoiceProps {
@@ -75,20 +75,6 @@ export function OrganizationChoice({
     onRequestedSlug?.(slug);
   };
 
-  const joinOrgMutation = useMutation({
-    mutationFn: async (organization: OrganizationChoiceItem) => {
-      const data = await postDomainAction<DomainJoinResult>(
-        "/api/auth/custom/domain-join",
-        organization.slug,
-        "Failed to join organization",
-      );
-      return { organization, slug: data.slug ?? organization.slug };
-    },
-    onSuccess: ({ organization, slug }) => {
-      onJoined?.(organization, slug);
-    },
-  });
-
   const requestJoinMutation = useMutation({
     mutationFn: async (organization: OrganizationChoiceItem) => {
       const data = await postDomainAction<DomainRequestJoinResult>(
@@ -116,7 +102,6 @@ export function OrganizationChoice({
     ...(requestedSlugs ?? []),
     ...localRequestedSlugs,
   ]);
-  const pendingJoinSlug = joinOrgMutation.variables?.slug ?? null;
   const pendingRequestSlug = requestJoinMutation.variables?.slug ?? null;
 
   return (
@@ -132,8 +117,6 @@ export function OrganizationChoice({
         </button>
       )}
       {organizations.map((org) => {
-        const isJoining =
-          joinOrgMutation.isPending && pendingJoinSlug === org.slug;
         const isRequesting =
           requestJoinMutation.isPending && pendingRequestSlug === org.slug;
         const hasRequested = effectiveRequestedSlugs.has(org.slug);
@@ -160,21 +143,7 @@ export function OrganizationChoice({
                 </p>
               )}
             </div>
-            {org.joinMode === "auto" ? (
-              <Button
-                size="default"
-                onClick={() => joinOrgMutation.mutate(org)}
-                disabled={joinOrgMutation.isPending}
-              >
-                {isJoining ? (
-                  <span className="flex items-center gap-2">
-                    <Spinner className="size-3.5" /> Joining...
-                  </span>
-                ) : (
-                  "Join"
-                )}
-              </Button>
-            ) : org.joinMode === "request" ? (
+            {org.joinMode === "request" ? (
               hasRequested ? (
                 <span className="text-xs text-muted-foreground shrink-0">
                   Request sent
@@ -203,13 +172,6 @@ export function OrganizationChoice({
           </div>
         );
       })}
-      {joinOrgMutation.error && (
-        <p className="text-xs text-destructive" role="alert">
-          {joinOrgMutation.error instanceof Error
-            ? joinOrgMutation.error.message
-            : "Failed to join organization"}
-        </p>
-      )}
       {requestJoinMutation.error && (
         <p className="text-xs text-destructive" role="alert">
           {requestJoinMutation.error instanceof Error

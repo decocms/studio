@@ -55,7 +55,13 @@ describe("isTransientRunFailure", () => {
   });
 
   test("kinds that are infrastructure by construction need no message", () => {
-    for (const kind of ["stall", "liveness", "projection", "abandoned"]) {
+    for (const kind of [
+      "stall",
+      "liveness",
+      "projection",
+      "abandoned",
+      "sandbox_unreachable",
+    ]) {
       expect(isTransientRunFailure({ kind })).toBe(true);
     }
   });

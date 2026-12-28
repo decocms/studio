@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { UrlSlugSchema } from "../../url-slug";
+import { RUNTIME_COMMAND_MAX, VM_SIZES } from "../../runtime-defaults";
 
 /**
  * Virtual MCP connection schema - defines which connection and tools/resources/prompts are included
@@ -63,10 +64,6 @@ const TABS_MAX = 20;
 
 /** Cap on knowledge files attached to an agent. */
 const KNOWLEDGE_MAX = 100;
-
-/** Cap on releases (named branches) per agent. Exported so the UI can gate
- * creation at the cap instead of letting the write 400 on the server. */
-export const RELEASES_MAX = 300;
 
 /** Cap on runtime env vars injected per sandbox. */
 const RUNTIME_ENV_MAX = 100;
@@ -142,11 +139,15 @@ export type VirtualMcpUILayoutTab = z.infer<typeof VirtualMcpUILayoutTabSchema>;
  * config); this persisted list only records the project's chosen entries. */
 export const VirtualMcpSidebarViewSchema = z.enum([
   "overview",
+  "context",
+  "monitor",
+  "plan",
   "reports",
   "board",
   "site-editor",
   "calendar",
   "experiments",
+  "blog",
   "assets",
   "releases",
   "hosting",
@@ -469,6 +470,29 @@ const RuntimeMetadataSchema = z.object({
     .describe(
       "Additional monorepo apps previewed beside the one at `path`, each run by its own dev server on the main app's install. Started only when the organization's `multi_app_preview` flag is on.",
     ),
+  installCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that replaces the package manager's install (e.g. installing one workspace of a monorepo). Runs in `path` (repo root when unset). Null/absent/blank means the package manager's default install.",
+    ),
+  devCommand: z
+    .string()
+    .max(RUNTIME_COMMAND_MAX)
+    .nullable()
+    .optional()
+    .describe(
+      "Shell command that starts the main app's dev server instead of the package manager's `dev`/`start` script. Runs in `path` (repo root when unset) and must bind to $PORT. Null/absent/blank means the script lookup.",
+    ),
+  vmSize: z
+    .enum(VM_SIZES)
+    .nullable()
+    .optional()
+    .describe(
+      "Size of the Freestyle VM a new sandbox runs on: `medium` (4 vCPU, 8 GiB, 32 GB disk) or `small` (2 vCPU, 4 GiB, 32 GB disk). Null/absent means `medium`. A sandbox keeps the size it was created with; Kubernetes sandboxes ignore it.",
+    ),
   env: z
     .array(RuntimeEnvEntrySchema)
     .max(RUNTIME_ENV_MAX)
@@ -574,10 +598,22 @@ const SandboxRecordShape = {
         .describe(
           "Extra app paths the sandbox was given at SANDBOX_START; null when none were sent.",
         ),
+      installCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "metadata.runtime.installCommand at the time of SANDBOX_START",
+        ),
+      devCommand: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("metadata.runtime.devCommand at the time of SANDBOX_START"),
     })
     .optional()
     .describe(
-      "Snapshot of metadata.runtime fields (selected/port/path/apps) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
+      "Snapshot of metadata.runtime fields (selected/port/path/apps/installCommand/devCommand) used at SANDBOX_START. The Preview tab compares the live metadata.runtime against this to decide if a restart is required to apply changes.",
     ),
 } satisfies z.ZodRawShape;
 
@@ -796,32 +832,6 @@ const previewServerUrlMetadataField = z
   );
 
 /**
- * A named, color-coded release: a working version of the site backed by a git
- * branch. `metadata.releases` is a curated, user-managed list — NOT the full
- * git branch list — so the switcher shows only versions people named, never
- * every branch. The base branch renders as "No ar" and is never stored here;
- * the branch stays the content source of truth while name + color are Studio's.
- */
-export const ReleaseSchema = z.object({
-  branch: z.string().describe("Git branch backing this release"),
-  name: z.string().describe('User-facing name, e.g. "Black Friday 2026"'),
-  color: z.string().describe("Dot color token shown in the version switcher"),
-  createdBy: z.string().optional().describe("User ID who created the release"),
-  createdAt: z.string().optional().describe("ISO 8601 creation timestamp"),
-});
-
-export type Release = z.infer<typeof ReleaseSchema>;
-
-const releasesMetadataField = z
-  .array(ReleaseSchema)
-  .max(RELEASES_MAX)
-  .nullable()
-  .optional()
-  .describe(
-    "Curated list of named, branch-backed releases shown in the version switcher. The base branch ('No ar') is derived, not stored here.",
-  );
-
-/**
  * Shared metadata definition for VirtualMCP entity. Used in VirtualMCPEntitySchema,
  * VirtualMCPCreateDataSchema, and VirtualMCPUpdateDataSchema to avoid duplication.
  * Note: instructions is optional here; VirtualMCPEntitySchema makes it required.
@@ -863,7 +873,7 @@ const VirtualMcpMetadataFields = {
     .nullable()
     .optional()
     .describe(
-      "Views Studio offered this project once on top of an exact sidebarViews list (Experiments and Calendar on a Blocks site). A view listed here shows only when sidebarViews selects it, so hiding it sticks.",
+      "Views Studio offered this project once on top of an exact sidebarViews list (the top rows and Blog, plus Experiments and Calendar on a Blocks site and Hosting beside a hosted site's Site Editor). A view listed here shows only when sidebarViews selects it, so hiding it sticks.",
     ),
   repository: RepositoryBindingSchema.nullable()
     .optional()
@@ -881,6 +891,15 @@ const VirtualMcpMetadataFields = {
     .describe(
       "The project's site id (asset tenancy, CDN paths, site tokens). Set once when the site is created or imported; any write that would change it is refused.",
     ),
+  assetStorageConfigId: z
+    .string()
+    .trim()
+    .min(1)
+    .nullable()
+    .optional()
+    .describe(
+      "Organization file configuration used for this project’s assets. null/absent uses automatic site matching.",
+    ),
   publishPolicy: publishPolicyMetadataField,
   previewServerUrl: previewServerUrlMetadataField,
   productionUrl: z
@@ -897,8 +916,21 @@ const VirtualMcpMetadataFields = {
     .describe(
       "Blocks form: opt in to showing a field's schema description as a hover tooltip on its title, instead of the default inline text below the title.",
     ),
+  vtexMediaUpload: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe(
+      "CMS images (up to 4 MB) and MP4 videos (up to 30 MB) go straight to the store's VTEX File Manager through the project's one VTEX connection (raw upload, authorized as its VTEX_FILE_MANAGER_UPLOAD tool); videos play through the connection's /media route. Other files, and any refusal or failure, save to the project's bucket. Off by default: turn it on only when the store's VTEX key has the \"Upload Image\" License Manager resource.",
+    ),
+  legacyBlogPostFormat: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe(
+      "Blog: edit a post's body as one HTML document in `post.content` (the format sites built before `sections` read), instead of blocks in `post.sections`.",
+    ),
   fastPreview: fastPreviewMetadataField,
-  releases: releasesMetadataField,
   fastPreviewInPlace: fastPreviewInPlaceMetadataField,
 } as const satisfies z.ZodRawShape;
 
@@ -1043,6 +1075,18 @@ export const VirtualMCPUpdateDataSchema = z.object({
   icon: z.string().nullish().describe("New icon URL"),
   status: z.enum(["active", "inactive"]).optional().describe("New status"),
   pinned: z.boolean().optional().describe("Pin/unpin from sidebar"),
+  blocksV8: z
+    .boolean()
+    .optional()
+    .describe(
+      'Org owners and admins only: turn the project\'s "Blocks v8 site" switch on or off (`metadata.blocksV8`). On, Studio edits the site with the Blocks v8 editor and the hosted CMS, and `deco schema push` is accepted; off, it is a v7 site. Never set through `metadata`.',
+    ),
+  editorV8: z
+    .boolean()
+    .optional()
+    .describe(
+      "Members who may manage the organization only: turn the project's \"Editor v8\" setting on or off (`metadata.editorV8`). On, agent runs in the project render connection MCP Apps (e.g. the site editor) in chat and project app views get the project's org/site. Off by default. Never set through `metadata`.",
+    ),
   metadata: z
     .object(VirtualMcpMetadataFields)
     .loose()

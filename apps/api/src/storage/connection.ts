@@ -1,3 +1,4 @@
+import { EDITOR_V8_METADATA_KEY } from "@decocms/shared/editor-v8";
 /**
  * Connection Storage Implementation
  *
@@ -6,13 +7,11 @@
  */
 
 import {
-  readRepositoryMetadata,
+  keepStoredReleases,
+  readProjectRepositoryMetadata,
+  resolveRepositoryLink,
   writeRepositoryMetadata,
 } from "./repository-metadata";
-import {
-  buildAuthorizationHeaderValue,
-  sanitizeCustomHeaders,
-} from "../mcp-clients/outbound/headers";
 import {
   type Insertable,
   type Kysely,
@@ -34,12 +33,16 @@ import type {
 } from "../tools/connection/schema";
 import { isStdioParameters } from "../tools/connection/schema";
 import {
-  createNoRedirectFetch,
-  guardAgainstPrivateUrl,
-} from "../mcp-clients/url-security";
+  publicConfiguration,
+  type PublicConnectionEntity,
+} from "../tools/connection/public-connection";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
   getWellKnownDecopilotConnection,
+  editorConnectionOrigin,
+  getWellKnownEditorConnection,
+  isReservedConnectionId,
+  parseEditorConnectionId,
   isDecopilot,
 } from "@decocms/shared/sdk";
 import { getConnectionSlug } from "@decocms/shared/utils/connection-slug";
@@ -66,9 +69,19 @@ import type { Database } from "./types";
 const JSON_FIELDS = [
   "connection_headers",
   "configuration_scopes",
+  "configuration_secret_fields",
   "metadata",
   "bindings",
 ] as const;
+
+type ConnectionListOptions = {
+  includeVirtual?: boolean;
+  slug?: string;
+  where?: WhereExpression;
+  orderBy?: OrderByExpression[];
+  limit?: number;
+  offset?: number;
+};
 
 /** Raw database row type */
 type RawConnectionRow = {
@@ -90,12 +103,53 @@ type RawConnectionRow = {
   oauth_config: string | OAuthConfig | null;
   configuration_state: string | null; // Encrypted
   configuration_scopes: string | string[] | null;
+  configuration_secret_fields: string | string[] | null;
+  configuration_secret_delivery: "fetch" | null;
   metadata: string | Record<string, unknown> | null;
+  repository_id: string | null;
   bindings: string | string[] | null;
   status: "active" | "inactive" | "error";
   created_at: Date | string;
   updated_at: Date | string;
 };
+/** A row read without `connection_token`: only whether one is stored. */
+type PublicConnectionRow = Omit<RawConnectionRow, "connection_token"> & {
+  has_connection_token: boolean;
+};
+
+/** Every column `deserializeConnection` reads except `connection_token`. */
+const PUBLIC_COLUMNS = [
+  "id",
+  "organization_id",
+  "created_by",
+  "updated_by",
+  "title",
+  "description",
+  "icon",
+  "app_name",
+  "app_id",
+  "slug",
+  "url_slug",
+  "connection_type",
+  "connection_url",
+  "connection_headers",
+  "oauth_config",
+  "configuration_state",
+  "configuration_scopes",
+  "configuration_secret_fields",
+  "configuration_secret_delivery",
+  "metadata",
+  "repository_id",
+  "bindings",
+  "status",
+  "created_at",
+  "updated_at",
+] as const;
+
+const hasConnectionToken = sql<boolean>`connection_token is not null`.as(
+  "has_connection_token",
+);
+
 /** Top-level columns on the connections table that are safe for user-controlled WHERE filtering */
 const TOP_LEVEL_COLUMNS = new Set([
   "id",
@@ -215,10 +269,46 @@ export class ConnectionStorage implements ConnectionStoragePort {
   constructor(
     private db: Kysely<Database>,
     private vault: CredentialVault,
+    /** The MCP App URL allowlist; its first origin is the deco Editor's. */
+    private editorOrigins: () => readonly string[] = () => [],
   ) {}
+
+  /**
+   * The well-known deco Editor connection for `id` (`editor_<orgId>`): built
+   * in memory, only when one of that org's projects has "Editor v8" on
+   * (`metadata.editorV8`) and the allowlist names
+   * an editor origin. Null otherwise — the same answer as any unknown id.
+   */
+  private async findEditorConnection(
+    id: string,
+    organizationId: string | undefined,
+  ): Promise<ConnectionEntity | null> {
+    const idOrgId = parseEditorConnectionId(id);
+    if (!idOrgId) return null;
+    if (organizationId && organizationId !== idOrgId) return null;
+    const origin = editorConnectionOrigin(this.editorOrigins());
+    if (!origin) return null;
+    // The connection is the org's, "Editor v8" is a project's: it exists while
+    // at least one of the org's projects has it on (each project's own
+    // setting gates what that project shows).
+    const row = await this.db
+      .selectFrom("connections")
+      .select("id")
+      .where("organization_id", "=", idOrgId)
+      .where("connection_type", "=", "VIRTUAL")
+      .where(
+        sql<SqlBool>`(metadata::jsonb ->> ${EDITOR_V8_METADATA_KEY}) = 'true'`,
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (!row) return null;
+    return getWellKnownEditorConnection(idOrgId, origin);
+  }
 
   async create(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const now = new Date().toISOString();
 
     // Skip findById() here — it decrypts secrets we don't need just for the org check.
@@ -242,6 +332,8 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
   async createNew(data: Partial<ConnectionEntity>): Promise<ConnectionEntity> {
     const id = data.id ?? generatePrefixedId("conn");
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     return this.insertNew(id, data, new Date().toISOString());
   }
 
@@ -250,6 +342,10 @@ export class ConnectionStorage implements ConnectionStoragePort {
     data: Partial<ConnectionEntity>,
     now: string,
   ): Promise<ConnectionEntity> {
+    // Ids Studio mints in memory (editor_, decopilot_, dev_, another org's
+    // *_self) are never stored: a row with one could pose as a built-in.
+    if (isReservedConnectionId(id, data.organization_id))
+      throw new Error(RESERVED_ID_ERROR);
     const { url_slug: _urlSlug, ...rest } = data;
     const slug = getConnectionSlug(data);
     const row = await withAllocatedUrlSlug(
@@ -257,15 +353,19 @@ export class ConnectionStorage implements ConnectionStoragePort {
       data.organization_id ?? "",
       urlSlugBase(data.title, urlSlugBase(slug, "app")),
       async (urlSlug) => {
-        const serialized = await this.serializeConnection({
-          ...rest,
-          id,
-          slug,
-          url_slug: urlSlug,
-          status: "active",
-          created_at: now,
-          updated_at: now,
-        });
+        const serialized = await this.serializeConnection(
+          {
+            ...rest,
+            id,
+            slug,
+            url_slug: urlSlug,
+            status: "active",
+            created_at: now,
+            updated_at: now,
+          },
+          data.connection_type,
+          { organizationId: data.organization_id ?? "" },
+        );
         try {
           // returningAll() avoids a second round trip to re-fetch the inserted row.
           return (await this.db
@@ -304,6 +404,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
       const resolvedOrgId = organizationId ?? decopilotOrgId;
       return getWellKnownDecopilotConnection(resolvedOrgId);
     }
+    if (parseEditorConnectionId(id)) {
+      return this.findEditorConnection(id, organizationId);
+    }
 
     let query = this.db
       .selectFrom("connections")
@@ -318,20 +421,77 @@ export class ConnectionStorage implements ConnectionStoragePort {
     return row ? this.deserializeConnection(row as RawConnectionRow) : null;
   }
 
-  async list(
-    organizationId: string,
-    options?: {
-      includeVirtual?: boolean;
-      slug?: string;
-      where?: WhereExpression;
-      orderBy?: OrderByExpression[];
-      limit?: number;
-      offset?: number;
-    },
-  ): Promise<{ items: ConnectionEntity[]; totalCount: number }> {
+  /** `findById` for responses: never reads or decrypts `connection_token`. */
+  async findPublicById(
+    id: string,
+    organizationId?: string,
+  ): Promise<PublicConnectionEntity | null> {
+    const decopilotOrgId = isDecopilot(id);
+    if (decopilotOrgId) {
+      const { connection_token, ...rest } = getWellKnownDecopilotConnection(
+        organizationId ?? decopilotOrgId,
+      );
+      return { ...rest, has_connection_token: !!connection_token };
+    }
+    if (parseEditorConnectionId(id)) {
+      const editor = await this.findEditorConnection(id, organizationId);
+      if (!editor) return null;
+      const { connection_token: _token, ...rest } = editor;
+      return { ...rest, has_connection_token: false };
+    }
+
     let query = this.db
       .selectFrom("connections")
-      .selectAll()
+      .select(PUBLIC_COLUMNS)
+      .select(hasConnectionToken)
+      .where("id", "=", id);
+
+    if (organizationId) {
+      query = query.where("organization_id", "=", organizationId);
+    }
+
+    const row = await query.executeTakeFirst();
+    return row
+      ? this.deserializePublicConnection(row as PublicConnectionRow)
+      : null;
+  }
+
+  async list(
+    organizationId: string,
+    options?: ConnectionListOptions,
+  ): Promise<{ items: ConnectionEntity[]; totalCount: number }> {
+    const { query, countQuery } = this.listQuery(organizationId, options);
+    const [countResult, rows] = await Promise.all([
+      countQuery.executeTakeFirst(),
+      query.selectAll().execute(),
+    ]);
+    const items = await Promise.all(
+      rows.map((row) => this.deserializeConnection(row as RawConnectionRow)),
+    );
+    return { items, totalCount: countResult?.count ?? 0 };
+  }
+
+  /** `list` for responses: never reads or decrypts `connection_token`. */
+  async listPublic(
+    organizationId: string,
+    options?: ConnectionListOptions,
+  ): Promise<{ items: PublicConnectionEntity[]; totalCount: number }> {
+    const { query, countQuery } = this.listQuery(organizationId, options);
+    const [countResult, rows] = await Promise.all([
+      countQuery.executeTakeFirst(),
+      query.select(PUBLIC_COLUMNS).select(hasConnectionToken).execute(),
+    ]);
+    const items = await Promise.all(
+      rows.map((row) =>
+        this.deserializePublicConnection(row as PublicConnectionRow),
+      ),
+    );
+    return { items, totalCount: countResult?.count ?? 0 };
+  }
+
+  private listQuery(organizationId: string, options?: ConnectionListOptions) {
+    let query = this.db
+      .selectFrom("connections")
       .where("organization_id", "=", organizationId);
 
     // By default, exclude VIRTUAL connections unless explicitly requested
@@ -350,7 +510,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
     // Count before pagination — built off the pre-orderBy/limit `query`, so it's independent of both.
     const countQuery = this.db
-      .selectFrom(query.as("filtered"))
+      .selectFrom(query.select("id").as("filtered"))
       .select(sql<number>`count(*)::int`.as("count"));
 
     // Apply orderBy
@@ -373,17 +533,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
       query = query.offset(options.offset);
     }
 
-    const [countResult, rows] = await Promise.all([
-      countQuery.executeTakeFirst(),
-      query.execute(),
-    ]);
-    const totalCount = countResult?.count ?? 0;
-
-    const items = await Promise.all(
-      rows.map((row) => this.deserializeConnection(row as RawConnectionRow)),
-    );
-
-    return { items, totalCount };
+    return { query, countQuery };
   }
 
   /**
@@ -439,6 +589,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
     id: string,
     data: Partial<ConnectionEntity>,
   ): Promise<ConnectionEntity> {
+    if (parseEditorConnectionId(id)) throw new Error(BUILT_IN_EDITOR_ERROR);
     // Storage is the real trust boundary: never let identity/ownership columns reach the SET clause.
     const {
       id: _id,
@@ -471,7 +622,15 @@ export class ConnectionStorage implements ConnectionStoragePort {
     // Skip findById() here — it decrypts secrets we don't need just for a slug merge.
     const existing = await this.db
       .selectFrom("connections")
-      .select(["app_name", "connection_url", "title", "connection_type"])
+      .select([
+        "app_name",
+        "connection_url",
+        "title",
+        "connection_type",
+        "organization_id",
+        "metadata",
+        "repository_id",
+      ])
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) {
@@ -492,6 +651,13 @@ export class ConnectionStorage implements ConnectionStoragePort {
         updated_at: new Date().toISOString(),
       },
       data.connection_type ?? existing?.connection_type,
+      {
+        organizationId: existing?.organization_id ?? "",
+        stored: existing && {
+          metadata: existing.metadata,
+          repositoryId: existing.repository_id,
+        },
+      },
     );
 
     const row = await this.db
@@ -530,101 +696,33 @@ export class ConnectionStorage implements ConnectionStoragePort {
     await this.db.deleteFrom("connections").where("id", "=", id).execute();
   }
 
-  async testConnection(
-    id: string,
-    headers?: Record<string, string>,
-  ): Promise<{ healthy: boolean; latencyMs: number }> {
-    const connection = await this.findById(id);
-    if (!connection) {
-      throw new Error("Connection not found");
-    }
-
-    const startTime = Date.now();
-
-    // STDIO connections can't be tested via HTTP
-    if (connection.connection_type === "STDIO") {
-      // For STDIO, we'd need to spawn the process - skip for now
-      return {
-        healthy: true, // Assume healthy, actual health checked on first use
-        latencyMs: Date.now() - startTime,
-      };
-    }
-
-    if (!connection.connection_url) {
-      return {
-        healthy: false,
-        latencyMs: Date.now() - startTime,
-      };
-    }
-
-    try {
-      // connection_url is user-supplied — a plain `fetch` here would let a
-      // URL that resolves privately (or 302s to one) reach an internal/
-      // metadata address on every test call, even if the address was safe at
-      // create/update time. Reuse the same SSRF guard the fetch-tools path
-      // applies, plus a no-redirect fetch to close the redirect-based bypass.
-      const guardError = await guardAgainstPrivateUrl(
-        connection.connection_url,
-      );
-      if (guardError) {
-        return {
-          healthy: false,
-          latencyMs: Date.now() - startTime,
-        };
-      }
-
-      const httpParams = connection.connection_headers as {
-        headers?: Record<string, string>;
-      } | null;
-
-      // Bound the probe — a hanging remote server shouldn't hang this call.
-      const response = await createNoRedirectFetch()(
-        connection.connection_url,
-        {
-          method: "POST",
-          signal: AbortSignal.timeout(10_000),
-          headers: {
-            "Content-Type": "application/json",
-            ...(connection.connection_token && {
-              Authorization: buildAuthorizationHeaderValue(
-                connection.connection_token,
-              ),
-            }),
-            ...sanitizeCustomHeaders(httpParams?.headers),
-            ...headers,
-          },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            method: "ping",
-            id: 1,
-          }),
-        },
-      );
-
-      return {
-        healthy: response.ok || response.status === 404,
-        latencyMs: Date.now() - startTime,
-      };
-    } catch {
-      return {
-        healthy: false,
-        latencyMs: Date.now() - startTime,
-      };
-    }
-  }
-
   /**
    * Serialize entity data to database format
    */
   private async serializeConnection(
     data: Partial<ConnectionEntity>,
-    connectionType = data.connection_type,
+    connectionType: ConnectionEntity["connection_type"] | undefined,
+    project: {
+      organizationId: string;
+      stored?: { metadata: unknown; repositoryId: string | null };
+    },
   ): Promise<Updateable<Database["connections"]>> {
     const result: Record<string, unknown> = {};
-    const storedMetadata =
-      connectionType === "VIRTUAL"
-        ? writeRepositoryMetadata(data.metadata)
-        : data.metadata;
+    const link =
+      connectionType === "VIRTUAL" && data.metadata !== undefined
+        ? await resolveRepositoryLink(
+            this.db,
+            project.organizationId,
+            data.metadata,
+            project.stored,
+          )
+        : null;
+    const storedMetadata = link
+      ? keepStoredReleases(
+          writeRepositoryMetadata(link.metadata),
+          project.stored?.metadata,
+        )
+      : data.metadata;
 
     for (const [key, value] of Object.entries(data)) {
       if (value === undefined) continue;
@@ -656,18 +754,14 @@ export class ConnectionStorage implements ConnectionStoragePort {
           result[key] = JSON.stringify(params);
         }
       } else if (JSON_FIELDS.includes(key as (typeof JSON_FIELDS)[number])) {
-        result[key] = value
-          ? JSON.stringify(key === "metadata" ? storedMetadata : value)
-          : null;
+        const json = key === "metadata" ? storedMetadata : value;
+        result[key] = json ? JSON.stringify(json) : null;
       } else {
         result[key] = value;
       }
     }
 
-    if (connectionType === "VIRTUAL" && data.metadata !== undefined) {
-      const binding = readRepositoryMetadata(storedMetadata)?.repository;
-      result.repository_id = binding?.repositoryId ?? null;
-    }
+    if (link) result.repository_id = link.repositoryId;
     return result as Updateable<Database["connections"]>;
   }
 
@@ -680,7 +774,7 @@ export class ConnectionStorage implements ConnectionStoragePort {
    * non-active DB status from a prior disable) are suppressed immediately.
    */
   private async handleDecryptFailures(
-    row: RawConnectionRow,
+    row: Omit<RawConnectionRow, "connection_token">,
     failures: Array<{ label: string; error: unknown }>,
   ): Promise<void> {
     const context = `connection ${row.id} (org: ${row.organization_id}, type: ${row.connection_type}, title: ${row.title})`;
@@ -724,16 +818,29 @@ export class ConnectionStorage implements ConnectionStoragePort {
     }
   }
 
+  private async deserializePublicConnection(
+    row: PublicConnectionRow,
+  ): Promise<PublicConnectionEntity> {
+    const { connection_token: _skipped, ...rest } =
+      await this.deserializeConnection(row);
+    return {
+      ...rest,
+      ...publicConfiguration(rest),
+      has_connection_token: row.has_connection_token,
+    };
+  }
+
   /**
    * Deserialize database row to entity
    */
   private async deserializeConnection(
-    row: RawConnectionRow,
+    row: RawConnectionRow | PublicConnectionRow,
   ): Promise<ConnectionEntity> {
     const decryptErrors: Array<{ label: string; error: unknown }> = [];
+    const readsToken = "connection_token" in row;
 
     let decryptedToken: string | null = null;
-    if (row.connection_token) {
+    if (readsToken && row.connection_token) {
       try {
         decryptedToken = await this.vault.decrypt(row.connection_token);
       } catch (error) {
@@ -808,6 +915,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
 
     if (decryptErrors.length > 0) {
       await this.handleDecryptFailures(row, decryptErrors);
+    } else if (!readsToken) {
+      // A read that skipped the token can't vouch for it; recording success
+      // here would reset the failure count the token's own reads build up.
     } else if (
       row.connection_token ||
       row.configuration_state ||
@@ -848,10 +958,15 @@ export class ConnectionStorage implements ConnectionStoragePort {
       oauth_config: decryptedOAuthConfig,
       configuration_state: decryptedConfigState,
       configuration_scopes: parseJson<string[]>(row.configuration_scopes),
+      configuration_secret_fields: parseJson<string[]>(
+        row.configuration_secret_fields,
+      ),
+      configuration_secret_delivery: row.configuration_secret_delivery,
       metadata:
         row.connection_type === "VIRTUAL"
-          ? readRepositoryMetadata(
+          ? readProjectRepositoryMetadata(
               parseJson<Record<string, unknown>>(row.metadata),
+              row.repository_id,
             )
           : parseJson<Record<string, unknown>>(row.metadata),
       tools: null,
@@ -862,3 +977,9 @@ export class ConnectionStorage implements ConnectionStoragePort {
     };
   }
 }
+
+const RESERVED_ID_ERROR =
+  "This connection id is reserved for a built-in connection";
+
+const BUILT_IN_EDITOR_ERROR =
+  "The deco Editor connection is built in and cannot be changed";

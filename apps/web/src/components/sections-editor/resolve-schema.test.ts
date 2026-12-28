@@ -199,6 +199,83 @@ describe("resolveSchema – nullable unions inherit leaf metadata", () => {
     expect(icon?.format).toBe("icon-select");
     expect(icon?.options).toBe("site/loaders/icons.ts");
   });
+
+  test("resolves `T[] | null` whose array lives behind a $ref (no loader branch)", () => {
+    const meta: LiveMeta = {
+      manifest: {
+        blocks: {
+          sections: {
+            "site/sections/Test.tsx": { $ref: "#/definitions/TestProps" },
+          },
+        },
+      },
+      schema: {
+        definitions: {
+          TestProps: {
+            type: "object",
+            properties: {
+              navItems: { $ref: "#/definitions/NavItem[]|null", title: "Nav" },
+            },
+          },
+          "NavItem[]|null": {
+            anyOf: [{ $ref: "#/definitions/[NavItem]" }, { type: "null" }],
+          },
+          "[NavItem]": {
+            type: "array",
+            items: { $ref: "#/definitions/NavItem" },
+          },
+          NavItem: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              children: { $ref: "#/definitions/[NavItem]" },
+            },
+          },
+        },
+      },
+    };
+
+    const navItems = resolveSchema("site/sections/Test.tsx", meta)?.properties
+      ?.navItems;
+    expect(navItems?.type).toBe("array");
+    expect(navItems?.title).toBe("Nav");
+    expect(navItems?.items?.type).toBe("object");
+    expect(Object.keys(navItems?.items?.properties ?? {})).toEqual([
+      "name",
+      "children",
+    ]);
+  });
+
+  test("a nullable $ref to an object stays an object", () => {
+    const meta: LiveMeta = {
+      manifest: {
+        blocks: {
+          sections: {
+            "site/sections/Test.tsx": { $ref: "#/definitions/TestProps" },
+          },
+        },
+      },
+      schema: {
+        definitions: {
+          TestProps: {
+            type: "object",
+            properties: {
+              logo: {
+                anyOf: [{ $ref: "#/definitions/Logo" }, { type: "null" }],
+              },
+            },
+          },
+          Logo: { type: "object", properties: { src: { type: "string" } } },
+        },
+      },
+    };
+
+    const logo = resolveSchema("site/sections/Test.tsx", meta)?.properties
+      ?.logo;
+    expect(logo?.type).toBe("object");
+    expect(logo?.items).toBeUndefined();
+    expect(Object.keys(logo?.properties ?? {})).toEqual(["src"]);
+  });
 });
 
 describe("resolveSchema – app resolveType aliases", () => {
@@ -1435,6 +1512,43 @@ describe("resolveSchema – recursive data types (hang guard)", () => {
     );
   });
 
+  test("marks a nullable recursive def (Node.child: Node | null)", () => {
+    const meta: LiveMeta = {
+      manifest: {
+        blocks: {
+          sections: {
+            "site/sections/Tree.tsx": { $ref: "#/definitions/Tree" },
+          },
+        },
+      },
+      schema: {
+        definitions: {
+          Tree: {
+            type: "object",
+            properties: { root: { $ref: "#/definitions/Node" } },
+          },
+          Node: {
+            type: "object",
+            properties: {
+              label: { type: "string" },
+              child: {
+                anyOf: [{ $ref: "#/definitions/Node" }, { type: "null" }],
+              },
+            },
+          },
+        },
+      },
+    };
+    const child = resolveSchema("site/sections/Tree.tsx", meta)?.properties
+      ?.root?.properties?.child;
+    expect(child?.type).toBe("object");
+    expect(child?.properties).toBeUndefined();
+    expect(child?.recursiveRef).toBe("#/definitions/Node");
+
+    const expanded = resolveSchemaRef(child!.recursiveRef!, meta);
+    expect(expanded.properties?.label?.type).toBe("string");
+  });
+
   test("marks a recursive array def (Item.children: Item[])", () => {
     const meta: LiveMeta = {
       manifest: {
@@ -1555,6 +1669,7 @@ describe("resolveSchema – __SECTION_REF__ falls back to root.sections", () => 
     for (const field of ["children", "fallback"] as const) {
       const prop = resolved?.properties?.[field];
       expect(prop?.type).toBe("block-ref");
+      expect(prop?.acceptsAnySection).toBe(true);
       // Every real section is offered; the Resolvable fallback ref is excluded.
       expect(prop?.anyOfRefs?.length).toBe(110);
       expect(prop?.anyOfRefs?.some((r) => r.resolveType === "Resolvable")).toBe(
@@ -2833,5 +2948,71 @@ describe("resolveSchema – loader-or-list prop whose loader returns an inline o
       inferInlineUnionIndex({ promotion: [{ label: "Off" }] }, branches),
     ).toBe(0);
     expect(inferInlineUnionIndex([{ label: "Off" }], branches)).toBe(1);
+  });
+});
+
+describe("resolveSchema – plain Section vs Section<T>", () => {
+  // Shapes a deco v7 runtime emits for `Section` and `Section<Alert>`.
+  const sectionBranch = (rt: string) => ({
+    title: rt,
+    type: "object",
+    required: ["__resolveType"],
+    properties: { __resolveType: { type: "string", enum: [rt] } },
+  });
+  const meta: LiveMeta = {
+    manifest: {
+      blocks: {
+        sections: {
+          "site/sections/Header.tsx": { $ref: "#/definitions/Host" },
+        },
+      },
+    },
+    schema: {
+      definitions: {
+        "section.ts@sections": { $ref: "#/root/sections", title: "sections" },
+        "section.ts@Section": {
+          anyOf: [
+            { $ref: "#/definitions/section.ts@sections", title: "Section" },
+            sectionBranch("website/flags/multivariate/section.ts"),
+          ],
+        },
+        "types.ts@Alert": {
+          anyOf: [
+            { type: "object", title: "types.ts@Alert" },
+            sectionBranch("site/sections/Header/Alert.tsx"),
+            sectionBranch("site/sections/Header/PromoBar.tsx"),
+            sectionBranch("site/flags/Alert.ts"),
+          ],
+        },
+        Host: {
+          type: "object",
+          properties: {
+            anySection: { $ref: "#/definitions/section.ts@Section" },
+            alert: { $ref: "#/definitions/types.ts@Alert" },
+          },
+        },
+      },
+      root: {
+        sections: {
+          anyOf: [sectionBranch("site/sections/Header/Alert.tsx")],
+        },
+      },
+    },
+  };
+  const props = resolveSchema("site/sections/Header.tsx", meta)?.properties;
+
+  test("a plain Section field accepts any section", () => {
+    expect(props?.anySection?.type).toBe("block-ref");
+    expect(props?.anySection?.acceptsAnySection).toBe(true);
+  });
+
+  test("a Section<T> field accepts only the sections it names", () => {
+    expect(props?.alert?.type).toBe("block-ref");
+    expect(props?.alert?.acceptsAnySection).toBeUndefined();
+    expect(props?.alert?.anyOfRefs?.map((r) => r.resolveType)).toEqual([
+      "site/sections/Header/Alert.tsx",
+      "site/sections/Header/PromoBar.tsx",
+      "site/flags/Alert.ts",
+    ]);
   });
 });

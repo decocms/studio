@@ -104,11 +104,11 @@ const KNOWN_POST_KEYS = [
   "seo",
   "extraProps",
   "scheduledDatetime",
-  // Owned by Studio too, but written by status moves / `stampPostModified`.
+  // Owned by Studio too: written by status moves, and the date fields in `PostSettings`.
   "status",
   "dateModified",
   "planning",
-  // Pre-`sections` rich-text body; showing it would rival the block document.
+  // Pre-`sections` HTML body, edited in the Content tab when the project uses that format.
   "content",
 ] as const;
 

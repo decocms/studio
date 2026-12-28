@@ -47,11 +47,8 @@ export const API_KEY_UPDATE = defineTool({
       throw new Error("User ID required to update API key");
     }
 
-    // First, list all keys to find the target key and verify organization ownership
-    const allKeys = await ctx.boundAuth.apiKey.list();
-    const targetKey = allKeys?.find(
-      (k: NonNullable<typeof allKeys>[number]) => k.id === input.keyId,
-    );
+    // Look the key up by id among the caller's own, then check its organization
+    const targetKey = await ctx.boundAuth.apiKey.get(input.keyId);
 
     if (!targetKey) {
       throw new Error(`API key not found: ${input.keyId}`);
@@ -66,14 +63,27 @@ export const API_KEY_UPDATE = defineTool({
       throw new Error("Cannot update API key from another organization");
     }
 
+    // A key must not grant permissions beyond what the caller can exercise.
+    if (input.permissions && !(await ctx.access.canGrant(input.permissions))) {
+      throw new Error(
+        "Insufficient privileges: an API key cannot grant permissions beyond your own.",
+      );
+    }
+
     // Update the API key via Better Auth
-    // Preserve the organization in metadata to prevent org change
+    // Preserve the organization in metadata to prevent org change, and a
+    // channels share key's scope: dropping it would widen the key to the
+    // whole org (see CHANNELS_SHARE_KEY_CREATE).
+    const stored = targetKey.metadata as Record<string, unknown> | undefined;
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
         ...input.metadata,
+        ...(stored?.channelsScope !== undefined
+          ? { channelsScope: stored.channelsScope }
+          : {}),
         organization: ctx.organization, // Preserve org context
       },
     });
@@ -88,7 +98,7 @@ export const API_KEY_UPDATE = defineTool({
       item: {
         id: result.id,
         name: result.name ?? input.name ?? "Unnamed Key", // Fallback if name is null
-        userId: result.userId,
+        userId: result.referenceId,
         permissions: result.permissions ?? {},
         expiresAt: result.expiresAt
           ? result.expiresAt instanceof Date

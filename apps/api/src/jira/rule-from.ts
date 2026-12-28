@@ -115,21 +115,31 @@ export function directionOf(
   return from < to ? "earlier" : "later";
 }
 
+/**
+ * `directionOf` across several boards (each one's columns): the direction
+ * the boards that place both statuses agree on; null when none places both
+ * or two disagree.
+ */
+export function directionAcross(
+  boards: readonly (readonly (readonly string[])[])[],
+  fromId: string | null,
+  toId: string | null,
+): Direction {
+  let agreed: Direction = null;
+  for (const columns of boards) {
+    const direction = directionOf(columns, fromId, toId);
+    if (!direction) continue;
+    if (agreed && agreed !== direction) return null;
+    agreed = direction;
+  }
+  return agreed;
+}
+
 /** Whether picking between these rules needs the board's column order. */
 export function needsDirection(rules: readonly { from: RuleFrom }[]): boolean {
   return rules.some(
     (r) => r.from.kind === "earlier" || r.from.kind === "later",
   );
-}
-
-/** A trigger's origin rule, from its columns. */
-export function ruleFromColumns(trigger: {
-  from_kind: RuleFrom["kind"] | null;
-  from_statuses: string[];
-}): RuleFrom {
-  return trigger.from_kind === "statuses"
-    ? { kind: "statuses", statuses: trigger.from_statuses }
-    : { kind: trigger.from_kind ?? "any" };
 }
 
 /**

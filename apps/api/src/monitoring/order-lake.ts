@@ -11,6 +11,9 @@
 import { queryCustomerLake } from "../customer-lake/client";
 import {
   BUCKETS_PER_DAY,
+  CARD_DECLINE_MIN,
+  CARD_SETTLE,
+  CARD_WINDOW,
   DAYS_AGO,
   type DayAgo,
   type DaySeries,
@@ -31,27 +34,90 @@ const inRange = (col: string) => `${col} < ${AT}
          OR ${col} BETWEEN ${AT} - INTERVAL 365 DAY AND ${AT} - INTERVAL 363 DAY)
     AND days_ago IN (${DAYS_AGO.join(", ")})`;
 
+// The tenant profile cuts results at 1000 rows, at an arbitrary block, and
+// days × 96 buckets passes that: return one row per day with the buckets as
+// arrays, which `queryBuckets` turns back into one row per bucket.
+const byDay = (sql: string, cols: string[], keys = "days_ago") =>
+  `SELECT ${keys}, ${["bucket", ...cols].map((c) => `groupArray(${c}) AS ${c}`).join(", ")}
+  FROM (${sql}) GROUP BY ${keys}`;
+
 // FINAL: `orders` replaces on `version`, so an order that went paid → canceled
 // would otherwise count twice. Every created order counts, whatever its status now.
-const ORDERS_SQL = `
-  SELECT ${daysAgo("created_at")} AS days_ago, ${bucket("created_at")} AS bucket, count() AS placed
+// An empty source_status is a VTEX incomplete order (checkout failed at creation
+// or never completed), which VTEX's own order list leaves out: it never counts
+// as placed, only as `incomplete`, which `checkout_failures` judges.
+const ORDERS_SQL = byDay(
+  `
+  SELECT ${daysAgo("created_at")} AS days_ago, ${bucket("created_at")} AS bucket,
+    countIf(source_status != '') AS placed,
+    sumIf(total, source_status != '') AS revenue,
+    sumIf(item_count, source_status != '') AS items,
+    anyIf(currency, source_status != '') AS currency,
+    countIf(source_status = '') AS incomplete
   FROM customer_lake.orders FINAL
   WHERE connection_id = {conn:String} AND ${inRange("created_at")}
-  GROUP BY days_ago, bucket`;
+  GROUP BY days_ago, bucket`,
+  ["placed", "revenue", "items", "currency", "incomplete"],
+);
+
+/** Local days before day 0 the forecasting model reads: 112 days of context for today and for each of the 28 days it calibrates on. */
+export const HISTORY_DAYS = 140;
+
+// The model's context: orders and revenue per local clock hour, ORDERS_SQL's
+// filters. Two days of slack cover the zone's offset.
+const HOURLY_SQL = byDay(
+  `
+  SELECT ${daysAgo("created_at")} AS days_ago, toHour(created_at, {tz:String}) AS bucket,
+    count() AS placed, sum(total) AS revenue
+  FROM customer_lake.orders FINAL
+  WHERE connection_id = {conn:String} AND source_status != ''
+    AND created_at < ${AT} AND created_at >= ${AT} - INTERVAL ${HISTORY_DAYS + 2} DAY
+    AND days_ago <= ${HISTORY_DAYS}
+  GROUP BY days_ago, bucket`,
+  ["placed", "revenue"],
+);
 
 // uniqExact absorbs hook retries that wrote the same event twice.
-const EVENTS_SQL = `
+const EVENTS_SQL = byDay(
+  `
   SELECT ${daysAgo("changed_at")} AS days_ago, ${bucket("changed_at")} AS bucket,
     uniqExactIf(order_id, status = 'canceled' AND source_status != 'payment-denied') AS canceled,
     uniqExactIf(order_id, source_status = 'payment-denied') AS denied
   FROM customer_lake.order_events
   WHERE connection_id = {conn:String} AND ${inRange("changed_at")}
-  GROUP BY days_ago, bucket`;
+  GROUP BY days_ago, bucket`,
+  ["canceled", "denied"],
+);
+
+// `card_failures`' window: a customer is anyone who paid by card (an order
+// without a customer key counts as its own), and got through when one of their
+// card orders was not canceled within CARD_DECLINE_MIN. Events after `at` are
+// not read, so a replayed tick gets the same answer.
+const CARDS_SQL = `
+  SELECT uniqExact(customer) AS tried, uniqExactIf(customer, NOT declined) AS approved
+  FROM (
+    SELECT if(o.customer_key = '', o.order_id, o.customer_key) AS customer,
+      ifNull(e.order_id != ''
+        AND e.canceled_at <= o.created_at + INTERVAL ${CARD_DECLINE_MIN} MINUTE, 0) AS declined
+    FROM (
+      SELECT order_id, customer_key, created_at FROM customer_lake.orders FINAL
+      WHERE connection_id = {conn:String} AND source_status != ''
+        AND has(payment_methods, 'credit_card')
+        AND created_at >= {from:DateTime64(3, 'UTC')} AND created_at < {to:DateTime64(3, 'UTC')}
+    ) AS o
+    LEFT JOIN (
+      SELECT order_id, min(changed_at) AS canceled_at FROM customer_lake.order_events
+      WHERE connection_id = {conn:String} AND status = 'canceled'
+        AND changed_at >= {from:DateTime64(3, 'UTC')} AND changed_at < ${AT}
+      GROUP BY order_id
+    ) AS e ON e.order_id = o.order_id
+  )`;
 
 // Chart only, for reference days before the install's first event:
 // `updated_at` is an order's last change, which for a canceled order is usually
 // the cancellation but can be a later refund, so it skews late.
-const APPROX_CANCELS_SQL = `
+const APPROX_CANCELS_SQL = byDay(
+  `
   SELECT ${daysAgo("updated_at")} AS days_ago, ${bucket("updated_at")} AS bucket,
     countIf(source_status != 'payment-denied') AS canceled,
     countIf(source_status = 'payment-denied') AS denied
@@ -59,9 +125,13 @@ const APPROX_CANCELS_SQL = `
   WHERE connection_id = {conn:String}
     AND (status = 'canceled' OR source_status = 'payment-denied')
     AND ${inRange("updated_at")}
-  GROUP BY days_ago, bucket`;
+  GROUP BY days_ago, bucket`,
+  ["canceled", "denied"],
+);
 
-// `order_events` starts at the install (backfill writes only `orders`).
+// A VTEX store's `order_events` start at the install: its backfill writes only
+// `orders`. The Shopify and Wake backfills write the cancellation events of
+// the history they load, so those start where they do (`eventHistoryDaysAgo`).
 const FIRST_EVENT_SQL = `
   SELECT ${daysAgo("minOrNull(changed_at)")} AS days_ago
   FROM customer_lake.order_events
@@ -75,13 +145,17 @@ const BACKFILL_SQL = `
   GROUP BY days_ago`;
 
 // Chart only. Three days back covers D-1's local day across a 25-hour DST day.
-const CHANNELS_SQL = `
+const CHANNELS_SQL = byDay(
+  `
   SELECT sales_channel AS channel, ${daysAgo("created_at")} AS days_ago,
     ${bucket("created_at")} AS bucket, count() AS placed
   FROM customer_lake.orders FINAL
-  WHERE connection_id = {conn:String} AND created_at < ${AT}
+  WHERE connection_id = {conn:String} AND source_status != '' AND created_at < ${AT}
     AND created_at >= ${AT} - INTERVAL 3 DAY AND days_ago IN (0, 1)
-  GROUP BY channel, days_ago, bucket`;
+  GROUP BY channel, days_ago, bucket`,
+  ["placed"],
+  "channel, days_ago",
+);
 
 const CHANNEL_NAMES_SQL = `
   SELECT channel_id, name FROM customer_lake.sales_channels FINAL
@@ -90,6 +164,23 @@ const CHANNEL_NAMES_SQL = `
 const TIMEZONE_SQL = `
   SELECT timezone FROM customer_lake.connections FINAL
   WHERE connection_id = {conn:String} LIMIT 1`;
+
+/** A `byDay` query's rows, one per bucket again. */
+async function queryBuckets(
+  organizationId: string,
+  sql: string,
+  params: Record<string, string>,
+): Promise<Record<string, unknown>[]> {
+  const rows = await queryCustomerLake(organizationId, sql, params);
+  return rows.flatMap((row) => {
+    const buckets = Array.isArray(row.bucket) ? row.bucket : [];
+    return buckets.map((_, i) =>
+      Object.fromEntries(
+        Object.entries(row).map(([k, v]) => [k, Array.isArray(v) ? v[i] : v]),
+      ),
+    );
+  });
+}
 
 /** ClickHouse's DateTime64 text form, in UTC. */
 function toLakeTime(at: Date): string {
@@ -179,7 +270,14 @@ function emptyDays(): Record<DayAgo, DaySeries> {
   return Object.fromEntries(
     DAYS_AGO.map((d) => [
       d,
-      { placed: zeros(), canceled: zeros(), denied: zeros() },
+      {
+        placed: zeros(),
+        revenue: zeros(),
+        items: zeros(),
+        canceled: zeros(),
+        denied: zeros(),
+        incomplete: zeros(),
+      },
     ]),
   ) as Record<DayAgo, DaySeries>;
 }
@@ -237,10 +335,11 @@ export async function loadStoreDay(
   if (!timezone) return null;
 
   const params = { conn: connectionId, tz: timezone, at: toLakeTime(at) };
-  const [orders, events, [first], backfill, approx, channels] =
+  const done = doneBuckets(at, timezone);
+  const [orders, events, [first], backfill, cards, approx, channels] =
     await Promise.all([
-      queryCustomerLake(organizationId, ORDERS_SQL, params),
-      queryCustomerLake(organizationId, EVENTS_SQL, params),
+      queryBuckets(organizationId, ORDERS_SQL, params),
+      queryBuckets(organizationId, EVENTS_SQL, params),
       queryCustomerLake(organizationId, FIRST_EVENT_SQL, params),
       // Without it every day with orders counts as in, as before backfills were tracked.
       queryCustomerLake(organizationId, BACKFILL_SQL, params).catch((err) => {
@@ -249,9 +348,28 @@ export async function loadStoreDay(
         });
         return [];
       }),
+      // Without it `card_failures` reads as low volume; the other rules stand.
+      queryCustomerLake(organizationId, CARDS_SQL, {
+        ...params,
+        from: toLakeTime(
+          localBucketStart(at, timezone, done - CARD_SETTLE - CARD_WINDOW),
+        ),
+        to: toLakeTime(localBucketStart(at, timezone, done - CARD_SETTLE)),
+      }).then(
+        ([row]) => ({
+          tried: Number(row?.tried ?? 0),
+          approved: Number(row?.approved ?? 0),
+        }),
+        (err) => {
+          console.warn("[order-monitor] card orders read failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return undefined;
+        },
+      ),
       // Chart only: don't sink the real orders/events data over this.
       opts.approximate
-        ? queryCustomerLake(organizationId, APPROX_CANCELS_SQL, params).catch(
+        ? queryBuckets(organizationId, APPROX_CANCELS_SQL, params).catch(
             (err) => {
               console.warn("[order-monitor] approximate cancels read failed", {
                 error: err instanceof Error ? err.message : String(err),
@@ -272,9 +390,17 @@ export async function loadStoreDay(
     ]);
 
   const days = emptyDays();
+  let currency: string | null = null;
   for (const row of orders) {
     const c = dayCell(days, row);
-    if (c) c.day.placed[c.b] = Number(row.placed);
+    if (!c) continue;
+    c.day.placed[c.b] = Number(row.placed);
+    c.day.revenue[c.b] = Number(row.revenue);
+    c.day.items[c.b] = Number(row.items);
+    c.day.incomplete[c.b] = Number(row.incomplete);
+    if (typeof row.currency === "string" && row.currency) {
+      currency = row.currency;
+    }
   }
   applyCancelDenied(days, events);
   let approximate: StoreDay["approximate"];
@@ -286,7 +412,9 @@ export async function loadStoreDay(
 
   return {
     timezone,
-    done: doneBuckets(at, timezone),
+    currency,
+    done,
+    now: localMinutes(at, timezone) / 15,
     days,
     dstBuckets: dstBuckets(at, timezone),
     firstEventDaysAgo:
@@ -299,10 +427,46 @@ export async function loadStoreDay(
       days: backfill
         .filter((r) => Number(r.pending) > 0)
         .map((r) => Number(r.days_ago)),
+      ...(backfill.length > 0
+        ? { oldest: Math.max(...backfill.map((r) => Number(r.days_ago))) }
+        : {}),
     },
+    cards,
     approximate,
     channels,
   };
+}
+
+/** One local day's orders and revenue per clock hour (24 each). */
+export interface HourlyDay {
+  orders: number[];
+  revenue: number[];
+}
+
+/** The store's hours before `at`, indexed by days back from its local day (0..HISTORY_DAYS). */
+export async function loadHourlyHistory(
+  organizationId: string,
+  connectionId: string,
+  at: Date,
+  timezone: string,
+): Promise<HourlyDay[]> {
+  const rows = await queryBuckets(organizationId, HOURLY_SQL, {
+    conn: connectionId,
+    tz: timezone,
+    at: toLakeTime(at),
+  });
+  const days = Array.from({ length: HISTORY_DAYS + 1 }, () => ({
+    orders: new Array<number>(24).fill(0),
+    revenue: new Array<number>(24).fill(0),
+  }));
+  for (const row of rows) {
+    const day = days[Number(row.days_ago)];
+    const h = Number(row.bucket);
+    if (!day || !(h >= 0 && h < 24)) continue;
+    day.orders[h] = Number(row.placed);
+    day.revenue[h] = Number(row.revenue);
+  }
+  return days;
 }
 
 async function loadChannels(
@@ -310,7 +474,7 @@ async function loadChannels(
   params: Record<string, string>,
 ): Promise<NonNullable<StoreDay["channels"]>> {
   const [rows, names] = await Promise.all([
-    queryCustomerLake(organizationId, CHANNELS_SQL, params),
+    queryBuckets(organizationId, CHANNELS_SQL, params),
     // Names are a label, not data: without them the UI shows the channel id.
     queryCustomerLake(organizationId, CHANNEL_NAMES_SQL, params).catch(
       (err) => {

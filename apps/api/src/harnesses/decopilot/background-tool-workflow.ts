@@ -37,6 +37,7 @@ import type { UIMessageChunk } from "ai";
 // reference the name without importing this module (which registers a workflow).
 export { BACKGROUND_TOOLS_QUEUE } from "@/dispatch-queue/queue-names";
 import { BACKGROUND_TOOLS_QUEUE } from "@/dispatch-queue/queue-names";
+import { listWorkflowsByIdPrefix } from "@/dbos/workflow-id-prefix";
 /** Per-org (per-partition) concurrency cap for heavy background tool runs. */
 export const BACKGROUND_TOOLS_PARTITION_CONCURRENCY = 5;
 
@@ -50,9 +51,8 @@ export interface BackgroundToolSnapshot {
   temperature: number;
   toolApprovalLevel: ToolApprovalLevel;
   branch: string | null;
-  /** The originating run's metadata, carried so the resumed half of a
-   *  subscription-billed task run bills the same payer instead of silently
-   *  falling back to the org's credits (billing/subsidized-runs.ts). */
+  /** The originating run's metadata, carried so the resumed half keeps the
+   *  same run context (task binding, run class). */
   runMetadata?: Record<string, string>;
 }
 
@@ -228,9 +228,8 @@ function buildReactionRequest(
     models: ModelsConfig;
     nudge: string;
     harnessId: "decopilot";
-    /** The originating run's metadata — carried so a subscription-billed
-     *  task run's resumed half bills the same payer (billing/subsidized-runs)
-     *  instead of silently falling back to the org's own credits. */
+    /** The originating run's metadata, carried so the resumed half keeps the
+     *  same run context (task binding, run class). */
     runMetadata?: Record<string, string>;
   },
 ): ThreadGateContext["request"] {
@@ -681,8 +680,7 @@ DBOS.registerWorkflow(backgroundToolWorkflowFn, {
 export async function cancelThreadBackgroundJobs(
   threadId: string,
 ): Promise<void> {
-  const active = await DBOS.listWorkflows({
-    workflow_id_prefix: `bgtool:${threadId}:`,
+  const active = await listWorkflowsByIdPrefix(`bgtool:${threadId}:`, {
     status: ["PENDING", "ENQUEUED"],
     loadInput: false,
     loadOutput: false,
@@ -700,8 +698,7 @@ export function createBackgroundToolDispatcher(
     start: async ({ toolName, input, toolCallId }) => {
       // Encode the threadId in the id so `cancelThreadBackgroundJobs` can find
       // this job (and its derived `:react`/`:subagent` runs) by prefix when the
-      // thread is cancelled. `:` can't appear in a threadId, so the prefix
-      // `bgtool:<threadId>:` won't match a different thread.
+      // thread is cancelled.
       const jobId = `bgtool:${snapshot.threadId}:${crypto.randomUUID()}`;
       const client = await getDbosClient();
       await client.enqueue<typeof backgroundToolWorkflowFn>(

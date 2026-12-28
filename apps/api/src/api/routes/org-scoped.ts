@@ -1,3 +1,4 @@
+import { createFeedbackRoutes } from "./feedback";
 import { Hono } from "hono";
 import { createVoiceRoutes } from "./voice";
 import type { VoiceSessions } from "@/voice/sessions";
@@ -24,6 +25,7 @@ import { createCredentialVaultRoutes } from "./credential-vault";
 import { createDownstreamTokenRoutes } from "./downstream-token";
 import { createSandboxSignInRoutes } from "./sandbox-sign-in";
 import { createGitProviderRoutes } from "./git-providers";
+import { createWordpressConnectRoutes } from "./wordpress-connect";
 import { createFileUploadRoutes } from "./file-uploads";
 import { createKVRoutes } from "./kv";
 import { createOrgFsRoutes } from "./org-fs";
@@ -37,6 +39,9 @@ import { createHomeNextActionsRoutes } from "./home-next-actions";
 import { createReportsShareRoutes } from "./reports-share";
 import { createInternalRepositoryRoutes } from "./internal-repositories";
 import { createOrganizationNoticeServiceRoutes } from "./organization-notices-service";
+import { createChannelAccountServiceRoutes } from "./channel-accounts-service";
+import { createChannelEventsRoutes } from "./channels-events";
+import { createChannelFilesRoutes } from "./channels-files";
 import { createTaskBoardImportRoutes } from "./task-board-import";
 import { createTaskBoardResolveRoutes } from "./task-board-resolve";
 import { createObjectStorageRoutes } from "./object-storage";
@@ -46,7 +51,7 @@ import { createTriggerCallbackRoutes } from "./trigger-callback";
 import { createVirtualMcpRoutes } from "./virtual-mcp";
 import { createSandboxRoutes } from "./sandbox-proxy";
 import { createDecofileRoutes } from "./decofile";
-import { createHostedRoutes } from "./hosted";
+import { createShortLinkCreateRoutes } from "./short-links";
 
 interface OrgScopedDeps {
   voiceSessions: VoiceSessions;
@@ -102,21 +107,28 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   // Blocked orgs (see core/org-notice-gate) lose their control-plane writes.
   app.use("*", enforceOrgBlock);
 
+  app.route("/", createFeedbackRoutes());
+
   // --- Routes that don't need extra middleware ---
   app.route("/", createVoiceRoutes(deps.voiceSessions));
   app.route("/", createDownstreamTokenRoutes()); // /api/:org/connections/:connectionId/oauth-token
   app.route("/", createSandboxSignInRoutes()); // /api/:org/connections/:connectionId/sandbox-sign-in
   app.route("/", createGitProviderRoutes()); // /api/:org/git-providers/:type/connect
+  app.route("/", createWordpressConnectRoutes()); // /api/:org/wordpress/{connect,callback}
   app.route("/", createCredentialVaultRoutes()); // /api/:org/vault/connections/:connectionId/access-token
   app.route("/", createTaskBoardImportRoutes()); // /api/:org/internal/task-board/import — service-token batch import
   app.route("/", createTaskBoardResolveRoutes()); // /api/:org/internal/task-board/resolve, service-token call for cards whose Deco Score check passes
   app.route("/", createReportsShareRoutes()); // /api/:org/internal/commerce-diagnostic/share-invite — service-token share invite
   app.route("/", createOrganizationNoticeServiceRoutes()); // /api/:org/internal/organization-notices
+  app.route("/", createChannelAccountServiceRoutes()); // /api/:org/internal/channel-accounts
+  app.route("/", createChannelEventsRoutes()); // /api/:org/channels/connections/:connectionId/{events,uploads} — a channel worker's own token; /api/channels/ingest (app.ts) needs no path
+  app.route("/", createChannelFilesRoutes()); // /api/:org/channels/connections/:connectionId/files — a virtual connection's attachments and pictures
   app.route("/", createInternalRepositoryRoutes()); // /api/:org/internal/repositories/... — service-token repository reads
   app.route("/", createThreadOutputsRoutes()); // /api/:org/threads/:threadId/outputs
   app.route("/tools", createToolsRestRoutes()); // /api/:org/tools[/:toolName] — REST builtin-tool dispatch
   app.route("/", createObjectStorageRoutes()); // /api/:org/object-storage/*
   app.route("/", createKVRoutes({ kvStorage: deps.kvStorage }));
+  app.route("/", createShortLinkCreateRoutes()); // /api/:org/short-links
   app.route("/", createFileUploadRoutes()); // /api/:org/file-configs/:id/upload
   app.route(
     "/fs",
@@ -124,7 +136,6 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   ); // /api/:org/fs/:volume/...
   app.route("/sandbox", createSandboxRoutes()); // /api/:org/sandbox/:virtualMcpId/:branch/*
   app.route("/decofile", createDecofileRoutes()); // /api/:org/decofile/:virtualMcpId/:branch[/*] — sandbox-less Fast Preview CMS
-  app.route("/hosted", createHostedRoutes()); // /api/:org/hosted/:virtualMcpId/* — hosted Deco CMS (v8) releases and site tokens
   app.route("/", createHomeNextActionsRoutes());
   app.route("/", createOrgNoticeRoutes()); // /api/:org/notice — the org's pinned billing notice
   app.route("/deco-sites", createDecoSitesOrgRoutes()); // /api/:org/deco-sites

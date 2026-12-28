@@ -1,4 +1,7 @@
-import { isCodexModel } from "@decocms/shared/harness/codex-models";
+import {
+  isCodexModel,
+  supportsCodex,
+} from "@decocms/shared/harness/codex-models";
 import { useState, type ReactNode } from "react";
 import { Button } from "@decocms/ui/components/button.tsx";
 import {
@@ -49,6 +52,11 @@ import {
   useFeaturesSettled,
   useModelDisclosure,
 } from "@/hooks/use-entitlements";
+import {
+  resolveCodexTierModelName,
+  type ModelTierPreferences,
+} from "@/hooks/model-slot-resolution";
+import { useNewChatHarness } from "./use-new-chat-harness";
 
 const TIER_ORDER: ChatTier[] = ["fast", "smart", "thinking"];
 
@@ -128,21 +136,21 @@ export function TierTriggerPure({ tier, pillIcon, groups }: PureProps) {
                 aria-label={pillLabel}
                 className={cn(
                   "text-muted-foreground hover:text-foreground transition-[gap] duration-200 shrink min-w-0",
-                  "gap-0 @[320px]/chat-bottom:gap-1.5",
+                  "gap-0 @[480px]/chat-bottom:gap-1.5",
                 )}
               >
                 {pillIcon}
                 <span
                   className={cn(
                     "min-w-0 truncate transition-[max-width,opacity] duration-200 ease-out max-w-0 opacity-0",
-                    "@[320px]/chat-bottom:max-w-24 @[320px]/chat-bottom:opacity-100",
+                    "@[480px]/chat-bottom:max-w-24 @[480px]/chat-bottom:opacity-100",
                   )}
                 >
                   {tierLabels[tier]}
                 </span>
                 <ChevronDown
                   size={12}
-                  className="opacity-60 hidden @[320px]/chat-bottom:inline-block"
+                  className="opacity-60 hidden @[480px]/chat-bottom:inline-block"
                 />
               </Button>
             </PopoverTrigger>
@@ -294,23 +302,36 @@ function tierIconFor(tier: ChatTier): ReactNode {
   return <Stars01 size={16} />;
 }
 
-/**
- * The model name to show under each cloud tier: this user's override, else the
- * org slot, else the client-side mirror of the server's default pick — an org
- * that never saved `simple_mode` has null slots and `resolveTier` auto-picks
- * from the connected provider's catalog, so a name is still what a run uses.
- * Undefined only while the catalog is loading (caller falls back to the blurb).
- */
-function useTierModelNames(
-  autoDefaults: ReturnType<typeof useAutoSimpleModeDefaults>,
-): Record<ChatTier, string | undefined> {
+/** Model name under each cloud tier; undefined while the catalog loads (the caller shows the blurb). */
+function useTierModelNames(): Record<ChatTier, string | undefined> {
   const effective = useEffectiveSimpleMode();
 
   const nameFor = (tier: ChatTier) => {
     const slot = effective.tiers[tier];
-    if (slot) return slot.title ?? slot.modelId;
-    return autoDefaults.chat[tier]?.title;
+    return slot ? (slot.title ?? slot.modelId) : undefined;
   };
+  return {
+    fast: nameFor("fast"),
+    smart: nameFor("smart"),
+    thinking: nameFor("thinking"),
+  };
+}
+
+/**
+ * Model name under each tier for a Codex chat. Codex runs only Responses API
+ * models, so a Claude slot is skipped rather than named: without this, a Codex
+ * chat listed the Claude model it never runs.
+ */
+function useCodexTierModelNames(
+  userTiers: ModelTierPreferences,
+): Record<ChatTier, string> {
+  const org = useSimpleMode();
+  const codexKeys = useHostedAiProviderKeys().filter((key) =>
+    supportsCodex(key.providerId),
+  );
+  const codexDefaults = useAutoSimpleModeDefaults(codexKeys, isCodexModel);
+  const nameFor = (tier: ChatTier) =>
+    resolveCodexTierModelName(tier, org, userTiers, codexKeys, codexDefaults);
   return {
     fast: nameFor("fast"),
     smart: nameFor("smart"),
@@ -331,12 +352,16 @@ export function TierTrigger() {
   const autoDefaults = useAutoSimpleModeDefaults(keys);
   // Per-tier model name (user override → org slot → auto-pick) shown as each
   // cloud row's subtitle.
-  const tierModelNames = useTierModelNames(autoDefaults);
+  const tierModelNames = useTierModelNames();
   const { data: userModelPrefs = { tiers: {} }, error: userModelPrefsError } =
     useUserModelPreferencesQuery();
   const updateUserModelPreferences = useUpdateUserModelPreferences();
   const harness = useOptionalChatTask()?.lockedHarness;
   const claudeCodeThread = harness === "claude-code";
+  // An unpinned chat runs on the harness its first message will pin.
+  const newChatHarness = useNewChatHarness();
+  const codexChat = (harness ?? newChatHarness) === "codex";
+  const codexModelNames = useCodexTierModelNames(userModelPrefs);
   // TWO gates, because this component is both a control and a disclosure.
   //
   // Whether the picker EXISTS is access: below Ultra there is no picker at all,
@@ -360,7 +385,9 @@ export function TierTrigger() {
     {
       key: "decopilot",
       rows: TIER_ORDER.map((tierOption) => {
-        const modelName = tierModelNames[tierOption];
+        const modelName = codexChat
+          ? codexModelNames[tierOption]
+          : tierModelNames[tierOption];
         const userSlot = userModelPrefs.tiers[tierOption];
         return {
           key: `decopilot-${tierOption}`,
@@ -387,7 +414,7 @@ export function TierTrigger() {
                     userSlot={userSlot}
                     autoSlot={autoDefaults.chat[tierOption]}
                     filterModels={
-                      harness === "codex"
+                      codexChat
                         ? (model) =>
                             isCodexModel(model.providerId, model.modelId)
                         : claudeCodeThread

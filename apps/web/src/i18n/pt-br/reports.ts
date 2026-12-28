@@ -9,7 +9,6 @@ export const reports = {
   "reports.authGate.divider": "ou",
   "reports.authGate.emailLabel": "E-mail",
   "reports.authGate.emailPlaceholder": "seu@email.com",
-  "reports.authGate.enterCodePlaceholder": "Digite o código",
   "reports.authGate.freeAccess": "Acesso gratuito. Leva menos de um minuto.",
   "reports.authGate.genericError": "Algo deu errado. Tente novamente.",
   "reports.authGate.invalidCode": "Código inválido",
@@ -25,7 +24,6 @@ export const reports = {
   "reports.authGate.useDifferentEmail": "Usar outro email",
   "reports.authGate.verificationCodeLabel": "Código de verificação",
   "reports.authGate.verificationCodeTitle": "Digite o código",
-  "reports.authGate.verify": "Entrar",
   "reports.authGate.verifying": "Verificando...",
   "reports.scanGate.anonymousHelp":
     "Mandamos o link por e-mail quando ficar pronto.",
@@ -51,12 +49,6 @@ export const reports = {
     "Você pode acompanhar por aqui — leva alguns minutos.",
   "reports.scanGate.tryAnother": "Tentar outra loja",
   "reports.socialProof.alreadyReceived": "Já receberam",
-  "reports.banner.storeDefault": "sua loja",
-  "reports.banner.generatingTitle": "Gerando seu Deco Score",
-  "reports.banner.readyTitle": "Seu Deco Score está pronto",
-  "reports.banner.generatingSubtitle":
-    "Analisando {store}. Isso leva alguns minutos.",
-  "reports.banner.readySubtitle": "Veja a análise completa de {store}.",
   "reports.emptyState.title": "Nenhum Deco Score ainda",
   "reports.emptyState.description":
     "Gere o Deco Score da sua loja para ver como ela está e o que corrigir primeiro.",

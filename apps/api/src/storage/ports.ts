@@ -10,6 +10,7 @@ import type {
   WhereExpression,
 } from "@decocms/bindings/collections";
 import type { ConnectionEntity } from "../tools/connection/schema";
+import type { PublicConnectionEntity } from "../tools/connection/public-connection";
 import type {
   VirtualMCPEntity,
   VirtualMCPCreateData,
@@ -18,6 +19,8 @@ import type {
 import type {
   AsyncResearchJob,
   AsyncResearchJobCitation,
+  CmsDraftListRow,
+  CmsDraftRow,
   DomainJoinMode,
   DomainVerificationMethod,
   DomainVerificationStatus,
@@ -25,12 +28,18 @@ import type {
   MonitoringLog,
   OrganizationDomain,
   OrganizationJoinRequest,
+  OrganizationInviteLink,
   OrgSite,
+  OrgSiteWithProject,
   OrganizationSettings,
   Thread,
   ThreadMessage,
 } from "./types";
-import type { UserModelPreferences } from "@decocms/shared/organization/schema";
+import type {
+  IngestionConsent,
+  PlanObjective,
+  UserModelPreferences,
+} from "@decocms/shared/organization/schema";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import type { RepositoryBinding } from "@decocms/shared/sdk";
 
@@ -322,6 +331,21 @@ export interface ConnectionStoragePort {
   create(data: Partial<ConnectionEntity>): Promise<ConnectionEntity>;
   createNew(data: Partial<ConnectionEntity>): Promise<ConnectionEntity>;
   findById(id: string): Promise<ConnectionEntity | null>;
+  findPublicById(
+    id: string,
+    organizationId?: string,
+  ): Promise<PublicConnectionEntity | null>;
+  listPublic(
+    organizationId: string,
+    options?: {
+      includeVirtual?: boolean;
+      slug?: string;
+      where?: WhereExpression;
+      orderBy?: OrderByExpression[];
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<{ items: PublicConnectionEntity[]; totalCount: number }>;
   list(
     organizationId: string,
     options?: {
@@ -344,10 +368,6 @@ export interface ConnectionStoragePort {
     kind: "project" | "connection",
   ): Promise<{ id: string; canonicalSlug: string } | null>;
   delete(id: string): Promise<void>;
-  testConnection(
-    id: string,
-    headers?: Record<string, string>,
-  ): Promise<{ healthy: boolean; latencyMs: number }>;
 }
 
 // ============================================================================
@@ -364,6 +384,14 @@ export interface OrganizationSettingsStoragePort {
         "sidebar_items" | "simple_mode" | "default_home_agents" | "flags"
       >
     >,
+  ): Promise<OrganizationSettings>;
+  setPlanObjective(
+    organizationId: string,
+    objective: PlanObjective | null,
+  ): Promise<OrganizationSettings>;
+  setIngestionConsent(
+    organizationId: string,
+    consent: IngestionConsent,
   ): Promise<OrganizationSettings>;
 }
 
@@ -745,9 +773,45 @@ export interface OrganizationJoinRequestStoragePort {
   /** Atomic pending→decided transition; null if it was already decided. */
   decide(
     id: string,
+    organizationId: string,
     status: Exclude<JoinRequestStatus, "pending">,
     decidedBy: string,
   ): Promise<OrganizationJoinRequest | null>;
+}
+
+export interface OrganizationInviteLinkStoragePort {
+  create(input: {
+    organizationId: string;
+    tokenHash: string;
+    role: string;
+    redirectPath: string | null;
+    createdBy: string | null;
+    expiresAt: Date;
+  }): Promise<OrganizationInviteLink>;
+  /** Unrevoked, unexpired links for an org, newest first. */
+  listActive(organizationId: string): Promise<OrganizationInviteLink[]>;
+  /** Any link with this token digest, including expired or revoked ones. */
+  findByTokenHash(tokenHash: string): Promise<OrganizationInviteLink | null>;
+  /** False when the link is unknown, belongs to another org, or was already revoked. */
+  revoke(id: string, organizationId: string): Promise<boolean>;
+  incrementUse(id: string): Promise<void>;
+}
+
+/** The hosted CMS's named drafts (`drafts` table, migration 263). */
+export interface DraftStoragePort {
+  /** The site's drafts, newest first. */
+  list(site: string): Promise<CmsDraftListRow[]>;
+  get(site: string, name: string): Promise<CmsDraftRow | null>;
+  /**
+   * Inserts the row unless (site, name) exists, then reads the row that is
+   * there: the race loser gets the winner's slug. `created` says whether
+   * this call inserted it.
+   */
+  insertIfAbsent(
+    row: Omit<CmsDraftRow, "createdAt">,
+  ): Promise<{ row: CmsDraftRow; created: boolean }>;
+  /** Deletes the row; false when there was none. */
+  delete(site: string, name: string): Promise<boolean>;
 }
 
 export interface OrgSiteStoragePort {
@@ -797,6 +861,17 @@ export interface OrgSiteStoragePort {
   }): Promise<OrgSite>;
   /** Every slug this org owns, slug-ascending. */
   listByOrg(organizationId: string): Promise<OrgSite[]>;
+  /**
+   * Every site the given orgs own, slug-ascending, each with its linked
+   * project when that project belongs to the same org; only `slug` when
+   * given. One query.
+   */
+  listWithProjects(
+    organizationIds: string[],
+    slug?: string,
+    /** At most this many rows (the first in slug order). */
+    limit?: number,
+  ): Promise<OrgSiteWithProject[]>;
   /** Authorization primitive: does this org own this slug? */
   isOwnedBy(slug: string, organizationId: string): Promise<boolean>;
 }

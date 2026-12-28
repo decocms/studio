@@ -24,6 +24,8 @@ import type {
 } from "@decocms/shared/project-sidebar";
 import type {
   OrgFlags,
+  PlanObjective,
+  IngestionConsent,
   SubmoduleCredential,
   UserModelPreferences,
 } from "@decocms/shared/organization/schema";
@@ -211,6 +213,10 @@ export interface OrganizationSettingsTable {
   flags: JsonObject<OrgFlags> | null;
   // Per-host PATs every sandbox in the org installs in its git config.
   submodule_credentials: JsonArray<SubmoduleCredential[]> | null;
+  // The store goal on the Plan page. See migration 267.
+  plan_objective: JsonObject<PlanObjective> | null;
+  // See migration 314.
+  ingestion_consent: JsonObject<IngestionConsent> | null;
   createdAt: ColumnType<Date, Date | string, never>;
   updatedAt: ColumnType<Date, Date | string, Date | string>;
 }
@@ -225,6 +231,8 @@ export interface OrganizationSettings {
   default_home_agents: DefaultHomeAgentsConfig | null;
   flags: OrgFlags | null;
   submodule_credentials: SubmoduleCredential[] | null;
+  plan_objective: PlanObjective | null;
+  ingestion_consent: IngestionConsent | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 }
@@ -266,6 +274,8 @@ export interface MCPConnectionTable {
   // Connection-provided configuration state
   configuration_state: string | null; // Encrypted JSON state
   configuration_scopes: JsonArray<string[]> | null; // Array of scope strings
+  configuration_secret_fields: JsonArray<string[]> | null; // configuration_state keys returned redacted
+  configuration_secret_delivery: "fetch" | null;
 
   // Metadata and discovery
   metadata: JsonObject<Record<string, unknown>> | null;
@@ -308,6 +318,563 @@ export interface OrderMonitorStateTable {
     string | null | undefined,
     string | null
   >;
+}
+
+/** The Monitor's model forecast for one store from one local clock hour on
+ *  (migration 275); see monitoring/order-forecast.ts. */
+export interface OrderMonitorForecastTable {
+  organization_id: string;
+  connection_id: string;
+  local_date: string;
+  hour: number;
+  source: "live" | "backfill";
+  status: "ok" | "failed" | "timeout";
+  error: string | null;
+  latency_ms: number | null;
+  series_sent: ColumnType<number, number | undefined, number>;
+  backfilled_days: ColumnType<number, number | undefined, number>;
+  orders: JsonArray<number> | null;
+  revenue: JsonArray<number> | null;
+  orders_rest: number | null;
+  revenue_rest: number | null;
+  ratios: JsonArray<{
+    daysAgo: number;
+    orders: number;
+    revenue: number;
+  }> | null;
+  so_far_orders: number | null;
+  so_far_revenue: number | null;
+  pred_close_orders: number | null;
+  pred_close_revenue: number | null;
+  band_lo_orders: number | null;
+  band_hi_orders: number | null;
+  band_lo_revenue: number | null;
+  band_hi_revenue: number | null;
+  baseline_close_orders: number | null;
+  baseline_close_revenue: number | null;
+  actual_close_orders: number | null;
+  actual_close_revenue: number | null;
+  actual_is_outage: boolean | null;
+  computed_at: ColumnType<Date, Date, Date>;
+}
+
+/** Something a detector saw, open until a person or an agent acks it (migration 265). */
+export interface AlertTable {
+  id: string;
+  organization_id: string;
+  source: string;
+  subject_id: ColumnType<string, string | undefined, string>;
+  rule: string;
+  title: string;
+  body: ColumnType<string, string | undefined, string>;
+  link: ColumnType<string | null, string | null | undefined, string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  acked_at: ColumnType<Date | null, never, Date | string | null>;
+  acked_by: ColumnType<string | null, never, string | null>;
+  ack_note: ColumnType<string | null, never, string | null>;
+  task_board_item_id: ColumnType<string | null, never, string | null>;
+  /** When its email went out; null = not yet (migration 278). */
+  emailed_at: ColumnType<Date | null, never, Date | string | null>;
+  /** When the row was written; `created_at` may be backdated (migration 278). */
+  opened_at: ColumnType<Date, never, never>;
+}
+
+/** Who gets the org's new alerts by email; a row = subscribed (migration 278). */
+export interface AlertEmailSubscriptionsTable {
+  organization_id: string;
+  user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** Only critical alerts (migration 303). */
+  only_critical: ColumnType<boolean, boolean | undefined, boolean>;
+}
+
+/** An outside channel's account and the Studio user it is (migration 271). */
+export interface ChannelAccountTable {
+  channel: string;
+  account_id: string;
+  account_name: ColumnType<string, string | undefined, string>;
+  account_where: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  user_id: string;
+  organization_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_used_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/** A one-time link for a person to connect a channel account (migration 271). */
+export interface ChannelAccountClaimTable {
+  /** SHA-256 of the link's token, in hex (migration 297). */
+  id: string;
+  organization_id: string;
+  channel: string;
+  account_id: string;
+  account_name: ColumnType<string, string | undefined, string>;
+  account_where: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  account_email: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  return_url: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  used_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/** A user `provisionChannelAccount` made for a channel account (migration 294). */
+export interface ChannelAccountProvisionalUserTable {
+  user_id: string;
+  channel: string;
+  account_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  /** When the account first followed a link sent to it (migration 297). */
+  verified_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/**
+ * The hash of a code sent to a channel account before a claim hands its org
+ * over (migration 294).
+ */
+export interface ChannelAccountTakeoverCodeTable {
+  id: string;
+  claim_id: string;
+  channel: string;
+  account_id: string;
+  user_id: string;
+  organization_id: string;
+  code_hash: string;
+  attempts: ColumnType<number, number | undefined, number>;
+  sends: ColumnType<number, number | undefined, number>;
+  sent_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  consumed_at: ColumnType<Date | null, never, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** Where to signal the end of a thread's current run (migration 295). */
+export interface ThreadRunNotifyTable {
+  thread_id: string;
+  organization_id: string;
+  message_id: string;
+  fence_token: string;
+  url: string;
+  encrypted_secret: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+// Channels (migration 276, schema `channels`).
+type ChannelsOptional<T> = ColumnType<T | null, T | null | undefined, T | null>;
+type ChannelsOptionalStamp = ColumnType<
+  Date | null,
+  Date | string | null | undefined,
+  Date | string | null
+>;
+type ChannelsStamp = ColumnType<Date, Date | string | undefined, Date | string>;
+/** jsonb: written as a JSON string, read back parsed. */
+type ChannelsJsonb = ColumnType<
+  unknown,
+  string | null | undefined,
+  string | null
+>;
+
+export interface ChannelsConnectionTable {
+  id: string;
+  organization_id: string;
+  source: string;
+  external_id: string;
+  name: ChannelsOptional<string>;
+  kind: ChannelsOptional<string>;
+  token_hash: string;
+  created_by: ChannelsOptional<string>;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+  last_event_at: ChannelsOptionalStamp;
+  source_cursor_at: ChannelsOptionalStamp;
+  source_cursor_id: ChannelsOptional<string>;
+  source_error: ChannelsOptional<string>;
+  source_synced_at: ChannelsOptionalStamp;
+  source_linked_at: ChannelsOptionalStamp;
+  source_linked_by: ChannelsOptional<string>;
+  /** Migration 284: the share key (vault-encrypted) a virtual connection reads through. */
+  virtual_key: ChannelsOptional<string>;
+  /** Migration 284: the connection it reads, in the organization that issued the key. */
+  virtual_origin_id: ChannelsOptional<string>;
+  /** Migration 288: the account's kind at its worker, as the hub has it. */
+  source_kind: ChannelsOptional<string>;
+  /** Migration 288: who connected the account at its worker, as the hub has it. */
+  source_owner_email: ChannelsOptional<string>;
+}
+
+export interface ChannelsConversationTable {
+  connection_id: string;
+  organization_id: string;
+  external_id: string;
+  kind: ColumnType<string, string | undefined, string>;
+  title: ChannelsOptional<string>;
+  parent_id: ChannelsOptional<string>;
+  space: ChannelsOptional<string>;
+  started_at: ChannelsOptionalStamp;
+  last_message_at: ChannelsOptionalStamp;
+  deleted_at: ChannelsOptionalStamp;
+  raw: ChannelsJsonb;
+  updated_at: ChannelsStamp;
+  visibility: ColumnType<
+    ChannelVisibility,
+    ChannelVisibility | undefined,
+    ChannelVisibility
+  >;
+  /** Migration 285: the last move (or put-off move) and where it came from. */
+  moved_at: ChannelsOptionalStamp;
+  moved_from: ChannelsOptional<string>;
+  /** Migration 292: the dispatcher's switch and its position. */
+  dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
+  dispatched_through_ts: ChannelsOptionalStamp;
+  dispatched_through_id: ChannelsOptional<string>;
+  /** Migration 331: when the connected account stopped receiving it; null while it does. */
+  not_receiving_since: ChannelsOptionalStamp;
+}
+
+export type ChannelVisibility = "internal" | "external";
+
+export interface ChannelsLabelKeyTable {
+  id: string;
+  organization_id: string;
+  key: string;
+  created_at: ChannelsStamp;
+}
+
+export interface ChannelsLabelValueTable {
+  id: string;
+  key_id: string;
+  organization_id: string;
+  value: string;
+  created_at: ChannelsStamp;
+}
+
+export interface ChannelsConversationLabelTable {
+  connection_id: string;
+  conversation_id: string;
+  label_value_id: string;
+  organization_id: string;
+  source: "ingest" | "manual";
+  created_at: ChannelsStamp;
+}
+
+/** Migration 312: a native connection's credential, vault-encrypted. */
+export interface ChannelsConnectionCredentialTable {
+  connection_id: string;
+  organization_id: string;
+  encrypted_value: string;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Which credential a connection uses for what (`api`, `webhook`, `reader`). */
+export interface ChannelsCredentialLinkTable {
+  connection_id: string;
+  purpose: string;
+  credential_id: string;
+}
+
+/** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
+export interface ChannelsConnectionPolicyTable {
+  connection_id: string;
+  allow_scope: ChannelsOptional<"room" | "author">;
+  addressed_only: ColumnType<boolean, boolean | undefined, boolean>;
+  welcome_message: ChannelsOptional<string>;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 326: one normalized entry of a connection policy's allow or block list. */
+export interface ChannelsConnectionPolicyEntryTable {
+  id: ColumnType<string, never, never>;
+  connection_id: string;
+  list: "allow" | "block";
+  kind: "email_domain" | "email" | "phone";
+  value: string;
+  created_at: ChannelsStamp;
+}
+
+/** Migration 312: a webhook delivery a native connection already took in. */
+export interface ChannelsWebhookDeliveryTable {
+  connection_id: string;
+  delivery_id: string;
+  received_at: ChannelsStamp;
+}
+
+export interface ChannelsPersonTable {
+  connection_id: string;
+  organization_id: string;
+  external_id: string;
+  name: ChannelsOptional<string>;
+  email: ChannelsOptional<string>;
+  phone: ChannelsOptional<string>;
+  raw: ChannelsJsonb;
+  updated_at: ChannelsStamp;
+}
+
+export interface ChannelsMessageTable {
+  connection_id: string;
+  organization_id: string;
+  conversation_id: string;
+  external_id: string;
+  author_id: ChannelsOptional<string>;
+  author_name: ChannelsOptional<string>;
+  ts: ColumnType<Date, Date | string, Date | string>;
+  text: ChannelsOptional<string>;
+  derived_text: ChannelsOptional<string>;
+  kind: ChannelsOptional<string>;
+  reply_to: ChannelsOptional<string>;
+  thread_id: ChannelsOptional<string>;
+  attachments: ChannelsJsonb;
+  offset_ms: ChannelsOptional<number>;
+  duration_ms: ChannelsOptional<number>;
+  edited_at: ChannelsOptionalStamp;
+  deleted_at: ChannelsOptionalStamp;
+  raw: ChannelsJsonb;
+  updated_at: ChannelsStamp;
+  /** Migration 292: addressed to the bot, as the worker said; null if it didn't. */
+  addressed: ChannelsOptional<boolean>;
+  /** Migration 292: the connection whose account it was addressed to. */
+  addressed_connection_id: ChannelsOptional<string>;
+  /** Migration 292: the source ids it mentions (a JSON array). */
+  mentions: ChannelsJsonb;
+  /** Migration 315: when it was offered to the message triggers;
+   *  null while it never was. */
+  offered_at: ChannelsOptionalStamp;
+  /** Migration 327: when its source last read it; null if it didn't say. */
+  observed_at: ChannelsOptionalStamp;
+}
+
+/** One of an org's Plan goals (migration 268). */
+export interface PlanGoalTable {
+  id: string;
+  organization_id: string;
+  statement: string;
+  source_label: string | null;
+  source_quote: string | null;
+  created_by: string;
+  updated_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  archived_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
+/** The goal a member's Plan page opens on (migration 268). */
+export interface MemberPlanStateTable {
+  user_id: string;
+  organization_id: string;
+  active_goal_id: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** Which goal a business case chat went toward (migration 268). */
+export interface PlanGoalCaseTable {
+  organization_id: string;
+  thread_id: string;
+  goal_id: string;
+  user_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+type Timestamp = ColumnType<Date, Date | string, Date | string>;
+type NullableTimestamp = ColumnType<
+  Date | null,
+  Date | string | null | undefined,
+  Date | string | null
+>;
+type Jsonb = ColumnType<unknown, string, string>;
+type NullableJsonb = ColumnType<unknown, string | null, string | null>;
+
+/** The store the Plan engine analyses, one per org (migration 272). */
+export interface PlanUxSiteProfileTable {
+  organization_id: string;
+  domain: string;
+  studio_site: string | null;
+  pdp_path_template: string;
+  competitors: Jsonb;
+  competitors_confirmed_at: NullableTimestamp;
+  design_system: NullableJsonb;
+  design_system_at: NullableTimestamp;
+  sources: NullableJsonb;
+  code_tokens: NullableJsonb;
+  code_repo: string | null;
+  code_project_id: string | null;
+  code_volume: string | null;
+  page_templates: NullableJsonb;
+  updated_at: Timestamp;
+}
+
+/** The BigQuery connection and GA4 dataset the Plan engine reads (migration 273). */
+export interface PlanUxBigQueryBindingTable {
+  organization_id: string;
+  connection_id: string;
+  project_id: string;
+  dataset_id: string;
+  updated_at: Timestamp;
+}
+
+/** One page's analysis by the Plan engine (migration 272). */
+export interface PlanUxDiagnosisTable {
+  id: string;
+  organization_id: string;
+  seq: ColumnType<string, never, never>;
+  page_type: string;
+  status: string;
+  stage: string;
+  progress_note: string | null;
+  domain: string;
+  summary: NullableJsonb;
+  evidence: NullableJsonb;
+  error: string | null;
+  cost_usd: number | null;
+  started_at: Timestamp;
+  finished_at: NullableTimestamp;
+  restarted_at: NullableTimestamp;
+  site_run_id: string | null;
+  goal_id: string | null;
+  objective_statement: string | null;
+}
+
+/** A measured loss in one analysis (migration 272). */
+export interface PlanUxOpportunityTable {
+  id: string;
+  organization_id: string;
+  diagnosis_id: string;
+  rank: number;
+  area: string;
+  title: string;
+  summary: string;
+  device: string;
+  sources: Jsonb;
+  money: NullableJsonb;
+  confidence: number;
+  metric: NullableJsonb;
+  measured: NullableJsonb;
+  reliability: NullableJsonb;
+  drilldown: NullableJsonb;
+  tree_notes: NullableJsonb;
+  outcome: NullableJsonb;
+  observations: NullableJsonb;
+  updated_at: Timestamp;
+}
+
+/** A hypothesis for an opportunity (migration 272). */
+export interface PlanUxHypothesisTable {
+  id: string;
+  organization_id: string;
+  diagnosis_id: string;
+  opportunity_id: string | null;
+  rank: number;
+  kind: string;
+  title: string;
+  device: string;
+  evidence_md: string;
+  idea: string;
+  why: string;
+  where: string;
+  money: NullableJsonb;
+  confidence: number;
+  benchmark_refs: Jsonb;
+  benchmark: Jsonb;
+  before_url: string | null;
+  after_url: string | null;
+  after_patch: string | null;
+  mockup_error: string | null;
+  status: string;
+  status_note: string | null;
+  code_status: string | null;
+  code_note: string | null;
+  code_before_url: string | null;
+  code_after_url: string | null;
+  code_diff: string | null;
+  code_error: string | null;
+  code_started_at: NullableTimestamp;
+  verification: NullableJsonb;
+  category: string | null;
+  tree: NullableJsonb;
+  lifecycle: string | null;
+  lifecycle_log: NullableJsonb;
+  validation: NullableJsonb;
+  relevance: NullableJsonb;
+  experiment: NullableJsonb;
+  priority: NullableJsonb;
+  priority_test: number | null;
+  review: NullableJsonb;
+  updated_at: Timestamp;
+}
+
+/** A competitor page the Plan engine captured (migration 272). */
+export interface PlanUxBenchmarkPdpTable {
+  organization_id: string;
+  domain: string;
+  url: string;
+  screenshot_url: string | null;
+  full_url: string | null;
+  anatomy: Jsonb;
+  captured_at: Timestamp;
+}
+
+/** Something the store knows, for the Plan engine (migration 272). */
+export interface PlanUxKnowledgeTable {
+  id: string;
+  organization_id: string;
+  conhecimento: string;
+  categoria: string;
+  fonte: string;
+  fonte_url: string | null;
+  tipo_fonte: string;
+  contexto: string;
+  areas: Jsonb;
+  evidencia: string;
+  trecho: string | null;
+  assinatura: string | null;
+  confiabilidade: string;
+  limitacoes: string;
+  resultado: string | null;
+  origem: string;
+  diagnosis_id: string | null;
+  hypothesis_id: string | null;
+  active: boolean;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+/** One billed call of the Plan engine (migration 272). */
+export interface PlanCostEventTable {
+  id: string;
+  organization_id: string;
+  at: Timestamp;
+  provider: string;
+  kind: string;
+  feature: string;
+  model: string | null;
+  units_in: ColumnType<string | null, number | null, number | null>;
+  units_out: ColumnType<string | null, number | null, number | null>;
+  cost_usd: number | null;
+  execution_id: string | null;
+  job_id: string | null;
+  product_id: string | null;
+  created_at: Timestamp;
+}
+
+/** An org's thresholds for one alert rule (migration 266). */
+export interface AlertRuleSettingsTable {
+  organization_id: string;
+  source: string;
+  rule: string;
+  threshold: number;
+  min_volume: number;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_by: string | null;
 }
 
 /**
@@ -504,6 +1071,23 @@ export interface OrgFsEntryTable {
   share_secret: string | null;
 }
 
+/**
+ * Optional per-volume settings for the org filesystem. Volumes are not
+ * registered here: a row exists only to override a default.
+ */
+export interface OrgFsVolumeTable {
+  organization_id: string;
+  volume: string;
+  /** Raises the default per-volume quota; null means the default. */
+  size_limit_bytes: ColumnType<
+    string | null,
+    string | number | null | undefined,
+    string | number | null
+  >;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** Public DTO for a file config — never exposes access key / secret key. */
 export interface FileConfigInfo {
   id: string;
@@ -642,6 +1226,27 @@ export interface ConnectionCredentialGrantTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+export type CredentialType = "token" | "oauth" | "webhook";
+
+/** The shared table for credentials (`storage/credentials.ts`). */
+export interface CredentialTable {
+  id: string;
+  organization_id: string;
+  type: CredentialType;
+  /** Encrypted: an API token, an OAuth access token or a webhook signing secret. */
+  secret: string;
+  refresh_token: string | null; // Encrypted
+  client_id: string | null;
+  client_secret: string | null; // Encrypted
+  token_endpoint: string | null;
+  scope: string | null;
+  expires_at: Date | null;
+  /** Who saved the secret the row has now, and when. A refresh changes neither. */
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
 // ============================================================================
 // OAuth Runtime Entity Types
 // ============================================================================
@@ -705,6 +1310,15 @@ export interface DownstreamToken {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+}
+
+/** A token as read from its row. */
+export interface StoredDownstreamToken extends DownstreamToken {
+  /**
+   * The access token's ciphertext. Every write encrypts with a new IV, so it
+   * changes on every write, even when the token itself does not.
+   */
+  version: string;
 }
 
 // ============================================================================
@@ -814,6 +1428,42 @@ export interface BetterAuthMemberTable {
 /**
  * Better Auth organization role table (custom roles)
  */
+export type PermissionRequestKind = "temporary_grant" | "role_grant";
+export type PermissionRequestStatus = "pending" | "approved" | "denied";
+
+export interface PermissionRequestTable {
+  id: string;
+  organization_id: string;
+  requester_user_id: string;
+  kind: PermissionRequestKind;
+  /** jsonb `{ resource: [tool] }`: written as a JSON string, read back parsed. */
+  permissions: ColumnType<Permission, string, string>;
+  reason: string;
+  duration_seconds: number | null;
+  target_role: string | null;
+  status: ColumnType<
+    PermissionRequestStatus,
+    PermissionRequestStatus | undefined,
+    PermissionRequestStatus
+  >;
+  expires_at: ColumnType<Date, Date, Date>;
+  decided_by: string | null;
+  decided_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  granted_key_id: string | null;
+  granted_key_enc: string | null;
+  granted_key_expires_at: ColumnType<
+    Date | null,
+    Date | null | undefined,
+    Date | null
+  >;
+  granted_key_claimed_at: ColumnType<
+    Date | null,
+    Date | null | undefined,
+    Date | null
+  >;
+  created_at: ColumnType<Date, Date | undefined, never>;
+}
+
 export interface BetterAuthOrganizationRoleTable {
   id: string;
   organizationId: string;
@@ -1284,38 +1934,6 @@ export interface ThreadMessagePartTable {
 // Member Tags Table Definitions
 // ============================================================================
 
-/** Per-org subsidy gateway key (migration 160) — vault-encrypted; see
- *  storage/subsidized-gateway-keys.ts. */
-export interface SubsidizedGatewayKeyTable {
-  organization_id: string;
-  encrypted_key: string;
-  created_at: ColumnType<Date, Date | string | undefined, never>;
-}
-
-/** Quota ledger for reports-pushed task executions (migration 160) — one
- *  claim per task, bucketed by period_key (see billing/task-quota.ts). */
-/** `held` = charged (counts toward the period); `released` = refunded
- *  because the run produced nothing. A union, so a typo in a comparison is a
- *  compile error rather than a silent money decision. */
-export type TaskQuotaClaimState = "held" | "released";
-
-export interface TaskQuotaClaimTable {
-  task_board_item_id: string;
-  organization_id: string;
-  period_key: string;
-  /** Dispatches funded by this claim — capped at STUDIO_MAX_RUNS_PER_TASK so
-   *  one claim can't fund a re-delegation loop. Survives a release, so
-   *  releasing is never a free reset. */
-  run_count: ColumnType<number, number | undefined, number>;
-  /** Charge state — see TaskQuotaClaimState. */
-  state: ColumnType<
-    TaskQuotaClaimState,
-    TaskQuotaClaimState,
-    TaskQuotaClaimState
-  >;
-  created_at: ColumnType<Date, Date | string | undefined, never>;
-}
-
 /** Per-org billing identity (migration 139). Platform-written only —
  *  never writable by org members. */
 export interface OrganizationBillingTable {
@@ -1344,20 +1962,6 @@ export interface OrganizationBillingTable {
     Date | null,
     Date | string | null | undefined,
     Date | string | null
-  >;
-  /** Per-org allowances (migration 164) overriding the deployment-wide
-   *  `STUDIO_FREE_TASKS` / `STUDIO_MONTHLY_TASKS`. NULL = use the default.
-   *  Operator-set only — never writable through a tool, or an org admin could
-   *  raise its own limit. */
-  free_task_executions: ColumnType<
-    number | null,
-    number | null | undefined,
-    number | null
-  >;
-  monthly_task_executions: ColumnType<
-    number | null,
-    number | null | undefined,
-    number | null
   >;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -1432,6 +2036,13 @@ export interface AutomationTable {
   // Parent agent-loop step cap (AI SDK stopWhen). null = PARENT_STEP_LIMIT.
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  /** JSON `{connection_id, tool, arguments}`: a fire calls this tool itself
+   *  instead of running the agent. null on an agent automation. */
+  tool_call: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Set on a built-in automation Studio seeds in every org (see
    *  `automations/builtin.ts`); null on the ones people create. */
   system_key: ColumnType<string | null, string | null | undefined, never>;
@@ -1454,6 +2065,7 @@ export interface Automation {
   temperature: number;
   max_agent_steps: number | null;
   virtual_mcp_id: string;
+  tool_call: string | null;
   system_key: string | null;
   created_at: string;
   updated_at: string;
@@ -1484,8 +2096,7 @@ export interface AutomationTriggerTable {
   // For webhook triggers: Better Auth apikey.id used to authenticate POSTs.
   // Null for cron/event triggers.
   api_key_id: string | null;
-  // For board_column_transition triggers: the column a card entered; for
-  // jira_transition triggers: the Jira status an issue entered. Both say
+  // For board_column_transition triggers: the column a card entered, and
   // which moves count by where it came from. Null / '{}' for the others.
   column_key: string | null;
   from_kind: BoardTransitionFromKind | null;
@@ -1496,6 +2107,102 @@ export interface AutomationTriggerTable {
 /** Which moves into a column a `board_column_transition` trigger answers, by
  *  where the card came from. */
 export type BoardTransitionFromKind = "any" | "earlier" | "later" | "statuses";
+
+/**
+ * A message-trigger automation's segment of a channel conversation, and the
+ * Studio thread its turns go to (migration 305). One per (automation, segment
+ * key): each automation has its own threads.
+ */
+export interface ChannelSegmentTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  /** The trigger whose config (debounce, delivery) the segment last matched. */
+  trigger_id: string | null;
+  /** `chseg:<connection>:<conversation>:<anchor message>`. */
+  segment_key: string;
+  connection_id: string;
+  conversation_id: string;
+  anchor_message_id: string;
+  scope_author_id: string | null;
+  native_thread: boolean;
+  thread_id: string | null;
+  opened_at: ColumnType<Date, Date | string | undefined, never>;
+  last_message_at: ColumnType<Date, Date | string, Date | string>;
+  /**
+   * The last delivered message, by when it arrived (its
+   * `channel_segment_messages.created_at`) and its id: the pump delivers in
+   * arrival order, so a late copy with an older source timestamp still goes.
+   */
+  delivered_through_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  delivered_through_id: string | null;
+  /** Migration 320: a turn took through `delivered_through` (from
+   *  `taken_after_*`) and hasn't finished; the next turn takes it again. */
+  taken_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_ts: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  taken_after_id: ColumnType<string | null, string | null | undefined>;
+  closed_at: ColumnType<
+    Date | null,
+    Date | string | null | undefined,
+    Date | string | null
+  >;
+  closed_why: string | null;
+}
+
+/** A channel message's segment, for the reply chain and the pump's read. */
+export interface ChannelSegmentMessageTable {
+  segment_id: string;
+  connection_id: string;
+  conversation_id: string;
+  message_id: string;
+  ts: ColumnType<Date, Date | string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A founder DM hand-over Dex's DM automation took (migration 311). */
+export interface ChannelHandoverTable {
+  event_key: string;
+  organization_id: string;
+  trigger_id: string;
+  pump: ColumnType<unknown, string, never>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A turn a segment's pump delivered, for the hourly caps (migration 313). */
+export interface ChannelSegmentTurnTable {
+  /** The turn's message id (`turnMessageId`): a retried delivery counts once. */
+  id: string;
+  segment_id: string;
+  automation_id: string;
+  organization_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A message an agent will send to a channel conversation later — see migration 318. */
+export interface ChannelFollowUpTable {
+  id: string;
+  organization_id: string;
+  automation_id: string;
+  connection_id: string;
+  conversation_id: string;
+  fire_at: ColumnType<Date, Date | string, Date | string>;
+  /** A recurring one's schedule (cron, UTC): `fire_at` is its next run. */
+  cron: string | null;
+  fired_at: ColumnType<Date | null, never, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
 
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
@@ -1533,7 +2240,10 @@ export type AutomationTriggerType =
   | "linked_chat_run"
   | "board_pr_merged"
   | "chat_pr_opened"
-  | "jira_transition";
+  | "card_mention"
+  | "github_pull_request"
+  | "alert_opened"
+  | "channel_trigger";
 
 /**
  * Trigger callback token table - stores hashed tokens for external MCP callbacks
@@ -1553,6 +2263,19 @@ export interface KVTable {
   updated_at: ColumnType<Date, Date | string, Date | string>;
 }
 
+/** Each organization repository's last built Freestyle repo snapshot. */
+export interface SandboxRepoSnapshotTable {
+  organization_id: string;
+  repo_url: string;
+  /** '' for the default install. */
+  install_command: ColumnType<string, string | undefined, string>;
+  base_snapshot: string;
+  snapshot_slug: string;
+  head_commit: string;
+  lockfile_hash: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface SandboxProviderStateTable {
   user_id: string;
   project_ref: string;
@@ -1566,7 +2289,7 @@ export interface SandboxProviderStateTable {
 // Organization Domain Table Definition
 // ============================================================================
 
-export type DomainJoinMode = "off" | "auto" | "request";
+export type DomainJoinMode = "off" | "request";
 export type DomainVerificationStatus = "pending" | "verified";
 export type DomainVerificationMethod = "email" | "dns";
 
@@ -1628,6 +2351,41 @@ export interface OrganizationJoinRequest {
   updatedAt: Date | string;
 }
 
+export interface OrganizationInviteLinkTable {
+  id: string;
+  organization_id: string;
+  token_hash: string;
+  role: string;
+  redirect_path: string | null;
+  created_by: string | null;
+  expires_at: ColumnType<Date, Date | string, never>;
+  revoked_at: ColumnType<Date | null, Date | string | null, Date | string>;
+  use_count: ColumnType<number, number | undefined, number>;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+export interface ShortLinkTable {
+  id: string;
+  organization_id: string;
+  target_path: string;
+  label: string;
+  title: string;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+export interface OrganizationInviteLink {
+  id: string;
+  organizationId: string;
+  role: string;
+  redirectPath: string | null;
+  createdBy: string | null;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  useCount: number;
+  createdAt: Date;
+}
+
 // ============================================================================
 // Org Sites (asset tenancy: org owns globally-unique site slugs)
 // ============================================================================
@@ -1671,6 +2429,121 @@ export interface OrgSite {
   createdAt: string;
   updatedBy: string;
   updatedAt: string;
+}
+
+/** A site and the project it is linked to, when that project is its org's. */
+export interface OrgSiteWithProject {
+  slug: string;
+  organizationId: string;
+  /** The linked project id, as `org_sites` stores it. */
+  projectId: string | null;
+  /** That project, or null when none is linked or it is not the org's. */
+  project: {
+    id: string;
+    title: string;
+    metadata: Record<string, unknown> | null;
+  } | null;
+}
+
+// ============================================================================
+// Hosted CMS named drafts (migration 263)
+// ============================================================================
+
+/** How a draft or revision was made, set by the server from the auth method. */
+export type CmsVia = "studio" | "cli" | "token" | "studio-agent" | "editor";
+
+export interface CmsDraftTable {
+  /** The `org_sites` slug. */
+  site: string;
+  /** Unique within the site; the Studio editor's draft is its thread's branch. */
+  name: string;
+  /** The random slug of the draft folder `sites/<site>/drafts/<slug>/`; never changes. */
+  slug: string;
+  created_by: string;
+  via: CmsVia;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+export interface CmsDraftRow {
+  site: string;
+  name: string;
+  slug: string;
+  createdBy: string;
+  via: CmsVia;
+  createdAt: string;
+}
+
+/** A site's draft as the list answers it: with the name and dot color its
+ *  `project_drafts` row gives it, null without one. */
+export interface CmsDraftListRow extends CmsDraftRow {
+  label: string | null;
+  color: string | null;
+}
+
+// ============================================================================
+// A project's named drafts (migration 328)
+// ============================================================================
+
+export interface ProjectDraftTable {
+  /** The project, a VIRTUAL row in `connections`. */
+  project_id: string;
+  /** The branch the draft is on; for a hosted CMS draft, its name. */
+  branch: string;
+  name: string;
+  /** Dot color token in the version switcher, e.g. `orange`. */
+  color: string;
+  /** The runtime a session on it opens in; null: the project's default. */
+  runtime: "cms" | "sandbox" | null;
+  /** `pull-request`: a CMS session on it renders on the deploy preview of the
+   *  branch's open pull request, so its code changes show. */
+  preview: "pull-request" | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A project's named draft, as the version switcher lists it. */
+export interface ProjectDraft {
+  branch: string;
+  name: string;
+  color: string;
+  runtime: "cms" | "sandbox" | null;
+  preview: "pull-request" | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** A draft in the hosted CMS that no `project_drafts` row names. */
+export interface UnlistedCmsDraft {
+  name: string;
+  color: string;
+  via: CmsVia;
+  createdBy: string;
+  createdAt: string;
+}
+
+// ============================================================================
+// Fast Preview saves held in Studio (migration 264)
+// ============================================================================
+
+export interface DecofilePendingBlockTable {
+  organization_id: string;
+  virtual_mcp_id: string;
+  branch: string;
+  block_key: string;
+  /** The block's JSON text (key order kept); null when the save deleted it. */
+  content: string | null;
+  /** Reassigned on every write; bigint comes back as a string. */
+  revision: ColumnType<string, never, string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** One block saved on a branch and not committed yet. */
+export interface DecofilePendingBlock {
+  blockKey: string;
+  /** The block's new content, or null when it was deleted. */
+  content: Record<string, unknown> | null;
+  revision: string;
 }
 
 // ============================================================================
@@ -1874,6 +2747,13 @@ export interface TaskBoardItemTable {
     string | null | undefined,
     string | null
   >;
+  /** A preview URL the run recorded for a change request whose CI names none.
+   *  Only on the repository's `preview_host` — see migration 329. */
+  preview_url: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Sender-minted finding identity (e.g. `diag:{domain}:{check_id}`) — the
    *  import refreshes an OPEN item with the same key instead of duplicating
    *  it. Null for human-created cards. */
@@ -1882,6 +2762,10 @@ export interface TaskBoardItemTable {
     string | null | undefined,
     string | null
   >;
+  /** The channel message the card was opened for, where its result is posted
+   *  back (`ChannelOrigin`, read through `ChannelOriginSchema`). Written only
+   *  by `setChannelOrigin`; no tool, update or import path touches it. */
+  channel_origin: ColumnType<unknown, string | null | undefined, string | null>;
   /** Set when a reports-pushed finding's card is dismissed (its "delete") —
    *  the card leaves the board and the import skips its `external_key`, so the
    *  finding doesn't return on the next scan. Null for a live card. Cleared by
@@ -2200,6 +3084,8 @@ export interface TaskBoardItem {
   externalUrl: string | null;
   /** Paths this task's work created or edited; empty when it named none. */
   previewRoutes: string[];
+  /** A preview URL the run recorded, on the repository's preview host. */
+  previewUrl: string | null;
   /** `jira` for the hidden anchor of a Jira-triggered run; null for a card the
    *  board shows. */
   source: "jira" | null;
@@ -2266,16 +3152,21 @@ export interface OrgJiraIntegrationTable {
   email: string;
   /** Vault-encrypted Jira API token (Basic auth pairs it with `email`). */
   api_token: string;
-  /** Agile board the integration watches. */
-  board_id: string | null;
-  board_name: string | null;
-  /** Capability URL segment for `/api/_jira/webhook/<secret>` — DB-generated,
-   *  never updated. */
-  webhook_secret: ColumnType<string, string | undefined, never>;
-  enabled: ColumnType<boolean, boolean | undefined, boolean>;
   created_by: string;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  /** Migration 301: the site's native channel connection. */
+  connection_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
+  /** Migration 302: vault-encrypted secret Jira signs deliveries with. */
+  webhook_signing_secret: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
 }
 
 export interface OrgJiraIntegration {
@@ -2285,13 +3176,11 @@ export interface OrgJiraIntegration {
   email: string;
   /** Decrypted — never include in tool outputs. */
   apiToken: string;
-  boardId: string | null;
-  boardName: string | null;
-  webhookSecret: string;
-  enabled: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** The site's channel connection; null until the next save recreates it. */
+  connectionId: string | null;
 }
 
 /** Board card ↔ Jira issue link: the issue a card stands for. */
@@ -2447,6 +3336,12 @@ export interface RepositoryTable {
   /** Repo-scoped `mcp-github` child whose token still clones this repo. */
   legacy_connection_id: string | null;
   monitor_deploys: ColumnType<boolean, boolean | undefined, boolean>;
+  /** The one host a card's recorded preview URL may point at (migration 329). */
+  preview_host: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -2525,6 +3420,7 @@ export interface Database {
   oauth_authorization_codes: OAuthAuthorizationCodeTable;
   oauth_refresh_tokens: OAuthRefreshTokenTable;
   downstream_tokens: DownstreamTokenTable;
+  credentials: CredentialTable;
   connection_workload_tokens: ConnectionWorkloadTokenTable;
   connection_credential_grants: ConnectionCredentialGrantTable;
 
@@ -2532,6 +3428,7 @@ export interface Database {
   organization: BetterAuthOrganizationTable;
   member: BetterAuthMemberTable;
   organizationRole: BetterAuthOrganizationRoleTable;
+  permission_requests: PermissionRequestTable;
 
   // Event bus tables
   events: EventTable;
@@ -2545,6 +3442,7 @@ export interface Database {
   threads: ThreadTable;
   thread_messages: ThreadMessageTable;
   thread_message_parts: ThreadMessagePartTable;
+  thread_run_notify: ThreadRunNotifyTable;
   async_research_jobs: AsyncResearchJobTable;
 
   // Member tags tables
@@ -2553,8 +3451,6 @@ export interface Database {
 
   // Plan billing
   organization_billing: OrganizationBillingTable;
-  task_quota_claims: TaskQuotaClaimTable;
-  subsidized_gateway_keys: SubsidizedGatewayKeyTable;
 
   // Virtual MCP plugin configs
 
@@ -2570,6 +3466,9 @@ export interface Database {
   // Org filesystem manifest (indexes the `_fs/{volume}/...` keyspace)
   org_fs_entry: OrgFsEntryTable;
 
+  // Optional per-volume settings for the org filesystem
+  org_fs_volume: OrgFsVolumeTable;
+
   // OAuth PKCE state table (short-lived, server-side verifier storage)
   oauth_pkce_states: OAuthPkceStateTable;
   codex_subscriptions: {
@@ -2582,11 +3481,47 @@ export interface Database {
   github_copilot_subscriptions: ClaudeSubscriptionTable;
   org_shared_plans: OrgSharedPlanTable;
   order_monitor_state: OrderMonitorStateTable;
+  order_monitor_forecasts: OrderMonitorForecastTable;
+  alerts: AlertTable;
+  channel_accounts: ChannelAccountTable;
+  channel_account_claims: ChannelAccountClaimTable;
+  channel_account_provisional_users: ChannelAccountProvisionalUserTable;
+  channel_account_takeover_codes: ChannelAccountTakeoverCodeTable;
+  "channels.connections": ChannelsConnectionTable;
+  "channels.conversations": ChannelsConversationTable;
+  "channels.people": ChannelsPersonTable;
+  "channels.messages": ChannelsMessageTable;
+  "channels.label_keys": ChannelsLabelKeyTable;
+  "channels.label_values": ChannelsLabelValueTable;
+  "channels.conversation_labels": ChannelsConversationLabelTable;
+  "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.credential_links": ChannelsCredentialLinkTable;
+  "channels.connection_policies": ChannelsConnectionPolicyTable;
+  "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
+  "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
+  alert_rule_settings: AlertRuleSettingsTable;
+  alert_email_subscriptions: AlertEmailSubscriptionsTable;
+  plan_goals: PlanGoalTable;
+  member_plan_state: MemberPlanStateTable;
+  plan_goal_cases: PlanGoalCaseTable;
+  plan_ux_site_profiles: PlanUxSiteProfileTable;
+  plan_ux_bigquery_bindings: PlanUxBigQueryBindingTable;
+  plan_ux_diagnoses: PlanUxDiagnosisTable;
+  plan_ux_opportunities: PlanUxOpportunityTable;
+  plan_ux_hypotheses: PlanUxHypothesisTable;
+  plan_ux_benchmark_pdps: PlanUxBenchmarkPdpTable;
+  plan_ux_knowledge: PlanUxKnowledgeTable;
+  plan_cost_events: PlanCostEventTable;
 
   // Automations tables
   automations: AutomationTable;
   automation_triggers: AutomationTriggerTable;
   automation_trigger_fires: AutomationTriggerFireTable;
+  channel_segments: ChannelSegmentTable;
+  channel_segment_messages: ChannelSegmentMessageTable;
+  channel_handovers: ChannelHandoverTable;
+  channel_segment_turns: ChannelSegmentTurnTable;
+  channel_follow_ups: ChannelFollowUpTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;
@@ -2598,14 +3533,19 @@ export interface Database {
   // Generic org-scoped KV store
   kv: KVTable;
 
-  // Organization domain claims (for auto-join / request-to-join)
+  // Organization domain claims (for request-to-join)
   organization_domains: OrganizationDomainTable;
 
   // Pending/decided requests to join an org
   organization_join_requests: OrganizationJoinRequestTable;
+  organization_invite_links: OrganizationInviteLinkTable;
+  short_links: ShortLinkTable;
 
   // Asset tenancy: org ownership of globally-unique site slugs
   org_sites: OrgSiteTable;
+  drafts: CmsDraftTable;
+  project_drafts: ProjectDraftTable;
+  decofile_pending_blocks: DecofilePendingBlockTable;
   experiments: ExperimentTable;
 
   // Deployment-admin billing warning / block pinned on an org
@@ -2614,6 +3554,15 @@ export interface Database {
   git_provider_accounts: GitProviderAccountTable;
   git_provider_account_credentials: GitProviderAccountCredentialTable;
   git_provider_oauth_states: GitProviderOAuthStateTable;
+  wordpress_connect_states: {
+    id: string;
+    organization_id: string;
+    user_id: string;
+    site_url: string;
+    home_url: string;
+    expires_at: ColumnType<Date, Date, never>;
+    created_at: ColumnType<Date, Date | string | undefined, never>;
+  };
   github_connect_flows: {
     id: string;
     organization_id: string;
@@ -2644,4 +3593,5 @@ export interface Database {
   notifications: NotificationTable;
 
   sandbox_runner_state: SandboxProviderStateTable;
+  sandbox_repo_snapshots: SandboxRepoSnapshotTable;
 }

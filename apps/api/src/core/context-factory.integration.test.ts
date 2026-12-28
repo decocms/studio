@@ -1,12 +1,15 @@
 /* oxlint-disable no-explicit-any */
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { type Meter, trace } from "@opentelemetry/api";
+import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
+import { sql } from "kysely";
 import {
   closeTestPgDatabase,
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
+import { mcpKeyMetadata } from "../mcp-clients/virtual-mcp/mint-endpoint";
 import { createStudioContextFactory } from "./context-factory";
 import type { BetterAuthInstance } from "./studio-context";
 import type { QueryEngine } from "../monitoring/query-engine";
@@ -57,7 +60,7 @@ describe("createStudioContextFactory", () => {
         key: {
           id: "key_1",
           name: "Test Key",
-          userId: "user_1",
+          referenceId: "user_1",
           permissions: { self: ["COLLECTION_CONNECTIONS_LIST"] },
           metadata: {
             organization: {
@@ -303,7 +306,7 @@ describe("createStudioContextFactory", () => {
             key: {
               id: "key_org_a",
               name: "Org A Key",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {
                 organization: {
@@ -343,6 +346,63 @@ describe("createStudioContextFactory", () => {
       expect(studioCtx.organization?.name).toBe("Organization A");
     });
 
+    it("binds the context to the thread in the key's metadata, and to no thread from the request", async () => {
+      const factoryFor = (metadata: Record<string, unknown>) =>
+        createStudioContextFactory({
+          db: database.db,
+          auth: {
+            api: {
+              getMcpSession: vi.fn().mockResolvedValue(null),
+              verifyApiKey: vi.fn().mockResolvedValue({
+                valid: true,
+                key: {
+                  id: "key_run",
+                  name: "Run Key",
+                  referenceId: "user_1",
+                  permissions: { self: ["*"] },
+                  metadata,
+                },
+              }),
+              setActiveOrganization: vi.fn().mockResolvedValue(null),
+            },
+          } as unknown as BetterAuthInstance,
+          encryption: { key: "test_key" },
+          observability: {
+            tracer: trace.getTracer("test"),
+            meter: {} as unknown as Meter,
+          },
+          monitoringEngines: stubMonitoringEngines(),
+        });
+      const organization = { id: "org_a", slug: "org-a", name: "A" };
+      const request = createMockRequest({
+        url: "https://studio.example.com/api/org-a/tools?threadId=thrd_other",
+        headers: {
+          Authorization: "Bearer api_key_run",
+          "x-thread-id": "thrd_other",
+        },
+      });
+
+      const bound = await (
+        await factoryFor(
+          mcpKeyMetadata({
+            organization,
+            target: "thread",
+            threadId: "thrd_1",
+          }),
+        )
+      )(request);
+      expect(bound.auth.boundThreadId).toBe("thrd_1");
+
+      // A key whose creator wrote the thread into its metadata is not bound.
+      for (const metadata of [
+        { organization },
+        { organization, threadId: "thrd_1" },
+      ]) {
+        const unbound = await (await factoryFor(metadata))(request);
+        expect(unbound.auth.boundThreadId).toBeUndefined();
+      }
+    });
+
     it("should have undefined organization when API key has no org metadata", async () => {
       const mockAuthWithoutOrg = {
         api: {
@@ -352,7 +412,7 @@ describe("createStudioContextFactory", () => {
             key: {
               id: "key_no_org",
               name: "No Org Key",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {}, // No organization
             },
@@ -391,7 +451,7 @@ describe("createStudioContextFactory", () => {
             valid: true,
             key: {
               id: "key_org_a",
-              userId: "user_1",
+              referenceId: "user_1",
               permissions: { self: ["*"] },
               metadata: {
                 organization: { id: "org_a", slug: "org-a", name: "Org A" },
@@ -429,7 +489,7 @@ describe("createStudioContextFactory", () => {
             valid: true,
             key: {
               id: "key_org_b",
-              userId: "user_1", // Same user, different org
+              referenceId: "user_1", // Same user, different org
               permissions: { self: ["*"] },
               metadata: {
                 organization: { id: "org_b", slug: "org-b", name: "Org B" },
@@ -461,6 +521,135 @@ describe("createStudioContextFactory", () => {
 
       // Verify they are different organizations
       expect(ctxA.organization?.id).not.toBe(ctxB.organization?.id);
+    });
+  });
+
+  describe("MCP OAuth access tokens", () => {
+    const hourFromNow = () => new Date(Date.now() + 60 * 60 * 1000);
+
+    beforeAll(async () => {
+      const now = new Date().toISOString();
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES ('oauth_admin', 'oauth_admin@test.com', true, 'OAuth Admin', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES ('oauth_org', 'OAuth Org', 'oauth-org', ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt")
+        VALUES ('oauth_member', 'oauth_org', 'oauth_admin', 'admin', ${now})
+      `.execute(database.db);
+    });
+
+    const contextForToken = async (token: {
+      scopes: string;
+      accessTokenExpiresAt: Date;
+    }) => {
+      const factory = await createStudioContextFactory({
+        db: database.db,
+        auth: {
+          api: {
+            getMcpSession: vi
+              .fn()
+              .mockResolvedValue({ userId: "oauth_admin", ...token }),
+            verifyApiKey: vi.fn().mockResolvedValue({ valid: false }),
+            getSession: vi.fn().mockResolvedValue(null),
+          },
+        } as unknown as BetterAuthInstance,
+        encryption: { key: "test_key" },
+        observability: {
+          tracer: trace.getTracer("test"),
+          meter: {} as unknown as Meter,
+        },
+        monitoringEngines: stubMonitoringEngines(),
+      });
+      return factory(
+        createMockRequest({
+          url: "https://studio.example.com/api/oauth-org/mcp/self",
+          headers: { Authorization: "Bearer oauth_access_token" },
+        }),
+      );
+    };
+
+    const canCall = async (
+      token: { scopes: string; accessTokenExpiresAt: Date },
+      tool: string,
+    ) => {
+      const ctx = await contextForToken(token);
+      ctx.access.setToolName(tool);
+      return ctx.access.check().then(
+        () => true,
+        () => false,
+      );
+    };
+
+    it("treats an expired access token as no OAuth session", async () => {
+      const ctx = await contextForToken({
+        scopes: "openid profile email",
+        accessTokenExpiresAt: new Date(Date.now() - 1000),
+      });
+
+      expect(ctx.auth.method).toBeUndefined();
+      expect(ctx.auth.user).toBeUndefined();
+    });
+
+    it("authenticates an unexpired access token", async () => {
+      const ctx = await contextForToken({
+        scopes: "openid profile email",
+        accessTokenExpiresAt: hourFromNow(),
+      });
+
+      expect(ctx.auth.method).toBe("mcpOAuth");
+      expect(ctx.auth.user?.id).toBe("oauth_admin");
+    });
+
+    it("limits an admin's token to the tools in its self: scopes", async () => {
+      const token = {
+        scopes: "openid self:COLLECTION_CONNECTIONS_LIST",
+        accessTokenExpiresAt: hourFromNow(),
+      };
+
+      expect(await canCall(token, "COLLECTION_CONNECTIONS_LIST")).toBe(true);
+      expect(await canCall(token, "COLLECTION_CONNECTIONS_CREATE")).toBe(false);
+    });
+
+    it("limits HTTP-route checks (no tool name) to the token's self: scopes", async () => {
+      const token = {
+        scopes: "openid self:COLLECTION_CONNECTIONS_LIST",
+        accessTokenExpiresAt: hourFromNow(),
+      };
+      const routeCheck = async (resource: string) =>
+        (await contextForToken(token)).access.check(resource).then(
+          () => true,
+          () => false,
+        );
+
+      expect(await routeCheck("COLLECTION_CONNECTIONS_LIST")).toBe(true);
+      expect(await routeCheck("GIT_ACCOUNT_CONNECT_TOKEN")).toBe(false);
+    });
+
+    it("keeps role-based access for full-set tokens, including tools missing from the set, and for OIDC-only tokens", async () => {
+      const toolScopes = Object.values(getToolsByCategory())
+        .flat()
+        .map((tool) => `self:${tool.name}`);
+      // A full-set token issued before COLLECTION_CONNECTIONS_CREATE shipped.
+      const withoutCreate = toolScopes.filter(
+        (scope) => scope !== "self:COLLECTION_CONNECTIONS_CREATE",
+      );
+      expect(withoutCreate.length).toBe(toolScopes.length - 1);
+
+      for (const scopes of [
+        `openid ${toolScopes.join(" ")}`,
+        `openid ${withoutCreate.join(" ")}`,
+        "openid profile email offline_access",
+      ]) {
+        const token = { scopes, accessTokenExpiresAt: hourFromNow() };
+        expect(await canCall(token, "COLLECTION_CONNECTIONS_CREATE")).toBe(
+          true,
+        );
+      }
     });
   });
 });

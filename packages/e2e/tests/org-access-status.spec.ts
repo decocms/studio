@@ -81,6 +81,11 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
     // User B exists but has no relationship to org A yet.
     const userBCtx = await newApiContext(playwright);
     const userB = await signUpViaApi(userBCtx);
+    // Better Auth lists invitations only to a verified address (1.7).
+    await db.query(
+      `UPDATE "user" SET "emailVerified" = true WHERE email = $1`,
+      [userB.email],
+    );
 
     // A invites B by email.
     const inviteRes = await userACtx.post(
@@ -155,13 +160,14 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
     await userBCtx.dispose();
   });
 
-  test("returns auto-domain-join when the org claims the caller's verified domain", async ({
+  test("treats a legacy auto-join row as request mode", async ({
     playwright,
   }) => {
     // Per-test domain so parallel workers don't fight over the same claim.
     const testDomain = `acme-status-${Date.now()}-${Math.floor(Math.random() * 100000)}.test`;
 
-    // User A creates org A and claims `testDomain` with auto-join enabled.
+    // Org A holds `testDomain` on the retired `auto` join mode, as a row
+    // written by a previous release would. It must read as request mode.
     const userACtx = await newApiContext(playwright);
     const userA = await signUpViaApi(userACtx);
     const orgARow = await db.query<{ id: string }>(
@@ -194,17 +200,22 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
       status: string;
       organization: { slug: string; domain?: string };
     };
-    expect(body.status).toBe("auto-domain-join");
+    expect(body.status).toBe("can-request");
     expect(body.organization.slug).toBe(userA.orgSlug);
     expect(body.organization.domain).toBe(testDomain);
+
+    const members = await db.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM "member"
+       WHERE "userId" = $1 AND "organizationId" = $2`,
+      [userB.userId, orgAId],
+    );
+    expect(members.rows[0]!.count).toBe("0");
 
     await userACtx.dispose();
     await userBCtx.dispose();
   });
 
-  test("does NOT auto-domain-join when join mode is off", async ({
-    playwright,
-  }) => {
+  test("returns no-access when join mode is off", async ({ playwright }) => {
     const testDomain = `acme-disabled-${Date.now()}-${Math.floor(Math.random() * 100000)}.test`;
 
     const userACtx = await newApiContext(playwright);
@@ -240,7 +251,7 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
     await userBCtx.dispose();
   });
 
-  test("does NOT auto-domain-join for unverified email even if domain matches", async ({
+  test("returns no-access for unverified email even if domain matches", async ({
     playwright,
   }) => {
     const testDomain = `acme-unverified-${Date.now()}-${Math.floor(Math.random() * 100000)}.test`;
@@ -258,7 +269,7 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
       `INSERT INTO organization_domains
          (id, organization_id, domain, join_mode, verification_status,
           verification_method, verified_at, created_at, updated_at)
-       VALUES (gen_random_uuid()::text, $1, $2, 'auto', 'verified', 'email', $3, $3, $3)`,
+       VALUES (gen_random_uuid()::text, $1, $2, 'request', 'verified', 'email', $3, $3, $3)`,
       [orgAId, testDomain, now],
     );
 
@@ -276,7 +287,7 @@ test.describe("GET /api/auth/custom/org-access-status/:slug", () => {
     await userBCtx.dispose();
   });
 
-  test("returns no-access when neither member nor invited nor auto-join-eligible", async ({
+  test("returns no-access when neither member nor invited nor on a claimed domain", async ({
     playwright,
   }) => {
     const userACtx = await newApiContext(playwright);

@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
-import { useChatStream } from "@/components/chat/context";
-import { usePanelActions } from "@/layouts/shell-layout";
+import { useAskInChat } from "@/hooks/use-ask-in-chat";
 import { useT } from "@/i18n/use-t";
 import type { VisualEditorPayload } from "./visual-editor-script";
 
@@ -97,17 +96,14 @@ export function VisualEditorPrompt({
 }: VisualEditorPromptProps) {
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const { sendMessage } = useChatStream();
-  const { openSidePanel } = usePanelActions();
+  const ask = useAskInChat();
   const t = useT();
 
   const handleSend = () => {
     if (!input.trim()) return;
 
     const text = formatVisualEditorMessage(element, input);
-    openSidePanel();
-    sendMessage({ parts: [{ type: "text", text }] });
-    onDismiss();
+    if (ask(text)) onDismiss();
   };
 
   const pos = computePromptPosition(element.position, element.viewport);

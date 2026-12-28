@@ -10,20 +10,30 @@
  *
  * Tools come from three places and none needs configuring here: Claude Code's
  * built-ins operate on the checkout, Studio's own tools arrive over MCP from the
- * endpoint minted for this run, and the org's MCP connections arrive as one
+ * endpoint minted for this run (or, with `studioCli`, through the `decocms` CLI
+ * holding that run's key), and the org's MCP connections arrive as one
  * server each (`orgMcps`, when the org opted in). Permissions are bypassed —
  * the pod is the isolation boundary. The only prompts that still reach Studio
  * are the user's own questions and plans (see `interactiveToolHook`).
  */
 
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import {
+  forkSession,
+  getSessionMessages,
+  query,
+} from "@anthropic-ai/claude-agent-sdk";
 import { BackgroundTasks } from "./background-tasks";
+import { type ImageBlock, imageBlocksFromUserMessage } from "./image-blocks";
 import type {
   CanUseTool,
   HookCallbackMatcher,
   Options,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
+  Settings,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { HarnessStreamInputWire } from "@decocms/sandbox/dispatch/schemas";
 import {
@@ -32,6 +42,24 @@ import {
   mergeTurnResults,
   type LiveMessageInbox,
 } from "./live-messages";
+import {
+  buildRunContext,
+  capRunContext,
+  readToolState,
+  type InitFacts,
+  type RunContext,
+  type ToolState,
+} from "./run-context";
+import {
+  isPlainObject,
+  processStudioCliHome,
+  studioCliEnv,
+  studioCliInstruction,
+  studioMcpInstruction,
+  studioCliPluginDir,
+  studioToolCall,
+  writeStudioCliSession,
+} from "./studio-cli";
 import {
   turnFinishChunks,
   turnStartChunks,
@@ -48,6 +76,7 @@ const ENVS = {
   // knows where it wrote them, and the value must not outlive that pod.
   PLUGIN_DIRS_ENV: "CLAUDE_CODE_PLUGIN_DIRS",
   MAX_TURNS_ENV: "CLAUDE_CODE_MAX_TURNS",
+  EFFORT_ENV: "CLAUDE_CODE_EFFORT",
 };
 
 /**
@@ -59,6 +88,19 @@ const ENVS = {
 function maxTurnsFromEnv(): number | undefined {
   const parsed = Number(process.env[ENVS.MAX_TURNS_ENV]);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+/**
+ * The reasoning effort for this run. Set by Studio from the run's model (see
+ * `claude-code-env.ts`), so changing it needs no new sandbox image. Unset or
+ * unrecognized is `low`: what every run got before Studio sent one.
+ */
+function effortFromEnv(): EffortLevel {
+  const value = process.env[ENVS.EFFORT_ENV];
+  return EFFORT_LEVELS.find((level) => level === value) ?? "low";
 }
 
 /**
@@ -80,6 +122,44 @@ function turnBudgetInstruction(maxTurns: number): string {
  * completed with nothing done.
  */
 const DEFERRED_RESULT_TOOLS = ["Monitor", "ScheduleWakeup"];
+
+/** A pod hosts one agent, so these only lead the model to hand the question to itself. */
+const AGENT_TEAM_TOOLS = ["ListAgents", "SendMessage", "Workflow"];
+
+/** Built-ins backed by something a pod lacks: a session that outlives the turn, a claude.ai login, a second checkout. */
+const POD_UNBACKED_TOOLS = [
+  // A schedule fires between turns, when no run is reading the session.
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  // Syncs claude.ai design projects, through a claude.ai login.
+  "DesignSync",
+  // Notifies the user's terminal or their phone over Remote Control.
+  "PushNotification",
+  // Manages claude.ai routines, through a claude.ai login.
+  "RemoteTrigger",
+  // The daemon checkpoints and previews only the checkout it cloned.
+  "EnterWorktree",
+  "ExitWorktree",
+  // The agent type that edits a terminal status line.
+  "Agent(statusline-setup)",
+];
+
+/** Bundled skills that only drive something a pod lacks, hidden by name so every other skill stays discovered. */
+const POD_UNBACKED_SKILLS = [
+  // Its tools are the scheduling ones disallowed above.
+  "loop",
+  // Its tool is RemoteTrigger.
+  "schedule",
+  // Its tool is Workflow.
+  "workflow-authoring",
+  // There is no terminal to bind keys in.
+  "keybindings-help",
+  // Studio configures the run's Claude Code; nobody keeps a settings.json for it.
+  "update-config",
+  // Nothing prompts under bypassPermissions.
+  "fewer-permission-prompts",
+];
 
 const ORG_FS_INSTRUCTION =
   "The organization filesystem is mounted at `/app/org/`; an `org/...` path " +
@@ -109,6 +189,8 @@ interface LiveSession {
   send: (message: SDKUserMessage) => void;
   /** Re-pointed at each turn's translator. */
   gate: { awaitUser: (toolCallId: string) => void };
+  /** The memory the CLI was started with; it never changes inside one process. */
+  memory: string;
 }
 
 const persistent = () => process.env.HARNESS_RUNNER_PERSISTENT === "1";
@@ -139,12 +221,120 @@ function inputChannel(): {
   };
 }
 
-function userTurn(prompt: string): SDKUserMessage {
+/** Images the runner cannot read are left to the annotation's path line. */
+export function userTurn(
+  input: HarnessStreamInputWire,
+  readImages: (
+    userMessage: unknown,
+  ) => ImageBlock[] = imageBlocksFromUserMessage,
+): SDKUserMessage {
+  const prompt = promptForRun(input);
+  const images = readImages(input.userMessage);
   return {
     type: "user",
-    message: { role: "user", content: prompt },
+    message: {
+      role: "user",
+      content:
+        images.length === 0
+          ? prompt
+          : [{ type: "text", text: prompt }, ...images],
+    },
     parent_tool_use_id: null,
+    // Names the turn: in the transcript, so a rejected one can be cut out of
+    // the session, and on the results of the CLI turns that read it.
+    uuid: crypto.randomUUID(),
   } as SDKUserMessage;
+}
+
+const noImages = (): ImageBlock[] => [];
+
+/**
+ * Whether a result says it closes a CLI turn other than the one `turnUuid`
+ * started. Only on what the result states: one that names neither a message nor
+ * an origin (an older CLI) is taken as this run's, so no turn waits for a
+ * result that already came.
+ */
+function endsAnotherTurn(
+  result: SDKResultMessage,
+  turnUuid: string | undefined,
+): boolean {
+  const uuids = result.user_message_uuids ?? [];
+  if (turnUuid && uuids.length > 0) return !uuids.includes(turnUuid);
+  return result.origin !== undefined && result.origin.kind !== "human";
+}
+
+/** A turn that carried image blocks was refused by the provider before it produced anything. */
+class ImageTurnRejected extends Error {
+  constructor(
+    readonly turnUuid: string,
+    readonly rejection: string,
+  ) {
+    super(`provider rejected a turn with image blocks (${rejection})`);
+  }
+}
+
+/**
+ * How the provider refused a request, as `status 400` or the CLI's error
+ * category, when it is a client error that waiting cannot fix; `null` when it
+ * is not (408, 429, 5xx, a connection failure).
+ *
+ * The CLI reports the refusal as a synthetic assistant message. Its text
+ * carries `API Error: <status>` unless the CLI rewrote it (a 413 reads
+ * "Request too large"), and then only the `invalid_request` category is
+ * known to be a client error.
+ *
+ * Exported for the unit test: pure.
+ */
+export function clientRejection(
+  category: string | undefined,
+  text: string,
+): string | null {
+  const status = Number(/\bAPI Error: (\d{3})\b/.exec(text)?.[1]);
+  if (Number.isInteger(status)) {
+    const client = status >= 400 && status < 500;
+    return client && status !== 408 && status !== 429
+      ? `status ${status}`
+      : null;
+  }
+  return category === "invalid_request" ? category : null;
+}
+
+/** The model provider's host, for logs. */
+function providerHost(): string {
+  const base = process.env.ANTHROPIC_BASE_URL;
+  if (!base) return "api.anthropic.com";
+  try {
+    return new URL(base).hostname;
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * A copy of the session that ends just before the turn `turnUuid`, or `null`
+ * when nothing precedes that turn or the session cannot be read.
+ *
+ * A refused request stays in the CLI's transcript, and the CLI sends it again
+ * on every later turn of that session, kept or resumed: measured against the
+ * bundled CLI, a refused image block was in the next two requests as well. So
+ * the session cannot be continued; this cuts a new one from before the turn.
+ */
+async function sessionBeforeTurn(
+  sessionId: string,
+  turnUuid: string,
+): Promise<string | null> {
+  try {
+    const messages = await getSessionMessages(sessionId);
+    const index = messages.findIndex((message) => message.uuid === turnUuid);
+    const previous = index > 0 ? messages[index - 1] : undefined;
+    if (!previous) return null;
+    const fork = await forkSession(sessionId, {
+      upToMessageId: previous.uuid,
+    });
+    return fork.sessionId;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -301,8 +491,13 @@ function skillsInstruction(): string {
  */
 const INTERACTIVE_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 /** Studio research tools a plan may use; they read the web, never the workspace. */
+const RESEARCH_TOOLS = new Set([
+  "web_search",
+  "deep_research",
+  "research_result",
+]);
 const PLAN_MODE_RESEARCH_TOOLS = new Set(
-  ["web_search", "deep_research", "research_result"].map(
+  [...RESEARCH_TOOLS].map(
     (name) => `mcp__${ENVS.STUDIO_MCP_SERVER_NAME}__${name}`,
   ),
 );
@@ -350,15 +545,199 @@ const allowAll: CanUseTool = async (_toolName, input) => ({
   updatedInput: input,
 });
 
-/** Plan mode auto-allows read-only tools; anything that asks would change something. */
-const planModeGate: CanUseTool = async (toolName, input) =>
-  PLAN_MODE_RESEARCH_TOOLS.has(toolName)
-    ? { behavior: "allow", updatedInput: input }
-    : {
-        behavior: "deny",
-        message:
-          "Plan mode: do not make changes. Present the plan with ExitPlanMode.",
+function isResearchCall(
+  toolName: string,
+  input: Record<string, unknown>,
+  studioCli: boolean,
+): boolean {
+  if (PLAN_MODE_RESEARCH_TOOLS.has(toolName)) return true;
+  if (!studioCli || toolName !== "Bash" || input.run_in_background === true) {
+    return false;
+  }
+  const call = studioToolCall(input.command);
+  return call !== null && RESEARCH_TOOLS.has(call.name);
+}
+
+/**
+ * Plan mode's only gate on Studio through the CLI. A hook, not `canUseTool`:
+ * Claude Code approves some Bash commands in plan mode without ever asking the
+ * callback, and a `decocms tools call` it approves can be any Studio tool.
+ * Exported for the unit test.
+ */
+export const planModeStudioCliHook: HookCallbackMatcher = {
+  matcher: "Bash",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse") return {};
+      const input = isPlainObject(hookInput.tool_input)
+        ? hookInput.tool_input
+        : {};
+      const command = typeof input.command === "string" ? input.command : "";
+      // `de''cocms` and `d\ecocms` still run decocms.
+      const unquoted = command.replace(/['"\\]/g, "");
+      if (
+        !unquoted.includes("decocms") ||
+        isResearchCall("Bash", input, true)
+      ) {
+        return {};
+      }
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "deny" as const,
+          permissionDecisionReason:
+            "Plan mode: only web_search, deep_research and research_result may be called through decocms. Present the plan with ExitPlanMode.",
+        },
       };
+    },
+  ],
+};
+
+/** Plan mode auto-allows read-only tools; anything that asks would change something. */
+const planModeGate =
+  (studioCli: boolean): CanUseTool =>
+  async (toolName, input) =>
+    isResearchCall(toolName, input, studioCli)
+      ? { behavior: "allow", updatedInput: input }
+      : {
+          behavior: "deny",
+          message:
+            "Plan mode: do not make changes. Present the plan with ExitPlanMode.",
+        };
+
+/**
+ * Hides each pod-unbacked skill from the listing and the Skill tool. The
+ * override is keyed by name alone, so a name the org or the checkout defines is
+ * left on: theirs is the skill that name resolves to. Exported for the unit test.
+ */
+export function skillOverrides(
+  cwd: string | undefined,
+): NonNullable<Settings["skillOverrides"]> {
+  const dirs = [
+    join(claudeConfigDir(), "skills"),
+    ...(cwd ? [join(cwd, ".claude", "skills")] : []),
+  ];
+  return Object.fromEntries(
+    POD_UNBACKED_SKILLS.filter(
+      (name) => !dirs.some((dir) => existsSync(join(dir, name))),
+    ).map((name) => [name, "off" as const]),
+  );
+}
+
+type MemorySettings = Pick<
+  Settings,
+  "autoMemoryEnabled" | "autoMemoryDirectory"
+>;
+
+/**
+ * Claude Code's own memory for this run, as flag-layer settings: the layer the
+ * CLI reads the directory from before the checkout's or the user's settings.
+ * `undefined` leaves the CLI default, for a Studio that sends no `memory`.
+ *
+ * On only with the absolute path the daemon wrote after it found the folder on
+ * the org mount. Anything else is off: the CLI answers a path it rejects by
+ * falling back to its folder on the sandbox's own disk, shared by every run.
+ * Exported for the unit test.
+ */
+export function memorySettings(
+  memory: HarnessStreamInputWire["memory"],
+): MemorySettings | undefined {
+  if (!memory) return undefined;
+  if (!memory.enabled || !isAbsolute(memory.directory)) {
+    return { autoMemoryEnabled: false };
+  }
+  return { autoMemoryEnabled: true, autoMemoryDirectory: memory.directory };
+}
+
+/** What a kept session's memory is compared by before another turn reuses it. */
+function memoryKey(input: HarnessStreamInputWire): string {
+  return JSON.stringify(memorySettings(input.memory) ?? null);
+}
+
+/** What the run appends to Claude Code's own system prompt. */
+function systemPromptAppend(input: HarnessStreamInputWire): string {
+  const maxTurns = maxTurnsFromEnv();
+  return [
+    input.agent.instructions,
+    skillsInstruction(),
+    ORG_FS_INSTRUCTION,
+    input.studioCli
+      ? studioCliInstruction(
+          input.studioCli.org,
+          input.studioCli.connectionApps === true,
+        )
+      : input.mcp.url
+        ? studioMcpInstruction(`mcp__${ENVS.STUDIO_MCP_SERVER_NAME}__`)
+        : undefined,
+    maxTurns === undefined ? undefined : turnBudgetInstruction(maxTurns),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** A Bash `timeout` past this is a command meant to wait. */
+const WAIT_TIMEOUT_MS = 60_000;
+/** A `sleep` this long or longer is waiting, not pacing. */
+const WAIT_SLEEP_S = 5;
+const SLEEP_UNIT_S: Record<string, number> = {
+  "": 1,
+  s: 1,
+  m: 60,
+  h: 3600,
+  d: 86400,
+};
+
+/**
+ * Whether a Bash call would hold the turn waiting on something else: a
+ * sleep, a poll loop with one, a watch, a long timeout. Exported for the test.
+ * ponytail: words, not a shell parser; a wait it misses blocks as before.
+ */
+export function waitsInForeground(input: Record<string, unknown>): boolean {
+  if (input.run_in_background === true) return false;
+  if (typeof input.timeout === "number" && input.timeout > WAIT_TIMEOUT_MS) {
+    return true;
+  }
+  const command = typeof input.command === "string" ? input.command : "";
+  for (const m of command.matchAll(/\bsleep\s+(\d+(?:\.\d+)?)([smhd]?)\b/g)) {
+    if (Number(m[1]) * (SLEEP_UNIT_S[m[2] ?? ""] ?? 1) >= WAIT_SLEEP_S) {
+      return true;
+    }
+  }
+  return /(^|[\s;&|(])(watch\s|tail\s+-\w*[fF])|\s--watch\b|\bgh\s+run\s+watch\b/.test(
+    command,
+  );
+}
+
+/**
+ * Never block the run's turn on a wait: a Bash call that would
+ * (`waitsInForeground`) runs in the background. The turn then ends, a message
+ * sent meanwhile is answered at once (live messages), and Claude Code starts
+ * a turn of this same run when the command settles. Only where live messages
+ * reach the run; a subagent's calls are its own.
+ */
+export const backgroundWaitsHook: HookCallbackMatcher = {
+  matcher: "Bash",
+  hooks: [
+    async (hookInput) => {
+      if (hookInput.hook_event_name !== "PreToolUse" || hookInput.agent_id) {
+        return {};
+      }
+      const input = isPlainObject(hookInput.tool_input)
+        ? hookInput.tool_input
+        : {};
+      if (!waitsInForeground(input)) return {};
+      return {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse" as const,
+          permissionDecision: "allow" as const,
+          updatedInput: { ...input, run_in_background: true },
+          additionalContext:
+            "This command waits, so it runs in the background: you are told when it finishes. Meanwhile, say in a line what you are waiting for and end your turn, so a message sent meanwhile is answered at once.",
+        },
+      };
+    },
+  ],
+};
 
 /** SDK options for one run. Exported for the unit test — it is the whole policy. */
 export function buildOptions(args: {
@@ -366,42 +745,55 @@ export function buildOptions(args: {
   sessionId: string;
   resume: boolean;
   onAwaitUser?: (toolCallId: string) => void;
+  /** The dir holding this run's CLI session; only read when `input.studioCli` is set. */
+  studioCliHome?: string;
 }): Options {
-  const { input, sessionId, resume, onAwaitUser } = args;
+  const { input, sessionId, resume, onAwaitUser, studioCliHome } = args;
+  const preToolUse = [
+    ...(onAwaitUser ? [interactiveToolHook(onAwaitUser)] : []),
+    ...(input.mode === "plan" && input.studioCli
+      ? [planModeStudioCliHook]
+      : []),
+    ...(input.liveMessages && input.mode !== "plan"
+      ? [backgroundWaitsHook]
+      : []),
+  ];
   const cwd = input.workspace.cwd ?? undefined;
-  const instructions = input.agent.instructions;
   const model = process.env[ENVS.MODEL_ENV];
   const maxTurns = maxTurnsFromEnv();
-  const instructionsWithSkills = [
-    instructions,
-    skillsInstruction(),
-    ORG_FS_INSTRUCTION,
-    maxTurns === undefined ? undefined : turnBudgetInstruction(maxTurns),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
   const executable = process.env[ENVS.EXECUTABLE_ENV];
-  const pluginDirs = (process.env[ENVS.PLUGIN_DIRS_ENV] ?? "")
-    .split(":")
-    .filter(Boolean);
+  const studioCliPlugin = input.studioCli ? studioCliPluginDir() : null;
+  const pluginDirs = [
+    ...(process.env[ENVS.PLUGIN_DIRS_ENV] ?? "").split(":").filter(Boolean),
+    ...(studioCliPlugin ? [studioCliPlugin] : []),
+  ];
   const mcpServers = mcpServersFor(input);
+  const memory = memorySettings(input.memory);
   return {
     ...(cwd ? { cwd } : {}),
+    settings: { skillOverrides: skillOverrides(cwd), ...memory },
     ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
+    env: {
+      ...(input.studioCli && studioCliHome
+        ? studioCliEnv(process.env, studioCliHome)
+        : process.env),
+      // `session_state_changed`: how a run knows the CLI has no turn left to
+      // start (`awaitingIdle`).
+      CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
+    },
     // The pod is the isolation boundary and no approval UI exists upstream.
     permissionMode: input.mode === "plan" ? "plan" : "bypassPermissions",
     // Also what offers AskUserQuestion: without a callback the CLI has nobody to
     // ask, so it drops the tool. Under bypassPermissions it is never called.
-    canUseTool: input.mode === "plan" ? planModeGate : allowAll,
-    ...(onAwaitUser
-      ? { hooks: { PreToolUse: [interactiveToolHook(onAwaitUser)] } }
-      : {}),
+    canUseTool:
+      input.mode === "plan" ? planModeGate(Boolean(input.studioCli)) : allowAll,
+    ...(preToolUse.length ? { hooks: { PreToolUse: preToolUse } } : {}),
     // Keep Claude Code's own prompt (it is what makes the built-in tools work)
     // and append the Studio agent's instructions rather than replacing it.
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
-      append: instructionsWithSkills,
+      append: systemPromptAppend(input),
     },
     // Two sources, both wired by the daemon. The org's writable skills are
     // `~/.claude/skills`, symlinked onto the org-fs mount and discovered from
@@ -416,8 +808,7 @@ export function buildOptions(args: {
       : {}),
     ...(model ? { model } : {}),
     ...(maxTurns === undefined ? {} : { maxTurns }),
-    // ponytail: fixed, not configurable — raise it here if runs come back thin.
-    effort: "low",
+    effort: effortFromEnv(),
     // Token-level streaming. Without this the SDK yields only COMPLETE
     // assistant messages, so a paragraph reaches the UI as one 5KB frame after
     // the model finished writing it — the run reads as frozen while it is in
@@ -431,6 +822,8 @@ export function buildOptions(args: {
     disallowedTools: [
       ...new Set([
         ...DEFERRED_RESULT_TOOLS,
+        ...AGENT_TEAM_TOOLS,
+        ...POD_UNBACKED_TOOLS,
         ...(input.agent.disallowedTools ?? []),
       ]),
     ],
@@ -484,8 +877,9 @@ export function mcpServersFor(
     };
   }
   // Decopilot's in-process runs carry the empty sentinel; a server pointing at
-  // an empty URL fails the SDK's startup connect.
-  if (input.mcp.url) {
+  // an empty URL fails the SDK's startup connect. A `studioCli` run reaches
+  // Studio through the CLI instead.
+  if (input.mcp.url && !input.studioCli) {
     servers[ENVS.STUDIO_MCP_SERVER_NAME] = {
       type: "http" as const,
       url: input.mcp.url,
@@ -519,6 +913,14 @@ export function brokenStudioMcp(
   );
   if (broken.length === 0) return null;
   return broken.map((server) => `${server.name}=${server.status}`).join(" ");
+}
+
+/** The preflight for this run: a `studioCli` run mounts no Studio MCP to wait for. */
+export function studioMcpPreflight(
+  input: HarnessStreamInputWire,
+  servers: { name: string; status: string }[],
+): string | null {
+  return input.studioCli ? null : brokenStudioMcp(servers, input.mcp.url);
 }
 
 /**
@@ -595,6 +997,54 @@ export function isTransientProviderRejection(message: string): boolean {
   // 408/429 are the 4xx that mean "ask again", not "you asked wrong".
   if (status === 408 || status === 429) return true;
   return status >= 500 && status < 600;
+}
+
+/**
+ * The error to end a run with when the CLI starts retrying a 401 on a member's
+ * linked plan, or null.
+ *
+ * The CLI retries a refused token with backoff for about three minutes before
+ * it gives up, and a linked plan's token never recovers within a run: it
+ * expired or was revoked. Studio reads this error's `401` and
+ * `authentication_error`, stops using the plan and tells the member to re-link
+ * it, so ending at the first retry turns three silent minutes into an
+ * immediate answer. Limited to linked plans (a Claude OAuth token, or a GitHub
+ * token on Copilot's endpoint), where nothing else would fix it mid-run.
+ *
+ * Exported for the unit test. Pure.
+ */
+export function linkedPlanAuthRetryError(
+  message: SDKMessage,
+  env: Record<string, string | undefined>,
+): string | null {
+  const retry = message as {
+    type: string;
+    subtype?: unknown;
+    error_status?: unknown;
+    error?: unknown;
+  };
+  if (retry.type !== "system" || retry.subtype !== "api_retry") return null;
+  if (retry.error_status !== 401 && retry.error !== "authentication_failed") {
+    return null;
+  }
+  const copilot = /(^|\.)githubcopilot\.com$/.test(
+    hostOf(env.ANTHROPIC_BASE_URL) ?? "",
+  );
+  if (!env.CLAUDE_CODE_OAUTH_TOKEN && !copilot) return null;
+  return (
+    `Failed to authenticate. API Error: 401 authentication_error: the ` +
+    `linked plan's token was refused (${copilot ? "GitHub Copilot" : "Claude"}); ` +
+    `stopped at the CLI's first retry`
+  );
+}
+
+function hostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -784,6 +1234,9 @@ export async function runClaudeCode(
   emitFrame: EmitFrame,
   turnStartedAt = 0,
   inbox?: LiveMessageInbox,
+  readImages: (
+    userMessage: unknown,
+  ) => ImageBlock[] = imageBlocksFromUserMessage,
 ): Promise<void> {
   // Messages sent while this turn runs. Only with streaming input: a string
   // prompt has nowhere to put them.
@@ -793,7 +1246,7 @@ export async function runClaudeCode(
     inbox.open((message) => liveMessages.accept(message));
   }
   try {
-    await runTurn(input, emitFrame, turnStartedAt, liveMessages);
+    await runTurn(input, emitFrame, turnStartedAt, liveMessages, readImages);
   } finally {
     inbox?.close();
     const unread = liveMessages?.close() ?? [];
@@ -805,8 +1258,15 @@ export async function runClaudeCode(
   }
 }
 
-/** How long a run waits for the CLI turn a live message starts. */
-const LIVE_MESSAGE_TURN_WAIT_MS = 120_000;
+/**
+ * A turn ended and the run goes on (a live message to read, a background
+ * task to wait for): what the turn wrote is its answer, said now
+ * (`createTurnAnswerTap`). Transient: never a part of the message.
+ */
+const TURN_END = { type: "data-turn-end", data: {}, transient: true };
+
+/** How long a run waits for the CLI to start the turn of a message it was sent. */
+const QUEUED_TURN_WAIT_MS = 120_000;
 
 /** How long a run with background tasks waits on a silent CLI before ending. */
 const BACKGROUND_TASK_WAIT_MS = 30 * 60_000;
@@ -832,6 +1292,7 @@ async function runTurn(
   emitFrame: EmitFrame,
   turnStartedAt: number,
   liveMessages: LiveMessageTurn | null,
+  readImages: (userMessage: unknown) => ImageBlock[],
 ): Promise<void> {
   // ms since the turn reached this process (its start, unless persistent),
   // sent on the first frame to split Studio's TTFT.
@@ -868,7 +1329,10 @@ async function runTurn(
   let sessionId = stored || crypto.randomUUID();
   let resumeSession = stored.length > 0;
 
-  const translator = new UiChunkTranslator();
+  const translator = new UiChunkTranslator({
+    studioCli: Boolean(input.studioCli),
+    connectionApps: input.studioCli?.connectionApps === true,
+  });
   let messageId: string | undefined;
   // Chunks translated before the turn's message id is known. Every chunk has to
   // land after `turnStartChunks`, and that needs the id — so anything the SDK
@@ -912,13 +1376,38 @@ async function runTurn(
   /** Emit whatever the coalescer is still holding. Every turn exit owes this. */
   const drain = () => send(coalescer.drain());
   /**
-   * A live message is still queued in the CLI when the turn ends, so the CLI
-   * will run it next on its own: a kept session would hand that output to the
-   * next Studio turn.
+   * The CLI may still start a turn on its own when this one ends (a live
+   * message it never read, a background task to report): a kept session would
+   * hand that output to the next Studio turn.
    */
   let sessionHasQueuedWork = false;
+  // The first `init` of the run: a retry or an image resend starts another session with the same options.
+  let runInit: InitFacts | null = null;
+  let toolState: ToolState | null = null;
+  let studioCliHome: string | undefined;
+  // Off once the provider refused this turn's image blocks: it is then resent as text only.
+  let sendImages = true;
+  // The uuid of the turn the current attempt sent with image blocks, if it did.
+  let imageTurnUuid: string | null = null;
+  /** This turn's message, and whether this attempt sends it with image blocks. */
+  const turnForAttempt = (): SDKUserMessage => {
+    const turn = userTurn(input, sendImages ? readImages : noImages);
+    imageTurnUuid =
+      typeof turn.message.content === "string" ? null : (turn.uuid ?? null);
+    return turn;
+  };
 
   try {
+    if (input.studioCli) {
+      studioCliHome = await processStudioCliHome();
+      await writeStudioCliSession(studioCliHome, input);
+    }
+    // A kept CLI holds the memory folder it started with, so never another one's.
+    if (live && live.memory !== memoryKey(input)) {
+      const stale = live;
+      live = null;
+      await endSession(stale.stream);
+    }
     if (live && (await reuseLiveSession(live))) return;
     let forkedForSession = false;
     let restartedWithoutResume = false;
@@ -928,6 +1417,11 @@ async function runTurn(
       try {
         broken = await attemptTurn();
       } catch (err) {
+        if (err instanceof ImageTurnRejected) {
+          await dropRejectedImages(err);
+          attempt = 0;
+          continue;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         // The SDK refuses a session id that is already in use — a prior run for
         // this thread crashed or double-dispatched and left it locked, so every
@@ -1037,6 +1531,28 @@ async function runTurn(
   }
 
   /**
+   * Stop sending this turn's images and move the run to a session the refused
+   * request is not in: a copy cut before the turn, or a fresh one when the turn
+   * was the session's first. The session file moves now, not when a turn next
+   * completes, so a crash in between cannot resume the session that keeps failing.
+   */
+  async function dropRejectedImages(err: ImageTurnRejected): Promise<void> {
+    const clean = await sessionBeforeTurn(sessionId, err.turnUuid);
+    console.error(
+      `[claude-code] provider ${providerHost()} refused a turn with image ` +
+        `blocks (${err.rejection}) — resending it without them on a ` +
+        `${clean ? "copy of the session cut before it" : "fresh session"}`,
+    );
+    sendImages = false;
+    sessionId = clean ?? crypto.randomUUID();
+    resumeSession = clean !== null;
+    await Bun.write(file, clean ?? "");
+    // What the refused attempt buffered is not part of the next one.
+    pending.length = 0;
+    coalescer.discard();
+  }
+
+  /**
    * Run this turn on the session kept from the last one. False means it failed
    * before doing anything, and a fresh session (resuming the saved transcript)
    * should run it instead.
@@ -1045,15 +1561,20 @@ async function runTurn(
     live = null;
     mark("reused");
     session.gate.awaitUser = (toolCallId) => translator.awaitUser(toolCallId);
-    session.send(userTurn(promptForRun(input)));
+    const turn = turnForAttempt();
+    session.send(turn);
     liveMessages?.attach(session.send);
     try {
-      await consumeStream(session.stream, session.messages);
+      await consumeStream(session.stream, session.messages, turn.uuid);
       if (sessionHasQueuedWork) await endSession(session.stream);
       else live = session;
       return true;
     } catch (err) {
       await endSession(session.stream);
+      if (err instanceof ImageTurnRejected) {
+        await dropRejectedImages(err);
+        return false;
+      }
       if (!canRestartCleanly()) throw err;
       console.error(
         `[claude-code] kept session failed (${err instanceof Error ? err.message : String(err)}) — starting a fresh one`,
@@ -1069,7 +1590,16 @@ async function runTurn(
    */
   async function attemptTurn(): Promise<string | null> {
     mark("query");
-    const channel = persistent() || liveMessages ? inputChannel() : null;
+    const memory = memorySettings(input.memory);
+    console.error(
+      `[claude-code] memory: ${memory ? (memory.autoMemoryEnabled ? "on" : "off") : "default"}`,
+    );
+    const turn = turnForAttempt();
+    // A string prompt cannot carry image blocks.
+    const channel =
+      persistent() || liveMessages || typeof turn.message.content !== "string"
+        ? inputChannel()
+        : null;
     const gate = {
       awaitUser: (toolCallId: string) => translator.awaitUser(toolCallId),
     };
@@ -1080,17 +1610,30 @@ async function runTurn(
         sessionId,
         resume: resumeSession,
         onAwaitUser: (toolCallId) => gate.awaitUser(toolCallId),
+        studioCliHome,
       }),
     });
-    channel?.send(userTurn(promptForRun(input)));
+    channel?.send(turn);
     if (channel) liveMessages?.attach(channel.send);
     const messages = stream[Symbol.asyncIterator]();
 
     try {
-      const broken = await consumeStream(stream, messages);
+      const broken = await consumeStream(
+        stream,
+        messages,
+        channel ? turn.uuid : undefined,
+      );
       if (persistent() && channel && broken === null) {
         if (sessionHasQueuedWork) await endSession(stream);
-        else live = { stream, messages, send: channel.send, gate };
+        else {
+          live = {
+            stream,
+            messages,
+            send: channel.send,
+            gate,
+            memory: memoryKey(input),
+          };
+        }
       }
       return broken;
     } catch (err) {
@@ -1103,33 +1646,50 @@ async function runTurn(
   async function consumeStream(
     stream: ReturnType<typeof query>,
     messages: AsyncIterator<SDKMessage>,
+    /** The uuid this run's message was sent with; none for a string prompt. */
+    turnUuid: string | undefined,
   ): Promise<string | null> {
     const startedAt = Date.now();
+    // The CLI took this run's message: every result from here on is the run's.
+    let ownTurnSeen = false;
+    // Set once another turn's result came first, until this run's turn starts.
+    let awaitingOwnTurn = false;
     // Set once a CLI turn ended with a live message still unread: the CLI runs
     // that message as its next turn, which belongs to this run too.
     let awaitingQueuedTurn = false;
     // Each background task that settles starts a CLI turn of this same run.
     let awaitingBackground = false;
+    // Set once a CLI turn ended after its last background task settled: the CLI
+    // starts one more turn when the model has not read that, or goes idle.
+    let awaitingIdle = false;
+    // Whether this CLI says when it goes idle; one that does not is not waited on.
+    let reportsIdle = false;
     const background = new BackgroundTasks();
     let result: SdkResultMessage | null = null;
+    // How the provider refused this image turn's first request, until something else starts the turn.
+    let rejection: string | null = null;
     // Not `for await`: leaving that loop at the turn's result would close a
     // session that is kept for the next turn.
     for (;;) {
-      const waitMs: number | null = awaitingQueuedTurn
-        ? LIVE_MESSAGE_TURN_WAIT_MS
-        : awaitingBackground
-          ? BACKGROUND_TASK_WAIT_MS
-          : null;
+      const waitMs: number | null =
+        awaitingOwnTurn || awaitingQueuedTurn || awaitingIdle
+          ? QUEUED_TURN_WAIT_MS
+          : awaitingBackground
+            ? BACKGROUND_TASK_WAIT_MS
+            : null;
       const next: IteratorResult<SDKMessage> | null =
         waitMs === null
           ? await messages.next()
           : await nextWithin(messages, waitMs);
       if (next === null) {
         // The CLI never started the turn the unread message should have. End
-        // the run on what it has rather than hold the thread forever.
+        // the run on what it has (a failure when that is nothing) rather than
+        // hold the thread forever.
         console.error(
-          `[claude-code] no turn followed in ${waitMs}ms (live message: ` +
-            `${awaitingQueuedTurn}, background tasks: ${background.size})`,
+          `[claude-code] no turn followed in ${waitMs}ms (own message: ` +
+            `${awaitingOwnTurn}, live message: ` +
+            `${awaitingQueuedTurn}, idle: ${awaitingIdle}, ` +
+            `background tasks: ${background.size})`,
         );
         sessionHasQueuedWork = true;
         await endSession(stream);
@@ -1138,6 +1698,42 @@ async function runTurn(
       if (next.done) break;
       const message: SDKMessage = next.value;
       background.observe(message);
+      if (
+        message.type === "system" &&
+        message.subtype === "session_state_changed"
+      ) {
+        reportsIdle = true;
+        if (!awaitingIdle || message.state !== "idle") continue;
+        if (!liveMessages?.hasUnread()) return finishTurn(result);
+        // Sent between the turn's result and this: the CLI runs it next.
+        awaitingIdle = false;
+        awaitingQueuedTurn = true;
+        push([TURN_END]);
+        continue;
+      }
+      if (
+        awaitingIdle &&
+        (message.type === "stream_event" || message.type === "assistant") &&
+        message.parent_tool_use_id === null
+      ) {
+        // The first output of the CLI turn that reads the settled task.
+        awaitingIdle = false;
+        push([TURN_END]);
+      }
+      if (
+        turnUuid &&
+        "user_message_uuids" in message &&
+        message.user_message_uuids?.includes(turnUuid)
+      ) {
+        ownTurnSeen = true;
+      }
+      if (
+        ownTurnSeen ||
+        ((message.type === "stream_event" || message.type === "assistant") &&
+          message.parent_tool_use_id === null)
+      ) {
+        awaitingOwnTurn = false;
+      }
       if (
         liveMessages &&
         message.type === "user" &&
@@ -1176,11 +1772,27 @@ async function runTurn(
           "subtype" in message && message.subtype ? `/${message.subtype}` : ""
         } +${Math.round((Date.now() - startedAt) / 1000)}s`,
       );
+      const planAuth = linkedPlanAuthRetryError(message, process.env);
+      if (planAuth) throw new Error(planAuth);
+      if (message.type === "result") {
+        // The CLI also runs turns nobody sent: resuming a session whose
+        // background task died with its process reports that task first, in an
+        // empty turn. This run's message is still queued behind it.
+        if (!ownTurnSeen && endsAnotherTurn(message, turnUuid)) {
+          console.error(
+            `[claude-code] result of another turn (${message.origin?.kind ?? "message"}) — waiting for this run's`,
+          );
+          awaitingOwnTurn = true;
+          continue;
+        }
+        ownTurnSeen = true;
+      }
       // A failed MCP connection is not an error the SDK raises — the tools just
       // aren't in the model's list, and the run reads as "the agent ignored its
       // instructions". The init message is the only place that distinguishes
       // the two, so log it.
       if (message.type === "system" && message.subtype === "init") {
+        runInit ??= message;
         const studioToolCount = message.tools.filter((tool) =>
           tool.startsWith("mcp__"),
         ).length;
@@ -1202,7 +1814,7 @@ async function runTurn(
         // A run that cannot reach Studio (no board update, no state change)
         // still produces a confident-looking answer — the failure that reads as
         // success. Never run in that state; the caller retries instead.
-        const broken = brokenStudioMcp(message.mcp_servers, input.mcp.url);
+        const broken = studioMcpPreflight(input, message.mcp_servers);
         if (broken) {
           // End the session before the caller retries. Abandoning the iteration
           // is not enough: the CLI process stays alive holding this session id,
@@ -1227,6 +1839,31 @@ async function runTurn(
       // A subagent's messages belong to its `subtask` part, not to a step here.
       // The first API message opens the turn on `message_start`, so its text
       // streams out instead of waiting in `pending` for the whole first block.
+      if (
+        imageTurnUuid &&
+        !started &&
+        message.type === "assistant" &&
+        message.parent_tool_use_id === null &&
+        message.error !== undefined
+      ) {
+        rejection = clientRejection(
+          message.error,
+          message.message.content
+            .map((block) => (block.type === "text" ? block.text : ""))
+            .join(""),
+        );
+        // Held back: if the turn ends here it is resent, and this must not have opened it.
+        if (rejection) continue;
+      }
+      if (
+        imageTurnUuid &&
+        rejection &&
+        !started &&
+        message.type === "result" &&
+        message.is_error
+      ) {
+        throw new ImageTurnRejected(imageTurnUuid, rejection);
+      }
       if (
         !started &&
         message.type === "stream_event" &&
@@ -1263,6 +1900,8 @@ async function runTurn(
       await Bun.write(file, sessionId);
       startTurn(messageId ?? `msg_${message.uuid}`);
       result = mergeTurnResults(result, message as SdkResultMessage);
+      // Read here, not at `init`: an http MCP server is still `pending` then.
+      if (runInit) toolState ??= await readToolState(stream);
       // A message folded in without an echo still shows, at the turn's end.
       for (const uuid of message.user_message_uuids ?? []) {
         const id = liveMessages?.markRead(uuid) ?? null;
@@ -1274,18 +1913,29 @@ async function runTurn(
         !translator.isAwaitingUser()
       ) {
         awaitingQueuedTurn = true;
+        push([TURN_END]);
         continue;
       }
       awaitingBackground =
         background.size > 0 &&
         !message.is_error &&
         !translator.isAwaitingUser();
-      if (awaitingBackground) continue;
+      if (awaitingBackground) {
+        push([TURN_END]);
+        continue;
+      }
+      // A CLI that does not say when it goes idle can still report a settled
+      // task in one more turn, so no session that ran one is kept.
+      if (background.any) sessionHasQueuedWork = true;
+      awaitingIdle =
+        background.any &&
+        reportsIdle &&
+        !message.is_error &&
+        !translator.isAwaitingUser();
+      if (awaitingIdle) continue;
       // Decided: this run finishes. Close BEFORE emitting, so a message that
       // arrives from here on is refused and queued as the next turn instead.
-      if (liveMessages && liveMessages.close().length > 0) {
-        sessionHasQueuedWork = true;
-      }
+      if ((liveMessages?.close().length ?? 0) > 0) sessionHasQueuedWork = true;
       return finishTurn(result);
     }
     // The session ended while waiting for a live message's turn: report the
@@ -1309,10 +1959,35 @@ async function runTurn(
           translator.contextTokens,
           process.env[ENVS.MODEL_ENV],
           translator.isAwaitingUser(),
+          runContext(),
         ),
       ],
     });
     return null;
+  }
+
+  /** What this run was given, or `null`: recording it must never fail the run. */
+  function runContext(): RunContext | null {
+    if (!runInit) return null;
+    try {
+      const memory = memorySettings(input.memory);
+      return capRunContext(
+        buildRunContext(
+          runInit,
+          {
+            effort: effortFromEnv(),
+            memory: memory ? memory.autoMemoryEnabled === true : undefined,
+            systemPromptAppendChars: systemPromptAppend(input).length,
+          },
+          toolState ?? {},
+        ),
+      );
+    } catch (err) {
+      console.error(
+        `[claude-code] run context not recorded: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
   }
 
   /** Close whatever the turn had emitted, then report what ended it. */

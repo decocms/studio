@@ -526,6 +526,28 @@ export class OrgFsEntryStorage {
     };
   }
 
+  /**
+   * The size limit stored for a volume, or null when it has none (no
+   * `org_fs_volume` row, or a null `size_limit_bytes`).
+   *
+   * Call it only where a limit decides something. `org_fs_volume` must stay
+   * off reads, listings, the change feed and request setup, and out of joins
+   * with `org_fs_entry`.
+   */
+  async volumeSizeLimitBytes(
+    organizationId: string,
+    volume: string,
+  ): Promise<number | null> {
+    const row = await this.db
+      .selectFrom("org_fs_volume")
+      .where("organization_id", "=", organizationId)
+      .where("volume", "=", volume)
+      .select("size_limit_bytes")
+      .executeTakeFirst();
+    const limit = row?.size_limit_bytes;
+    return limit === null || limit === undefined ? null : Number(limit);
+  }
+
   /** Which of `paths` exist as live files — one batch probe (skill dirs). */
   async liveFilePaths(params: {
     organizationId: string;
@@ -543,6 +565,27 @@ export class OrgFsEntryStorage {
       .select(["path"])
       .execute();
     return rows.map((r) => r.path);
+  }
+
+  /**
+   * Which of `paths` are live, and as what — one batch probe however many
+   * paths (they travel as one array, not a parameter each).
+   */
+  async liveKinds(params: {
+    organizationId: string;
+    volume: string;
+    paths: string[];
+  }): Promise<Map<string, "file" | "dir">> {
+    if (params.paths.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom("org_fs_entry")
+      .where("organization_id", "=", params.organizationId)
+      .where("volume", "=", params.volume)
+      .where("deleted_at", "is", null)
+      .where(sql<boolean>`path = any(${params.paths}::text[])`)
+      .select(["path", "kind"])
+      .execute();
+    return new Map(rows.map((r) => [r.path, r.kind]));
   }
 
   /**

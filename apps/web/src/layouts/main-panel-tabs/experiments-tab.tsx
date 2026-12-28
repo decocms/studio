@@ -2,12 +2,12 @@ import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { Link, useSearch } from "@tanstack/react-router";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { LegacyExperimentsTab } from "./experiments-tab-legacy";
-import { pickExperimentsTab } from "./experiments-tab-choice";
 import {
-  ExperimentsTabSkeleton,
-  ExperimentsBlockTab,
-} from "./experiments-block-tab";
-import { useLastFoundV8, useMainSchemaV8 } from "@/hooks/use-main-schema-v8";
+  type OpenStudioTest,
+  pickExperimentsTab,
+} from "./experiments-tab-choice";
+import { ExperimentsBlockTab } from "./experiments-block-tab";
+import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 
 import {
   armColors,
@@ -1260,7 +1260,7 @@ function ExperimentDetail({
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
               <Link
-                to={PROJECT_ROUTE.analytics}
+                to={PROJECT_ROUTE.monitoring}
                 params={{ org, agentId }}
                 search={{ view: "experiments" }}
               >
@@ -1554,7 +1554,7 @@ export function ExperimentRow({
 }: {
   experiment: Experiment;
   onOpen: () => void;
-  actions?: ExperimentActions;
+  actions?: Pick<ExperimentActions, "onStatusChange" | "onDelete">;
   project?: ReactNode;
 }) {
   const t = useT();
@@ -1633,9 +1633,59 @@ export function ExperimentRow({
   );
 }
 
-type PendingConfirm = { kind: "delete" | "implement"; key: string } | null;
+type PendingConfirm = { kind: "delete" | "implement"; key: string };
 
-function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
+/** Asks before deleting or implementing an experiment. */
+export function ExperimentConfirmDialog({
+  confirm,
+  onClose,
+  onConfirm,
+}: {
+  confirm: PendingConfirm | null;
+  onClose: () => void;
+  onConfirm: (confirm: PendingConfirm) => void;
+}) {
+  const t = useT();
+  // Keeps the question on screen while the dialog animates out.
+  const [asked, setAsked] = useState(confirm);
+  if (confirm && confirm !== asked) setAsked(confirm);
+  return (
+    <AlertDialog open={!!confirm} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            {asked?.kind === "delete"
+              ? t("experiments.deleteTitle")
+              : t("experiments.implementTitle")}
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            {asked?.kind === "delete"
+              ? t("experiments.deleteConfirm", { key: asked.key })
+              : t("experiments.implementConfirm", { key: asked?.key ?? "" })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>
+            {t("experiments.dialog.cancel")}
+          </AlertDialogCancel>
+          <AlertDialogAction onClick={() => confirm && onConfirm(confirm)}>
+            {asked?.kind === "delete"
+              ? t("experiments.action.delete")
+              : t("experiments.implementProceed")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function ExperimentsTabV2({
+  virtualMcpId,
+  studioTest,
+}: {
+  virtualMcpId: string;
+  studioTest?: OpenStudioTest;
+}) {
   const t = useT();
   const statusLabel = useStatusLabel();
   const entity = useVirtualMCP(virtualMcpId);
@@ -1647,10 +1697,12 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
     open: boolean;
     initial: SuggestedExperiment | null;
   }>({ open: false, initial: null });
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [ownKey, setOwnKey] = useState<string | null>(null);
+  const openKey = studioTest?.key ?? ownKey;
+  const setOpenKey = studioTest?.set ?? setOwnKey;
   const [statusFilter, setStatusFilter] = useState<ExperimentStatus[]>([]);
   const [search, setSearch] = useState("");
-  const [confirm, setConfirm] = useState<PendingConfirm>(null);
+  const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
 
   const { data: experiments, isLoading } = useExperiments(siteSlug ?? "");
   const update = useUpdateExperiment(siteSlug ?? "");
@@ -1679,45 +1731,18 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
   });
 
   const confirmDialog = (
-    <AlertDialog
-      open={!!confirm}
-      onOpenChange={(open) => !open && setConfirm(null)}
-    >
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>
-            {confirm?.kind === "delete"
-              ? t("experiments.deleteTitle")
-              : t("experiments.implementTitle")}
-          </AlertDialogTitle>
-          <AlertDialogDescription>
-            {confirm?.kind === "delete"
-              ? t("experiments.deleteConfirm", { key: confirm.key })
-              : t("experiments.implementConfirm", { key: confirm?.key ?? "" })}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>
-            {t("experiments.dialog.cancel")}
-          </AlertDialogCancel>
-          <AlertDialogAction
-            onClick={() => {
-              if (!confirm) return;
-              if (confirm.kind === "delete") {
-                del.mutate(confirm.key);
-                if (openKey === confirm.key) setOpenKey(null);
-              } else {
-                implement.mutate(confirm.key);
-              }
-            }}
-          >
-            {confirm?.kind === "delete"
-              ? t("experiments.action.delete")
-              : t("experiments.implementProceed")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ExperimentConfirmDialog
+      confirm={confirm}
+      onClose={() => setConfirm(null)}
+      onConfirm={({ kind, key }) => {
+        if (kind === "delete") {
+          del.mutate(key);
+          if (openKey === key) setOpenKey(null);
+        } else {
+          implement.mutate(key);
+        }
+      }}
+    />
   );
 
   const opened = experiments?.find((e) => e.key === openKey) ?? null;
@@ -1879,19 +1904,31 @@ function ExperimentsTabV2({ virtualMcpId }: { virtualMcpId: string }) {
  * block, in the draft), the rebuilt experience and the one main shipped. See
  * {@link pickExperimentsTab}.
  */
-export function ExperimentsTab({ virtualMcpId }: { virtualMcpId: string }) {
+export function ExperimentsTab({
+  virtualMcpId,
+  studioTest,
+}: {
+  virtualMcpId: string;
+  /** Opens one test kept by Studio (`EXPERIMENT_*`), even on a Blocks v8
+   *  project: one moved to v8 after such a test ran. */
+  studioTest?: OpenStudioTest;
+}) {
   const { ui } = useSearch({ strict: false }) as { ui?: string };
   const flagEnabled = useOrgFlag("experiments_v2_enabled");
-  const siteMajor = useMainSchemaV8(virtualMcpId);
-  const lastFoundV8 = useLastFoundV8(virtualMcpId);
-  switch (pickExperimentsTab({ flagEnabled, siteMajor, ui, lastFoundV8 })) {
+  const v8 = useBlocksV8Project(virtualMcpId) && !studioTest;
+  switch (pickExperimentsTab({ flagEnabled, v8, ui })) {
     case "v8":
       return <ExperimentsBlockTab virtualMcpId={virtualMcpId} />;
-    case "loading":
-      return <ExperimentsTabSkeleton />;
     case "v2":
-      return <ExperimentsTabV2 virtualMcpId={virtualMcpId} />;
+      return (
+        <ExperimentsTabV2 virtualMcpId={virtualMcpId} studioTest={studioTest} />
+      );
     case "legacy":
-      return <LegacyExperimentsTab virtualMcpId={virtualMcpId} />;
+      return (
+        <LegacyExperimentsTab
+          virtualMcpId={virtualMcpId}
+          studioTest={studioTest}
+        />
+      );
   }
 }

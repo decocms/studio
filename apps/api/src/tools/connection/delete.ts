@@ -20,6 +20,7 @@ import {
 } from "../../core/studio-context";
 import { getMcpListCache } from "../../mcp-clients/mcp-list-cache";
 import { invalidateConnectionCaches } from "../../mcp-clients/mcp-cache-invalidation";
+import { removeOrderIngests } from "../../monitoring/order-ingest-install";
 import { clearRefreshBackoff } from "../../oauth/token-refresh";
 import { isDevAssetsConnection, usesLocalObjectStorage } from "./dev-assets";
 import { ConnectionEntitySchema } from "./schema";
@@ -68,7 +69,7 @@ export const COLLECTION_CONNECTIONS_DELETE = defineTool({
     }
 
     // Fetch connection before deleting to return the entity
-    const connection = await ctx.storage.connections.findById(input.id);
+    const connection = await ctx.storage.connections.findPublicById(input.id);
     if (!connection) {
       throw new Error(`Connection not found: ${input.id}`);
     }
@@ -131,6 +132,12 @@ export const COLLECTION_CONNECTIONS_DELETE = defineTool({
     // Delete connection
     await ctx.storage.connections.delete(input.id);
 
+    // A store connection's order ingest watches nothing without it.
+    await removeOrderIngests(ctx, {
+      organizationId: organization.id,
+      connection,
+    });
+
     if (
       input.id === WellKnownOrgMCPId.REPORTS(organization.id) &&
       typeof metadata?.siteUrl === "string"
@@ -145,11 +152,15 @@ export const COLLECTION_CONNECTIONS_DELETE = defineTool({
     // Drop the unbounded oauth refresh backoff tracker entry so it doesn't linger.
     clearRefreshBackoff(input.id);
 
-    // trigger_callback_tokens.connection_id has no FK either — same class of orphan.
-    await ctx.storage.triggerCallbackTokens.deleteByConnection(
-      input.id,
-      organization.id,
-    );
+    // trigger_callback_tokens.connection_id has no FK either — same class of orphan; best-effort so it can't mask the already-finished deletion.
+    await ctx.storage.triggerCallbackTokens
+      .deleteByConnection(input.id, organization.id)
+      .catch((err) => {
+        console.warn(
+          "[COLLECTION_CONNECTIONS_DELETE] trigger callback token cleanup failed (non-critical):",
+          err,
+        );
+      });
 
     // Invalidate NATS KV cache
     getMcpListCache()

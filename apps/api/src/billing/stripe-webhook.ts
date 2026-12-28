@@ -33,6 +33,7 @@ import {
 } from "./stripe-api";
 import {
   creditGatewayTopUp,
+  type TopUpPayment,
   GatewayAdminPermanentError,
   setGatewayOrgPlan,
 } from "./gateway-admin";
@@ -165,10 +166,9 @@ function invoiceSubscriptionId(
  *   line[].period.end    2026-10-15T18:01:20Z   <- the period actually bought
  *
  * Writing the former as `current_period_end` moves the org's renewal date into
- * the past, and `task-quota.ts` keys its monthly bucket off that exact value
- * (`sub:${currentPeriodEnd.toISOString()}`) — so a tier change would hand out a
- * brand-new, empty month of task executions, repeatably. The lines carry the
- * real period, so read them and fall back to the invoice only when they do not.
+ * the past, and the subscription sweep then treats the org as lapsed and asks
+ * Stripe on every tick. The lines carry the real period, so read them and fall
+ * back to the invoice only when they do not.
  */
 export function invoicePeriodEnd(obj: Record<string, unknown>): Date | null {
   const lines = rec(obj.lines)?.data;
@@ -234,8 +234,7 @@ export function planIdForPrices(
  *    a paid tier is granted, which is what makes a tier something bought
  *    rather than something asked for.
  *  - `past_due` → unchanged. Stripe is still dunning and the card may yet
- *    clear; `task-quota.ts` already treats past_due as grace, and the two must
- *    not disagree about what a delinquent org can do.
+ *    clear.
  *  - anything else (canceled, unpaid, incomplete_expired, paused) → `free`.
  *
  * A subscription whose price is not in the map grants nothing on the way in —
@@ -329,7 +328,11 @@ export type HandledStripeEvent =
       /** A paid AI-credit top-up to forward to the gateway (route wrapper
        *  credits it; a failure THROWS so Stripe redelivers — Stripe is the
        *  retry queue, the gateway referenceId dedupe makes replays no-ops). */
-      topUp?: { creditCents: number; referenceId: string };
+      topUp?: {
+        creditCents: number;
+        referenceId: string;
+        payment: TopUpPayment | null;
+      };
       /** The gateway plan this event grants or revokes. Applied by the route
        *  wrapper, and THROWS on failure like the top-up does, for the same
        *  reason: an entitlement that silently fails to land is a customer
@@ -337,6 +340,39 @@ export type HandledStripeEvent =
        *  paying for. Absent = leave the plan alone. */
       planChange?: { planId: string; note: string };
     };
+
+/**
+ * What the buyer paid for a top-up, read off the completed session: the price
+ * before tax (`amount_subtotal`, the credit plus Studio's fee), its currency,
+ * and the fee inside it. Null when the session cannot say — a BRL session
+ * from before `metadata.amountCents` existed was converted, so its pre-fee
+ * price is gone; in USD the credit IS that price.
+ */
+export function topUpPaymentFromSession(
+  obj: Record<string, unknown>,
+  creditCents: number,
+): TopUpPayment | null {
+  const paidCents = Number(obj.amount_subtotal ?? obj.amount_total);
+  const currency = s(obj.currency)?.toLowerCase();
+  if (!Number.isInteger(paidCents) || paidCents <= 0 || !currency) return null;
+  const meta = rec(obj.metadata);
+  const amountCents = Number(meta?.amountCents);
+  const base =
+    Number.isInteger(amountCents) && amountCents > 0
+      ? amountCents
+      : currency === "usd"
+        ? creditCents
+        : null;
+  if (base === null || base > paidCents) return null;
+  const feePercent =
+    meta?.feePercent === undefined ? Number.NaN : Number(meta.feePercent);
+  return {
+    paidCents,
+    currency,
+    feeCents: paidCents - base,
+    feePercent: Number.isFinite(feePercent) ? feePercent : null,
+  };
+}
 
 /**
  * Apply one Stripe event to billing state. Pure-ish over the storage.
@@ -397,6 +433,7 @@ export async function applyStripeEvent(
           topUp: {
             creditCents,
             referenceId: `stripe-topup:${sessionId}`,
+            payment: topUpPaymentFromSession(obj, creditCents),
           },
         };
       }
@@ -715,6 +752,7 @@ export async function processStripeEvent(
       organizationId: result.organizationId,
       amountCents: result.topUp.creditCents,
       referenceId: result.topUp.referenceId,
+      payment: result.topUp.payment,
     });
     // Only now did the top-up actually succeed.
     captureSubscriptionEvent(event, result);

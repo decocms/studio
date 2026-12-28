@@ -49,7 +49,7 @@ import {
 } from "@/sdk";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   LinkExternal01,
   Maximize01,
@@ -64,12 +64,12 @@ import { toast } from "sonner";
 import { Page } from "@/components/page";
 import { AddConnectionDialog } from "./add-connection-dialog";
 import { FilesSection } from "./files-section";
-import { SubAgentsSection } from "./sub-agents-section";
 import { track } from "@/lib/posthog-client";
 import { DependencySelectionDialog } from "./dependency-selection-dialog";
 import { ConnectionItem, ConnectionItemSkeleton } from "./connection-item";
 import { ProjectViewsSection } from "./settings/views-section";
 import { useProjectViews } from "./settings/use-project-views";
+import { AssetStorageSettings } from "./settings/asset-storage-settings";
 import { ProjectIdentity } from "./settings/project-identity";
 import { ProjectSettingsTabs } from "./settings/settings-tabs";
 import {
@@ -82,8 +82,17 @@ import {
 import { useProjectSettingsSection } from "./settings/use-settings-section";
 import type { ProjectSettingsSectionKey } from "./settings/sections";
 import { SiteTokenSection } from "./settings/site-token-section";
-import { PreviewSettingsRows } from "./settings/preview-settings-rows";
-import { useMainSchemaV8 } from "@/hooks/use-main-schema-v8";
+import { BlocksV8SiteSection } from "./settings/blocks-v8-site-section";
+import { EditorV8Section } from "./settings/editor-v8-section";
+import { cmsSiteOf } from "@/cms/cms-api";
+import { isEditorV8Project } from "@decocms/shared/editor-v8";
+import { usePublicConfigOptional } from "@/hooks/use-public-config";
+import {
+  PreviewSettingsRows,
+  editorSettingsUrlOf,
+} from "./settings/preview-settings-rows";
+import { BackgroundCommitRow } from "@/components/sandbox/runtime-card/background-commit-row";
+import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { ALL_ITEMS_SELECTED } from "./selection-utils";
 import { VirtualMcpFormSchema, type VirtualMcpFormData } from "./types";
 import { VirtualMCPShareModal } from "./virtual-mcp-share-modal";
@@ -93,13 +102,16 @@ import {
   agentHasConnectedRepository,
 } from "@/lib/agent-capabilities";
 import { EnvVarsField } from "@/components/sandbox/runtime-card/env-vars-field";
-import { omitSandboxMap } from "@/lib/omit-sandbox-map";
-import { RepoRow } from "@/components/sandbox/runtime-card/repo-row";
+import { omitServerManagedMetadata } from "@/lib/omit-server-managed-metadata";
+import { RepositoryCard } from "./settings/repository-card";
 import { RuntimeFields } from "@/components/sandbox/runtime-card/runtime-fields";
 import { RuntimeAppsField } from "@/components/sandbox/runtime-card/runtime-apps-field";
+import { RuntimeCommandsField } from "@/components/sandbox/runtime-card/runtime-commands-field";
 import { useOrgFlag } from "@/hooks/use-organization-settings";
 import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-url";
 import { FieldDescriptionTooltipsField } from "@/components/sandbox/runtime-card/field-description-tooltips-field";
+import { VtexMediaUploadField } from "@/components/sandbox/runtime-card/vtex-media-upload-field";
+import { LegacyBlogPostFormatField } from "@/components/sandbox/runtime-card/legacy-blog-post-format-field";
 import { PublishPolicyField } from "./publish-policy-field";
 import { ContentEditingField } from "./content-editing-field";
 import { resolveCmsMode } from "@decocms/shared/sdk/types";
@@ -367,7 +379,7 @@ function VirtualMcpDetailViewWithData({
     defaultValues: {
       ...virtualMcp,
       metadata: {
-        ...omitSandboxMap(virtualMcp.metadata),
+        ...omitServerManagedMetadata(virtualMcp.metadata),
         previewServerUrl: resolvePreviewServerUrl(virtualMcp.metadata),
         ...initialSidebarFormFields,
       },
@@ -592,7 +604,7 @@ function VirtualMcpDetailViewWithData({
       cachedVirtualMcp?.metadata,
     );
     payload.metadata = {
-      ...omitSandboxMap(payload.metadata),
+      ...omitServerManagedMetadata(payload.metadata),
       ...sidebarFieldsForSave,
     };
 
@@ -911,7 +923,10 @@ function VirtualMcpDetailViewWithData({
     : showGeneral;
   // Site tokens are for Blocks v8 sites only (hosted Deco CMS); a v7 site
   // never shows them.
-  const hostedCms = useMainSchemaV8(virtualMcp.id) === "v8";
+  const hostedCms = useBlocksV8Project(virtualMcp.id);
+  const cmsSite = cmsSiteOf(virtualMcp.metadata);
+  const editorV8 = isEditorV8Project(virtualMcp.metadata);
+  const mcpAppUrlOrigins = usePublicConfigOptional()?.mcpAppUrlOrigins;
   const views = useProjectViews({
     virtualMcpId: virtualMcp.id,
     form,
@@ -993,9 +1008,9 @@ function VirtualMcpDetailViewWithData({
               <Plus size={14} />
               {t("virtualMcp.virtualMcp.addConnection")}
             </Button>
-          ) : (
+          ) : section === "general" ? (
             connectButton
-          )}
+          ) : null}
         </Page.Actions>
         <Page.Content key={contextSection ?? section}>
           <Page.Container
@@ -1005,36 +1020,12 @@ function VirtualMcpDetailViewWithData({
             <SettingsPage>
               {/* Its own sections, so SettingsPage spaces them like every other
                 pair rather than the tighter rhythm inside the identity block. */}
-              {showGeneral && <ProjectViewsSection views={views} />}
+              {section === "views" && <ProjectViewsSection views={views} />}
               {showGeneral && (
-                <div className="flex flex-col gap-4">
+                <>
                   <ProjectIdentity form={form} onCommit={flushAndSave} />
-                  <div className="flex flex-wrap items-center gap-2 px-4 text-xs text-muted-foreground">
-                    <User
-                      id={virtualMcp.created_by}
-                      size="2xs"
-                      className="text-sm text-muted-foreground"
-                    />
-                    <span className="text-muted-foreground/50">·</span>
-                    <span>
-                      {t("virtualMcp.virtualMcp.created")}{" "}
-                      {format(new Date(virtualMcp.created_at), "PP", {
-                        locale,
-                      })}
-                    </span>
-                    <span className="text-muted-foreground/50">·</span>
-                    <span>
-                      {lastUsedAt
-                        ? t("virtualMcp.virtualMcp.lastUsed", {
-                            time: formatDistanceToNow(new Date(lastUsedAt), {
-                              addSuffix: true,
-                              locale,
-                            }),
-                          })
-                        : t("virtualMcp.virtualMcp.neverUsed")}
-                    </span>
-                  </div>
-                </div>
+                  <AssetStorageSettings form={form} onCommit={flushAndSave} />
+                </>
               )}
               {section === "connections" && (
                 <section className="flex flex-col gap-3">
@@ -1140,27 +1131,23 @@ function VirtualMcpDetailViewWithData({
               {/* Files section — files attached to the agent as reference */}
               {showInstructions && <FilesSection form={form} />}
 
-              {/* Sub-agents section — delegation allowlist for the subtask tool */}
-              {showGeneral && (
-                <ErrorBoundary fallback={() => null}>
-                  <Suspense
-                    fallback={
-                      <section className="flex flex-col gap-3">
-                        <h2 className="text-sm font-medium text-foreground">
-                          {t("virtualMcp.virtualMcp.subAgents")}
-                        </h2>
-                        <div className="h-16 rounded-lg border border-dashed border-border animate-pulse" />
-                      </section>
-                    }
-                  >
-                    <SubAgentsSection
-                      form={form}
-                      currentAgentId={virtualMcp.id}
+              {section === "site" && !hasClonableSource && (
+                <SettingsSection>
+                  <SettingsCard>
+                    <SettingsCardItem
+                      title={t("virtualMcp.settings.cmsEmptyTitle")}
+                      description={t("virtualMcp.settings.cmsEmpty")}
+                      action={
+                        <Button size="sm" variant="outline" asChild>
+                          <Link to="." search={{ section: "repository" }}>
+                            {t("virtualMcp.settings.repository.open")}
+                          </Link>
+                        </Button>
+                      }
                     />
-                  </Suspense>
-                </ErrorBoundary>
+                  </SettingsCard>
+                </SettingsSection>
               )}
-
               {/* CMS — content editing, then how changes reach the live
                 site. Publishing is code-agent only. */}
               {section === "site" && hasClonableSource && (
@@ -1176,6 +1163,16 @@ function VirtualMcpDetailViewWithData({
                     {!cmsOff && (
                       <SettingsCardRow>
                         <FieldDescriptionTooltipsField control={form.control} />
+                      </SettingsCardRow>
+                    )}
+                    {!cmsOff && (
+                      <SettingsCardRow>
+                        <VtexMediaUploadField control={form.control} />
+                      </SettingsCardRow>
+                    )}
+                    {!cmsOff && (
+                      <SettingsCardRow>
+                        <LegacyBlogPostFormatField control={form.control} />
                       </SettingsCardRow>
                     )}
                     {!cmsOff && hasRepository && (
@@ -1204,26 +1201,62 @@ function VirtualMcpDetailViewWithData({
                       isBlocksV8={hostedCms}
                       previewServerUrl={form.watch("metadata.previewServerUrl")}
                       fastPreview={form.watch("metadata.fastPreview")}
+                      backgroundCommit={<BackgroundCommitRow />}
+                      editorV8={editorV8}
+                      editorSettingsUrl={
+                        editorV8
+                          ? editorSettingsUrlOf(
+                              mcpAppUrlOrigins,
+                              org.slug,
+                              cmsSite,
+                            )
+                          : null
+                      }
                     />
                   </SettingsCard>
                 </SettingsSection>
               )}
 
+              {/* The "Blocks v8 site" switch: org owners and admins only. */}
+              {section === "site" && (
+                <BlocksV8SiteSection virtualMcp={virtualMcp} />
+              )}
+
+              {/* The project's "Editor v8" setting: org:manage holders only. */}
+              {section === "site" && (
+                <EditorV8Section virtualMcp={virtualMcp} />
+              )}
+
               {/* Hosted Deco CMS (Blocks v8): the site's telemetry tokens. */}
-              {section === "site" && hostedCms && hasRepository && (
+              {section === "site" && hostedCms && cmsSite && (
                 <SiteTokenSection
                   orgSlug={org.slug}
                   virtualMcpId={virtualMcp.id}
+                  site={cmsSite}
                 />
               )}
 
-              {/* Sandbox — the repo it clones and what it runs there. */}
-              {section === "site" && (
-                <SettingsSection title={t("virtualMcp.virtualMcp.sandbox")}>
+              {/* Repository — which repo the project is, then how its
+                sandbox runs it. */}
+              {section === "repository" && (
+                <RepositoryCard
+                  repo={runtimeCardRepo}
+                  onConnect={(binding) => {
+                    form.setValue("metadata.repository", binding, {
+                      shouldDirty: true,
+                    });
+                    return flushAndSave();
+                  }}
+                />
+              )}
+              {section === "repository" && (
+                <SettingsSection
+                  title={t("virtualMcp.settings.repository.runtimeTitle")}
+                  description={t(
+                    "virtualMcp.settings.repository.runtimeDescription",
+                  )}
+                >
                   <SettingsCard>
-                    <SettingsCardRow>
-                      <RepoRow repo={runtimeCardRepo} />
-                    </SettingsCardRow>
                     <SettingsCardRow>
                       <RuntimeFields control={form.control} />
                     </SettingsCardRow>
@@ -1233,6 +1266,9 @@ function VirtualMcpDetailViewWithData({
                       </SettingsCardRow>
                     )}
                     <SettingsCardRow>
+                      <RuntimeCommandsField control={form.control} />
+                    </SettingsCardRow>
+                    <SettingsCardRow>
                       <EnvVarsField
                         control={form.control}
                         form={form}
@@ -1241,6 +1277,47 @@ function VirtualMcpDetailViewWithData({
                         sandboxMap={virtualMcp.metadata.sandboxMap}
                       />
                     </SettingsCardRow>
+                  </SettingsCard>
+                </SettingsSection>
+              )}
+              {showGeneral && (
+                <SettingsSection
+                  title={t("virtualMcp.settings.groups.details")}
+                >
+                  <SettingsCard>
+                    <SettingsCardItem
+                      title={t("virtualMcp.virtualMcp.createdBy")}
+                      action={
+                        <User
+                          id={virtualMcp.created_by}
+                          size="2xs"
+                          className="text-sm text-muted-foreground"
+                        />
+                      }
+                    />
+                    <SettingsCardItem
+                      title={t("virtualMcp.virtualMcp.created")}
+                      action={
+                        <span className="text-sm text-muted-foreground">
+                          {format(new Date(virtualMcp.created_at), "PP", {
+                            locale,
+                          })}
+                        </span>
+                      }
+                    />
+                    <SettingsCardItem
+                      title={t("virtualMcp.virtualMcp.lastUsedLabel")}
+                      action={
+                        <span className="text-sm text-muted-foreground">
+                          {lastUsedAt
+                            ? formatDistanceToNow(new Date(lastUsedAt), {
+                                addSuffix: true,
+                                locale,
+                              })
+                            : t("virtualMcp.virtualMcp.neverUsed")}
+                        </span>
+                      }
+                    />
                   </SettingsCard>
                 </SettingsSection>
               )}

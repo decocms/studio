@@ -35,7 +35,11 @@ import {
   getArrayItemDisplayLabels,
   getArrayItemImageSrc,
   getArrayItemLabel,
+  getArrayItemOptionSource,
+  getArrayItemOptionValue,
 } from "../array-item-display";
+import { safeImageUrl } from "@/lib/safe-image-url";
+import { useDynamicOptionsByValue } from "./dynamic-options-field";
 import {
   arrayItemDisplayValue,
   hideArrayItem,
@@ -43,6 +47,7 @@ import {
   showArrayItem,
 } from "../array-item-hidden";
 import { isEmbeddedUnionResolveType } from "../block-type-utils";
+import { withBranchDiscriminator } from "../block-ref-field-utils";
 import {
   type Crumb,
   buildArrayDrillDownBreadcrumb,
@@ -76,12 +81,11 @@ import {
   RequiredFieldProvider,
   useRequiredField,
 } from "./required-field-context";
-import { expandRecursiveSchema } from "./resolved-schema-cache";
 import {
-  resolveSchema,
-  type LiveMeta,
-  type SchemaProperty,
-} from "../resolve-schema";
+  cachedResolveSchema,
+  expandRecursiveSchema,
+} from "./resolved-schema-cache";
+import { type LiveMeta, type SchemaProperty } from "../resolve-schema";
 
 /**
  * A default of `[]` is a NEW array on every render, so anything derived from
@@ -110,14 +114,14 @@ function itemEditorSchema(
   if (item != null && typeof item === "object" && !Array.isArray(item)) {
     const resolveType = (item as Record<string, unknown>).__resolveType;
     if (typeof resolveType === "string" && meta) {
-      const resolved = resolveSchema(resolveType, meta);
+      const resolved = cachedResolveSchema(resolveType, meta);
       if (resolved?.properties && Object.keys(resolved.properties).length > 0) {
         return resolved;
       }
     }
   }
   if (meta && containerResolveType && arrayFieldKey) {
-    const container = resolveSchema(containerResolveType, meta);
+    const container = cachedResolveSchema(containerResolveType, meta);
     const itemsSchema = container?.properties?.[arrayFieldKey]?.items;
     if (
       itemsSchema?.properties &&
@@ -181,9 +185,31 @@ export function ArrayField({
     ),
   };
   const usesSectionPicker = isSectionArrayField(schema, arrayFieldKey);
-  const hasThumbnails = items.some((item) =>
-    Boolean(getArrayItemImageSrc(arrayItemDisplayValue(item, v8), itemSchema)),
-  );
+  // Items that store only an `@options` picker value (a product ID, say) show
+  // the option's label and image in their row, like the picker does.
+  const optionSource = getArrayItemOptionSource(itemSchema);
+  const optionsByValue = useDynamicOptionsByValue({
+    loaderPath: optionSource?.loaderPath,
+    sandbox,
+    previewBaseUrl,
+    enabled: !!optionSource && items.length > 0,
+  });
+  const itemOption = (item: unknown) => {
+    if (!optionSource) return undefined;
+    const optionValue = getArrayItemOptionValue(
+      arrayItemDisplayValue(item, v8),
+      optionSource,
+    );
+    return optionValue === undefined
+      ? undefined
+      : optionsByValue.get(optionValue);
+  };
+  const rowLabel = (item: unknown, baseLabel: string) =>
+    itemOption(item)?.label ?? baseLabel;
+  const rowImage = (item: unknown) =>
+    getArrayItemImageSrc(arrayItemDisplayValue(item, v8), itemSchema) ??
+    safeImageUrl(itemOption(item)?.image);
+  const hasThumbnails = items.some((item) => Boolean(rowImage(item)));
   // Only plain object arrays (banners, links, …) get the hide toggle. Section
   // pickers have their own hide flow, and primitive arrays can't be wrapped.
   const canHideItems = !usesSectionPicker && itemSchema?.type === "object";
@@ -320,7 +346,16 @@ export function ArrayField({
           ? {}
           : t === "block-ref"
             ? (() => {
-                const rt = itemSchema?.anyOfRefs?.[0]?.resolveType;
+                const first = itemSchema?.anyOfRefs?.[0];
+                // A `type`-discriminated branch is keyed by its discriminator, not a `__resolveType`.
+                if (itemSchema?.discriminatorKey) {
+                  return withBranchDiscriminator(
+                    {},
+                    itemSchema.discriminatorKey,
+                    first,
+                  );
+                }
+                const rt = first?.resolveType;
                 if (typeof rt !== "string" || isEmbeddedUnionResolveType(rt)) {
                   return {};
                 }
@@ -477,13 +512,17 @@ export function ArrayField({
   const activeItem = activeEntry != null ? items[activeEntry.index] : undefined;
   // Match the list row: the drag overlay is display only, so it shows the
   // un-disambiguated base label (no positional " N" suffix).
-  const activeLabel =
+  const activeBaseLabel =
     activeEntry != null && activeItem !== undefined
       ? getArrayItemDisplayLabels(items, itemSchema)[activeEntry.index]
+      : undefined;
+  const activeLabel =
+    activeBaseLabel !== undefined && activeItem !== undefined
+      ? rowLabel(activeItem, activeBaseLabel)
       : null;
   const activeImage =
     activeEntry != null && activeItem !== undefined
-      ? getArrayItemImageSrc(arrayItemDisplayValue(activeItem, v8), itemSchema)
+      ? rowImage(activeItem)
       : undefined;
 
   /**
@@ -495,6 +534,7 @@ export function ArrayField({
     index: number,
     innerPath: Crumb[],
     itemPrefix: () => Crumb[],
+    focused = false,
   ) => {
     const item = arrayItemDisplayValue(items[index], v8);
     const editorSchema = itemEditorSchema(
@@ -543,6 +583,7 @@ export function ArrayField({
               onBreadcrumbChange: (nextPath) => {
                 onBreadcrumbChange?.([...itemPrefix(), ...nextPath]);
               },
+              focused,
               meta,
               decofile,
               onSaveReferencedBlock,
@@ -595,10 +636,12 @@ export function ArrayField({
       return prefix;
     };
 
+    // Opened by its crumb: a section item shows its props, not a row that opens it.
     return renderItemEditor(
       selectedIndex,
       selection?.innerPath ?? [],
       arrayItemPrefix,
+      compact,
     );
   }
 
@@ -694,13 +737,12 @@ export function ArrayField({
                     return entries.map((entry) => {
                       const item = items[entry.index];
                       if (item === undefined) return null;
-                      const labelText =
-                        itemLabels[entry.index] ?? itemLabel(item, entry.index);
-                      const displayValue = arrayItemDisplayValue(item, v8);
-                      const imageSrc = getArrayItemImageSrc(
-                        displayValue,
-                        itemSchema,
+                      const labelText = rowLabel(
+                        item,
+                        itemLabels[entry.index] ?? itemLabel(item, entry.index),
                       );
+                      const displayValue = arrayItemDisplayValue(item, v8);
+                      const imageSrc = rowImage(item);
                       const missingRequired = hasMissingRequiredField(
                         itemEditorSchema(
                           displayValue,

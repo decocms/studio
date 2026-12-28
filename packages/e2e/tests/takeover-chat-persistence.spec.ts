@@ -24,7 +24,7 @@ const BOOT_TIMEOUT_MS = 60_000;
 
 async function openChat(page: Page): Promise<void> {
   const input = page.locator(CHAT_INPUT);
-  const toggle = page.getByRole("button", { name: "Open chat" }).first();
+  const toggle = page.getByRole("button", { name: "Show chat" }).first();
   await expect(async () => {
     if (!(await input.isVisible())) await toggle.click();
     await expect(input).toBeVisible({ timeout: 2_000 });
@@ -59,7 +59,6 @@ function threadParam(page: Page): string | null {
 }
 
 test.describe("app takeover chat", () => {
-  test.use({ projectFirstNav: true });
   test.describe.configure({ timeout: 180_000 });
 
   test("starting and switching threads keeps the chat open and the app mounted", async ({

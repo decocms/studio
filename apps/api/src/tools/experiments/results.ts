@@ -3,17 +3,22 @@
  * OneDollarStats backend Monitor uses. Ownership is checked against `org_sites`
  * so a member of org A can't read org B's site by guessing its slug.
  *
- * Returns `available: false` when the analytics backend isn't wired (local dev,
- * or a deployment without ONEDOLLAR_BACKEND_API_KEY) so the tab shows an
- * empty/unavailable state instead of a wrong zero. Port of the admin-mcp
- * `experiment_results` tool.
+ * When that backend has nothing (not wired, or no traffic for the site), the
+ * site's Deco Analytics answers instead, if the org can read its registration
+ * (`source: "deco-analytics"`). Returns `available: false` when neither has it,
+ * so the tab shows an empty/unavailable state instead of a wrong zero. Port of
+ * the admin-mcp `experiment_results` tool.
  */
 
 import { z } from "zod";
 import { isValidSiteSlug } from "@decocms/shared/site-slug";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
-import { queryExperimentResults } from "../../deco-legacy/experiment-analytics";
+import {
+  legacyGoals,
+  queryExperimentResults,
+} from "../../deco-legacy/experiment-analytics";
+import { readDecoExperimentResults } from "../../analytics/experiment-results";
 import { resolveOwnedAnalyticsSite } from "./ownership";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,7 +78,9 @@ export const EXPERIMENT_RESULTS = defineTool({
       goalOnDash: z
         .string()
         .default("visitors")
-        .describe("Goal plotted in the timeseries / used for the statistics."),
+        .describe(
+          "Goal the statistics compare; `purchase` when it is not one of the goals (as `visitors` is not). The OneDollarStats timeseries plots it too; the Deco Analytics one plots visitors for `visitors`.",
+        ),
     })
     .refine((v) => !v.since || !v.until || v.since <= v.until, {
       message: "`since` must not be after `until`",
@@ -83,10 +90,15 @@ export const EXPERIMENT_RESULTS = defineTool({
     available: z.boolean(),
     /** Why `results` is null: the deployment has no analytics backend, or it
      *  does but this site reports no traffic (e.g. a migrated site whose
-     *  analytics live under another slug — see `analyticsSiteSlug`). */
-    reason: z.enum(["not_configured", "no_site_data"]).nullable(),
+     *  analytics live under another slug — see `analyticsSiteSlug`), or the
+     *  analytics backend failed to answer (`load_failed`, worth retrying). */
+    reason: z
+      .enum(["not_configured", "no_site_data", "load_failed"])
+      .nullable(),
     /** The site slug analytics was actually read for (the override, if any). */
     analyticsSite: z.string(),
+    /** Which backend answered; absent when none did. */
+    source: z.enum(["legacy", "deco-analytics"]).optional(),
     results: z
       .object({
         visitors: z.object({ default: z.number(), variant: z.number() }),
@@ -107,9 +119,49 @@ export const EXPERIMENT_RESULTS = defineTool({
         stats: z.object({
           totalParticipants: z.number(),
           sampleSize: z.number(),
-          probabilityVariantBest: z.number(),
-          probabilityDefaultBest: z.number(),
+          /** Null while either arm has no visitors or no conversions. */
+          probabilityVariantBest: z.number().nullable(),
+          probabilityDefaultBest: z.number().nullable(),
         }),
+        /** The goal the statistics compare. */
+        statsGoal: z.string().optional(),
+        /** Deco Analytics only: every configured arm, zeros when it has no
+         *  data. `exposed` is null without an exposure event among the goals. */
+        arms: z
+          .array(
+            z.object({
+              id: z.string(),
+              visitors: z.number(),
+              /** Converters on `statsGoal` among every visitor. */
+              converters: z.number(),
+              exposed: z.number().nullable(),
+              convertersAmongExposed: z.number().nullable(),
+              purchases: z.number(),
+              revenue: z.number(),
+              behaviour: z
+                .object({
+                  pageviewsPerVisitor: z.number(),
+                  activeSecondsPerVisitor: z.number(),
+                  clicksPerVisitor: z.number(),
+                  medianScrollDepth: z.number(),
+                  errorPct: z.number(),
+                })
+                .nullable(),
+              /** Per UTC day, oldest first: the same counts as the arm. */
+              daily: z.array(
+                z.object({
+                  date: z.string(),
+                  visitors: z.number(),
+                  exposed: z.number().nullable(),
+                  converters: z.number(),
+                  convertersAmongExposed: z.number().nullable(),
+                }),
+              ),
+            }),
+          )
+          .optional(),
+        /** Deco Analytics only: the currency revenue is in, when named. */
+        currency: z.string().nullable().optional(),
       })
       .nullable(),
   }),
@@ -128,27 +180,72 @@ export const EXPERIMENT_RESULTS = defineTool({
         ? { since: input.since, until: input.until }
         : defaultWindow();
 
+    const experiment = await ctx.storage.experiments
+      .getByKey(organization.id, input.site, input.key)
+      .catch((err) => {
+        console.error(
+          `[experiments] experiment lookup failed for site="${input.site}":`,
+          err,
+        );
+        return null;
+      });
+    const { goals, statsGoal } = legacyGoals(
+      input.goals,
+      experiment?.goals ?? [],
+      input.goalOnDash,
+    );
+
     const outcome = await queryExperimentResults({
       slug,
       testName: input.key,
       since: window.since,
       until: window.until,
-      goals: input.goals,
-      goalOnDash: input.goalOnDash,
+      goals,
+      goalOnDash: statsGoal,
     });
 
-    return outcome.status === "ok"
+    if (outcome.status === "ok") {
+      return {
+        available: true,
+        reason: null,
+        analyticsSite: slug,
+        source: "legacy" as const,
+        results: { ...outcome.results, statsGoal },
+      };
+    }
+
+    const unavailable = {
+      available: false,
+      reason: outcome.status,
+      analyticsSite: slug,
+      results: null,
+    };
+    // Without the configured arms, control and treatment would follow the
+    // payload's row order, which is not guaranteed.
+    if (!experiment?.variants.length) return unavailable;
+    const deco = await readDecoExperimentResults(ctx, organization.id, {
+      slug,
+      key: input.key,
+      goals: [...input.goals, ...experiment.goals],
+      goalOnDash: input.goalOnDash,
+      variants: experiment.variants,
+      startedAt: experiment.startedAt ?? null,
+      // The legacy read honours a window only when both ends are given.
+      ...(input.since && input.until
+        ? { since: input.since, until: input.until }
+        : {}),
+    });
+    if (deco === "failed") {
+      return { ...unavailable, reason: "load_failed" as const };
+    }
+    return deco
       ? {
           available: true,
           reason: null,
           analyticsSite: slug,
-          results: outcome.results,
+          source: "deco-analytics" as const,
+          results: deco,
         }
-      : {
-          available: false,
-          reason: outcome.status,
-          analyticsSite: slug,
-          results: null,
-        };
+      : unavailable;
   },
 });

@@ -13,23 +13,34 @@ import { getSettings } from "../../settings";
 import {
   auth,
   authConfig,
-  GENERIC_EMAIL_DOMAINS,
+  authOrganizationApi,
   resetPasswordEnabled,
 } from "../../auth";
 import { getDb } from "../../database";
 import { ensureUserOrganization } from "../../auth/ensure-user-organization";
 import { isAlreadyMemberError } from "../../auth/is-already-member-error";
-import { isDiscoverableDomainRecord } from "../../auth/org-assurance-policy";
+import {
+  isCorporateEmailDomain,
+  isDiscoverableDomainRecord,
+} from "../../auth/org-assurance-policy";
 import {
   createEmailSender,
   findEmailProvider,
 } from "../../auth/email-providers";
 import { emailButton, emailTemplate } from "../../auth/email-template";
-import { ADMIN_ROLES, hasAdminRole } from "@decocms/shared/auth/roles";
+import {
+  ADMIN_ROLES,
+  hasAdminRole,
+  isSingleRole,
+  rolesOf,
+} from "@decocms/shared/auth/roles";
+import { fetchRolePermissions } from "../../core/context-factory";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getBaseUrl } from "../../core/server-constants";
 import { OrganizationDomainStorage } from "../../storage/organization-domains";
 import { OrganizationJoinRequestStorage } from "../../storage/organization-join-requests";
+import { OrganizationInviteLinkStorage } from "../../storage/organization-invite-links";
+import { hashInviteLinkToken } from "../../auth/invite-link-token";
 import { KNOWN_OAUTH_PROVIDERS, OAuthProvider } from "@/auth/oauth-providers";
 import {
   getLocalAdminUser,
@@ -43,6 +54,9 @@ import {
 } from "@decocms/shared/tools/registry-metadata";
 
 const app = new Hono();
+
+// Better Auth's email-otp default when AUTH_EMAIL_OTP_LENGTH is unset.
+const DEFAULT_EMAIL_OTP_LENGTH = 6;
 
 export type { AuthConfig } from "@decocms/shared/config";
 
@@ -66,6 +80,10 @@ export function buildAuthConfig(): AuthConfig {
     },
     emailOtp: {
       enabled: authConfig.emailOtpConfig?.enabled ?? false,
+      length: authConfig.emailOtpConfig?.otpLength ?? DEFAULT_EMAIL_OTP_LENGTH,
+    },
+    passkey: {
+      enabled: authConfig.passkey.enabled,
     },
     resetPassword: {
       enabled: resetPasswordEnabled,
@@ -218,39 +236,29 @@ app.get("/my-capabilities/:slug", async (c) => {
   // The built-in "user" role has no organizationRole row; its gated grants are
   // baked into code (USER_ROLE_TOOLS, empty by default), NOT stored in the DB.
   // Resolve from that set so UI gating matches the role's `self` grant in the
-  // auth config. Empty set → no gated capabilities, same as before.
-  if (role === "user") {
-    return c.json({
-      role,
-      capabilities: resolveCapabilities({ self: [...USER_ROLE_TOOLS] }),
-    });
-  }
-
-  // A custom role is resolved from its stored permission.
-  const customRole = await db
-    .selectFrom("organizationRole")
-    .select(["permission"])
-    .where("role", "=", role)
-    .where("organizationId", "=", org.id)
-    .executeTakeFirst();
-
-  let permission: Record<string, string[]> = {};
-  const raw = customRole?.permission;
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      // Stored permission must be a JSON object map. Anything else (array,
-      // primitive, null) is treated as no permissions rather than trusted —
-      // resolveCapabilities is also defensive, but we don't pass it garbage.
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        permission = parsed as Record<string, string[]>;
-      }
-    } catch {
-      permission = {};
+  // auth config. Empty set → no gated capabilities, same as before. Other
+  // roles (`bot` from code, custom ones from their row) go through
+  // fetchRolePermissions; a multi-role member holds what any one role grants.
+  const capabilities: Record<string, boolean> = {};
+  for (const one of rolesOf(role)) {
+    const stored =
+      one === "user"
+        ? { self: [...USER_ROLE_TOOLS] }
+        : await fetchRolePermissions(db, org.id, one);
+    // Stored permission must be a JSON object map. Anything else (array,
+    // primitive, null) is treated as no permissions rather than trusted.
+    const permission =
+      stored && typeof stored === "object" && !Array.isArray(stored)
+        ? stored
+        : {};
+    for (const [id, granted] of Object.entries(
+      resolveCapabilities(permission),
+    )) {
+      capabilities[id] = capabilities[id] || granted;
     }
   }
 
-  return c.json({ role, capabilities: resolveCapabilities(permission) });
+  return c.json({ role, capabilities });
 });
 
 /**
@@ -273,24 +281,24 @@ app.get("/domain-lookup", async (c) => {
     return c.json({ success: false, error: "Authentication required" }, 401);
   }
   if (!session.user.emailVerified) {
-    return c.json({ found: false, organizations: [] });
+    return c.json({ found: false, organizations: [], corporate: false });
   }
   const domain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!domain || GENERIC_EMAIL_DOMAINS.has(domain)) {
-    return c.json({ found: false, organizations: [] });
+  if (!domain || !isCorporateEmailDomain(domain)) {
+    return c.json({ found: false, organizations: [], corporate: false });
   }
 
   try {
     const domainStorage = new OrganizationDomainStorage(getDb().db);
-    // Only verified domains in a discoverable join mode surface. Unverified
-    // claims aren't proven, and verified "off" domains are intentionally not
-    // discoverable (matches /org-access-status and /domain-join).
+    // Only verified domains in request mode surface. Unverified claims aren't
+    // proven, and verified "off" domains are intentionally not discoverable
+    // (matches /org-access-status).
     const records = (await domainStorage.getAllByDomain(domain)).filter(
       isDiscoverableDomainRecord,
     );
 
     if (records.length === 0) {
-      return c.json({ found: false, organizations: [] });
+      return c.json({ found: false, organizations: [], corporate: true });
     }
 
     const orgs = await getDb()
@@ -322,6 +330,7 @@ app.get("/domain-lookup", async (c) => {
     return c.json({
       found: organizations.length > 0,
       organizations,
+      corporate: true,
     });
   } catch (error) {
     console.error("[Auth] Domain lookup failed:", error);
@@ -330,172 +339,11 @@ app.get("/domain-lookup", async (c) => {
 });
 
 /**
- * Domain Auto-Join Endpoint (authenticated, verified email required)
- *
- * Adds the authenticated user to an organization that claimed their
- * email domain with a verified domain in "auto" join mode. With multiple
- * orgs allowed to claim a domain, callers SHOULD pass the target org's
- * slug in the body (e.g. picked from /domain-lookup). When omitted, the
- * endpoint joins the matching org only if exactly one auto-join-eligible
- * org exists for the domain — otherwise it returns 409 with the list.
- *
- * Route: POST /api/auth/custom/domain-join
- * Body (optional): { organizationSlug?: string }
- */
-app.post("/domain-join", async (c) => {
-  const session = (await auth.api.getSession({
-    headers: c.req.raw.headers,
-  })) as {
-    user?: { id: string; email: string; emailVerified: boolean };
-  } | null;
-  if (!session?.user) {
-    return c.json({ success: false, error: "Authentication required" }, 401);
-  }
-  if (!session.user.emailVerified) {
-    return c.json(
-      { success: false, error: "Email must be verified to join" },
-      403,
-    );
-  }
-  const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
-    return c.json(
-      { success: false, error: "Generic email domains cannot auto-join" },
-      403,
-    );
-  }
-
-  const body = (await c.req.json().catch(() => ({}))) as {
-    organizationSlug?: unknown;
-  };
-  const targetSlug =
-    typeof body.organizationSlug === "string" && body.organizationSlug.trim()
-      ? body.organizationSlug.trim()
-      : null;
-
-  try {
-    const db = getDb().db;
-    const domainStorage = new OrganizationDomainStorage(db);
-    const domainRecords = await domainStorage.getAllByDomain(emailDomain);
-    const eligibleRecords = domainRecords.filter(
-      (r) => r.verificationStatus === "verified" && r.joinMode === "auto",
-    );
-    if (eligibleRecords.length === 0) {
-      return c.json(
-        {
-          success: false,
-          error: "Auto-join is not available for this domain",
-        },
-        403,
-      );
-    }
-
-    const eligibleOrgs = await db
-      .selectFrom("organization")
-      .select(["id", "slug", "metadata"])
-      .where(
-        "id",
-        "in",
-        eligibleRecords.map((r) => r.organizationId),
-      )
-      .execute();
-    const eligibleOrgById = new Map(
-      eligibleOrgs
-        .filter((org) => !isOrgArchived(org))
-        .map((org) => [org.id, { id: org.id, slug: org.slug }]),
-    );
-    const eligible = eligibleRecords.flatMap((record) => {
-      const org = eligibleOrgById.get(record.organizationId);
-      return org ? [org] : [];
-    });
-    if (eligible.length === 0) {
-      return c.json(
-        {
-          success: false,
-          error: "Auto-join is not available for this domain",
-        },
-        403,
-      );
-    }
-
-    // Resolve target org. With a slug, look it up directly and confirm it
-    // claims the domain with auto-join. Without a slug, only proceed when
-    // exactly one match exists so we never silently pick for the user.
-    let org: { id: string; slug: string } | undefined;
-    if (targetSlug) {
-      const candidate = eligible.find((org) => org.slug === targetSlug);
-      if (!candidate) {
-        return c.json(
-          {
-            success: false,
-            error:
-              "This organization is not available for auto-join with your email domain.",
-          },
-          403,
-        );
-      }
-      org = candidate;
-    } else if (eligible.length === 1) {
-      org = eligible[0]!;
-    } else {
-      return c.json(
-        {
-          success: false,
-          error: "Multiple organizations match this domain. Please pick one.",
-          requiresSelection: true,
-        },
-        409,
-      );
-    }
-
-    // Add the user as a member — if they're already a member
-    // (e.g. the signup hook already auto-joined them), treat as success.
-    try {
-      await auth.api.addMember({
-        body: {
-          userId: session.user.id,
-          role: "user",
-          organizationId: org.id,
-        },
-      } as unknown as Parameters<typeof auth.api.addMember>[0]);
-    } catch (addError) {
-      if (!isAlreadyMemberError(addError)) {
-        console.error("[Auth] Domain join addMember failed:", addError);
-        return c.json(
-          { success: false, error: "Failed to join organization" },
-          500,
-        );
-      }
-    }
-
-    posthog.capture({
-      distinctId: session.user.id,
-      event: "organization_domain_joined",
-      groups: { organization: org.id },
-      properties: {
-        organization_id: org.id,
-        organization_slug: org.slug,
-        email_domain: emailDomain,
-      },
-    });
-
-    return c.json({ success: true, slug: org.slug });
-  } catch (error) {
-    posthog.captureException(error, session.user.id);
-    console.error("[Auth] Domain join failed:", error);
-    return c.json(
-      { success: false, error: "Failed to join organization" },
-      500,
-    );
-  }
-});
-
-/**
  * Domain Setup Endpoint (authenticated, verified email required)
  *
  * For first-time corporate email users: creates an org (using a custom name
  * if provided, otherwise derived from the domain) and optionally claims the
- * domain with auto-join enabled.
+ * domain in "request" join mode (same-domain users ask, an admin approves).
  *
  * Body (all optional):
  *   - name: custom org name (else derived from domain)
@@ -517,7 +365,7 @@ app.post("/domain-setup", async (c) => {
     return c.json({ success: false, error: "Email must be verified" }, 403);
   }
   const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+  if (!emailDomain) {
     return c.json({ success: false, error: "Corporate email required" }, 403);
   }
 
@@ -536,6 +384,9 @@ app.post("/domain-setup", async (c) => {
   const customLogo =
     typeof body.logo === "string" && body.logo.length > 0 ? body.logo : null;
   const shouldClaimDomain = body.claimDomain !== false;
+  if (shouldClaimDomain && !isCorporateEmailDomain(emailDomain)) {
+    return c.json({ success: false, error: "Corporate email required" }, 403);
+  }
 
   try {
     const db = getDb().db;
@@ -627,9 +478,10 @@ app.post("/domain-setup", async (c) => {
     // the user can retry claiming later.
     if (shouldClaimDomain) {
       // The creator's verified corporate email proves this domain (email
-      // trust), so it's verified immediately with auto-join on.
+      // trust), so it's verified immediately. Same-domain users still need
+      // an admin's approval to join.
       await domainStorage.add(orgId, emailDomain, {
-        joinMode: "auto",
+        joinMode: "request",
         verificationStatus: "verified",
         verificationMethod: "email",
       });
@@ -704,7 +556,6 @@ app.post("/domain-setup", async (c) => {
  *
  *   member            — user is already a member (shell should re-fetch)
  *   pending-invite    — there's a pending invitation for this email
- *   auto-domain-join  — org claims the user's verified domain in "auto" mode
  *   can-request       — org claims the verified domain in "request" mode
  *   request-pending   — a join request already exists for this user
  *   no-access         — none of the above
@@ -779,27 +630,20 @@ app.get("/org-access-status/:slug", async (c) => {
     }
   } catch (error) {
     // listUserInvitations can fail for unverified emails or transient DB
-    // issues — fall through to the auto-domain-join / no-access checks
+    // issues — fall through to the domain / no-access checks
     // rather than failing the whole status lookup.
     console.error("[Auth] listUserInvitations failed:", error);
   }
 
-  // Domain-based access: the org claims the user's verified domain.
-  //   auto    → auto-domain-join (one-click join)
-  //   request → can-request, or request-pending if one already exists
+  // Domain-based access: the org claims the user's verified domain in request
+  // mode → can-request, or request-pending if one already exists.
   if (session.user.emailVerified) {
     const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-    if (emailDomain && !GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+    if (emailDomain && isCorporateEmailDomain(emailDomain)) {
       const domainRecord = await new OrganizationDomainStorage(
         db,
       ).getByOrgAndDomain(org.id, emailDomain);
       if (domainRecord?.verificationStatus === "verified") {
-        if (domainRecord.joinMode === "auto") {
-          return c.json({
-            status: "auto-domain-join" as const,
-            organization: { ...orgPayload, domain: emailDomain },
-          });
-        }
         if (domainRecord.joinMode === "request") {
           const pending = await new OrganizationJoinRequestStorage(
             db,
@@ -886,8 +730,7 @@ async function notifyAdminsOfJoinRequest(
  * Domain Request-to-Join Endpoint (authenticated, verified email required)
  *
  * For orgs that claim the user's verified domain in "request" join mode:
- * records a pending membership request that an admin must approve. Mirrors
- * /domain-join, but creates a request instead of adding a member directly.
+ * records a pending membership request that an admin must approve.
  *
  * Route: POST /api/auth/custom/domain-request-join
  * Body: { organizationSlug: string }
@@ -908,7 +751,7 @@ app.post("/domain-request-join", async (c) => {
     );
   }
   const emailDomain = session.user.email?.split("@")[1]?.toLowerCase();
-  if (!emailDomain || GENERIC_EMAIL_DOMAINS.has(emailDomain)) {
+  if (!emailDomain || !isCorporateEmailDomain(emailDomain)) {
     return c.json(
       { success: false, error: "Generic email domains cannot request access" },
       403,
@@ -995,6 +838,174 @@ app.post("/domain-request-join", async (c) => {
   }
 });
 
+type InviteLinkResolution =
+  | { status: "not-found" }
+  | {
+      status: "valid" | "expired" | "revoked";
+      linkId: string;
+      role: string;
+      redirectPath: string;
+      organization: {
+        id: string;
+        name: string;
+        slug: string;
+        logo: string | null;
+      };
+    };
+
+/** Looks a token up by digest; an archived org reads as not-found. */
+async function resolveInviteLink(token: string): Promise<InviteLinkResolution> {
+  if (!token || token.length > 256) return { status: "not-found" };
+  const db = getDb().db;
+  const link = await new OrganizationInviteLinkStorage(db).findByTokenHash(
+    await hashInviteLinkToken(token),
+  );
+  if (!link) return { status: "not-found" };
+
+  const org = await db
+    .selectFrom("organization")
+    .select(["id", "name", "slug", "logo", "metadata"])
+    .where("id", "=", link.organizationId)
+    .executeTakeFirst();
+  if (!org || isOrgArchived(org)) return { status: "not-found" };
+
+  // A link grants one role, never owner. One stored before that was checked
+  // at creation (a comma-joined or padded role) reads as revoked.
+  const grantable = isSingleRole(link.role) && link.role !== "owner";
+  const status =
+    link.revokedAt || !grantable
+      ? "revoked"
+      : link.expiresAt.getTime() <= Date.now()
+        ? "expired"
+        : "valid";
+  return {
+    status,
+    linkId: link.id,
+    role: link.role,
+    redirectPath: link.redirectPath ?? `/${org.slug}`,
+    organization: {
+      id: org.id,
+      name: org.name,
+      slug: org.slug,
+      logo: org.logo,
+    },
+  };
+}
+
+async function isOrgMember(userId: string, organizationId: string) {
+  const row = await getDb()
+    .db.selectFrom("member")
+    .select(["id"])
+    .where("userId", "=", userId)
+    .where("organizationId", "=", organizationId)
+    .executeTakeFirst();
+  return !!row;
+}
+
+/**
+ * Preview of a shareable invite link. Public so the page can name the org
+ * before the visitor signs in; `alreadyMember` is only known with a session.
+ *
+ * Route: GET /api/auth/custom/invite-link/:token
+ */
+app.get("/invite-link/:token", async (c) => {
+  const resolved = await resolveInviteLink(c.req.param("token"));
+  if (resolved.status === "not-found") {
+    return c.json({ status: "not-found" as const });
+  }
+
+  const session = (await auth.api.getSession({
+    headers: c.req.raw.headers,
+  })) as { user?: { id: string } } | null;
+  const alreadyMember = session?.user
+    ? await isOrgMember(session.user.id, resolved.organization.id)
+    : false;
+
+  const { id: _id, ...organization } = resolved.organization;
+  return c.json({
+    status: resolved.status,
+    organization,
+    alreadyMember,
+    // Members can be sent straight on; a non-member only sees it after joining.
+    redirectPath: alreadyMember ? resolved.redirectPath : null,
+  });
+});
+
+/**
+ * Join the org behind a shareable invite link. Idempotent: an existing
+ * member gets the redirect without the link counting another use.
+ *
+ * Route: POST /api/auth/custom/invite-link/:token/accept
+ */
+app.post("/invite-link/:token/accept", async (c) => {
+  const session = (await auth.api.getSession({
+    headers: c.req.raw.headers,
+  })) as { user?: { id: string } } | null;
+  if (!session?.user) {
+    return c.json({ success: false, error: "Authentication required" }, 401);
+  }
+  const userId = session.user.id;
+
+  try {
+    const resolved = await resolveInviteLink(c.req.param("token"));
+    if (resolved.status === "not-found") {
+      return c.json({ success: false, status: resolved.status }, 404);
+    }
+    const { organization } = resolved;
+
+    if (await isOrgMember(userId, organization.id)) {
+      return c.json({
+        success: true,
+        slug: organization.slug,
+        redirectPath: resolved.redirectPath,
+      });
+    }
+    if (resolved.status !== "valid") {
+      return c.json({ success: false, status: resolved.status }, 410);
+    }
+
+    let joined = true;
+    try {
+      await authOrganizationApi.addMember({
+        body: { userId, role: resolved.role, organizationId: organization.id },
+      });
+    } catch (addError) {
+      if (!isAlreadyMemberError(addError)) throw addError;
+      joined = false;
+    }
+
+    if (joined) {
+      await new OrganizationInviteLinkStorage(getDb().db).incrementUse(
+        resolved.linkId,
+      );
+      posthog.capture({
+        distinctId: userId,
+        event: "organization_invite_link_joined",
+        groups: { organization: organization.id },
+        properties: {
+          organization_id: organization.id,
+          organization_slug: organization.slug,
+          invite_link_id: resolved.linkId,
+          role: resolved.role,
+        },
+      });
+    }
+
+    return c.json({
+      success: true,
+      slug: organization.slug,
+      redirectPath: resolved.redirectPath,
+    });
+  } catch (error) {
+    posthog.captureException(error, userId);
+    console.error("[Auth] Invite link accept failed:", error);
+    return c.json(
+      { success: false, error: "Failed to join organization" },
+      500,
+    );
+  }
+});
+
 /**
  * Ensure Organization Endpoint (authenticated)
  *
@@ -1025,7 +1036,7 @@ app.post("/ensure-organization", async (c) => {
 
     const result = await ensureUserOrganization({
       db: getDb().db,
-      authApi: auth.api,
+      authApi: authOrganizationApi,
       user: {
         id: session.user.id,
         email: session.user.email,

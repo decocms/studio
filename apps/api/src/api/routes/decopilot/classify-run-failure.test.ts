@@ -20,6 +20,29 @@ describe("classifyRunFailure", () => {
     ).toBe("credits");
   });
 
+  test("a rejected linked plan is its own kind, not a model error", () => {
+    // What dispatch reports when a member's linked Copilot token stopped
+    // working: the marker plus the provider's 401, which alone reads as
+    // `model_error`.
+    const text =
+      "[PLAN_AUTH] Your linked GitHub Copilot plan was rejected: its token " +
+      "expired or was revoked. Provider error: harness_crashed: Failed to " +
+      "authenticate. API Error: 401 unauthorized: token authentication failed.";
+    const result = classifyRunFailure(text);
+    expect(result.kind).toBe("plan_auth");
+    expect(result.reason).toMatch(/re-link it in Settings/);
+  });
+
+  test("a 401 without the plan marker stays a model error", () => {
+    // The org's own key failing is not the member's plan: dispatch only adds
+    // the marker when the run used a plan credential.
+    expect(
+      classifyRunFailure(
+        "Failed to authenticate. API Error: 401 unauthorized: token authentication failed.",
+      ).kind,
+    ).toBe("model_error");
+  });
+
   test("classifies the other shapes seen in production", () => {
     const cases: Array<[string, string]> = [
       [
@@ -76,6 +99,7 @@ describe("classifyRunFailure", () => {
       "Overloaded.",
       "exceeds the maximum context length",
       "API Error: 500 provider",
+      "[PLAN_AUTH] Your linked Claude plan was rejected",
       "unrecognized",
     ];
     const seen = texts.map((t) => classifyRunFailure(t));

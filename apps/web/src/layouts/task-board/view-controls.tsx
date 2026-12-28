@@ -26,7 +26,6 @@ import {
 } from "@decocms/ui/components/command.tsx";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSub,
@@ -47,7 +46,6 @@ import {
   ArrowNarrowDown,
   ArrowNarrowUp,
   ChevronRight,
-  Columns03,
   FilterLines,
   Flag01,
   Inbox01,
@@ -74,7 +72,6 @@ import {
   type ProjectIndex,
 } from "@/lib/project-index";
 import {
-  laneHeader,
   PRIORITIES,
   PRIORITY_CONFIG,
   SUPER_AGENT_ASSIGNEE_ID,
@@ -90,7 +87,7 @@ import {
 } from "./filter-fields";
 import { GROUP_BY_OPTIONS, type GroupBy } from "./list-groups";
 import { SORT_BY_OPTIONS, type SortBy, type SortDirection } from "./list-sort";
-import { currentSprintId, type Sprint } from "@decocms/shared/sprints";
+import type { Sprint } from "@decocms/shared/sprints";
 import { sprintLabel } from "./sprint-label";
 import {
   BACKLOG_SPRINT_FILTER,
@@ -122,6 +119,8 @@ interface FilterField {
   valueGlyph: (filters: TaskFilters) => ReactNode;
   /** Tags match ANY of several, so its chip reads "is any of". */
   multi?: boolean;
+  /** A row after the values that leaves the menu, such as managing sprints. */
+  action?: { label: string; onSelect: () => void };
 }
 
 function PriorityDot({ priority }: { priority: keyof typeof PRIORITY_CONFIG }) {
@@ -156,14 +155,13 @@ function useFilterFields({
   tags,
   sprints,
   index,
-  scoped = false,
+  onManageSprints,
 }: {
   members: Member[];
   tags: OrgTag[];
   sprints: readonly Sprint[];
   index: ProjectIndex;
-  /** The board is one project's, so there is no project left to pick. */
-  scoped?: boolean;
+  onManageSprints?: () => void;
 }): FilterField[] {
   const t = useT();
 
@@ -390,11 +388,13 @@ function useFilterFields({
       ) : (
         <Zap size={14} className="shrink-0" />
       ),
+    action: onManageSprints && {
+      label: t("taskBoard.sprints.manageItem"),
+      onSelect: onManageSprints,
+    },
   };
 
-  return scoped
-    ? [sprintField, assignee, priority, due, tagField]
-    : [sprintField, assignee, priority, due, tagField, project];
+  return [sprintField, assignee, priority, due, tagField, project];
 }
 
 /** How many cards a choice would leave, right-aligned like Linear's. */
@@ -421,11 +421,13 @@ function FieldSubmenu({
   open,
   countFor,
   onSelect,
+  onAction,
 }: {
   field: FilterField;
   open: boolean;
   countFor: (option: FilterOption) => number;
   onSelect: (option: FilterOption) => void;
+  onAction: () => void;
 }) {
   return (
     <Popover open={open}>
@@ -456,6 +458,21 @@ function FieldSubmenu({
             onSelect={() => onSelect(option)}
           />
         ))}
+        {field.action && (
+          <>
+            {field.options.length > 0 && <Separator className="my-1" />}
+            <button
+              type="button"
+              className={cn(commandItemVariants({ highlight: "hover" }))}
+              onClick={onAction}
+            >
+              <Glyph>
+                <Settings02 size={14} className="text-muted-foreground" />
+              </Glyph>
+              <span className="truncate">{field.action.label}</span>
+            </button>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -544,9 +561,8 @@ function FilterMenu({
     ).length;
 
   // An org with no tags has no tag filter: the field would open onto nothing.
-  // The sprint is picked from the view row's switcher, not from here.
   const offered = fields.filter(
-    (field) => field.options.length > 0 && field.id !== "sprint",
+    (field) => field.options.length > 0 || field.action !== undefined,
   );
 
   return (
@@ -576,6 +592,10 @@ function FilterMenu({
                 open={browsing && active === field.label}
                 countFor={countFor}
                 onSelect={(option) => select(field, option)}
+                onAction={() => {
+                  onClose();
+                  field.action?.onSelect();
+                }}
               />
             ))}
           </CommandGroup>
@@ -630,8 +650,8 @@ export function TaskFilterButton({
   tags,
   sprints,
   index,
-  scoped,
   onChange,
+  onManageSprints,
 }: {
   filters: TaskFilters;
   items: TaskBoardItem[];
@@ -639,14 +659,18 @@ export function TaskFilterButton({
   tags: OrgTag[];
   sprints: readonly Sprint[];
   index: ProjectIndex;
-  /** A project's own board offers no Project filter. */
-  scoped: boolean;
   onChange: (next: TaskFilters) => void;
+  onManageSprints: () => void;
 }) {
   const t = useT();
-  const fields = useFilterFields({ members, tags, sprints, index, scoped });
-  const active =
-    activeFilterFieldIds(filters, index, currentSprintId(sprints)).length > 0;
+  const fields = useFilterFields({
+    members,
+    tags,
+    sprints,
+    index,
+    onManageSprints,
+  });
+  const active = activeFilterFieldIds(filters, index).length > 0;
 
   return (
     <FilterMenuPopover
@@ -852,52 +876,6 @@ export function GroupByButton(props: GroupingProps) {
         </IconButton>
       </DropdownMenuTrigger>
       <GroupByMenuContent {...props} align="end" />
-    </DropdownMenu>
-  );
-}
-
-/** The board's "Columns" button: which lanes are drawn. The last visible lane
- *  can't be unchecked, so the board never ends up empty. */
-export function ColumnsButton({
-  all,
-  hidden,
-  onToggle,
-}: {
-  /** Every lane, in board order. */
-  all: readonly string[];
-  hidden: readonly string[];
-  onToggle: (status: string, shown: boolean) => void;
-}) {
-  const t = useT();
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <IconButton
-          label={t("taskBoard.taskBoard.columnsLabel")}
-          tooltipSide="bottom"
-          variant="secondary"
-          aria-pressed={hidden.length > 0}
-        >
-          <Columns03 />
-        </IconButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {all.map((status) => {
-          const shown = !hidden.includes(status);
-          return (
-            <DropdownMenuCheckboxItem
-              key={status}
-              checked={shown}
-              disabled={shown && all.length - hidden.length <= 1}
-              // Keep the menu open so several columns can be toggled at once.
-              onSelect={(e) => e.preventDefault()}
-              onCheckedChange={(next) => onToggle(status, next)}
-            >
-              {laneHeader(status, t).label}
-            </DropdownMenuCheckboxItem>
-          );
-        })}
-      </DropdownMenuContent>
     </DropdownMenu>
   );
 }
@@ -1179,8 +1157,7 @@ export function AppliedFiltersBar({
 }) {
   const t = useT();
   const fields = useFilterFields({ members, tags, sprints, index });
-  const currentSprint = currentSprintId(sprints);
-  const activeIds = activeFilterFieldIds(filters, index, currentSprint);
+  const activeIds = activeFilterFieldIds(filters, index);
   const arranged =
     view !== undefined &&
     (view.grouping.groupBy !== null || view.sorting.sortBy !== null);
@@ -1222,9 +1199,7 @@ export function AppliedFiltersBar({
                 field: field.label,
               })}
               size="icon-sm"
-              onClick={() =>
-                onChange(withFieldCleared(filters, id, currentSprint))
-              }
+              onClick={() => onChange(withFieldCleared(filters, id))}
             >
               <X />
             </IconButton>
@@ -1252,7 +1227,6 @@ export function AppliedFiltersBar({
               onChange({
                 ...EMPTY_FILTERS,
                 search: filters.search,
-                sprint: currentSprint,
               })
             }
           >
