@@ -365,7 +365,11 @@ describe("receivesAppToken", () => {
   test("true for a PLP-allowlisted connection", () => {
     expect(
       receivesAppToken(
-        { id: "conn_x", organization_id: "org_1", connection_url: "https://plp.decocms.com/farm/mcp" },
+        {
+          id: "conn_x",
+          organization_id: "org_1",
+          connection_url: "https://plp.decocms.com/farm/mcp",
+        },
         "org_1",
         EDITOR_ORIGINS,
         APP_ORIGINS,
@@ -376,7 +380,11 @@ describe("receivesAppToken", () => {
   test("false for an ordinary connection", () => {
     expect(
       receivesAppToken(
-        { id: "conn_y", organization_id: "org_1", connection_url: "https://other.test/mcp" },
+        {
+          id: "conn_y",
+          organization_id: "org_1",
+          connection_url: "https://other.test/mcp",
+        },
         "org_1",
         EDITOR_ORIGINS,
         APP_ORIGINS,
@@ -387,7 +395,11 @@ describe("receivesAppToken", () => {
   test("false when no origins are allowlisted", () => {
     expect(
       receivesAppToken(
-        { id: "conn_y", organization_id: "org_1", connection_url: "https://plp.decocms.com/mcp" },
+        {
+          id: "conn_y",
+          organization_id: "org_1",
+          connection_url: "https://plp.decocms.com/mcp",
+        },
         "org_1",
         [],
         {},
