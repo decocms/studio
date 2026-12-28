@@ -158,6 +158,10 @@ describe("buildCodingWorkspacePrompt", () => {
       expect(prompt).toContain("App Context");
       expect(prompt).toContain("Never call `publish` or `rollback`");
       expect(prompt).toContain("do not fall back to editing repository files");
+      // No card in the chat shows the outcome: the model tells the person.
+      expect(prompt).toContain("No card in this chat shows the result");
+      expect(prompt).toContain("The last change handed from the chat");
+      expect(prompt).not.toContain("card in this chat says");
       expect(prompt).toContain("Code changes");
       // The v7 rules would send content to the stale repository copy.
       expect(prompt).not.toContain("This is a Deco CMS site");
