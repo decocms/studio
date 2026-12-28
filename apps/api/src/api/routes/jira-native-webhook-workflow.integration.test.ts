@@ -310,7 +310,7 @@ describe("Jira's webhook through channelEventWorkflow (real Postgres, real DBOS)
     setChannelMessageDispatcher(null);
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   beforeEach(() => {
     globalThis.fetch = (async (input: unknown) =>

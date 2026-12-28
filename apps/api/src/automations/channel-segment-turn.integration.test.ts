@@ -174,7 +174,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     providers[providerKey] = previousProvider;
     setGlobalSettings(previousSettings);
     await env.close();
-  });
+  }, 60_000);
 
   /** Dex's DM automation on a chat, and its thread with the run answering
    *  `turnId` working on it. `instructionFiles`: its trigger's. */

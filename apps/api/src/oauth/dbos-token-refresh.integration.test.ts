@@ -214,7 +214,7 @@ afterAll(async () => {
   for (const pod of [podA, podB, impatientPod]) {
     await closeTestPgDatabase(pod.database);
   }
-});
+}, 60_000);
 
 beforeEach(() => {
   provider = rotatingProvider();
