@@ -77,7 +77,7 @@ import {
   readDecofileSnapshot,
   streamDocument,
 } from "@/decofile/read-decofile";
-import { readCommittedMeta } from "@/decofile/read-meta";
+import { committedMetaKey, readCommittedMeta } from "@/decofile/read-meta";
 import { projectPackagePath } from "@/hosted/blocks-major";
 import { orgHasFeature } from "@/core/plan-feature-gate";
 import { callerMayReachProject } from "@/core/project-scope";
@@ -513,15 +513,22 @@ export function createDecofileRoutes(
       const head =
         (await client.getBranch(scope.branch)) ??
         (await client.getBranch(await client.getDefaultBranch()));
-      const text =
-        head && (await readCommittedMeta(client, head.sha, metaPath));
-      if (text === null) {
-        return c.json({ error: "meta.gen.json not committed" }, 404);
-      }
-      return c.body(text, 200, {
-        "content-type": "application/json",
-        "Cache-Control": "no-store",
+      const absent = { error: "meta.gen.json not committed" };
+      if (!head) return c.json(absent, 404);
+      // The browser keeps the schema and asks whether it changed.
+      const headers = {
+        ETag: `"${committedMetaKey(head.sha, metaPath)}"`,
+        "Cache-Control": "private, no-cache",
         "Access-Control-Allow-Origin": "*",
+      };
+      // The edge weakens the tag of a response it compresses (`W/"…"`).
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      if (known === headers.ETag) return c.body(null, 304, headers);
+      const text = await readCommittedMeta(client, head.sha, metaPath);
+      if (text === null) return c.json(absent, 404);
+      return c.body(text, 200, {
+        ...headers,
+        "content-type": "application/json",
       });
     } catch (err) {
       return errorResponse(c, err);
