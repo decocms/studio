@@ -103,6 +103,7 @@ import {
 import { OrgFilePreviewMount } from "./org-file-preview";
 import { OrgFileOpenProvider } from "@/components/chat/org-file-open-context";
 import { BlocksPreviewWorkspaceProvider } from "@/components/sandbox/blocks/blocks-preview-workspace-context";
+import { ReadContentAhead } from "@/components/sections-editor/read-content-ahead";
 import { shouldBlockHostedRuntime } from "@/components/chat/hosted-runtime-guard";
 
 // ---------------------------------------------------------------------------
@@ -379,6 +380,13 @@ function VmEventsBridge({
       <BlocksPreviewWorkspaceProvider
         resetKey={`${virtualMcpId}:${currentBranch ?? "no-branch"}:${activeTask?.id ?? ""}`}
       >
+        {currentBranch && currentBranch !== draftsBase && (
+          <ReadContentAhead
+            virtualMcpId={virtualMcpId}
+            branch={currentBranch}
+            threadId={activeTask?.id ?? null}
+          />
+        )}
         {children}
       </BlocksPreviewWorkspaceProvider>
     );
