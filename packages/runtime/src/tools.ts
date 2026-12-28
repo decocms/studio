@@ -762,9 +762,10 @@ export const createMCPServer = <
   options: CreateMCPServerOptions<TEnv, TSchema, TBindings>,
 ): MCPServer<TEnv, TSchema, TBindings> => {
   // Tool/prompt/resource definitions are resolved once on first request and
-  // cached for the lifetime of the process. Tool *execution* reads per-request
-  // context from State (AsyncLocalStorage) via the second `ctx` argument, so
-  // reusing definitions is safe.
+  // cached for the lifetime of the process. Handlers must never run with the
+  // env of the request that built the cache: direct instances read the
+  // current request from `ctx`, and items returned by a factory are rebuilt
+  // from the current request's env before they run (see `bindToRequest`).
   type Registrations = {
     tools: CreatedTool[];
     prompts: CreatedPrompt[];
@@ -800,6 +801,72 @@ export const createMCPServer = <
     v !== null &&
     ("id" in v || "name" in v || "uri" in v);
 
+  type Factory = (env: TEnv) => unknown;
+  type Kind = "tool" | "prompt" | "resource";
+
+  const keyOf = (kind: Kind, item: any): string =>
+    kind === "tool" ? item.id : kind === "prompt" ? item.name : item.uri;
+
+  // One build per factory per request, keyed by the request's env object.
+  const builtForRequest = new WeakMap<object, Map<Factory, Promise<any[]>>>();
+
+  const buildFor = (factory: Factory, env: TEnv): Promise<any[]> => {
+    let builds = builtForRequest.get(env as object);
+    if (!builds) {
+      builds = new Map();
+      builtForRequest.set(env as object, builds);
+    }
+    let build = builds.get(factory);
+    if (!build) {
+      build = Promise.resolve(factory(env)).then((result) =>
+        Array.isArray(result) ? result : [result],
+      );
+      builds.set(factory, build);
+    }
+    return build;
+  };
+
+  /**
+   * A factory's output closes over the env it was called with, so the cached
+   * copy only provides the definition (id/name/uri, schemas, description).
+   * Its handler rebuilds the item from the env of the request being served
+   * and runs that copy, so one caller's credentials never reach another.
+   */
+  const bindToRequest = <T>(item: T, factory: Factory, kind: Kind): T => {
+    const key = keyOf(kind, item);
+    const handler = kind === "resource" ? "read" : "execute";
+    return {
+      ...item,
+      [handler]: async (
+        input: { runtimeContext?: AppContext },
+        ctx?: AppContext,
+      ) => {
+        const env = (ctx ?? createRuntimeContext(input.runtimeContext))
+          .env as unknown as TEnv;
+        const current = (await buildFor(factory, env)).find(
+          (candidate) => keyOf(kind, candidate) === key,
+        );
+        if (!current) {
+          throw new Error(
+            `${kind} ${key} is not returned by its factory for this request`,
+          );
+        }
+        return current[handler](input, ctx);
+      },
+    };
+  };
+
+  const resolveFactory = async <T>(
+    factory: Factory,
+    bindings: TEnv,
+    kind: Kind,
+  ): Promise<T[]> => {
+    warnFactoryDeprecation();
+    const result = await factory(bindings);
+    const items = (Array.isArray(result) ? result : [result]) as T[];
+    return items.map((item) => bindToRequest(item, factory, kind));
+  };
+
   /**
    * Resolve an array that may contain both direct instances and factory functions.
    * Factories are called with `bindings` and trigger a deprecation warning.
@@ -807,23 +874,28 @@ export const createMCPServer = <
   async function resolveArray<T>(
     items: Array<unknown> | undefined,
     bindings: TEnv,
+    kind: Kind,
   ): Promise<T[]> {
     if (!items) return [];
     return (
       await Promise.all(
-        items.flatMap(async (item) => {
-          if (isInstance(item)) {
-            return [item as T];
-          }
-          // Factory function — deprecated path
-          warnFactoryDeprecation();
-          const result = await (item as (env: TEnv) => unknown)(bindings);
-          if (Array.isArray(result)) return result as T[];
-          return [result as T];
-        }),
+        items.map(async (item) =>
+          isInstance(item)
+            ? [item as T]
+            : resolveFactory<T>(item as Factory, bindings, kind),
+        ),
       )
     ).flat();
   }
+
+  const resolveList = <T>(
+    items: Array<unknown> | Factory | undefined,
+    bindings: TEnv,
+    kind: Kind,
+  ): Promise<T[]> =>
+    typeof items === "function"
+      ? resolveFactory<T>(items, bindings, kind)
+      : resolveArray<T>(items, bindings, kind);
 
   const resolveRegistrations = async (
     bindings: TEnv,
@@ -833,37 +905,25 @@ export const createMCPServer = <
 
     inflightResolve = (async (): Promise<Registrations> => {
       try {
-        let tools: CreatedTool[];
-        if (typeof options.tools === "function") {
-          warnFactoryDeprecation();
-          tools = await options.tools(bindings);
-        } else {
-          tools = await resolveArray<CreatedTool>(options.tools, bindings);
-        }
+        const tools = await resolveList<CreatedTool>(
+          options.tools,
+          bindings,
+          "tool",
+        );
 
         tools.push(...toolsFor<TSchema>({ ...options }));
 
-        let prompts: CreatedPrompt[];
-        if (typeof options.prompts === "function") {
-          warnFactoryDeprecation();
-          prompts = await options.prompts(bindings);
-        } else {
-          prompts = await resolveArray<CreatedPrompt>(
-            options.prompts,
-            bindings,
-          );
-        }
+        const prompts = await resolveList<CreatedPrompt>(
+          options.prompts,
+          bindings,
+          "prompt",
+        );
 
-        let resources: CreatedResource[];
-        if (typeof options.resources === "function") {
-          warnFactoryDeprecation();
-          resources = await options.resources(bindings);
-        } else {
-          resources = await resolveArray<CreatedResource>(
-            options.resources,
-            bindings,
-          );
-        }
+        const resources = await resolveList<CreatedResource>(
+          options.resources,
+          bindings,
+          "resource",
+        );
 
         const result = {
           tools,
