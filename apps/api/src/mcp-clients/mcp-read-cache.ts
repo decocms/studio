@@ -116,40 +116,39 @@ interface CacheEntry {
   readAlias?: string;
 }
 
-function addToIndex(index: Map<string, Set<string>>, id: string, key: string) {
-  let keys = index.get(id);
-  if (!keys) {
-    keys = new Set();
-    index.set(id, keys);
-  }
-  keys.add(key);
+interface PendingRead {
+  connectionId: string;
+  readAlias?: string;
+  cacheable: boolean;
 }
 
-function deleteFromIndex(
-  index: Map<string, Set<string>>,
-  id: string,
-  key: string,
-) {
-  const keys = index.get(id);
-  keys?.delete(key);
-  if (keys?.size === 0) index.delete(id);
+function addToIndex<T>(index: Map<string, Set<T>>, id: string, value: T) {
+  let entries = index.get(id);
+  if (!entries) {
+    entries = new Set();
+    index.set(id, entries);
+  }
+  entries.add(value);
+}
+
+function deleteFromIndex<T>(index: Map<string, Set<T>>, id: string, value: T) {
+  const entries = index.get(id);
+  entries?.delete(value);
+  if (entries?.size === 0) index.delete(id);
 }
 
 export class InMemoryMcpReadCache {
   // Map preserves insertion order — first key is the LRU eviction candidate.
   private readonly store = new Map<string, CacheEntry>();
-  // Keys with an in-flight background revalidation (single-flight guard).
-  private readonly revalidating = new Set<string>();
+  // Keys with an active background revalidation (single-flight guard).
+  private readonly revalidating = new Map<string, PendingRead>();
   // Running sum of cached entry bytes, kept in lockstep with the store.
   private totalBytes = 0;
   // connectionId -> its keys, for an O(1) invalidate() instead of a full scan.
   private readonly byConnection = new Map<string, Set<string>>();
   private readonly byReadAlias = new Map<string, Set<string>>();
-  private readonly pendingReads = new Set<{
-    connectionId: string;
-    readAlias?: string;
-    cacheable: boolean;
-  }>();
+  private readonly pendingByConnection = new Map<string, Set<PendingRead>>();
+  private readonly pendingByReadAlias = new Map<string, Set<PendingRead>>();
 
   constructor(
     private readonly config: Record<
@@ -270,9 +269,9 @@ export class InMemoryMcpReadCache {
     const now = this.now();
     const entry = this.store.get(key);
     const age = entry ? now - entry.storedAt : Infinity;
-    const fetchAndStore = async () => {
-      const pending = { connectionId, readAlias, cacheable: true };
-      this.pendingReads.add(pending);
+    const runFetch = async (pending: PendingRead) => {
+      addToIndex(this.pendingByConnection, connectionId, pending);
+      if (readAlias) addToIndex(this.pendingByReadAlias, readAlias, pending);
       try {
         const value = await fetchLive();
         if (pending.cacheable && (shouldCache?.(value) ?? true)) {
@@ -289,7 +288,10 @@ export class InMemoryMcpReadCache {
         }
         return value;
       } finally {
-        this.pendingReads.delete(pending);
+        deleteFromIndex(this.pendingByConnection, connectionId, pending);
+        if (readAlias) {
+          deleteFromIndex(this.pendingByReadAlias, readAlias, pending);
+        }
       }
     };
 
@@ -297,24 +299,33 @@ export class InMemoryMcpReadCache {
     if (!entry || age > cfg.maxStaleMs) {
       cacheCounter.add(1, { type, outcome: "miss" });
       debug(entry ? "EXPIRED" : "MISS", key);
-      return fetchAndStore();
+      return runFetch({ connectionId, readAlias, cacheable: true });
     }
 
     // LRU bump.
     this.store.delete(key);
     this.store.set(key, entry);
 
-    if (age > cfg.revalidateAfterMs && !this.revalidating.has(key)) {
+    const activeRevalidation = this.revalidating.get(key);
+    if (
+      age > cfg.revalidateAfterMs &&
+      (!activeRevalidation || !activeRevalidation.cacheable)
+    ) {
       cacheCounter.add(1, { type, outcome: "stale" });
       debug("STALE → serve + revalidate", key, `age=${age}ms`);
-      this.revalidating.add(key);
-      const revalidation = fetchAndStore()
+      const pending: PendingRead = { connectionId, readAlias, cacheable: true };
+      this.revalidating.set(key, pending);
+      const revalidation = runFetch(pending)
         .then(() => undefined)
         .catch(() => {
           // Best-effort: keep serving the existing entry until maxStaleMs.
           cacheCounter.add(1, { type, outcome: "error" });
         })
-        .finally(() => this.revalidating.delete(key));
+        .finally(() => {
+          if (this.revalidating.get(key) === pending) {
+            this.revalidating.delete(key);
+          }
+        });
       onRevalidation?.(revalidation);
     } else {
       cacheCounter.add(1, { type, outcome: "hit" });
@@ -335,13 +346,15 @@ export class InMemoryMcpReadCache {
       for (const key of [...aliasKeys]) this.deleteKey(key);
     }
     // A pre-write fetch may finish after eviction with a stale response.
-    for (const read of this.pendingReads) {
-      if (
-        read.connectionId === connectionId ||
-        (readAlias && read.readAlias === readAlias)
-      ) {
-        read.cacheable = false;
-      }
+    const pendingConn = this.pendingByConnection.get(connectionId);
+    if (pendingConn) {
+      for (const read of pendingConn) read.cacheable = false;
+    }
+    const pendingAlias = readAlias
+      ? this.pendingByReadAlias.get(readAlias)
+      : undefined;
+    if (pendingAlias) {
+      for (const read of pendingAlias) read.cacheable = false;
     }
   }
 }

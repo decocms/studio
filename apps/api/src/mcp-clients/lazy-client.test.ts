@@ -518,6 +518,30 @@ describe("lazy-client cross-connection read cache invalidation", () => {
           return { content: [{ type: "text", text: `updated:${value}` }] };
         },
       );
+      server.registerTool(
+        "set_policy_and_fail",
+        { inputSchema: { value: z.string() } },
+        async ({ value }) => {
+          setPolicy(value);
+          throw new Error("partial mutation failed");
+        },
+      );
+      server.registerResource(
+        "policy",
+        "policy://current",
+        { description: "Current policy" },
+        async (uri) => ({
+          contents: [{ uri: uri.href, text: getPolicy() }],
+        }),
+      );
+      server.registerPrompt("policy_prompt", {}, async () => ({
+        messages: [
+          {
+            role: "user",
+            content: { type: "text", text: getPolicy() },
+          },
+        ],
+      }));
       const { client: clientTransport, server: serverTransport } =
         createBridgeTransportPair();
       await server.connect(serverTransport);
@@ -540,26 +564,15 @@ describe("lazy-client cross-connection read cache invalidation", () => {
     clientFromConnectionMock.mockReset();
   });
 
-  it("evicts cached reads on sibling connections sharing the same org and canonical URL after a write", async () => {
+  it("evicts cached tool, resource, and prompt reads on sibling connections sharing the same org and canonical URL", async () => {
     const original = getSettings();
     setGlobalSettings({ ...original, mcpCacheEnabled: true });
-
-    let policy = "21 days";
-    clientFromConnectionMock.mockImplementation(
-      createPolicyClientFactory(
-        () => policy,
-        (value) => {
-          policy = value;
-        },
-      ),
-    );
-    const listCache = memoryListCache();
 
     const writerConn = makeConn(
       "conn_peer_writer",
       "org_peer_a",
       "HTTP",
-      "https://MCP.example:443/mcp#frag",
+      "https://user:secret@MCP.example:443/mcp?#frag",
     );
     const readerConn = makeConn(
       "conn_peer_reader",
@@ -581,6 +594,17 @@ describe("lazy-client cross-connection read cache invalidation", () => {
     );
 
     try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
       const writer = createLazyClient(writerConn, fakeCtx, false, listCache);
       const reader = createLazyClient(readerConn, fakeCtx, false, listCache);
       const otherOrg = createLazyClient(
@@ -604,7 +628,18 @@ describe("lazy-client cross-connection read cache invalidation", () => {
         otherQuery.listTools(),
       ]);
 
+      const readRes = async (client: Client) => {
+        const res = await client.readResource({ uri: "policy://current" });
+        return (res.contents[0] as { text: string }).text;
+      };
+      const readPrompt = async (client: Client) => {
+        const res = await client.getPrompt({ name: "policy_prompt" });
+        return (res.messages[0]!.content as { text: string }).text;
+      };
+
       expect(await readPolicy(reader)).toBe("21 days");
+      expect(await readRes(reader)).toBe("21 days");
+      expect(await readPrompt(reader)).toBe("21 days");
       expect(await readPolicy(otherOrg)).toBe("21 days");
       expect(await readPolicy(otherQuery)).toBe("21 days");
 
@@ -614,8 +649,18 @@ describe("lazy-client cross-connection read cache invalidation", () => {
       });
 
       expect(await readPolicy(reader)).toBe("31 days");
+      expect(await readRes(reader)).toBe("31 days");
+      expect(await readPrompt(reader)).toBe("31 days");
       expect(await readPolicy(otherOrg)).toBe("21 days");
       expect(await readPolicy(otherQuery)).toBe("21 days");
+
+      // A mutating tool call that returns an error/throws still evicts peer reads.
+      await writer.callTool({
+        name: "set_policy_and_fail",
+        arguments: { value: "41 days" },
+      });
+      expect(await readPolicy(reader)).toBe("41 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
     } finally {
       invalidateConnectionCaches(writerConn.id);
       invalidateConnectionCaches(readerConn.id);
@@ -628,17 +673,6 @@ describe("lazy-client cross-connection read cache invalidation", () => {
   it("evicts cached reads across SSE and Websocket connections sharing the same org and canonical URL", async () => {
     const original = getSettings();
     setGlobalSettings({ ...original, mcpCacheEnabled: true });
-
-    let policy = "21 days";
-    clientFromConnectionMock.mockImplementation(
-      createPolicyClientFactory(
-        () => policy,
-        (value) => {
-          policy = value;
-        },
-      ),
-    );
-    const listCache = memoryListCache();
 
     const sseWriterConn = makeConn(
       "conn_sse_writer",
@@ -678,6 +712,17 @@ describe("lazy-client cross-connection read cache invalidation", () => {
     );
 
     try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
       const sseWriter = createLazyClient(
         sseWriterConn,
         fakeCtx,
@@ -754,6 +799,47 @@ describe("lazy-client cross-connection read cache invalidation", () => {
       invalidateConnectionCaches(wsWriterConn.id);
       invalidateConnectionCaches(wsReaderConn.id);
       invalidateConnectionCaches(otherOrgSseConn.id);
+      setGlobalSettings(original);
+    }
+  });
+
+  it("fails closed on unparseable or non-network connection URLs without affecting siblings", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    const badA = makeConn("conn_bad_url_a", "org_bad", "HTTP", "not a url");
+    const badB = makeConn("conn_bad_url_b", "org_bad", "HTTP", "not a url");
+
+    try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
+      const clientA = createLazyClient(badA, fakeCtx, false, listCache);
+      const clientB = createLazyClient(badB, fakeCtx, false, listCache);
+      await Promise.all([clientA.listTools(), clientB.listTools()]);
+
+      expect(await readPolicy(clientA)).toBe("21 days");
+      expect(await readPolicy(clientB)).toBe("21 days");
+
+      await clientA.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      // Connection A invalidates itself, while B is not aliased by an unparseable URL.
+      expect(await readPolicy(clientA)).toBe("31 days");
+      expect(await readPolicy(clientB)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(badA.id);
+      invalidateConnectionCaches(badB.id);
       setGlobalSettings(original);
     }
   });

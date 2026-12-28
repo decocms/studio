@@ -78,18 +78,18 @@ async function isReadOnlyTool(
   return false;
 }
 
+const REMOTE_URL_SCHEMES = new Set(["http:", "https:", "ws:", "wss:"]);
+
 /**
  * Canonicalize an endpoint URL for peer read-cache invalidation while
- * preserving path and query semantics. Strips credentials and fragments and
- * fails closed on unparseable values.
+ * preserving path and query semantics. Strips credentials, fragments, and bare
+ * trailing `?`, and fails closed on non-network or unparseable values.
  */
 function canonicalReadAliasUrl(rawUrl: string): string | undefined {
   if (!URL.canParse(rawUrl)) return undefined;
   const parsed = new URL(rawUrl);
-  parsed.username = "";
-  parsed.password = "";
-  parsed.hash = "";
-  return parsed.href;
+  if (!REMOTE_URL_SCHEMES.has(parsed.protocol)) return undefined;
+  return `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}`;
 }
 
 /**

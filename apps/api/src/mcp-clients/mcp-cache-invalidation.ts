@@ -84,10 +84,11 @@ export function startMcpCacheInvalidation(
     for await (const msg of sub!) {
       try {
         const parsed = JSON.parse(decoder.decode(msg.data)) as {
-          connectionId: string;
-          originId?: string;
-          readAlias?: string;
+          connectionId?: unknown;
+          originId?: unknown;
+          readAlias?: unknown;
         };
+        if (typeof parsed.connectionId !== "string") continue;
         if (parsed.originId === originId) continue; // our own broadcast
         evictLocal(
           parsed.connectionId,
