@@ -1244,13 +1244,16 @@ test.describe("decofile API", () => {
       const cached = await inspectStubRepo(ctx, owner, "site");
       expect(cached.contentsReads).toBe(cold.contentsReads);
       expect(cached.blobReads).toBe(cold.blobReads);
-      expect((await outsider.get(url)).status()).toBe(403);
+      // The tag as a browser holds it once the edge compressed the response.
+      const kept = { "if-none-match": `W/${warm.headers()["etag"]}` };
+      expect((await ctx.get(url, { headers: kept })).status()).toBe(304);
+      expect((await outsider.get(url, { headers: kept })).status()).toBe(403);
 
       const updated = '{"schema":{"updated":true}}\n';
       await commitStubFiles(ctx, owner, "site", "main", {
         ".deco/meta.gen.json": updated,
       });
-      const changed = await ctx.get(url);
+      const changed = await ctx.get(url, { headers: kept });
       expect(changed.status()).toBe(200);
       expect(await changed.text()).toBe(updated);
       const refreshed = await inspectStubRepo(ctx, owner, "site");
@@ -1261,7 +1264,7 @@ test.describe("decofile API", () => {
     }
   });
 
-  test("GET /meta serves committed meta.gen.json, falls back to default branch, 404 when absent", async ({
+  test("GET /meta serves the branch's committed meta.gen.json, the default's before the branch exists, 404 when absent", async ({
     playwright,
   }) => {
     const ctx = await newApiContext(playwright);
@@ -1295,16 +1298,17 @@ test.describe("decofile API", () => {
       expect(onMain.headers()["content-type"]).toContain("application/json");
       expect(await onMain.json()).toEqual(meta);
 
-      // A branch without it falls back to the default branch's committed copy.
-      const onFeature = await ctx.get(metaUrl("feature"));
-      expect(onFeature.status()).toBe(200);
-      expect(await onFeature.json()).toEqual(meta);
+      // A branch without it answers at once: the client reads the deployed one.
+      const before = await inspectStubRepo(ctx, owner, "site");
+      expect((await ctx.get(metaUrl("feature"))).status()).toBe(404);
+      const after = await inspectStubRepo(ctx, owner, "site");
+      expect(after.contentsReads).toBe(before.contentsReads + 1);
 
       const unmaterialized = await ctx.get(metaUrl("not-created-yet"));
       expect(unmaterialized.status()).toBe(200);
       expect(await unmaterialized.json()).toEqual(meta);
 
-      // Neither branch nor default commits it: 404 (client falls to production).
+      // The default branch doesn't commit it either.
       const bare = uniqueOwner();
       const bareProject = await createFastPreviewProject(ctx, user.orgSlug, {
         owner: bare,

@@ -77,7 +77,7 @@ import {
   readDecofileSnapshot,
   streamDocument,
 } from "@/decofile/read-decofile";
-import { readCommittedMeta } from "@/decofile/read-meta";
+import { committedMetaKey, readCommittedMeta } from "@/decofile/read-meta";
 import { projectPackagePath } from "@/hosted/blocks-major";
 import { orgHasFeature } from "@/core/plan-feature-gate";
 import { callerMayReachProject } from "@/core/project-scope";
@@ -581,24 +581,29 @@ export function createDecofileRoutes(
       : ".deco/meta.gen.json";
     try {
       const client = await contentClientForScope(c);
-      /** The thread branch may not be materialized on GitHub yet (it forks
-       *  from default at first CMS touch), so fall back to the default branch —
-       *  meta.gen.json is a code artifact the CMS never edits, so the default's
-       *  copy is the schema the forked branch would carry anyway. */
-      let text = await readCommittedMeta(client, scope.branch, metaPath);
-      if (text === null) {
-        const defaultBranch = await client.getDefaultBranch();
-        if (defaultBranch !== scope.branch) {
-          text = await readCommittedMeta(client, defaultBranch, metaPath);
-        }
-      }
-      if (text === null) {
-        return c.json({ error: "meta.gen.json not committed" }, 404);
-      }
-      return c.body(text, 200, {
-        "content-type": "application/json",
-        "Cache-Control": "no-store",
+      /** The thread branch may not be materialized on GitHub yet: it forks
+       *  from default at first CMS touch, with the schema default has. A branch
+       *  that exists without one is not looked up twice: the client reads the
+       *  deployed site's schema then. */
+      const head =
+        (await client.getBranch(scope.branch)) ??
+        (await client.getBranch(await client.getDefaultBranch()));
+      const absent = { error: "meta.gen.json not committed" };
+      if (!head) return c.json(absent, 404);
+      // The browser keeps the schema and asks whether it changed.
+      const headers = {
+        ETag: `"${committedMetaKey(head.sha, metaPath)}"`,
+        "Cache-Control": "private, no-cache",
         "Access-Control-Allow-Origin": "*",
+      };
+      // The edge weakens the tag of a response it compresses (`W/"…"`).
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      if (known === headers.ETag) return c.body(null, 304, headers);
+      const text = await readCommittedMeta(client, head.sha, metaPath);
+      if (text === null) return c.json(absent, 404);
+      return c.body(text, 200, {
+        ...headers,
+        "content-type": "application/json",
       });
     } catch (err) {
       return errorResponse(c, err);
