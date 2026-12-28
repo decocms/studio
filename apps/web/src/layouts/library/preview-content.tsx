@@ -42,6 +42,7 @@ import {
 import { HtmlPreviewPanel } from "@/components/deck/html-preview-panel";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import {
+  downloadHref,
   entryMarker,
   useOrgFsDownloadUrl,
   useOrgFsStat,
@@ -227,7 +228,10 @@ export function LibraryFilePreview({
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant={button.variant} size={button.size} asChild>
-                <a href={file.downloadUrl} download={file.filename}>
+                <a
+                  href={downloadHref(file.downloadUrl)}
+                  download={file.filename}
+                >
                   <Download01 size={14} />
                 </a>
               </Button>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Hono } from "hono";
 import { downloadsOnly, fsByteResponse } from "./fs-bytes";
+import { MARKDOWN_PAGE_MAX_BYTES } from "./markdown-page";
 
 const BYTES = new TextEncoder().encode("<svg><script>alert(1)</script></svg>");
 
@@ -94,26 +95,26 @@ describe("fsByteResponse", () => {
     ];
     const CODE: Record<string, string>[] = [
       {},
-      // What Chrome sends for a click on `<a download>`, and for a fetch.
+      // A fetch, whatever it accepts.
       { "sec-fetch-dest": "empty", accept: "text/html" },
       { accept: "text/markdown, text/html, */*" },
     ];
 
     function open(
       headers: Record<string, string>,
-      opts?: { downloadOnly?: boolean },
+      { url = "/", text = TEXT, downloadOnly = false } = {},
     ) {
       const app = new Hono();
       app.get("/", (c) =>
         fsByteResponse(
           c,
-          new TextEncoder().encode(TEXT),
+          new TextEncoder().encode(text),
           "docs/plan.md",
           true,
-          opts,
+          { downloadOnly },
         ),
       );
-      return app.request("/", { headers });
+      return app.request(url, { headers });
     }
 
     it("opens as a page that runs no script, outside our origin", async () => {
@@ -129,15 +130,29 @@ describe("fsByteResponse", () => {
       }
     });
 
-    it("stays its own text for a download, our app and an agent", async () => {
+    it("stays its own text for our app and an agent", async () => {
       for (const headers of CODE) {
         const res = await open(headers);
         expect(res.headers.get("content-type")).toBe("text/markdown");
         expect(await res.text()).toBe(TEXT);
       }
-      const attached = await open(PERSON[0]!, { downloadOnly: true });
-      expect(attached.headers.get("content-disposition")).toBe("attachment");
-      expect(await attached.text()).toBe(TEXT);
+    });
+
+    it("downloads as its own text, with the headers of a person's browser", async () => {
+      for (const how of [{ url: "/?download=1" }, { downloadOnly: true }]) {
+        const res = await open(PERSON[0]!, how);
+        expect(res.headers.get("content-disposition")).toBe("attachment");
+        expect(res.headers.get("content-type")).toBe("text/markdown");
+        expect(await res.text()).toBe(TEXT);
+      }
+    });
+
+    it("opens as text past the size a page may have", async () => {
+      const text = "a".repeat(MARKDOWN_PAGE_MAX_BYTES);
+      const type = async (t: string) =>
+        (await open(PERSON[0]!, { text: t })).headers.get("content-type");
+      expect(await type(text)).toBe("text/html; charset=utf-8");
+      expect(await type(`${text}a`)).toBe("text/markdown");
     });
 
     it("tells a cache the two answers apart", async () => {
