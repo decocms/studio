@@ -707,10 +707,7 @@ describe("the chat provider", () => {
         });
       },
     });
-    const { ctx } = fakeContext({
-      bot_id: BOT_ID,
-      bot_token: "bot-token-example",
-    });
+    const { ctx } = fakeContext();
     const png = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]);
@@ -745,7 +742,7 @@ describe("the chat provider", () => {
 
   test("send_message needs text or an image, and an image its type", async () => {
     fakeDecoChat(() => Response.json({ ok: true, id: 1 }));
-    const { ctx } = fakeContext({ bot_id: BOT_ID, bot_token: "t-example" });
+    const { ctx } = fakeContext();
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM }),
     ).rejects.toThrow();

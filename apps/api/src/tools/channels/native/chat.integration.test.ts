@@ -23,7 +23,7 @@ import {
 import { CredentialVault } from "../../../encryption/credential-vault";
 import { createApp } from "../../../api/app";
 import { clearRefreshBackoff } from "../../../oauth/token-refresh";
-import { getSettings } from "../../../settings";
+import { getSettings, setGlobalSettings } from "../../../settings";
 import { ChannelsStorage } from "../../../storage/channels";
 import { CredentialStorage } from "../../../storage/credentials";
 import { OAuthPkceStateStorage } from "../../../storage/oauth-pkce-states";
@@ -73,6 +73,7 @@ describe("the deco.chat channel", () => {
   let channels: ChannelsStorage;
   let credentials: CredentialStorage;
   let connectionId: string;
+  const settings = getSettings();
 
   const owner: BoundAuthClient = {
     isApiKeyPrincipal: false,
@@ -168,6 +169,8 @@ describe("the deco.chat channel", () => {
     );
 
   beforeEach(async () => {
+    // The fake deco.chat's host has no address for the refresh to check.
+    setGlobalSettings({ ...settings, mcpAllowPrivateUrls: true });
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
@@ -194,6 +197,7 @@ describe("the deco.chat channel", () => {
   });
 
   afterEach(async () => {
+    setGlobalSettings(settings);
     __setDecoChatForTesting(null);
     vi.restoreAllMocks();
     if (app) await app.shutdown();
