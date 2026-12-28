@@ -193,7 +193,7 @@
  * answers. `channelSegmentTurnWorkflow`'s `takeSegmentTurn` step may record
  * that files are on their way instead of a turn; the run then sleeps and
  * takes again. A `fireAutomationWorkflow` whose input has `channelMessage`
- * runs `channelFilesOnTheWay` steps, with a sleep after each, and a
+ * runs `channelFilesOnTheWay` steps, with sleeps between them, and a
  * `channelMessageFiles` step before `buildDispatchRequest`. A v26 pod would
  * read the new answer as a turn, or find the new steps recorded where it
  * dispatches, so the bump keeps those runs off v26 pods. The segment sweep

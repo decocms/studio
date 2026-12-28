@@ -63,7 +63,7 @@ import {
 } from "../tools/channels/virtual";
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { ensureDexAutomation } from "./builtin";
-import { messageFiles } from "./channel-files";
+import { filesOnTheWay, messageFiles } from "./channel-files";
 import {
   deliverTurn,
   setChannelSegmentTurnRuntime,
@@ -2689,6 +2689,23 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           attachments: [{ path: `/app/org/home/${copies}/m-1/photo.jpg` }],
         },
       ]);
+    });
+
+    it("a file on its way is waited for, and so is that of a message just said, by who replies to it", async () => {
+      const { say, at } = await sharedGroup();
+      const live = { observed_at: new Date().toISOString() };
+      const photo = { ...live, attachments: [{ name: "photo.jpg" }] };
+      await say("m-1", photo);
+      await say("m-2", { ...live, text: "What is it?", reply_to: "m-1" });
+      await say("m-3", { ...live, text: "hi" });
+      const waits = (id: string) => filesOnTheWay(channels, at, [id]);
+      expect(await waits("m-1")).toBe(true);
+      expect(await waits("m-2")).toBe(true);
+      expect(await waits("m-3")).toBe(false);
+      // Said long before: it came, or it won't.
+      const before = new Date(Date.now() - 2 * MINUTE).toISOString();
+      await say("m-1", { ...photo, ts: before });
+      expect(await waits("m-2")).toBe(false);
     });
 
     it("an organization that can't read the conversation gets nothing", async () => {

@@ -675,7 +675,7 @@ describe("conversation triggers (real Postgres)", () => {
     expect(pumps).toEqual([]);
   });
 
-  it("a plain run knows the message it answers when that has files, to wait for, or replies to one that may", async () => {
+  it("a plain run knows the message it answers, and how long to wait, when that has files or replies to one that may", async () => {
     const connection = await connect();
     await onMessage(connection.id, { conversation: false });
     const base = Date.now();
@@ -709,11 +709,23 @@ describe("conversation triggers (real Postgres)", () => {
     );
     expect(first).toBeUndefined();
     expect(saved).toBeUndefined();
-    expect(reply).toEqual({ ...at, id: "m-2", replyTo: "m-1" });
-    expect(photo).toMatchObject({ ...at, id: "m-3", replyTo: null });
-    const wait = (photo?.filesUntil ?? 0) - base;
-    expect(wait).toBeGreaterThanOrEqual(FILE_WAIT_MS);
-    expect(wait).toBeLessThan(FILE_WAIT_MS + 30_000);
+    expect(reply).toMatchObject({
+      ...at,
+      id: "m-2",
+      replyTo: "m-1",
+      hasFiles: false,
+    });
+    expect(photo).toMatchObject({
+      ...at,
+      id: "m-3",
+      replyTo: null,
+      hasFiles: true,
+    });
+    for (const message of [reply, photo]) {
+      const wait = (message?.filesUntil ?? 0) - base;
+      expect(wait).toBeGreaterThanOrEqual(FILE_WAIT_MS);
+      expect(wait).toBeLessThan(FILE_WAIT_MS + 30_000);
+    }
   });
 
   it("a plain run holds the filters: old, unaddressed, before the trigger, another connection's", async () => {

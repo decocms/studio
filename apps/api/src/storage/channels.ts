@@ -1218,6 +1218,29 @@ export class ChannelsStorage {
     }));
   }
 
+  /** The messages said after `since` that those of `ids` reply to. */
+  async repliedTo(
+    connectionId: string,
+    conversationId: string,
+    ids: string[],
+    since: Date,
+  ): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const { rows } = await sql<{ external_id: string }>`
+      SELECT q.external_id
+      FROM channels.connections c
+      JOIN channels.messages m
+        ON m.connection_id = coalesce(c.virtual_origin_id, c.id)
+      JOIN channels.messages q
+        ON q.connection_id = m.connection_id
+        AND q.conversation_id = m.conversation_id
+        AND q.external_id = m.reply_to
+      WHERE c.id = ${connectionId} AND m.conversation_id = ${conversationId}
+        AND m.external_id = any(${ids}::text[]) AND q.ts > ${since}
+    `.execute(this.db);
+    return rows.map((r) => r.external_id);
+  }
+
   /**
    * The folders that hold copies of these messages' files in the
    * organizations their channel is shared with (`sharedMediaDir`). `dirs`:

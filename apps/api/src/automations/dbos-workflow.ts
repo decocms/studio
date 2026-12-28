@@ -163,7 +163,7 @@ export interface AutomationRuntime {
    *  in-process API cannot (see `enqueueAutomationFire`). */
   systemDatabaseUrl?: string;
   /** Where a fire looks for the files its channel message waits for. */
-  channels?: Pick<ChannelsStorage, "messagesWithFiles">;
+  channels?: Pick<ChannelsStorage, "messagesWithFiles" | "repliedTo">;
 }
 
 let runtime: AutomationRuntime | null = null;
@@ -262,8 +262,10 @@ interface ChannelMessageRef {
   conversationId: string;
   id: string;
   replyTo: string | null;
-  /** Until when (ms) its files are waited for, when it has any. */
-  filesUntil?: number;
+  /** It has files itself. */
+  hasFiles: boolean;
+  /** Until when (ms) files are waited for. */
+  filesUntil: number;
 }
 
 export type FireAutomationOutcome =
@@ -680,13 +682,11 @@ async function deactivateAutomationStep(automationId: string): Promise<void> {
   }
 }
 
-/** Whether the message the run answers still has a file on its way. */
-async function filesOnTheWayStep(
-  message: ChannelMessageRef,
-  until: number,
-): Promise<boolean> {
+/** Whether the run still waits for a file of the message it answers, or of
+ *  the one that replies to. */
+async function filesOnTheWayStep(message: ChannelMessageRef): Promise<boolean> {
   const { channels } = requireRuntime();
-  if (!channels || Date.now() >= until) return false;
+  if (!channels || Date.now() >= message.filesUntil) return false;
   return await filesOnTheWay(channels, message, [message.id]);
 }
 
@@ -721,18 +721,15 @@ export async function channelMessageFiles(
   automation: Automation,
   message: ChannelMessageRef,
 ): Promise<ContextMessagePart[]> {
-  const until = message.filesUntil;
-  if (until !== undefined) {
-    for (
-      let looks = 0;
-      looks < MAX_FILE_LOOKS &&
-      (await DBOS.runStep(() => filesOnTheWayStep(message, until), {
-        name: "channelFilesOnTheWay",
-      }));
-      looks++
-    ) {
-      await DBOS.sleep(FILE_LOOK_MS);
-    }
+  for (
+    let looks = 0;
+    looks < MAX_FILE_LOOKS &&
+    (await DBOS.runStep(() => filesOnTheWayStep(message), {
+      name: "channelFilesOnTheWay",
+    }));
+    looks++
+  ) {
+    await DBOS.sleep(FILE_LOOK_MS);
   }
   try {
     return await DBOS.runStep(
@@ -744,7 +741,7 @@ export async function channelMessageFiles(
       `[fireAutomationWorkflow] automation ${automation.id}: the files of a channel message were not read; the run goes without them`,
       err,
     );
-    if (until === undefined) return [];
+    if (!message.hasFiles) return [];
     const text =
       "The message has files that could not be read: tell the person, instead of ignoring them.";
     return [{ type: "text", text }];

@@ -128,7 +128,10 @@ export interface ChannelSegmentTurnRuntime {
   >;
   /** Where the sweep finds messages never offered, and a turn the files it
    *  waits for. */
-  channels: Pick<ChannelsStorage, "unofferedMessages" | "messagesWithFiles">;
+  channels: Pick<
+    ChannelsStorage,
+    "unofferedMessages" | "messagesWithFiles" | "repliedTo"
+  >;
   automations: Pick<
     AutomationsStorage,
     | "findById"

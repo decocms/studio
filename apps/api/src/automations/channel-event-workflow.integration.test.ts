@@ -1174,14 +1174,15 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     const runOn = async (
       { connection, automation }: Awaited<ReturnType<typeof setup>>,
       id: string,
-      waitMs?: number,
+      waitMs = 0,
     ) => {
       const run = await DBOS.startWorkflow(plainRun)(automation, {
         connectionId: connection.id,
         conversationId: "group-1",
         id,
         replyTo: null,
-        ...(waitMs ? { filesUntil: Date.now() + waitMs } : {}),
+        hasFiles: true,
+        filesUntil: Date.now() + waitMs,
       });
       return {
         status: async () => (await run.getStatus())?.status,

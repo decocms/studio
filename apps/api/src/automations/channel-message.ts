@@ -994,9 +994,8 @@ async function startPlainRun(
                 conversationId: message.conversationId,
                 id: message.externalId,
                 replyTo: message.replyTo,
-                ...(message.hasFiles
-                  ? { filesUntil: Date.now() + FILE_WAIT_MS }
-                  : {}),
+                hasFiles: message.hasFiles === true,
+                filesUntil: Date.now() + FILE_WAIT_MS,
               },
             }
           : {}),

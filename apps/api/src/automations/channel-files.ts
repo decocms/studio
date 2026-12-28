@@ -9,7 +9,8 @@
  * note's words come as the message's `derived_text`. A run that finds one
  * still to come looks again, in Studio's own database, every `FILE_LOOK_MS`
  * until `FILE_WAIT_MS` after the message arrived. Then it runs anyway, and
- * its text says what is missing.
+ * its text says what is missing. The same for a message it replies to, until
+ * `FILE_WAIT_MS` after that one was said.
  */
 
 import {
@@ -96,23 +97,30 @@ export function filesExpected(m: MessageWithFiles): boolean {
   });
 }
 
-/** Whether a file of one of these messages is on its way. A look that fails
- *  is logged and holds nobody. */
+/** Whether a file of one of these messages, or of one they reply to, is on
+ *  its way. A look that fails is logged and holds nobody. */
 export async function filesOnTheWay(
-  channels: Pick<ChannelsStorage, "messagesWithFiles">,
+  channels: Pick<ChannelsStorage, "messagesWithFiles" | "repliedTo">,
   at: { connectionId: string; conversationId: string },
   ids: string[],
 ): Promise<boolean> {
+  const { connectionId, conversationId } = at;
   try {
-    const messages = await channels.messagesWithFiles(
-      at.connectionId,
-      at.conversationId,
+    const repliedTo = await channels.repliedTo(
+      connectionId,
+      conversationId,
       ids,
+      new Date(Date.now() - FILE_WAIT_MS),
+    );
+    const messages = await channels.messagesWithFiles(
+      connectionId,
+      conversationId,
+      [...ids, ...repliedTo],
     );
     return messages.some(filesExpected);
   } catch (err) {
     console.error(
-      `[automations] the files of connection ${at.connectionId}'s messages were not looked for; the run doesn't wait`,
+      `[automations] the files of connection ${connectionId}'s messages were not looked for; the run doesn't wait`,
       err,
     );
     return false;
