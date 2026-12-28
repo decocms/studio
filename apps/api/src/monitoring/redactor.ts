@@ -61,6 +61,7 @@ const REDACTION_TYPES = [
   "email",
   "credit_card",
   "ssn",
+  "phone",
 ] as const;
 
 // The email lookbehind keeps this linear. Without it the local part retried at
@@ -69,6 +70,11 @@ const REDACTION_TYPES = [
 // seconds on the synchronous emit path. Since the local part is greedy over a
 // contiguous class, a match reachable from an inner offset is always reachable
 // from the run's first character, so anchoring the start loses no match.
+//
+// A phone needs a sign that it is one: a `+`, an area code in parentheses, or
+// Brazil's 55 with a valid length. Any other long number is more likely an
+// order or a SKU. A bare number right after `:`, `,` or `[` is left alone, so a
+// JSON number stays valid JSON.
 const COMBINED_PII_REGEX = new RegExp(
   [
     `(?<jwt>eyJ[A-Za-z0-9-_]+\\.eyJ[A-Za-z0-9-_]+\\.[A-Za-z0-9-_.+/=]*)`,
@@ -76,6 +82,7 @@ const COMBINED_PII_REGEX = new RegExp(
     `(?<email>(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})`,
     `(?<credit_card>\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b)`,
     `(?<ssn>\\b\\d{3}-\\d{2}-\\d{4}\\b)`,
+    `(?<phone>(?<!\\w)\\+\\d[\\d ()-]{7,17}\\d\\b|\\(\\d{2,3}\\) ?\\d{3,5}[ -]?\\d{4}\\b|(?<![\\w:,[.-])55[1-9]\\d9?\\d{8}\\b)`,
   ].join("|"),
   "gi",
 );
