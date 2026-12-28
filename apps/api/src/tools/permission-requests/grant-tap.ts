@@ -26,7 +26,8 @@
  *   number's direct chats as a virtual connection, and whose user is an
  *   owner or admin there (who may approve any role_grant: `mayApprove`);
  * - every permission-request link in the quoted message is the page of one
- *   same request, on this Studio (`baseUrl`) and in that org;
+ *   same request, on this Studio (`baseUrl`) and in that org, with nothing
+ *   added but the channel claim the worker may put on it (`?claim=`);
  * - the request is in that org, pending, a role_grant, and Dex asked for it;
  * - it asks only for Studio tools in `TAP_PERMISSIONS`. The founder reads
  *   Dex's words, not the permissions, and the grant is permanent, so any
@@ -73,7 +74,8 @@ const DECISIONS = new Map<string, "approve" | "deny">([
 /**
  * The one request the text links: null when it links none, several, or
  * anything that looks like a request's link but isn't exactly its page on
- * this Studio under one of the org's names (its slug or id).
+ * this Studio under one of the org's names (its slug or id), with at most
+ * one `claim` parameter. The claim is not read: it decides nothing here.
  */
 function linkedRequest(
   text: string,
@@ -87,6 +89,7 @@ function linkedRequest(
     const link = word.replace(/^[<("'*]+|[>)"'*.,;:!?]+$/g, "");
     if (!URL.canParse(link)) return null;
     const url = new URL(link);
+    if (/^\?claim=[^&]+$/.test(url.search)) url.search = "";
     const id = url.pathname.split("/").pop() ?? "";
     if (
       !id.startsWith("prq_") ||

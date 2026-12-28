@@ -20,7 +20,7 @@
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { Download01 } from "@untitledui/icons";
-import { useFileText } from "@/hooks/use-org-fs";
+import { downloadHref, useFileText } from "@/hooks/use-org-fs";
 import { ReadOnlyCodeViewer } from "@/components/read-only-code-viewer";
 import { FileTypeIcon } from "@/components/file-type-icon";
 import { MemoizedMarkdown } from "@/components/chat/markdown.tsx";
@@ -126,7 +126,7 @@ function DownloadCard({
           </span>
         </div>
         <Button asChild variant="outline" size="sm">
-          <a href={file.downloadUrl} download={file.filename}>
+          <a href={downloadHref(file.downloadUrl)} download={file.filename}>
             <Download01 size={14} />
             Download
           </a>

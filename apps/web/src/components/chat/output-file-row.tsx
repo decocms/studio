@@ -9,6 +9,7 @@ import { useT } from "@/i18n/use-t.ts";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Download01 } from "@untitledui/icons";
 import { FileTypeIcon } from "@/components/file-type-icon";
+import { downloadHref } from "@/hooks/use-org-fs";
 import { formatFileTabId } from "@/layouts/main-panel-tabs/tab-id";
 import { usePanelNavigate } from "@/layouts/main-panel-tabs/use-panel-navigate";
 import type { ThreadOutput } from "./use-thread-outputs.ts";
@@ -30,7 +31,7 @@ export function OutputFileRow({ file }: { file: ThreadOutput }) {
         {file.filename}
       </button>
       <a
-        href={file.downloadUrl}
+        href={downloadHref(file.downloadUrl)}
         download={file.filename}
         className="hidden shrink-0 text-muted-foreground hover:text-foreground group-hover:block group-focus-within:block"
         title={t("chat.outputFileRow.download")}

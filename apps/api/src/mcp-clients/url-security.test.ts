@@ -262,6 +262,20 @@ describe("createGuardedRedirectFetch", () => {
     });
   });
 
+  it("refuses to leave http(s), whatever the guard allows", async () => {
+    const wrapped = createGuardedRedirectFetch(
+      async () => null,
+      async () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: "file:///dev/null" },
+        }),
+    );
+    await expect(wrapped("https://example.com/token", post)).rejects.toThrow(
+      "Refusing to follow a redirect",
+    );
+  });
+
   it("refuses a 307 or 302 that hops to a cloud-metadata address", async () => {
     const wrapped = createGuardedRedirectFetch(guardAgainstPrivateUrl);
     for (const path of ["/metadata-307", "/metadata-302"]) {
