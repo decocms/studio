@@ -163,8 +163,11 @@ function makeCtx(metadata: Record<string, unknown>) {
         })),
         selectedBoardIds: mock(async () => ["42"]),
       },
-      // Channels off: a write is left to the webhook.
-      organizationSettings: { get: mock(async () => null) },
+      // No board copied to the channel yet: a write has nowhere to be read back.
+      channels: {
+        listConversationRaws: mock(async () => []),
+        findMessages: mock(async () => []),
+      },
       threads: {
         get: mock(async () => ({ id: THREAD, metadata })),
         recordJiraIssueCreated,

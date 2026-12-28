@@ -2,7 +2,6 @@ process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { rm } from "node:fs/promises";
-import { sql } from "kysely";
 import { auth } from "../../auth";
 import type { StudioDatabase } from "../../database";
 import {

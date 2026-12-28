@@ -163,7 +163,6 @@ describe("hub forwarder", () => {
       INSERT INTO "organization" (id, name, slug, "createdAt")
       VALUES (${orgId}, ${orgId}, ${orgId}, ${new Date().toISOString()})
     `.execute(database.db);
-    await setFlag(orgId, true);
 
     const sourceUrl = new URL(
       process.env.DATABASE_URL ??
