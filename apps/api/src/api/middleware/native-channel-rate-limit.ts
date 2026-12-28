@@ -11,6 +11,7 @@
  * Retry-After; deco.chat and Jira retry a 429.
  */
 import type { Context, MiddlewareHandler } from "hono";
+import { createFixedWindows } from "./fixed-windows";
 
 export interface NativeChannelLimits {
   /** Requests a minute to one connection's webhook. */
@@ -28,8 +29,6 @@ const NATIVE_CHANNEL_LIMITS: NativeChannelLimits = {
   perIp: 3000,
 };
 
-const WINDOW_MS = 60_000;
-const MAX_TRACKED = 20_000;
 /** `/api/_channels/native/:source/:connectionId/webhook` */
 const WEBHOOK_PATH = /\/native\/[^/]+\/([^/]+)\/webhook\/?$/;
 
@@ -50,33 +49,15 @@ export function createNativeChannelRateLimit(
   limits: NativeChannelLimits = NATIVE_CHANNEL_LIMITS,
   now: () => number = Date.now,
 ): MiddlewareHandler {
-  const windows = new Map<string, { start: number; n: number }>();
-
-  /** Counts the request; the ms until the window resets when over `max`. */
-  const take = (key: string, max: number, at: number): number | null => {
-    const w = windows.get(key);
-    if (!w || at - w.start >= WINDOW_MS) {
-      if (windows.size >= MAX_TRACKED) {
-        for (const [k, v] of windows) {
-          if (at - v.start >= WINDOW_MS) windows.delete(k);
-        }
-        if (windows.size >= MAX_TRACKED) windows.clear();
-      }
-      windows.set(key, { start: at, n: 1 });
-      return null;
-    }
-    w.n++;
-    return w.n <= max ? null : w.start + WINDOW_MS - at;
-  };
+  const take = createFixedWindows(now);
 
   return async (c, next) => {
-    const at = now();
     const connectionId = WEBHOOK_PATH.exec(c.req.path)?.[1];
     const ip = clientIp(c);
     const waits = [
-      ip ? take(`ip:${ip}`, limits.perIp, at) : null,
+      ip ? take(`ip:${ip}`, limits.perIp) : null,
       connectionId
-        ? take(`connection:${connectionId}`, limits.perConnection, at)
+        ? take(`connection:${connectionId}`, limits.perConnection)
         : null,
     ].filter((w): w is number => w !== null);
     if (waits.length > 0) {
