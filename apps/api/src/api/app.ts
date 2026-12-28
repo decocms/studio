@@ -1753,7 +1753,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // this. Keep it ahead of every handler that passes the request to the library.
   app.use("/api/auth/*", async (c, next) => {
     if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
-    await next();
+    return next();
   });
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
