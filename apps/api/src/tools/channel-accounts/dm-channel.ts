@@ -95,7 +95,7 @@ export function dmConversationId(account: ChannelAccountRef): string | null {
  * is labeled, minted or changed again, so a person's later choice (a key
  * revoked, the chat made internal) stands. The caller serializes calls for
  * one account. Unset, or a source that can't be shared (missing, another
- * channel, not linked, channels off there, the issuer not a member there),
+ * channel, not linked, the issuer not a member there),
  * skips with a reason instead of failing: the account still gets its org.
  */
 export async function shareDmChannel(
