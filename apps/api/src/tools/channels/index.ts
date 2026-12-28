@@ -835,8 +835,8 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
       org.id,
       input.id,
     );
-    if (deleted) {
-      await removeConnectionMedia(ctx.db, org.id, input.id).catch((err) =>
+    if (deleted && ctx.orgFs) {
+      await removeConnectionMedia(ctx.orgFs, org.id, input.id).catch((err) =>
         console.error(
           `[channels] connection ${input.id} is deleted, the files copied for it are not`,
           err,

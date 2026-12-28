@@ -11,7 +11,11 @@
  */
 
 import type { Kysely } from "kysely";
-import { OrgFsConflictError, OrgFsQuotaError } from "@/file-storage/org-fs";
+import {
+  type OrgFs,
+  OrgFsConflictError,
+  OrgFsQuotaError,
+} from "@/file-storage/org-fs";
 import { notifyOrgFsChangeFromServer } from "@/file-storage/org-fs-notify";
 import { ChannelFilePathSchema, ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
@@ -173,12 +177,10 @@ export async function removeSharedMedia(
 /** Removes every copy a connection's turns made: its organization deleted
  *  it, and nothing else knows them. */
 export async function removeConnectionMedia(
-  db: Kysely<Database>,
+  fs: OrgFs,
   organizationId: string,
   connectionId: string,
 ): Promise<void> {
-  await removeMediaDirs(channelOrgFs(db, organizationId), [
-    `channels/shared/${connectionId}`,
-  ]);
+  await removeMediaDirs(fs, [`channels/shared/${connectionId}`]);
   await notifyChange(organizationId);
 }
