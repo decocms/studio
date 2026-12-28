@@ -41,8 +41,7 @@ function cacheScope(repo: RepoRef): [owner: string, name: string] {
  * Branch head sha, creating the branch from the default branch's head when it
  * doesn't exist yet. Thread-scoped branches are minted client-side and only
  * materialize on the provider at first CMS touch — the sandbox flow forks
- * locally at clone time, and this is the sandbox-less equivalent. A conflict on
- * create means a concurrent first-touch won the race; re-read the ref it made.
+ * locally at clone time, and this is the sandbox-less equivalent.
  */
 export async function resolveOrCreateHead(
   client: RepoContentClient,
@@ -282,6 +281,8 @@ export interface DecofileDocument {
 export interface DecofileSnapshot {
   /** Branch head commit sha — the version everywhere (ETag, __draft, response). */
   sha: string;
+  /** The branch doesn't exist yet: `sha` is where it will fork from. */
+  branchMissing: boolean;
   /** Opens the merged document with the held saves laid over it (see
    * pending-blocks), as of `version` — `pendingVersion` of the head and those
    * rows. Once per response, right before streaming it. */
@@ -333,17 +334,22 @@ export async function readDecofileSnapshot(
   branch: string,
   packagePath: string | null,
   options?: {
-    /** Create the branch from the default head when it doesn't exist —
-     *  session-authenticated (editor) reads only; an anonymous draft pull of
-     *  a missing branch must keep 404ing to the published fallback. */
-    createBranchIfMissing?: boolean;
+    /** Read a branch that doesn't exist yet at the default branch's head, the
+     *  commit it will fork from — session-authenticated (editor) reads only;
+     *  an anonymous draft pull of a missing branch must keep 404ing to the
+     *  published fallback. */
+    missingReadsDefault?: boolean;
   },
 ): Promise<DecofileSnapshot> {
-  const sha = options?.createBranchIfMissing
-    ? await resolveOrCreateHead(client, branch)
-    : await requireBranchHead(client, branch);
+  const existing = options?.missingReadsDefault
+    ? await client.getBranch(branch)
+    : { sha: await requireBranchHead(client, branch) };
+  const sha =
+    existing?.sha ??
+    (await requireBranchHead(client, await client.getDefaultBranch()));
   return {
     sha,
+    branchMissing: !existing,
     open: (overlay) => openDocument(client, sha, packagePath, overlay),
   };
 }
@@ -437,7 +443,8 @@ export function streamDocument(
   doc: DecofileDocument,
   parts: {
     prefix?: string;
-    suffix?: string;
+    /** A promise holds the end of the body until it resolves. */
+    suffix?: string | Promise<string>;
     appendMembers?: string;
     signal?: AbortSignal;
   },
@@ -459,7 +466,7 @@ export function streamDocument(
       if (remaining > 0) throw new Error("decofile: merged document truncated");
       // "{}" (2 bytes) has no members to separate from.
       if (append) yield encoder.encode(`${doc.size > 2 ? "," : ""}${append}}`);
-      if (parts.suffix) yield encoder.encode(parts.suffix);
+      if (parts.suffix) yield encoder.encode(await parts.suffix);
     } finally {
       await doc.close?.();
     }

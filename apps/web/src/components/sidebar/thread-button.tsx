@@ -102,7 +102,7 @@ export function SidebarThreadButton() {
           onToggle={() => {
             if (inSettings) {
               void navigate({
-                to: "/$org/home",
+                to: "/$org/monitoring",
                 params: { org: org.slug },
                 search: { sidepanel: true, mainpanel: false },
               });

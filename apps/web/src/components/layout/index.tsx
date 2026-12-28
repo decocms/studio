@@ -14,7 +14,7 @@ import {
 } from "@decocms/ui/components/sheet.tsx";
 import { useIsMobile } from "@decocms/ui/hooks/use-mobile.ts";
 import { Panel } from "@/components/panel";
-import { OpenAppRecorder, OrgRail } from "@/components/sidebar/org-rail";
+import { OrgRail } from "@/components/sidebar/org-rail";
 import { SidebarResizeHandle } from "@/components/sidebar/sidebar-resize-handle";
 import { SidebarThreadButtonProvider } from "@/components/sidebar/thread-button";
 import { useLocalStorage } from "@/hooks/use-local-storage";
@@ -77,7 +77,6 @@ function LayoutRoot({
         <div className="app-shell-root flex flex-col h-dvh overflow-hidden">
           {notice}
           <div className="flex flex-1 flex-row min-h-0">
-            {!outsideOrg && <OpenAppRecorder />}
             {!isMobile && (outsideOrg?.rail ?? true) && <OrgRail />}
             <SidebarLayout
               ref={resize.wrapperRef}

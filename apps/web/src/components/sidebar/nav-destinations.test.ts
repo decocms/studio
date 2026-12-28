@@ -3,6 +3,7 @@ import { PROJECT_NAV_VIEW_IDS } from "@/layouts/main-panel-tabs/project-sidebar-
 import {
   NAV_DESTINATION_KEYS,
   NAV_DESTINATION_VIEW,
+  ORG_DESTINATION_KEYS,
   SETTINGS_DESTINATION,
   navDestinationKeys,
   visibleNavDestinationKeys,
@@ -11,7 +12,7 @@ import {
 /** `NavDestinationsContent` maps over `NAV_DESTINATION_KEYS`, so this constant
  *  IS the render order rather than a description of it. */
 describe("NAV_DESTINATION_KEYS", () => {
-  test("is the org's destinations, in order", () => {
+  test("is a project's destinations, in order", () => {
     expect(NAV_DESTINATION_KEYS).toEqual([
       "overview",
       "files",
@@ -26,6 +27,12 @@ describe("NAV_DESTINATION_KEYS", () => {
     for (const key of ["reports", "discover"]) {
       expect(NAV_DESTINATION_KEYS).not.toContain(key);
     }
+  });
+});
+
+describe("ORG_DESTINATION_KEYS", () => {
+  test("opens on Monitor and has no Overview", () => {
+    expect(ORG_DESTINATION_KEYS).toEqual(["monitor", "files", "plan", "tasks"]);
   });
 });
 
@@ -67,7 +74,7 @@ describe("visibleNavDestinationKeys", () => {
   /** A project's choice is its own: the org's rows stay whole. */
   test("shows every org row", () => {
     expect(visibleNavDestinationKeys(false, new Set())).toEqual([
-      ...NAV_DESTINATION_KEYS,
+      ...ORG_DESTINATION_KEYS,
     ]);
   });
 });

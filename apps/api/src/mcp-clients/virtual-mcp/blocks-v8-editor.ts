@@ -12,7 +12,7 @@
  * token (the open editor frame saves the change with the person's own session),
  * while the editor's CMS tools (`content_rpc`, `publish`, ...) are exactly what
  * a chat run must not call. No run is sent an editor app token
- * (`editorAppToken` in mcp-clients/outbound/headers.ts).
+ * (`connectionAppToken` in mcp-clients/outbound/headers.ts).
  */
 
 import { isBlocksV8Project } from "@decocms/shared/blocks-major";
