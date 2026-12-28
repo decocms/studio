@@ -41,8 +41,7 @@ function cacheScope(repo: RepoRef): [owner: string, name: string] {
  * Branch head sha, creating the branch from the default branch's head when it
  * doesn't exist yet. Thread-scoped branches are minted client-side and only
  * materialize on the provider at first CMS touch — the sandbox flow forks
- * locally at clone time, and this is the sandbox-less equivalent. A conflict on
- * create means a concurrent first-touch won the race; re-read the ref it made.
+ * locally at clone time, and this is the sandbox-less equivalent.
  */
 export async function resolveOrCreateHead(
   client: RepoContentClient,
@@ -50,13 +49,22 @@ export async function resolveOrCreateHead(
 ): Promise<string> {
   const existing = await client.getBranch(branch);
   if (existing) return existing.sha;
-  const baseSha = await requireBranchHead(
+  return createBranchAt(
     client,
-    await client.getDefaultBranch(),
+    branch,
+    await requireBranchHead(client, await client.getDefaultBranch()),
   );
+}
+
+/** Create `branch` at `sha`, or take the head a concurrent first touch gave it. */
+export async function createBranchAt(
+  client: RepoContentClient,
+  branch: string,
+  sha: string,
+): Promise<string> {
   try {
-    await client.createBranch(branch, baseSha);
-    return baseSha;
+    await client.createBranch(branch, sha);
+    return sha;
   } catch (err) {
     if (err instanceof RepoWriteConflict) {
       return requireBranchHead(client, branch);
@@ -444,7 +452,8 @@ export function streamDocument(
   doc: DecofileDocument,
   parts: {
     prefix?: string;
-    suffix?: string;
+    /** A promise holds the end of the body until it resolves. */
+    suffix?: string | Promise<string>;
     appendMembers?: string;
     signal?: AbortSignal;
   },
@@ -466,7 +475,7 @@ export function streamDocument(
       if (remaining > 0) throw new Error("decofile: merged document truncated");
       // "{}" (2 bytes) has no members to separate from.
       if (append) yield encoder.encode(`${doc.size > 2 ? "," : ""}${append}}`);
-      if (parts.suffix) yield encoder.encode(parts.suffix);
+      if (parts.suffix) yield encoder.encode(await parts.suffix);
     } finally {
       await doc.close?.();
     }

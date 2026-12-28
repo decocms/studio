@@ -73,6 +73,7 @@ import {
   repoGitRebase,
 } from "@/decofile/git-compat";
 import {
+  createBranchAt,
   DecofileTooLargeError,
   readDecofileSnapshot,
   streamDocument,
@@ -369,8 +370,9 @@ async function contentClientForScope(
 }
 
 /**
- * Create the branch an editor opened before it existed. The read doesn't wait:
- * its content is the fork point's either way.
+ * Create the branch an editor opened before it existed, at the commit its read
+ * answers. A refusal is only logged: the content opens, and the first save
+ * reports it.
  */
 async function createDraftBranch(
   c: Context<DecofileEnv>,
@@ -379,10 +381,8 @@ async function createDraftBranch(
 ): Promise<void> {
   try {
     if (!(await c.get("planHasCms"))) return;
-    await client.createBranch(c.get("decofileScope").branch, sha);
+    await createBranchAt(client, c.get("decofileScope").branch, sha);
   } catch (err) {
-    // A concurrent first touch (a save, the changes badge) created it.
-    if (err instanceof RepoWriteConflict) return;
     console.warn("decofile: could not create the draft branch", {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -509,7 +509,9 @@ export function createDecofileRoutes(
         // only — an anonymous draft pull of a missing branch keeps 404ing.
         { missingReadsDefault: !!scope.userId },
       );
-      if (snapshot.branchMissing) void createDraftBranch(c, client, snapshot);
+      const branchReady = snapshot.branchMissing
+        ? createDraftBranch(c, client, snapshot)
+        : null;
 
       const pending =
         await c.var.studioContext.storage.decofilePendingBlocks.list(scope);
@@ -557,7 +559,9 @@ export function createDecofileRoutes(
       const doc = await snapshot.open({ version, pending });
       const body = streamDocument(doc, {
         prefix: `{"version":${JSON.stringify(version)},"token":${JSON.stringify(token)},"apiHost":${JSON.stringify(requestApiHost(c))},"decofile":`,
-        suffix: "}",
+        // The site pulls the draft as soon as the editor has the token, so the
+        // body ends only once there is a branch to pull.
+        suffix: branchReady ? branchReady.then(() => "}") : "}",
         signal,
       });
       return c.body(body, 200, headers);

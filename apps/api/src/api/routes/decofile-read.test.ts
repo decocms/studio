@@ -57,7 +57,11 @@ function setup(
   blocks: Record<string, string>,
   sized = true,
   archive: () => ReadableStream<Uint8Array> | null = () => null,
-  options: { hasCms?: Promise<boolean>; draftExists?: boolean } = {},
+  options: {
+    hasCms?: Promise<boolean>;
+    draftExists?: boolean;
+    create?: () => Promise<void>;
+  } = {},
 ) {
   const calls = {
     tree: 0,
@@ -86,10 +90,9 @@ function setup(
       branch === "draft" && options.draftExists === false
         ? null
         : { sha: "a".repeat(40) },
-    // Never answers: a read must not wait for it.
-    createBranch: (branch: string, sha: string) => {
+    createBranch: async (branch: string, sha: string) => {
       calls.created.push({ branch, sha });
-      return new Promise<void>(() => {});
+      await options.create?.();
     },
     getArchive: async () => archive(),
     listDecofileEntries: async () => {
@@ -239,17 +242,48 @@ for (const cache of [true, false]) {
 describe("decofile GET of a branch that does not exist yet", () => {
   beforeEach(() => useCache(false));
 
-  it("reads the commit it will fork from, without waiting for its creation", async () => {
+  it("streams the commit it forks from while creating it, and ends once it exists", async () => {
+    const creation = Promise.withResolvers<void>();
     const { read, calls } = setup({ home: BLOCK }, true, undefined, {
       draftExists: false,
+      create: () => creation.promise,
     });
     const res = await read();
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const readChunk = async () => {
+      text += decoder.decode((await reader.read()).value);
+    };
+    while (!text.endsWith(`${BLOCK}}`)) await readChunk();
+
+    let ended = false;
+    const end = readChunk().then(() => {
+      ended = true;
+    });
+    await Bun.sleep(20);
+    expect(ended).toBe(false);
+
+    creation.resolve();
+    await end;
+    expect(JSON.parse(text)).toMatchObject({
       version: "a".repeat(40),
       decofile: { home: JSON.parse(BLOCK) },
     });
     expect(calls.created).toEqual([{ branch: "draft", sha: "a".repeat(40) }]);
+  });
+
+  it("opens the content when the branch can't be created", async () => {
+    const { read } = setup({ home: BLOCK }, true, undefined, {
+      draftExists: false,
+      create: async () => {
+        throw new Error("refused by a repository rule");
+      },
+    });
+    expect(await (await read()).json()).toMatchObject({
+      decofile: { home: JSON.parse(BLOCK) },
+    });
   });
 
   it("keeps an anonymous draft pull on the published site", async () => {
