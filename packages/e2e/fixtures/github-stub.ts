@@ -24,7 +24,7 @@
  *   GET   /repos/{o}/{r}/git/commits/{sha}            -> { message, committer, tree: { sha }, parents }
  *   GET   /repos/{o}/{r}/git/trees/{sha}[?recursive=1] -> { tree: [...], truncated } (non-recursive = direct children + subtree shas)
  *   GET   /repos/{o}/{r}/git/blobs/{sha}              -> { content, encoding }
- *   GET   /repos/{o}/{r}/contents/{path}?ref={sha}    -> { sha, content, encoding }, or [{ name, type, sha, size }] for a directory
+ *   GET   /repos/{o}/{r}/contents/{path}?ref={sha}    -> { sha, content, encoding }
  *   POST  /repos/{o}/{r}/git/blobs                    -> { sha }
  *   POST  /repos/{o}/{r}/git/trees                    -> { sha } (entry sha:null deletes; content writes a blob)
  *   POST  /repos/{o}/{r}/git/commits                  -> { sha }
@@ -230,53 +230,6 @@ function isAncestor(
   descendant: string,
 ): boolean {
   return reachableFrom(repo, descendant).has(ancestor);
-}
-
-/** GitHub returns blob byte size; the decofile cold read pre-validates on it. */
-function blobSize(repo: RepoState, blobSha: string): number {
-  return Buffer.byteLength(repo.blobs.get(blobSha) ?? "", "utf8");
-}
-
-interface ChildEntry {
-  path: string;
-  mode: string;
-  type: "blob" | "tree";
-  sha: string;
-  size?: number;
-}
-
-/** DIRECT children under `prefix`; a subdirectory becomes a `tree`, and its
- *  sha is registered so a follow-up GET can list that directory. */
-function directChildren(
-  repo: RepoState,
-  rootSha: string,
-  prefix: string,
-): ChildEntry[] {
-  const blobs: ChildEntry[] = [];
-  const subdirs = new Set<string>();
-  for (const [path, blobSha] of repo.trees.get(rootSha) ?? []) {
-    if (!path.startsWith(prefix)) continue;
-    const rel = path.slice(prefix.length);
-    const slash = rel.indexOf("/");
-    if (slash === -1) {
-      blobs.push({
-        path: rel,
-        mode: "100644",
-        type: "blob",
-        sha: blobSha,
-        size: blobSize(repo, blobSha),
-      });
-    } else {
-      subdirs.add(rel.slice(0, slash));
-    }
-  }
-  const trees = [...subdirs].map((name): ChildEntry => {
-    const childPrefix = `${prefix}${name}/`;
-    const sha = sha1(`subtree:${rootSha}:${childPrefix}`);
-    repo.subtrees.set(sha, { rootSha, prefix: childPrefix });
-    return { path: name, mode: "040000", type: "tree", sha };
-  });
-  return [...blobs, ...trees];
 }
 
 function treeOfCommit(repo: RepoState, commitSha: string): Map<string, string> {
@@ -725,6 +678,9 @@ async function handleRepos(
       notFound(res);
       return;
     }
+    // GitHub returns blob byte size; the decofile cold read pre-validates on it.
+    const blobSize = (blobSha: string): number =>
+      Buffer.byteLength(repo.blobs.get(blobSha) ?? "", "utf8");
     if (url.searchParams.get("recursive") === "1") {
       // truncateRecursive arms GitHub's cap; recursive only hits a root tree.
       if (repo.truncateRecursive) {
@@ -739,43 +695,51 @@ async function handleRepos(
           mode: "100644",
           type: "blob",
           sha: blobSha,
-          size: blobSize(repo, blobSha),
+          size: blobSize(blobSha),
         })),
       });
       return;
     }
+    // Non-recursive: DIRECT children under `prefix`; a subdir becomes a `tree`.
+    const blobEntries: Array<Record<string, unknown>> = [];
+    const subdirs = new Set<string>();
+    for (const [path, blobSha] of flat) {
+      if (!path.startsWith(prefix)) continue;
+      const rel = path.slice(prefix.length);
+      const slash = rel.indexOf("/");
+      if (slash === -1) {
+        blobEntries.push({
+          path: rel,
+          mode: "100644",
+          type: "blob",
+          sha: blobSha,
+          size: blobSize(blobSha),
+        });
+      } else {
+        subdirs.add(rel.slice(0, slash));
+      }
+    }
+    // Register each subtree sha so a follow-up GET can list that directory.
+    const treeEntries = [...subdirs].map((name) => {
+      const childPrefix = `${prefix}${name}/`;
+      const childSha = sha1(`subtree:${rootSha}:${childPrefix}`);
+      repo.subtrees.set(childSha, { rootSha, prefix: childPrefix });
+      return { path: name, mode: "040000", type: "tree", sha: childSha };
+    });
     json(res, 200, {
       sha: treeSha,
       truncated: false,
-      tree: directChildren(repo, rootSha, prefix),
+      tree: [...blobEntries, ...treeEntries],
     });
     return;
   }
 
   // GET /repos/{o}/{r}/contents/{path}?ref={sha|branch}
   if (req.method === "GET" && rest[0] === "contents" && rest.length > 1) {
+    repo.contentsReads++;
     const filePath = rest.slice(1).join("/");
     const ref = url.searchParams.get("ref") ?? repo.defaultBranch;
     const commitSha = repo.refs.get(ref) ?? ref;
-    const rootSha = repo.commits.get(commitSha)?.treeSha;
-    const children = rootSha
-      ? directChildren(repo, rootSha, `${filePath}/`)
-      : [];
-    if (children.length > 0) {
-      json(
-        res,
-        200,
-        children.map((child) => ({
-          name: child.path,
-          path: `${filePath}/${child.path}`,
-          type: child.type === "tree" ? "dir" : "file",
-          sha: child.sha,
-          size: child.size ?? 0,
-        })),
-      );
-      return;
-    }
-    repo.contentsReads++;
     const blobSha = treeOfCommit(repo, commitSha).get(filePath);
     const content = blobSha ? repo.blobs.get(blobSha) : undefined;
     if (content === undefined) {
