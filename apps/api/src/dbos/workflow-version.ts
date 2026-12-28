@@ -182,6 +182,13 @@
  * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
  * sweep's own re-offer applies the policy inside its existing step.
  *
+ * Version 26 adds a `provision` step to `channelEventWorkflow`, between
+ * `policy` and `offer`, for a batch on the number's own connection with a
+ * recent DM from a phone the policy lets through: one with no account gets
+ * its user and org there. A v25 run replayed on v26 would find `offer`
+ * recorded where `provision` now runs. v25 runs are started again under v26
+ * by the segment sweep, as for v22.
+ *
  * Version 27 makes a run wait for the files of the channel messages it
  * answers. `channelSegmentTurnWorkflow`'s `takeSegmentTurn` step may record
  * that files are on their way instead of a turn; the run then sleeps and
