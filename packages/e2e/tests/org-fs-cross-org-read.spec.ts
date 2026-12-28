@@ -14,7 +14,9 @@
  */
 
 import { signUpViaApi } from "../fixtures/auth-api";
+import { connectDevDb, setActiveOrg } from "../fixtures/db";
 import { mintMcpAccessToken } from "../fixtures/mcp-oauth";
+import { findOrgId } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
 const PRIVATE_PATH = "memory/private-note.md";
@@ -221,7 +223,7 @@ test.describe("org-fs cross-org read boundary — stale session role", () => {
    *
    * A signup-only session has `activeOrganizationId` NULL, so `role` is
    * undefined and the bypass never fires — which is why this needs an
-   * explicit set-active to reproduce.
+   * explicit active org to reproduce.
    */
   test("a non-member whose session has an active org is still denied", async ({
     playwright,
@@ -239,14 +241,13 @@ test.describe("org-fs cross-org read boundary — stale session role", () => {
     const outsider = await signUpViaApi(outsiderCtx);
 
     // What using the app does: session now has an active org, role owner.
-    const setActive = await outsiderCtx.post(
-      "/api/auth/organization/set-active",
-      { data: { organizationSlug: outsider.orgSlug } },
-    );
-    expect(
-      setActive.ok(),
-      `set-active: ${setActive.status()} ${await setActive.text().catch(() => "")}`,
-    ).toBe(true);
+    const db = await connectDevDb();
+    try {
+      const outsiderOrgId = await findOrgId(outsiderCtx, outsider.orgSlug);
+      await setActiveOrg(db, outsiderCtx, outsiderOrgId);
+    } finally {
+      await db.end();
+    }
 
     // The two paths the report targets: org memory and per-user memory.
     const orgMemory = "MEMORY.md";

@@ -620,9 +620,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       ).ok,
     ).toBe(true);
 
-    expect((await as("auth/api-key/create", { name: "mine" })).status).toBe(
-      403,
-    );
     expect(
       (
         await toolCall(
@@ -636,12 +633,14 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await as("auth/passkey/generate-register-options")).status).toBe(
       403,
     );
+    expect((await as("auth/passkey/verify-registration", {})).status).toBe(403);
+    // Not served to anyone (auth/served-routes.ts).
     for (const path of [
-      "auth/passkey/verify-registration",
+      "auth/api-key/create",
       "auth/link-social",
       "auth/change-email",
     ]) {
-      expect((await as(path, {})).status).toBe(403);
+      expect((await as(path, { name: "mine" })).status).toBe(404);
     }
     expect(
       (await as("auth/organization/create", { name: "Mine", slug: "mine-x" }))

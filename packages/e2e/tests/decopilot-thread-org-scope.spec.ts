@@ -9,7 +9,7 @@
  */
 import type { APIRequestContext } from "@playwright/test";
 import { signUpViaApi } from "../fixtures/auth-api";
-import { connectDevDb } from "../fixtures/db";
+import { connectDevDb, setActiveOrg } from "../fixtures/db";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
@@ -115,10 +115,7 @@ test("a message for another organization's thread is refused, and nothing is sto
     const otherUser = await signUpViaApi(other);
     const otherOrgId = await orgIdForSlug(db, otherUser.orgSlug);
     // With its own org active, as the app leaves a session.
-    const setActive = await other.post("/api/auth/organization/set-active", {
-      data: { organizationId: otherOrgId },
-    });
-    expect(setActive.ok()).toBe(true);
+    await setActiveOrg(db, other, otherOrgId);
     // A complete setup in its own org, so a refusal is about the thread alone.
     const own = await configureOrg(other, db, otherUser.orgSlug);
 

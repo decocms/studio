@@ -105,28 +105,14 @@ test.describe("runtime basic-usage grant", () => {
     if (!orgId) throw new Error("org A not found after signup");
 
     // A custom role with NO permissions — fully restrictive (not owner/admin,
-    // grants no tools). Better Auth's create-role only lets a creator grant
-    // permissions they hold *explicitly*, and the owner's `self: ["*"]` is not
-    // expanded for that check — so an empty permission is both what this test
-    // needs (the role must not grant the tool under test) and what create-role
-    // will accept.
+    // grants no tools): the role must not grant the tool under test.
     const roleSlug = `restricted-${Date.now()}-${Math.floor(
       Math.random() * 1e6,
     )}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      {
-        data: {
-          organizationId: orgId,
-          role: roleSlug,
-          permission: {},
-        },
-      },
-    );
-    expect(
-      createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
-    ).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: {},
+    });
 
     // A second user, invited into org A and assigned the custom role.
     const memberCtx = await newApiContext(playwright);

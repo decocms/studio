@@ -15,7 +15,7 @@
  */
 import type { APIRequestContext } from "@playwright/test";
 import { signUpViaApi } from "../fixtures/auth-api";
-import { connectDevDb } from "../fixtures/db";
+import { connectDevDb, setActiveOrg } from "../fixtures/db";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
@@ -214,11 +214,7 @@ for (const harnessId of ["claude-code", "codex"] as const) {
         const other = await signUpViaApi(intruder);
         const otherOrgId = await orgIdForSlug(db, other.orgSlug);
         // With the intruder's own org active, as the app leaves a session.
-        const setActive = await intruder.post(
-          "/api/auth/organization/set-active",
-          { data: { organizationId: otherOrgId } },
-        );
-        expect(setActive.ok()).toBe(true);
+        await setActiveOrg(db, intruder, otherOrgId);
         // Everything the route needs in the intruder's own org, so a refusal
         // can only be about the thread.
         const own = await configureOrg(intruder, db, other.orgSlug);

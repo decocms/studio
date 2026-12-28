@@ -27,11 +27,12 @@ test.describe("archived active organization", () => {
     });
     expect(created.ok()).toBe(true);
 
+    // Creating the org made it the session's active one.
     const doomedOrgId = await findOrgId(ctx, doomedSlug);
-    const setActive = await ctx.post("/api/auth/organization/set-active", {
-      data: { organizationId: doomedOrgId },
+    const session = await ctx.get("/api/auth/get-session");
+    expect(await session.json()).toMatchObject({
+      session: { activeOrganizationId: doomedOrgId },
     });
-    expect(setActive.ok()).toBe(true);
 
     await callSelfMcpTool(ctx, doomedSlug, "ORGANIZATION_DELETE", {
       id: doomedOrgId,
