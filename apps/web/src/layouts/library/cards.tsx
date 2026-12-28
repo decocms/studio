@@ -11,7 +11,7 @@
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useFileText } from "@/hooks/use-org-fs";
+import { downloadHref, useFileText } from "@/hooks/use-org-fs";
 import {
   DotsVertical,
   Download01,
@@ -146,7 +146,7 @@ export function EntryActionsMenu({
         {onShare && <ShareMenuItem onShare={onShare} t={t} />}
         {download && (
           <DropdownMenuItem asChild>
-            <a href={download.url} download={download.filename}>
+            <a href={downloadHref(download.url)} download={download.filename}>
               <Download01 size={14} />
               {t("library.cards.download")}
             </a>

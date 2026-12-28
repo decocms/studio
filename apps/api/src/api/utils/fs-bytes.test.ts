@@ -84,4 +84,81 @@ describe("fsByteResponse", () => {
     expect(png.get("content-security-policy")).toBeNull();
     expect(png.get("content-disposition")).toBeNull();
   });
+
+  describe("a Markdown file", () => {
+    const TEXT = "# Plan\n\nFirst step.\n";
+    const PERSON: Record<string, string>[] = [
+      { "sec-fetch-dest": "document" },
+      // A browser that sends no Sec-Fetch-Dest.
+      { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    ];
+    const CODE: Record<string, string>[] = [
+      {},
+      // A fetch, whatever it accepts.
+      { "sec-fetch-dest": "empty", accept: "text/html" },
+      { accept: "text/markdown, text/html, */*" },
+    ];
+
+    function open(
+      headers: Record<string, string>,
+      { url = "/", text = TEXT, downloadOnly = false } = {},
+    ) {
+      const app = new Hono();
+      app.get("/", (c) =>
+        fsByteResponse(
+          c,
+          new TextEncoder().encode(text),
+          "docs/plan.md",
+          true,
+          { downloadOnly },
+        ),
+      );
+      return app.request(url, { headers });
+    }
+
+    it("opens as a page that runs no script, outside our origin", async () => {
+      for (const headers of PERSON) {
+        const res = await open(headers);
+        expect(res.headers.get("content-type")).toBe(
+          "text/html; charset=utf-8",
+        );
+        const csp = res.headers.get("content-security-policy");
+        expect(csp).toStartWith("sandbox allow-downloads; default-src 'none'");
+        expect(csp).not.toMatch(/allow-scripts|allow-same-origin|script-src/);
+        expect(await res.text()).toContain("<p>First step.</p>");
+      }
+    });
+
+    it("stays its own text for our app and an agent", async () => {
+      for (const headers of CODE) {
+        const res = await open(headers);
+        expect(res.headers.get("content-type")).toBe("text/markdown");
+        expect(await res.text()).toBe(TEXT);
+      }
+    });
+
+    it("downloads as its own text, with the headers of a person's browser", async () => {
+      for (const how of [{ url: "/?download=1" }, { downloadOnly: true }]) {
+        const res = await open(PERSON[0]!, how);
+        expect(res.headers.get("content-disposition")).toBe("attachment");
+        expect(res.headers.get("content-type")).toBe("text/markdown");
+        expect(await res.text()).toBe(TEXT);
+      }
+    });
+
+    it("opens as text past the size a page may have", async () => {
+      const text = "a".repeat(64 * 1024);
+      const type = async (t: string) =>
+        (await open(PERSON[0]!, { text: t })).headers.get("content-type");
+      expect(await type(text)).toBe("text/html; charset=utf-8");
+      expect(await type(`${text}a`)).toBe("text/markdown");
+    });
+
+    it("tells a cache the two answers apart", async () => {
+      for (const headers of [...PERSON, ...CODE]) {
+        const res = await open(headers);
+        expect(res.headers.get("vary")).toBe("Accept, Sec-Fetch-Dest");
+      }
+    });
+  });
 });
