@@ -4,6 +4,7 @@ setupComponentTest();
 import * as realRouter from "@tanstack/react-router";
 import { render } from "@testing-library/react";
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import * as realLifecycle from "@/components/sandbox/hooks/sandbox-lifecycle-context";
 import * as realV8 from "@/hooks/use-blocks-v8-project";
 import * as realRoute from "@/hooks/use-destination-route";
 import * as realEntitlements from "@/hooks/use-entitlements";
@@ -16,12 +17,15 @@ const session = {
   mainpanel: undefined as boolean | undefined,
   blocksV8: false,
   hasCms: true,
+  /** The sandbox of the chat beside the editor. */
+  previewUrl: null as string | null,
 };
 let state = session;
 let reads: { content: unknown; schema: unknown };
 
 const modules = {
   "@tanstack/react-router": { ...realRouter },
+  "@/components/sandbox/hooks/sandbox-lifecycle-context": { ...realLifecycle },
   "@/hooks/use-blocks-v8-project": { ...realV8 },
   "@/hooks/use-destination-route": { ...realRoute },
   "@/hooks/use-entitlements": { ...realEntitlements },
@@ -38,6 +42,10 @@ afterAll(() => {
 mock.module("@tanstack/react-router", () => ({
   ...modules["@tanstack/react-router"],
   useSearch: () => ({ mainpanel: state.mainpanel }),
+}));
+mock.module("@/components/sandbox/hooks/sandbox-lifecycle-context", () => ({
+  ...modules["@/components/sandbox/hooks/sandbox-lifecycle-context"],
+  useSandboxLifecycle: () => ({ previewUrl: state.previewUrl }),
 }));
 mock.module("@/hooks/use-blocks-v8-project", () => ({
   ...modules["@/hooks/use-blocks-v8-project"],
@@ -88,7 +96,15 @@ const DRAFT = {
 };
 
 test.each(["site-editor", "content"])("reads the draft on %s", (view) => {
-  expect(readsFor({ view })).toEqual({ content: DRAFT, schema: DRAFT });
+  expect(readsFor({ view })).toEqual({
+    content: DRAFT,
+    schema: { ...DRAFT, previewUrl: null },
+  });
+});
+
+test("names the schema as the editor does beside a chat with a sandbox", () => {
+  const previewUrl = "https://sandbox.example.test";
+  expect(readsFor({ previewUrl }).schema).toEqual({ ...DRAFT, previewUrl });
 });
 
 test.each([

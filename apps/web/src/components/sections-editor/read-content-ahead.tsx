@@ -1,5 +1,6 @@
 import { useSearch } from "@tanstack/react-router";
 import { Suspense } from "react";
+import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycle-context";
 import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
 import { useActivePanelSegment } from "@/hooks/use-destination-route";
 import { useFeature } from "@/hooks/use-entitlements";
@@ -36,8 +37,11 @@ export function ReadContentAhead(draft: Draft) {
 
 function DraftReads(draft: Draft) {
   const { org } = useProjectContext();
+  // Null in a CMS session, unless the chat beside it runs a sandbox: the
+  // editor's schema query is named after that one then.
+  const { previewUrl } = useSandboxLifecycle();
   const params = { orgSlug: org.slug, ...draft };
   useDecofile(params);
-  useLiveMeta(params);
+  useLiveMeta({ ...params, previewUrl });
   return null;
 }

@@ -194,8 +194,13 @@ function VmEventsBridge({
   children: ReactNode;
 }) {
   const t = useT();
-  const { currentBranch, activeTask, setCurrentTaskBranch, isThreadLocked } =
-    useChatTask();
+  const {
+    virtualMcpId: pageProjectId,
+    currentBranch,
+    activeTask,
+    setCurrentTaskBranch,
+    isThreadLocked,
+  } = useChatTask();
   const draftKind = useViewDraftKind();
   const { data: session } = authClient.useSession();
   const userId = session?.user?.id;
@@ -376,15 +381,21 @@ function VmEventsBridge({
    * no lifecycle to fail, no claim to retry, and no card to render.
    */
   if (sessionRuntime === "cms") {
+    /** The page shows this thread's draft, not one of its own (see
+     *  {@link ProjectPanelSession}). */
+    const draftOnPage =
+      pageProjectId === virtualMcpId &&
+      !!activeTask &&
+      viewAcceptsThread(draftKind, activeTask, draftsVm?.metadata);
     return (
       <BlocksPreviewWorkspaceProvider
         resetKey={`${virtualMcpId}:${currentBranch ?? "no-branch"}:${activeTask?.id ?? ""}`}
       >
-        {currentBranch && currentBranch !== draftsBase && (
+        {draftOnPage && currentBranch && currentBranch !== draftsBase && (
           <ReadContentAhead
             virtualMcpId={virtualMcpId}
             branch={currentBranch}
-            threadId={activeTask?.id ?? null}
+            threadId={activeTask.id}
           />
         )}
         {children}
