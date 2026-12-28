@@ -5,8 +5,6 @@
  * it (AUTOMATION_TRIGGER_ADD stores params as written).
  */
 
-import type { StudioToolOutput } from "@decocms/shared/tools/tool-io";
-
 /** Which messages a trigger takes; "any" (all but the connection's own
  *  account's) only on an event that allows it (`addressed_any`). */
 export type Addressed = "addressed" | "mention_or_reply" | "any";
@@ -148,48 +146,5 @@ export function summarizeChannelParams(
     everyMessage: params?.addressed === "any",
     conversationCount: Array.isArray(ids) ? ids.length : 0,
     toStatus: typeof params?.to_status === "string" ? params.to_status : null,
-  };
-}
-
-/** One place the built-in Dex answers or doesn't: a source's event, or a
- *  connection the org set by id. */
-export interface DexChannelEntry {
-  source: string | null;
-  eventType: string | null;
-  /** A connection's name; its id when it is gone. */
-  connection: string | null;
-  /** Set by the org, not by the default. */
-  overridden: boolean;
-}
-
-/** What the card says about the built-in Dex (AUTOMATION_DEX_CHANNELS_GET):
- *  where it answers, and where the org turned it off. */
-export function summarizeDexChannels(
-  view: StudioToolOutput<"AUTOMATION_DEX_CHANNELS_GET">,
-): { on: DexChannelEntry[]; off: DexChannelEntry[] } {
-  const sources = view.sources.map((s) => ({
-    on: s.on,
-    off: s.override === false,
-    entry: {
-      source: s.source,
-      eventType: s.event_type,
-      connection: null,
-      overridden: s.override !== null,
-    },
-  }));
-  const connections = view.connections.map((c) => ({
-    on: c.on,
-    off: !c.on,
-    entry: {
-      source: c.source,
-      eventType: null,
-      connection: c.name ?? c.connection_id,
-      overridden: true,
-    },
-  }));
-  const all = [...sources, ...connections];
-  return {
-    on: all.filter((e) => e.on).map((e) => e.entry),
-    off: all.filter((e) => !e.on && e.off).map((e) => e.entry),
   };
 }
