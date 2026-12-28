@@ -58,6 +58,7 @@ import type {
 import type { DecopilotRunContext } from "./run-context";
 import { sanitizeStreamError, stringifyError } from "../stream-error";
 import { isDecopilot } from "@decocms/shared/sdk";
+import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import {
   createAgentPrepareStep,
   reconstructEnabledTools,
@@ -452,6 +453,7 @@ export async function* runDecopilotStream(
           branch: input.workspace.branch,
           cwd: input.workspace.cwd,
           workspaceKind: "repository" as const,
+          blocksV8: isBlocksV8Project(vmMetadata),
         }
       : undefined;
   const handle: AssembledEngineHandle = await runEngine({
