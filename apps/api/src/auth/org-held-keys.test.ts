@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { Permission } from "../storage/types";
 import {
   isOrgHeldKey,
   ORG_CONNECTION_KEY_PURPOSE,
@@ -33,13 +34,14 @@ describe("isOrgHeldKey", () => {
   });
 
   it("leaves a share key that runs anything else to its owner", () => {
-    for (const permissions of [
+    const wider: (Permission | null)[] = [
       { self: ["*"] },
       { self: ["CHANNELS_MESSAGE_LIST", "API_KEY_CREATE"] },
       { self: ["CHANNELS_MESSAGE_LIST"], conn_1: ["*"] },
       { "*": ["*"] },
       null,
-    ]) {
+    ];
+    for (const permissions of wider) {
       expect(isOrgHeldKey({ metadata: { channelsScope }, permissions })).toBe(
         false,
       );

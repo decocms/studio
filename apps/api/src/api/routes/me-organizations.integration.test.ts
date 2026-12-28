@@ -199,7 +199,13 @@ describe("GET /api/_me/organizations with a large membership", () => {
       ),
     ).toBe(200);
 
-    await database.db.insertInto("member").values(membership).execute();
+    await database.db
+      .insertInto("member")
+      .values({
+        ...membership,
+        createdAt: new Date(membership.createdAt).toISOString(),
+      })
+      .execute();
     expect(await status()).toBe(200);
   });
 
