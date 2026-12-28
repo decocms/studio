@@ -809,6 +809,8 @@ describe("lazy-client cross-connection read cache invalidation", () => {
 
     const badA = makeConn("conn_bad_url_a", "org_bad", "HTTP", "not a url");
     const badB = makeConn("conn_bad_url_b", "org_bad", "HTTP", "not a url");
+    const fileA = makeConn("conn_file_url_a", "org_bad", "HTTP", "file:///mcp");
+    const fileB = makeConn("conn_file_url_b", "org_bad", "HTTP", "file:///mcp");
 
     try {
       let policy = "21 days";
@@ -824,10 +826,19 @@ describe("lazy-client cross-connection read cache invalidation", () => {
 
       const clientA = createLazyClient(badA, fakeCtx, false, listCache);
       const clientB = createLazyClient(badB, fakeCtx, false, listCache);
-      await Promise.all([clientA.listTools(), clientB.listTools()]);
+      const fileClientA = createLazyClient(fileA, fakeCtx, false, listCache);
+      const fileClientB = createLazyClient(fileB, fakeCtx, false, listCache);
+      await Promise.all([
+        clientA.listTools(),
+        clientB.listTools(),
+        fileClientA.listTools(),
+        fileClientB.listTools(),
+      ]);
 
       expect(await readPolicy(clientA)).toBe("21 days");
       expect(await readPolicy(clientB)).toBe("21 days");
+      expect(await readPolicy(fileClientA)).toBe("21 days");
+      expect(await readPolicy(fileClientB)).toBe("21 days");
 
       await clientA.callTool({
         name: "set_policy",
@@ -837,9 +848,20 @@ describe("lazy-client cross-connection read cache invalidation", () => {
       // Connection A invalidates itself, while B is not aliased by an unparseable URL.
       expect(await readPolicy(clientA)).toBe("31 days");
       expect(await readPolicy(clientB)).toBe("21 days");
+
+      await fileClientA.callTool({
+        name: "set_policy",
+        arguments: { value: "41 days" },
+      });
+
+      // Parseable non-network URLs fail closed at scheme validation and are not aliased.
+      expect(await readPolicy(fileClientA)).toBe("41 days");
+      expect(await readPolicy(fileClientB)).toBe("21 days");
     } finally {
       invalidateConnectionCaches(badA.id);
       invalidateConnectionCaches(badB.id);
+      invalidateConnectionCaches(fileA.id);
+      invalidateConnectionCaches(fileB.id);
       setGlobalSettings(original);
     }
   });
