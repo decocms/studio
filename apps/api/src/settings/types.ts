@@ -338,6 +338,11 @@ export interface Settings {
    *  flag (env `MCP_APP_URL_ORIGINS`, comma separated; default
    *  https://editor.decocms.com; empty disables). Exposed via /api/config. */
   mcpAppUrlOrigins: string[];
+  /** Per first-party app id (`@decocms/shared/app-catalog`), the origins whose
+   *  connections get the caller's app token from the proxy. `plp` comes from
+   *  env `PLP_APP_ORIGINS` (comma separated; default none). The editor is not
+   *  here: only its built-in connection gets its token. */
+  appConnectionOrigins: Readonly<Record<string, readonly string[]>>;
   /** Deco Analytics READ surface base URL (e.g.
    *  https://analytics.infra.deco.cx). Read by the per-site Analytics tab's BFF
    *  proxy to fetch the tenant-scoped `/data` views. This is the read half of

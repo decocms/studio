@@ -249,6 +249,7 @@ describe("resolveRunCmsKeys", () => {
         "CMS_WRITE",
         "editor:site.read",
         "editor:draft.write",
+        "plp:read",
         "editor:settings.write",
       ]);
       for (const denied of [

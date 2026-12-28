@@ -290,6 +290,7 @@ describe("a chat run's CMS keys", () => {
     "CMS_WRITE",
     "editor:site.read",
     "editor:draft.write",
+    "plp:read",
   ];
   const never = [
     "CMS_PUBLISH",
