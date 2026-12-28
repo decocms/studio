@@ -478,8 +478,7 @@ describe("allowlisted app connections", () => {
       "product-match:operate",
     ]);
     expect(
-      allowlistedAppFor(conn("https://plp.decocms.com/mcp"), "org_1", both)
-        ?.id,
+      allowlistedAppFor(conn("https://plp.decocms.com/mcp"), "org_1", both)?.id,
     ).toBe("plp");
   });
 
