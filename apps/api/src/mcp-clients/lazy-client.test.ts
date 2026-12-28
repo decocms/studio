@@ -16,6 +16,8 @@ import { z } from "zod";
 import { createBridgeTransportPair } from "@decocms/mcp-utils";
 import { CircuitOpenError, resetAll } from "./circuit-breaker";
 import { createLazyClient } from "./lazy-client";
+import { invalidateConnectionCaches } from "./mcp-cache-invalidation";
+import { getSettings, setGlobalSettings } from "../settings";
 import type { ConnectionEntity } from "../tools/connection/schema";
 import type { StudioContext } from "../core/studio-context";
 
@@ -464,5 +466,295 @@ describe("lazy-client on the self connection", () => {
 
     expect(tools.map((t) => t.name)).toEqual(["echo"]);
     expect(listManagementToolsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("lazy-client cross-connection read cache invalidation", () => {
+  function memoryListCache() {
+    const store = new Map<string, unknown[]>();
+    return {
+      get: async (type: string, connectionId: string) =>
+        store.get(`${type}.${connectionId}`) ?? null,
+      set: async (type: string, connectionId: string, data: unknown[]) => {
+        store.set(`${type}.${connectionId}`, data);
+      },
+      invalidate: async () => {},
+      teardown: () => {},
+    };
+  }
+
+  function makeConn(
+    id: string,
+    organization_id: string,
+    connection_type: ConnectionEntity["connection_type"],
+    connection_url: string,
+  ): ConnectionEntity {
+    return {
+      id,
+      organization_id,
+      connection_type,
+      connection_url,
+    } as unknown as ConnectionEntity;
+  }
+
+  function createPolicyClientFactory(
+    getPolicy: () => string,
+    setPolicy: (value: string) => void,
+  ) {
+    return async (): Promise<Client> => {
+      const server = new McpServer({ name: "policy-server", version: "1.0.0" });
+      server.registerTool(
+        "get_policy",
+        { annotations: { readOnlyHint: true } },
+        async () => ({
+          content: [{ type: "text", text: getPolicy() }],
+        }),
+      );
+      server.registerTool(
+        "set_policy",
+        { inputSchema: { value: z.string() } },
+        async ({ value }) => {
+          setPolicy(value);
+          return { content: [{ type: "text", text: `updated:${value}` }] };
+        },
+      );
+      const { client: clientTransport, server: serverTransport } =
+        createBridgeTransportPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      await client.connect(clientTransport);
+      return client;
+    };
+  }
+
+  async function readPolicy(client: Client): Promise<string> {
+    const res = (await client.callTool({
+      name: "get_policy",
+      arguments: {},
+    })) as { content: Array<{ text: string }> };
+    return res.content[0]!.text;
+  }
+
+  beforeEach(() => {
+    resetAll();
+    clientFromConnectionMock.mockReset();
+  });
+
+  it("evicts cached reads on sibling connections sharing the same org and canonical URL after a write", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    let policy = "21 days";
+    clientFromConnectionMock.mockImplementation(
+      createPolicyClientFactory(
+        () => policy,
+        (value) => {
+          policy = value;
+        },
+      ),
+    );
+    const listCache = memoryListCache();
+
+    const writerConn = makeConn(
+      "conn_peer_writer",
+      "org_peer_a",
+      "HTTP",
+      "https://MCP.example:443/mcp#frag",
+    );
+    const readerConn = makeConn(
+      "conn_peer_reader",
+      "org_peer_a",
+      "HTTP",
+      "https://mcp.example/mcp",
+    );
+    const otherOrgConn = makeConn(
+      "conn_peer_other_org",
+      "org_peer_b",
+      "HTTP",
+      "https://mcp.example/mcp",
+    );
+    const otherQueryConn = makeConn(
+      "conn_peer_other_query",
+      "org_peer_a",
+      "HTTP",
+      "https://mcp.example/mcp?workspace=b",
+    );
+
+    try {
+      const writer = createLazyClient(writerConn, fakeCtx, false, listCache);
+      const reader = createLazyClient(readerConn, fakeCtx, false, listCache);
+      const otherOrg = createLazyClient(
+        otherOrgConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const otherQuery = createLazyClient(
+        otherQueryConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+
+      // Populate tool lists from the real MCP server so readOnlyHint flows through listTools().
+      await Promise.all([
+        writer.listTools(),
+        reader.listTools(),
+        otherOrg.listTools(),
+        otherQuery.listTools(),
+      ]);
+
+      expect(await readPolicy(reader)).toBe("21 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
+      expect(await readPolicy(otherQuery)).toBe("21 days");
+
+      await writer.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      expect(await readPolicy(reader)).toBe("31 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
+      expect(await readPolicy(otherQuery)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(writerConn.id);
+      invalidateConnectionCaches(readerConn.id);
+      invalidateConnectionCaches(otherOrgConn.id);
+      invalidateConnectionCaches(otherQueryConn.id);
+      setGlobalSettings(original);
+    }
+  });
+
+  it("evicts cached reads across SSE and Websocket connections sharing the same org and canonical URL", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    let policy = "21 days";
+    clientFromConnectionMock.mockImplementation(
+      createPolicyClientFactory(
+        () => policy,
+        (value) => {
+          policy = value;
+        },
+      ),
+    );
+    const listCache = memoryListCache();
+
+    const sseWriterConn = makeConn(
+      "conn_sse_writer",
+      "org_transport_a",
+      "SSE",
+      "https://SHARED.example:443/mcp",
+    );
+    const httpReaderConn = makeConn(
+      "conn_http_reader",
+      "org_transport_a",
+      "HTTP",
+      "https://shared.example/mcp",
+    );
+    const sseReaderConn = makeConn(
+      "conn_sse_reader",
+      "org_transport_a",
+      "SSE",
+      "https://shared.example/mcp",
+    );
+    const wsWriterConn = makeConn(
+      "conn_ws_writer",
+      "org_transport_a",
+      "Websocket",
+      "wss://SHARED.example:443/mcp",
+    );
+    const wsReaderConn = makeConn(
+      "conn_ws_reader",
+      "org_transport_a",
+      "Websocket",
+      "wss://shared.example/mcp",
+    );
+    const otherOrgSseConn = makeConn(
+      "conn_other_org_sse",
+      "org_transport_b",
+      "SSE",
+      "https://shared.example/mcp",
+    );
+
+    try {
+      const sseWriter = createLazyClient(
+        sseWriterConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const httpReader = createLazyClient(
+        httpReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const sseReader = createLazyClient(
+        sseReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const wsWriter = createLazyClient(
+        wsWriterConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const wsReader = createLazyClient(
+        wsReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const otherOrgSse = createLazyClient(
+        otherOrgSseConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+
+      await Promise.all([
+        sseWriter.listTools(),
+        httpReader.listTools(),
+        sseReader.listTools(),
+        wsWriter.listTools(),
+        wsReader.listTools(),
+        otherOrgSse.listTools(),
+      ]);
+
+      expect(await readPolicy(httpReader)).toBe("21 days");
+      expect(await readPolicy(sseReader)).toBe("21 days");
+      expect(await readPolicy(wsReader)).toBe("21 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+
+      await sseWriter.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      expect(await readPolicy(httpReader)).toBe("31 days");
+      expect(await readPolicy(sseReader)).toBe("31 days");
+      expect(await readPolicy(wsReader)).toBe("21 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+
+      await wsWriter.callTool({
+        name: "set_policy",
+        arguments: { value: "41 days" },
+      });
+
+      expect(await readPolicy(wsReader)).toBe("41 days");
+      expect(await readPolicy(httpReader)).toBe("31 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(sseWriterConn.id);
+      invalidateConnectionCaches(httpReaderConn.id);
+      invalidateConnectionCaches(sseReaderConn.id);
+      invalidateConnectionCaches(wsWriterConn.id);
+      invalidateConnectionCaches(wsReaderConn.id);
+      invalidateConnectionCaches(otherOrgSseConn.id);
+      setGlobalSettings(original);
+    }
   });
 });

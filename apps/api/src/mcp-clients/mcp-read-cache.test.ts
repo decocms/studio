@@ -408,6 +408,59 @@ describe("InMemoryMcpReadCache", () => {
     ).toEqual({ calls: 2 });
   });
 
+  test("a write refreshes reads through another connection to the same endpoint and organization", async () => {
+    const { cache } = newCache();
+    const alias = "org-a/endpoint-a";
+    let current = "21 days";
+    const read = (connectionId: string, readAlias: string) => {
+      const args = {
+        type: TOOL,
+        connectionId,
+        readAlias,
+        scope: ORG,
+        params: { name: "get_policy" },
+        fetchLive: async () => current,
+      };
+      return cache.fetch(args);
+    };
+
+    expect(await read("reader", alias)).toBe("21 days");
+    expect(await read("other-org", "org-b/endpoint-a")).toBe("21 days");
+    expect(await read("other-endpoint", "org-a/endpoint-b")).toBe("21 days");
+    current = "31 days";
+    cache.invalidate("writer", alias);
+
+    expect(await read("reader", alias)).toBe("31 days");
+    expect(await read("other-org", "org-b/endpoint-a")).toBe("21 days");
+    expect(await read("other-endpoint", "org-a/endpoint-b")).toBe("21 days");
+  });
+
+  test("a read started before a peer write cannot repopulate the invalidated cache", async () => {
+    const { cache } = newCache();
+    const alias = "org-a/endpoint-a";
+    const pending = Promise.withResolvers<string>();
+    const args = {
+      type: TOOL,
+      connectionId: "reader",
+      readAlias: alias,
+      scope: ORG,
+      params: { name: "get_policy" },
+    };
+    const beforeWrite = cache.fetch({
+      ...args,
+      fetchLive: () => pending.promise,
+    });
+    cache.invalidate("writer", alias);
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "31 days" }),
+    ).toBe("31 days");
+    pending.resolve("21 days");
+    expect(await beforeWrite).toBe("21 days");
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "41 days" }),
+    ).toBe("31 days");
+  });
+
   test("config is per-type: one type can be stale while another is fresh", async () => {
     let now = 1_000;
     const cache = new InMemoryMcpReadCache(

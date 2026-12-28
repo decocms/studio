@@ -8,6 +8,7 @@
  * non-list operation (callTool, readResource, etc.) is invoked.
  */
 
+import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { sharedJsonSchemaValidator } from "@decocms/mcp-utils";
 import { WellKnownOrgMCPId } from "@decocms/shared/sdk";
@@ -75,6 +76,20 @@ async function isReadOnlyTool(
     }
   }
   return false;
+}
+
+/**
+ * Canonicalize an endpoint URL for peer read-cache invalidation while
+ * preserving path and query semantics. Strips credentials and fragments and
+ * fails closed on unparseable values.
+ */
+function canonicalReadAliasUrl(rawUrl: string): string | undefined {
+  if (!URL.canParse(rawUrl)) return undefined;
+  const parsed = new URL(rawUrl);
+  parsed.username = "";
+  parsed.password = "";
+  parsed.hash = "";
+  return parsed.href;
 }
 
 /**
@@ -265,6 +280,24 @@ export function createLazyClient(
   const readCache = getMcpReadCache();
   const cacheReads =
     connection.connection_type !== "VIRTUAL" && !isDevConnection;
+  const hasRemoteUrlTransport =
+    connection.connection_type === "HTTP" ||
+    connection.connection_type === "SSE" ||
+    connection.connection_type === "Websocket";
+  const canonicalUrl =
+    readCache &&
+    cacheReads &&
+    hasRemoteUrlTransport &&
+    connection.organization_id &&
+    connection.connection_url
+      ? canonicalReadAliasUrl(connection.connection_url)
+      : undefined;
+  // The alias is only an eviction scope. Results stay keyed by connection ID.
+  const readAlias = canonicalUrl
+    ? createHash("sha256")
+        .update(JSON.stringify([connection.organization_id, canonicalUrl]))
+        .digest("base64url")
+    : undefined;
 
   const callToolInner: Client["callTool"] = async (
     params,
@@ -286,6 +319,7 @@ export function createLazyClient(
       const result = await readCache.fetch({
         type: "tools/call",
         connectionId: connection.id,
+        readAlias,
         scope: resolveReadCacheScope(),
         params: {
           name: toolName,
@@ -306,16 +340,17 @@ export function createLazyClient(
     const real = await getRealClient();
 
     // Any tool we can't confirm read-only is treated as a mutation: after the
-    // call, evict this connection's cached read results on every replica so the
-    // next read sees fresh data. Invalidate even on throw — a partial mutation
-    // may have landed. Only when caching is enabled (readCache present) and the
-    // connection caches reads; VIRTUAL connections route through the upstream
-    // connections' own lazy clients, which invalidate themselves.
+    // call, evict cached reads for this connection and its aliases on every
+    // replica so the next read sees fresh data. Invalidate even on throw — a
+    // partial mutation may have landed. Only when caching is enabled (readCache
+    // present) and the connection caches reads; VIRTUAL connections route
+    // through the upstream connections' own lazy clients, which invalidate
+    // themselves.
     if (readCache && cacheReads && !readOnly) {
       try {
         return await real.callTool(params, resultSchema, options);
       } finally {
-        invalidateConnectionCaches(connection.id);
+        invalidateConnectionCaches(connection.id, readAlias);
       }
     }
 
@@ -395,6 +430,7 @@ export function createLazyClient(
     const result = await readCache.fetch({
       type: "prompts/get",
       connectionId: connection.id,
+      readAlias,
       scope: resolveReadCacheScope(),
       params,
       fetchLive: async () => {
@@ -421,6 +457,7 @@ export function createLazyClient(
     const result = await readCache.fetch({
       type: "resources/read",
       connectionId: connection.id,
+      readAlias,
       scope: resolveReadCacheScope(),
       params,
       fetchLive: async () => {

@@ -113,6 +113,26 @@ interface CacheEntry {
   storedAt: number;
   bytes: number;
   connectionId: string;
+  readAlias?: string;
+}
+
+function addToIndex(index: Map<string, Set<string>>, id: string, key: string) {
+  let keys = index.get(id);
+  if (!keys) {
+    keys = new Set();
+    index.set(id, keys);
+  }
+  keys.add(key);
+}
+
+function deleteFromIndex(
+  index: Map<string, Set<string>>,
+  id: string,
+  key: string,
+) {
+  const keys = index.get(id);
+  keys?.delete(key);
+  if (keys?.size === 0) index.delete(id);
 }
 
 export class InMemoryMcpReadCache {
@@ -124,6 +144,12 @@ export class InMemoryMcpReadCache {
   private totalBytes = 0;
   // connectionId -> its keys, for an O(1) invalidate() instead of a full scan.
   private readonly byConnection = new Map<string, Set<string>>();
+  private readonly byReadAlias = new Map<string, Set<string>>();
+  private readonly pendingReads = new Set<{
+    connectionId: string;
+    readAlias?: string;
+    cacheable: boolean;
+  }>();
 
   constructor(
     private readonly config: Record<
@@ -147,11 +173,8 @@ export class InMemoryMcpReadCache {
     if (e) {
       this.store.delete(key);
       this.totalBytes -= e.bytes;
-      const forConn = this.byConnection.get(e.connectionId);
-      if (forConn) {
-        forConn.delete(key);
-        if (forConn.size === 0) this.byConnection.delete(e.connectionId);
-      }
+      deleteFromIndex(this.byConnection, e.connectionId, key);
+      if (e.readAlias) deleteFromIndex(this.byReadAlias, e.readAlias, key);
     }
   }
 
@@ -169,6 +192,7 @@ export class InMemoryMcpReadCache {
   private storeSet(
     key: string,
     connectionId: string,
+    readAlias: string | undefined,
     value: unknown,
     now: number,
     maxValueBytes: number,
@@ -197,14 +221,16 @@ export class InMemoryMcpReadCache {
       if (oldest === undefined) break;
       this.deleteKey(oldest);
     }
-    this.store.set(key, { value, storedAt: now, bytes, connectionId });
+    this.store.set(key, {
+      value,
+      storedAt: now,
+      bytes,
+      connectionId,
+      readAlias,
+    });
     this.totalBytes += bytes;
-    let forConn = this.byConnection.get(connectionId);
-    if (!forConn) {
-      forConn = new Set();
-      this.byConnection.set(connectionId, forConn);
-    }
-    forConn.add(key);
+    addToIndex(this.byConnection, connectionId, key);
+    if (readAlias) addToIndex(this.byReadAlias, readAlias, key);
   }
 
   /**
@@ -221,6 +247,8 @@ export class InMemoryMcpReadCache {
   async fetch(params: {
     type: McpReadType;
     connectionId: string;
+    /** Optional endpoint identity used only for eviction after a write. */
+    readAlias?: string;
     scope: ReadCacheScope;
     params: unknown;
     fetchLive: () => Promise<unknown>;
@@ -230,6 +258,7 @@ export class InMemoryMcpReadCache {
     const {
       type,
       connectionId,
+      readAlias,
       scope,
       params: callParams,
       fetchLive,
@@ -241,18 +270,34 @@ export class InMemoryMcpReadCache {
     const now = this.now();
     const entry = this.store.get(key);
     const age = entry ? now - entry.storedAt : Infinity;
+    const fetchAndStore = async () => {
+      const pending = { connectionId, readAlias, cacheable: true };
+      this.pendingReads.add(pending);
+      try {
+        const value = await fetchLive();
+        if (pending.cacheable && (shouldCache?.(value) ?? true)) {
+          this.storeSet(
+            key,
+            connectionId,
+            readAlias,
+            value,
+            this.now(),
+            cfg.maxValueBytes,
+          );
+        } else if (pending.cacheable) {
+          debug("NOT-CACHED (shouldCache=false)", key);
+        }
+        return value;
+      } finally {
+        this.pendingReads.delete(pending);
+      }
+    };
 
     // Miss, or stale past the hard limit: block on a live fetch.
     if (!entry || age > cfg.maxStaleMs) {
       cacheCounter.add(1, { type, outcome: "miss" });
       debug(entry ? "EXPIRED" : "MISS", key);
-      const value = await fetchLive();
-      if (shouldCache?.(value) ?? true) {
-        this.storeSet(key, connectionId, value, this.now(), cfg.maxValueBytes);
-      } else {
-        debug("NOT-CACHED (shouldCache=false)", key);
-      }
-      return value;
+      return fetchAndStore();
     }
 
     // LRU bump.
@@ -263,18 +308,8 @@ export class InMemoryMcpReadCache {
       cacheCounter.add(1, { type, outcome: "stale" });
       debug("STALE → serve + revalidate", key, `age=${age}ms`);
       this.revalidating.add(key);
-      const revalidation = fetchLive()
-        .then((value) => {
-          if (shouldCache?.(value) ?? true) {
-            this.storeSet(
-              key,
-              connectionId,
-              value,
-              this.now(),
-              cfg.maxValueBytes,
-            );
-          }
-        })
+      const revalidation = fetchAndStore()
+        .then(() => undefined)
         .catch(() => {
           // Best-effort: keep serving the existing entry until maxStaleMs.
           cacheCounter.add(1, { type, outcome: "error" });
@@ -289,11 +324,25 @@ export class InMemoryMcpReadCache {
     return entry.value;
   }
 
-  /** Drop every cached result for a connection (config/auth may have changed). */
-  invalidate(connectionId: string): void {
+  /** Evict a connection's reads and, on a write, reads through its endpoint aliases. */
+  invalidate(connectionId: string, readAlias?: string): void {
     const keys = this.byConnection.get(connectionId);
-    if (!keys) return;
-    for (const key of [...keys]) this.deleteKey(key);
+    if (keys) {
+      for (const key of [...keys]) this.deleteKey(key);
+    }
+    const aliasKeys = readAlias ? this.byReadAlias.get(readAlias) : undefined;
+    if (aliasKeys) {
+      for (const key of [...aliasKeys]) this.deleteKey(key);
+    }
+    // A pre-write fetch may finish after eviction with a stale response.
+    for (const read of this.pendingReads) {
+      if (
+        read.connectionId === connectionId ||
+        (readAlias && read.readAlias === readAlias)
+      ) {
+        read.cacheable = false;
+      }
+    }
   }
 }
 
