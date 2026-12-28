@@ -21,7 +21,6 @@ import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { UserStorage } from "../../storage/user";
 import { BOT_ROLE_TOOLS } from "@decocms/shared/tools/registry-metadata";
 import {
@@ -605,7 +604,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       db: database.db,
       storage: {
         channels,
-        organizationSettings: new OrganizationSettingsStorage(database.db),
         users: new UserStorage(database.db),
       },
       orgFs: new OrgFs(
@@ -665,9 +663,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
       INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
       VALUES ('mem-dex-source', ${DEX_ID}, ${SOURCE_ORG}, ${BOT_MEMBER_ROLE}, ${now})
     `.execute(database.db);
-    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
-      flags: { channels_enabled: true },
-    });
     channels = new ChannelsStorage(database.db);
     const created = await channels.createConnection({
       organizationId: SOURCE_ORG,
@@ -719,10 +714,6 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     const [channel, ...others] = await virtualConnections(founder.org_id);
     expect(others).toEqual([]);
     expect(channel?.virtual_origin_id).toBe(source);
-    const flags = (
-      await new OrganizationSettingsStorage(database.db).get(founder.org_id)
-    )?.flags;
-    expect(flags?.channels_enabled).toBe(true);
 
     // The chat is stored, shared, and labeled for this account alone, before
     // the source has sent it.

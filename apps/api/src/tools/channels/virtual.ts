@@ -11,7 +11,6 @@
  * organization, its connection and the key stay inside this module's types.
  */
 import { createHash } from "node:crypto";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { z } from "zod";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
@@ -95,10 +94,8 @@ export interface VirtualOrigin extends OpenedShareKey {
 }
 
 /**
- * The share key behind `key`, or null: not a valid key, not a share key (a
- * key without a well-formed narrowing would read a whole organization), or
- * one whose organization has channels turned off, as its own requests would
- * be refused.
+ * The share key behind `key`, or null: not a valid key, or not a share key
+ * (a key without a well-formed narrowing would read a whole organization).
  */
 export async function openShareKey(
   ctx: StudioContext,
@@ -112,10 +109,6 @@ export async function openShareKey(
     .object({ id: z.string().min(1) })
     .safeParse(verified.metadata.organization);
   if (!organization.success) return null;
-  const settings = await ctx.storage.organizationSettings.get(
-    organization.data.id,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
   return {
     organizationId: organization.data.id,
     scope: {

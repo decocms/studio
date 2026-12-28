@@ -42,7 +42,6 @@ import {
   ChannelsStorage,
   type InsertedMessage,
 } from "../storage/channels";
-import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   dmCutoverAt,
   dmThreadId,
@@ -1046,7 +1045,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let pumps: SegmentDebounce[];
   let pumpFails = false;
   let dexFails = false;
@@ -1072,7 +1070,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           },
         },
       },
-      storage: { channels, organizationSettings },
+      storage: { channels },
     }) as unknown as StudioContext;
 
   beforeAll(async () => {
@@ -1080,7 +1078,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
     segments = new ChannelSegmentsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
   });
 
   beforeEach(async () => {
@@ -1093,11 +1090,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     // The cutover a minute from now: a message dated past it is still
     // within the dispatcher's clock skew.
     setDmCutoverForTest(Date.now() + 60_000);
-    for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
     pumpFails = false;
     dexFails = false;
     dexMissing = false;

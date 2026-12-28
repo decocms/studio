@@ -1,8 +1,5 @@
 export const channels = {
   "channels.nav": "Channels",
-  "channels.unavailableTitle": "Channels aren't enabled",
-  "channels.unavailableDescription":
-    "Channels aren't turned on for this organization.",
   "channels.connect": "Connect a channel",
   "channels.addKey": "Add with a key",
   "channels.addKey.title": "Add a channel with a key",

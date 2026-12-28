@@ -34,7 +34,6 @@ import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
@@ -101,7 +100,6 @@ type Call = { name: string; arguments: Record<string, unknown> | undefined };
 describe("a channel added with a share key", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let users: UserStorage;
   let worker: ReturnType<typeof Bun.serve>;
   const vault = new CredentialVault("virtual-connections-test");
@@ -183,7 +181,7 @@ describe("a channel added with a share key", () => {
       boundAuth,
       vault,
       db: database.db,
-      storage: { channels, organizationSettings, users },
+      storage: { channels, users },
       orgFs: orgFsOf(orgId),
     } as unknown as StudioContext;
   }
@@ -349,13 +347,7 @@ describe("a channel added with a share key", () => {
              ('mem-receiver', ${RECEIVER_USER}, ${RECEIVER}, 'owner', ${now})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
     users = new UserStorage(database.db);
-    for (const org of [OWNER, RECEIVER]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
 
     const connect = async (org: string, source: string, externalId: string) => {
       const created = await channels.createConnection({
@@ -582,14 +574,6 @@ describe("a channel added with a share key", () => {
         },
       });
       await expect(add("own")).rejects.toThrow(refused);
-
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: false },
-      });
-      await expect(add(KEY)).rejects.toThrow(refused);
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: true },
-      });
 
       keys.set("nothing", shareKey("key_nothing", { labelValueIds: [] }));
       await expect(add("nothing")).rejects.toThrow("no conversations");
@@ -998,16 +982,6 @@ describe("a channel added with a share key", () => {
       ).toContain(whatsapp);
     });
 
-    it("reads empty while the issuing org has channels off", async () => {
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: false },
-      });
-      expect(await reads()).toEqual(empty);
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: true },
-      });
-    });
-
     it("reads empty once the key is no longer a share key", async () => {
       keys.set(KEY, {
         ...shareKey(KEY_ID, {}),
@@ -1053,20 +1027,6 @@ describe("a channel added with a share key", () => {
       ).toBe(404);
       await setVisibility("external");
       expect(await conversationIds(whatsapp)).toEqual(["client@g.us"]);
-    });
-
-    it("reads nothing in an org that has channels off", async () => {
-      await organizationSettings.upsert(RECEIVER, {
-        flags: { channels_enabled: false },
-      });
-      await expect(conversationIds(whatsapp)).rejects.toThrow("not enabled");
-      expect(
-        (await fetchFile(fileUrl(whatsapp, "client@g.us", "m-file", PHOTO)))
-          .status,
-      ).toBe(404);
-      await organizationSettings.upsert(RECEIVER, {
-        flags: { channels_enabled: true },
-      });
     });
   });
 

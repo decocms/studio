@@ -108,9 +108,6 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
         aiProviderKeys,
       },
     } as unknown as StudioContext;
-    await organizationSettings.upsert(env.orgId, {
-      flags: { channels_enabled: true },
-    });
     agentId = (
       await ctx.storage.virtualMcps.create(env.orgId, env.userId, {
         title: "channel agent",
@@ -175,7 +172,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     providers[providerKey] = previousProvider;
     setGlobalSettings(previousSettings);
     await env.close();
-  });
+  }, 60_000);
 
   /** Dex's DM automation on a chat, and its thread with the run answering
    *  `turnId` working on it. `instructionFiles`: its trigger's. */

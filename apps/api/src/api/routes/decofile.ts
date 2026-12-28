@@ -33,6 +33,7 @@ import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-ur
 import type { RepositoryBinding } from "@decocms/shared/sdk/types";
 import {
   assertSafeDecoBlockKey,
+  DRAFT_TOKEN_HEADER,
   isReservedResolverBlockKey,
   PlaintextSecretError,
   sanitizeSecretsForPersistence,
@@ -74,10 +75,11 @@ import {
 } from "@/decofile/git-compat";
 import {
   DecofileTooLargeError,
+  mergedDocSha,
   readDecofileSnapshot,
   streamDocument,
 } from "@/decofile/read-decofile";
-import { readCommittedMeta } from "@/decofile/read-meta";
+import { committedMetaKey, readCommittedMeta } from "@/decofile/read-meta";
 import { projectPackagePath } from "@/hosted/blocks-major";
 import { orgHasFeature } from "@/core/plan-feature-gate";
 import { callerMayReachProject } from "@/core/project-scope";
@@ -528,13 +530,28 @@ export function createDecofileRoutes(
         });
       }
 
+      const token = signScopeDraftToken(scope);
       const headers: Record<string, string> = {
         ETag: `"${version}"`,
         "Cache-Control": "no-store",
         "Access-Control-Allow-Origin": "*",
       };
       if (site !== undefined) headers["x-deco-draft-site"] = site;
-      if (c.req.header("if-none-match") === `"${version}"`) {
+      if (scope.userId) {
+        // The editor's browser keeps the document and asks if it changed. Its
+        // tag covers what the version doesn't, such as the project's path. When
+        // the fields around the decofile change, bump MERGED_DOC_FORMAT.
+        const tag = mergedDocSha(version, scope.packagePath, "doc");
+        headers.ETag = `"${tag}"`;
+        headers["Cache-Control"] = "private, no-cache";
+        headers[DRAFT_TOKEN_HEADER] = token;
+      }
+      // The edge weakens the tag of a response it compresses (`W/"…"`).
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      // An open editor asks with the version: has the draft moved?
+      if (known === headers.ETag || known === `"${version}"`) {
+        // The site may pull with this answer's token: see the body's end below.
+        await branchReady;
         return c.body(null, 304, headers);
       }
       headers["content-type"] = "application/json";
@@ -559,7 +576,6 @@ export function createDecofileRoutes(
         });
         return c.body(body, 200, headers);
       }
-      const token = signScopeDraftToken(scope);
       const doc = await snapshot.open({ version, pending });
       const body = streamDocument(doc, {
         prefix: `{"version":${JSON.stringify(version)},"token":${JSON.stringify(token)},"apiHost":${JSON.stringify(requestApiHost(c))},"decofile":`,
@@ -581,24 +597,29 @@ export function createDecofileRoutes(
       : ".deco/meta.gen.json";
     try {
       const client = await contentClientForScope(c);
-      /** The thread branch may not be materialized on GitHub yet (it forks
-       *  from default at first CMS touch), so fall back to the default branch —
-       *  meta.gen.json is a code artifact the CMS never edits, so the default's
-       *  copy is the schema the forked branch would carry anyway. */
-      let text = await readCommittedMeta(client, scope.branch, metaPath);
-      if (text === null) {
-        const defaultBranch = await client.getDefaultBranch();
-        if (defaultBranch !== scope.branch) {
-          text = await readCommittedMeta(client, defaultBranch, metaPath);
-        }
-      }
-      if (text === null) {
-        return c.json({ error: "meta.gen.json not committed" }, 404);
-      }
-      return c.body(text, 200, {
-        "content-type": "application/json",
-        "Cache-Control": "no-store",
+      /** The thread branch may not be materialized on GitHub yet: it forks
+       *  from default at first CMS touch, with the schema default has. A branch
+       *  that exists without one is not looked up twice: the client reads the
+       *  deployed site's schema then. */
+      const head =
+        (await client.getBranch(scope.branch)) ??
+        (await client.getBranch(await client.getDefaultBranch()));
+      const absent = { error: "meta.gen.json not committed" };
+      if (!head) return c.json(absent, 404);
+      // The browser keeps the schema and asks whether it changed.
+      const headers = {
+        ETag: `"${committedMetaKey(head.sha, metaPath)}"`,
+        "Cache-Control": "private, no-cache",
         "Access-Control-Allow-Origin": "*",
+      };
+      // The edge weakens the tag of a response it compresses (`W/"…"`).
+      const known = c.req.header("if-none-match")?.replace(/^W\//, "");
+      if (known === headers.ETag) return c.body(null, 304, headers);
+      const text = await readCommittedMeta(client, head.sha, metaPath);
+      if (text === null) return c.json(absent, 404);
+      return c.body(text, 200, {
+        ...headers,
+        "content-type": "application/json",
       });
     } catch (err) {
       return errorResponse(c, err);

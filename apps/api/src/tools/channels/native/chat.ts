@@ -35,7 +35,7 @@ import type {
   ChannelMessage,
   InsertedMessage,
 } from "@/storage/channels";
-import type { ActionInventory, ActionSpec } from "../action-binding";
+import type { ActionInventory, ActionSpec, FileArg } from "../action-binding";
 import {
   type ChannelPolicy,
   emailAtDomains,
@@ -69,6 +69,7 @@ import {
   authorizeUrl,
   botAck,
   type BotPost,
+  botImagePost,
   botPost,
   botRoomAllMatch,
   botThread,
@@ -1336,6 +1337,18 @@ const Thread = z
     "`main` or a thread: a message's `thread_id` (`thread:<id>`) or the thread's id.",
   );
 
+const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
+/** An image the bot posts, as deco.chat's \`POST .../image\` takes it (≤ 5 MB). */
+const CHAT_IMAGE: FileArg = {
+  path: "image_path",
+  data: "image",
+  type: "image_type",
+  types: CHAT_IMAGE_TYPES,
+  kinds: "a JPEG, PNG or WebP image",
+  maxBytes: 5 * 1024 * 1024,
+};
+
 const inRoom = (args: readonly string[], share?: readonly string[]) => ({
   scope: "channels:send" as const,
   conversation: { arg: "conversation_id", shape: ROOM_ID },
@@ -1493,32 +1506,61 @@ const ACTIONS: Record<string, ChatAction> = {
     },
   ),
   send_message: action(
-    inRoom(
-      ["text", "thread", "reply_to", "client_id"],
-      ["text", "thread", "reply_to"],
-    ),
-    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes where that line is. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. Returns the line's message id. deco.chat takes about 30 lines a minute from a bot.`,
+    {
+      ...inRoom(
+        ["text", "thread", "reply_to", "client_id"],
+        ["text", "thread", "reply_to"],
+      ),
+      file: CHAT_IMAGE,
+    },
+    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes where that line is. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. To post an image (a screenshot, a chart), save it in the organization's home folder and pass its path as \`image_path\` (\`/app/org/home/<path>\`): a JPEG, PNG or WebP of at most 5 MB, with \`text\` as its caption (then optional). Returns the line's message id. deco.chat takes about 30 lines a minute from a bot.`,
     z
       .object({
         conversation_id: Room,
-        text: z.string().min(1).max(MAX_TEXT),
+        text: z.string().min(1).max(MAX_TEXT).optional(),
         thread: Thread.optional(),
         reply_to: LineId.optional(),
         client_id: z
           .string()
           .regex(/^[\w-]{8,64}$/)
           .optional(),
+        // Filled by Studio from `image_path` (`withSentFile`), never by the caller.
+        image: z.string().min(1).optional(),
+        image_type: z.enum(CHAT_IMAGE_TYPES).optional(),
       })
-      .strict(),
+      .strict()
+      .refine((a) => a.text !== undefined || a.image !== undefined, {
+        message: "send_message needs `text`, `image_path` or both.",
+      })
+      .refine((a) => (a.image === undefined) === (a.image_type === undefined), {
+        message: "An image needs its type.",
+      }),
     async (ctx, target, args) => {
       const bot = botOf(await credentialOf(ctx, target));
       const thread = args.thread?.replace(/^thread:/, "");
-      const posted = await botPost(bot, args.conversation_id, {
-        text: args.text,
+      const where = {
         ...(thread ? { thread } : {}),
         ...(args.reply_to ? { reply_to: Number(args.reply_to) } : {}),
         ...(args.client_id ? { client_id: args.client_id } : {}),
-      });
+      };
+      const posted =
+        args.image !== undefined && args.image_type !== undefined
+          ? await botImagePost(
+              bot,
+              args.conversation_id,
+              {
+                bytes: new Uint8Array(Buffer.from(args.image, "base64")),
+                type: args.image_type,
+              },
+              {
+                ...(args.text !== undefined ? { text: args.text } : {}),
+                ...where,
+              },
+            )
+          : await botPost(bot, args.conversation_id, {
+              text: args.text ?? "",
+              ...where,
+            });
       return {
         ok: true,
         id: posted.id,

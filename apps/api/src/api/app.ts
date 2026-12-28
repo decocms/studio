@@ -86,6 +86,7 @@ import { endTime, startTime, timing } from "hono/timing";
 import { auth, authOrganizationApi } from "../auth";
 import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
+import { isServedAuthRoute } from "../auth/served-routes";
 import {
   ContextFactory,
   createStudioContextFactory,
@@ -117,11 +118,7 @@ import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
-import {
-  ADMIN_API_PREFIX,
-  createAdminRoutes,
-  fenceRawAdminSurface,
-} from "./routes/admin";
+import { ADMIN_API_PREFIX, createAdminRoutes } from "./routes/admin";
 import {
   fenceListInvitations,
   serveFullOrganization,
@@ -1753,10 +1750,12 @@ export async function createApp(options: CreateAppOptions = {}) {
   );
   app.route("/api/auth/custom", authRoutes);
 
-  // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
-  // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
-  // why this must exist whenever deploymentAdminUserIds does.
-  app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  // Only the Better Auth routes Studio uses (auth/served-routes.ts) get past
+  // this. Keep it ahead of every handler that passes the request to the library.
+  app.use("/api/auth/*", async (c, next) => {
+    if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
+    return next();
+  });
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
     "/api/auth/organization/get-full-organization",

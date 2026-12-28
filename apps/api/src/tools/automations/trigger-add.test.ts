@@ -140,7 +140,6 @@ describe("AUTOMATION_TRIGGER_ADD github_pull_request", () => {
 function channelContext(
   opts: {
     canRead?: boolean;
-    channelsEnabled?: boolean;
     /** Connection id → its organization; missing means not found. */
     connections?: Record<string, string>;
     conversations?: string[];
@@ -200,11 +199,6 @@ function channelContext(
           opts.jiraConnection && opts.jiraConnection === connectionId
             ? { connectionId }
             : null,
-      },
-      organizationSettings: {
-        get: async () => ({
-          flags: { channels_enabled: opts.channelsEnabled ?? true },
-        }),
       },
       channels: {
         connectionById: async (id: string) =>
@@ -312,15 +306,41 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       await expect(
         add(ctx, { event_type: event, params: { conversation: "no" } }),
       ).rejects.toThrow(/Invalid params for .*: conversation/);
-      // The bot's own messages can't be told apart yet, conversation or not.
-      await expect(
-        add(ctx, {
-          event_type: event,
-          params: { conversation: false, addressed: "any" },
-        }),
-      ).rejects.toThrow(/can't take every message yet/);
       expect(added).toHaveLength(1);
     }
+  });
+
+  it("takes addressed any on a Jira comment, conversation on or off, and refuses it on a chat message", async () => {
+    const jira = eventContext("jira");
+    await add(jira.ctx, {
+      event_type: "comment_created",
+      params: { addressed: "any" },
+    });
+    await add(jira.ctx, {
+      event_type: "comment_created",
+      params: { conversation: false, addressed: "any" },
+    });
+    expect(jira.added).toEqual([
+      expect.objectContaining({
+        event_type: "comment_created",
+        params: '{"addressed":"any","conversation":true}',
+      }),
+      expect.objectContaining({
+        event_type: "comment_created",
+        params: '{"conversation":false,"addressed":"any"}',
+      }),
+    ]);
+    // A chat group's bot can't be told apart by its id: never every message.
+    const chat = eventContext("whatsapp");
+    for (const conversation of [true, false]) {
+      await expect(
+        add(chat.ctx, {
+          event_type: "message",
+          params: { conversation, addressed: "any" },
+        }),
+      ).rejects.toThrow(/message can't take every message \(addressed any\)/);
+    }
+    expect(chat.added).toHaveLength(0);
   });
 
   it("refuses an event the connection's provider doesn't declare", async () => {
@@ -354,9 +374,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
         params: { connection_ids: ["chan_2"] },
       }),
     ).rejects.toThrow(/Invalid params for comment_created/);
-    await expect(
-      add(ctx, { event_type: "comment_created", params: { addressed: "any" } }),
-    ).rejects.toThrow(/can't take every message yet/);
     await expect(
       add(ctx, { event_type: "issue_created", params: { conversation: true } }),
     ).rejects.toThrow(/carries no conversation/);
@@ -462,7 +479,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       ],
       [{ connections: {} }, /Channel connection chan_1 not found/],
       [{ canRead: false }, /can't read channel messages/],
-      [{ channelsEnabled: false }, /Channels are not enabled/],
     ] as const) {
       const { ctx, added } = eventContext("whatsapp", opts);
       await expect(add(ctx, { event_type: "message" })).rejects.toThrow(error);

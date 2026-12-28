@@ -60,6 +60,15 @@ describe("conversationParams", () => {
     });
   });
 
+  it("writes addressed any", () => {
+    expect(
+      conversationParams({
+        ...DEFAULT_CHANNEL_TRIGGER_SETTINGS,
+        addressed: "any",
+      }),
+    ).toEqual({ ok: true, params: { conversation: true, addressed: "any" } });
+  });
+
   it("raises the debounce cap with a longer wait", () => {
     const result = conversationParams({
       ...DEFAULT_CHANNEL_TRIGGER_SETTINGS,
@@ -121,15 +130,21 @@ describe("summarizeChannelParams", () => {
     ).toEqual({
       conversation: true,
       mentionsOnly: true,
+      everyMessage: false,
       conversationCount: 2,
       toStatus: null,
     });
     expect(summarizeChannelParams(null)).toEqual({
       conversation: false,
       mentionsOnly: false,
+      everyMessage: false,
       conversationCount: 0,
       toStatus: null,
     });
+    expect(
+      summarizeChannelParams({ conversation: false, addressed: "any" })
+        .everyMessage,
+    ).toBe(true);
     expect(
       summarizeChannelParams({
         to_status: "Doing",

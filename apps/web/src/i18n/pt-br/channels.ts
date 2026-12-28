@@ -2,9 +2,6 @@ import type { channels as channelsEn } from "../en/channels.ts";
 
 export const channels = {
   "channels.nav": "Canais",
-  "channels.unavailableTitle": "Canais não estão ativados",
-  "channels.unavailableDescription":
-    "Canais não estão ligados para esta organização.",
   "channels.connect": "Conectar um canal",
   "channels.addKey": "Adicionar com uma chave",
   "channels.addKey.title": "Adicionar um canal com uma chave",

@@ -8,7 +8,6 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import { type ChannelEvent, ChannelsStorage } from "./channels";
-import { OrganizationSettingsStorage } from "./organization-settings";
 
 describe("ChannelsStorage", () => {
   let database: StudioDatabase;
@@ -166,9 +165,6 @@ describe("ChannelsStorage", () => {
     });
 
     test("has nothing in the hub: no sync, no admin link, no token", async () => {
-      await new OrganizationSettingsStorage(database.db).upsert(orgId, {
-        flags: { channels_enabled: true },
-      });
       const hub = await connect();
       await channels.setSourceLink(orgId, hub.connection.id, "admin");
       const { id } = await native(orgId);

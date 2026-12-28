@@ -40,7 +40,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
       ...over,
     });
@@ -76,7 +76,7 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(connection).toMatchObject({
       organization_id: ORG,
       source: "jira",
-      external_id: "example.atlassian.net",
+      external_id: "acc-bot",
       name: "example.atlassian.net",
       kind: "api_token",
       created_by: "user_1",
@@ -152,6 +152,20 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(await jira.listWithBoardsIds()).toEqual([own.id]);
   });
 
+  it("lists every connected site for the channel sweeps, but a deleted org's", async () => {
+    const own = await save();
+    const other = await save({ organizationId: OTHER_ORG });
+    expect((await jira.listChannelIds()).sort()).toEqual(
+      [own.id, other.id].sort(),
+    );
+    await database.db
+      .updateTable("organization")
+      .set({ metadata: JSON.stringify({ archived: true }) })
+      .where("id", "=", OTHER_ORG)
+      .execute();
+    expect(await jira.listChannelIds()).toEqual([own.id]);
+  });
+
   it("makes the webhook's signing secret once, and reads it back", async () => {
     const saved = await save();
     expect(await jira.getWebhookSigningSecret(saved.id)).toBeNull();
@@ -167,8 +181,8 @@ describe("JiraIntegrationStorage and its channel connection", () => {
     expect(
       (await connections()).map((c) => [c.organization_id, c.external_id]),
     ).toEqual([
-      [ORG, "example.atlassian.net"],
-      [OTHER_ORG, "example.atlassian.net"],
+      [ORG, "acc-bot"],
+      [OTHER_ORG, "acc-bot"],
     ]);
   });
 

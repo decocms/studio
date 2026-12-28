@@ -24,7 +24,6 @@ import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
-import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   ingestInBatches,
   ingestJiraIssue,
@@ -192,7 +191,7 @@ describe("Jira issue → channel (real Postgres)", () => {
       siteUrl: SITE,
       email: "bot@example.com",
       apiToken: "token",
-      externalId: "example.atlassian.net",
+      externalId: "acc-bot",
       createdBy: "user_1",
     });
     integrationId = integration.id;
@@ -205,9 +204,6 @@ describe("Jira issue → channel (real Postgres)", () => {
     await channels.ensureConversation(ORG, connectionId, {
       id: "board:43",
       kind: "unknown",
-    });
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
     });
     jira = fakeJira();
     globalThis.fetch = jira.fetchMock as unknown as typeof fetch;
@@ -314,6 +310,45 @@ describe("Jira issue → channel (real Postgres)", () => {
       "acc-bea",
       "acc-bot",
       "acc-cid",
+    ]);
+  });
+
+  it("addresses a comment that mentions the connection's account", async () => {
+    await database.db
+      .updateTable("channels.connections")
+      .set({ external_id: "acc-ana" })
+      .where("id", "=", connectionId)
+      .execute();
+    expect((await run()).status).toBe("done");
+    const addressed = await database.db
+      .selectFrom("channels.messages")
+      .select(["conversation_id", "external_id", "addressed_connection_id"])
+      .where("connection_id", "=", connectionId)
+      .where("addressed", "=", true)
+      .orderBy("conversation_id")
+      .execute();
+    expect(addressed).toEqual(
+      ["board:42", "board:43"].map((conversation_id) => ({
+        conversation_id,
+        external_id: "comment:40001",
+        addressed_connection_id: connectionId,
+      })),
+    );
+  });
+
+  it("addresses no comment that doesn't mention the connection's account", async () => {
+    expect((await run()).status).toBe("done");
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "addressed"])
+      .where("connection_id", "=", connectionId)
+      .where("conversation_id", "=", "board:42")
+      .where("kind", "=", "comment")
+      .orderBy("external_id")
+      .execute();
+    expect(rows).toEqual([
+      { external_id: "comment:40001", addressed: false },
+      { external_id: "comment:40002", addressed: false },
     ]);
   });
 
@@ -428,18 +463,6 @@ describe("Jira issue → channel (real Postgres)", () => {
       "board:42": ISSUE_MESSAGES,
       "board:43": ISSUE_MESSAGES,
     });
-  });
-
-  it("ingests nothing for an org without channels on", async () => {
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: false },
-    });
-    expect(await run()).toEqual({
-      status: "skipped",
-      reason: "channels not enabled",
-    });
-    expect(await threads()).toEqual({});
-    expect(jira.calls).toEqual([]);
   });
 
   it("writes nothing for a blocked org, as a worker's post isn't taken", async () => {

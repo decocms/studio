@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { type Kysely, sql } from "kysely";
 import type { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "./channels";
@@ -19,7 +20,7 @@ export interface JiraIssueLink {
  * are that connection's board conversations (`board:<id>`).
  */
 
-/** The site's channel account id: its host, as migration 301 writes it. */
+/** The site's host, which names its connection. */
 function siteHost(siteUrl: string): string {
   return new URL(siteUrl).host.toLowerCase();
 }
@@ -72,9 +73,11 @@ export class JiraIntegrationStorage {
   /**
    * A Jira site connected as a channel: its validated credential on the
    * org's integration, created, or updated in place when the integration is
-   * that same site (its boards stay). Its connection is the one the integration has, else a
-   * new one named `externalId`. Another site already connected is refused:
-   * an org has one integration (`UNIQUE (organization_id)`).
+   * that same site (its boards stay). Its connection is the one the
+   * integration has, else a new one; its `external_id` becomes the
+   * credential's account (`externalId`, from `/myself`). Another site already
+   * connected is refused: an org has one integration
+   * (`UNIQUE (organization_id)`).
    */
   async connectSite(params: {
     organizationId: string;
@@ -115,6 +118,12 @@ export class JiraIntegrationStorage {
             },
           )
         ).id;
+      await trx
+        .updateTable("channels.connections")
+        .set({ external_id: params.externalId, updated_at: new Date() })
+        .where("organization_id", "=", params.organizationId)
+        .where("id", "=", connectionId)
+        .execute();
       const values = {
         site_url: params.siteUrl,
         email: params.email,
@@ -156,26 +165,18 @@ export class JiraIntegrationStorage {
   }
 
   /**
-   * Ids of the integrations with a channel connection in an org with
-   * `channels_enabled`: the channel sweeps' work list (ids, as
-   * `listWithBoardsIds`).
+   * Ids of the integrations with a channel connection: the channel sweeps'
+   * work list (ids, as `listWithBoardsIds`). A deleted org's are left out.
    */
   async listChannelIds(): Promise<string[]> {
     const rows = await this.db
       .selectFrom("org_jira_integrations as j")
-      .innerJoin(
-        "organization_settings",
-        "organization_settings.organizationId",
-        "j.organization_id",
-      )
-      .select("j.id")
+      .innerJoin("organization as o", "o.id", "j.organization_id")
+      .select(["j.id", "o.metadata"])
       .where("j.connection_id", "is not", null)
-      .where(
-        sql<boolean>`organization_settings.flags ->> 'channels_enabled' = 'true'`,
-      )
       .orderBy("j.created_at", "asc")
       .execute();
-    return rows.map((row) => row.id);
+    return rows.filter((row) => !isOrgArchived(row)).map((row) => row.id);
   }
 
   /** Also deletes its channel connection, which can't act without it. */

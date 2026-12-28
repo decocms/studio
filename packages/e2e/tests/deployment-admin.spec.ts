@@ -27,7 +27,7 @@
  */
 import type { APIRequestContext } from "@playwright/test";
 import type { Client } from "pg";
-import { connectDevDb } from "../fixtures/db";
+import { connectDevDb, setActiveOrg } from "../fixtures/db";
 import { signUpViaApi, TEST_PASSWORD } from "../fixtures/auth-api";
 import { expect, getE2EAppOrigin, newApiContext, test } from "../fixtures/test";
 
@@ -158,7 +158,7 @@ test.describe("/api/_admin/*", () => {
     await ctx.dispose();
   });
 
-  test("the raw better-auth admin surface is fenced off", async ({
+  test("the raw better-auth admin surface isn't served", async ({
     playwright,
   }) => {
     // An allowlisted, verified admin must NOT be able to reach the raw admin
@@ -167,17 +167,16 @@ test.describe("/api/_admin/*", () => {
     const adminCtx = await newApiContext(playwright);
     const admin = await ensureDeploymentAdmin(adminCtx);
     await verifyDeploymentAdmin(db, admin.userId);
-    // Establish the threat precondition the fence exists for: the admin id is
-    // actually IN adminUserIds (granted on this /me pass), so the probes below
-    // prove the fence blocks a GRANTED id, not just an unknown one.
+    // The admin id is actually IN adminUserIds (granted on this /me pass), so
+    // the probes below cover a GRANTED id, not just an unknown one.
     const me = await adminCtx.get("/api/_admin/me");
     expect(me.status()).toBe(200);
 
     // Cover a representative spread of the admin plugin (mixed methods): a
-    // path- or method-specific refactor of the fence could pass a single-route
-    // check while reopening the others. impersonate-user matters most — it's
-    // the one that would bypass the audited /api/_admin/impersonate wrapper.
-    const fenced: Array<{ path: string; method: "get" | "post" }> = [
+    // path- or method-specific change could pass a single-route check while
+    // reopening the others. impersonate-user matters most — it's the one that
+    // would bypass the audited /api/_admin/impersonate wrapper.
+    const closed: Array<{ path: string; method: "get" | "post" }> = [
       { path: "set-role", method: "post" },
       { path: "set-user-password", method: "post" },
       { path: "create-user", method: "post" },
@@ -187,13 +186,13 @@ test.describe("/api/_admin/*", () => {
       { path: "impersonate-user", method: "post" },
       { path: "list-users", method: "get" },
     ];
-    for (const { path, method } of fenced) {
+    for (const { path, method } of closed) {
       const url = `/api/auth/admin/${path}`;
       const res =
         method === "get" ? await adminCtx.get(url) : await adminCtx.post(url);
       expect(
         res.status(),
-        `${method.toUpperCase()} ${path} must be fenced`,
+        `${method.toUpperCase()} ${path} must not be served`,
       ).toBe(404);
     }
     await adminCtx.dispose();
@@ -329,7 +328,7 @@ test.describe("/api/_admin/*", () => {
     expect(impersonatedBody.session.impersonatedBy).toBe(admin.userId);
 
     // The endpoint the AccountPopover's "Stop impersonation" button calls —
-    // still reachable despite the /api/auth/admin/* fence.
+    // the one route served under /api/auth/admin/.
     const stopRes = await adminCtx.post("/api/auth/admin/stop-impersonating");
     expect(stopRes.ok()).toBe(true);
 
@@ -1036,10 +1035,7 @@ test.describe("/api/_admin/*", () => {
 
     // The enforcement middleware reads the org off the session, so make this
     // session's active org the one we're about to enforce.
-    const setActive = await adminCtx.post("/api/auth/organization/set-active", {
-      data: { organizationId: orgId },
-    });
-    expect(setActive.ok()).toBe(true);
+    await setActiveOrg(db, adminCtx, orgId);
 
     await db.query(
       `DELETE FROM "org_sso_config" WHERE "organization_id" = $1`,

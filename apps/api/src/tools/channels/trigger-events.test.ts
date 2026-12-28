@@ -158,9 +158,6 @@ function listContext(connections: Partial<ChannelConnection>[]) {
     organization: { id: ORG, slug: "org-1" },
     access: { check: async () => {} },
     storage: {
-      organizationSettings: {
-        get: async () => ({ flags: { channels_enabled: true } }),
-      },
       channels: {
         listConnections: async (org: string, scope: unknown) => {
           scopes.push(scope);
@@ -187,11 +184,12 @@ describe("CHANNELS_EVENT_LIST", () => {
         e.label,
         e.conversational,
         e.conversation_optional,
+        e.addressed_any,
       ]),
     ).toEqual([
-      ["comment_created", "New comment", true, true],
-      ["issue_created", "Issue created", false, false],
-      ["issue_transitioned", "Issue moved to a status", false, false],
+      ["comment_created", "New comment", true, true, true],
+      ["issue_created", "Issue created", false, false, false],
+      ["issue_transitioned", "Issue moved to a status", false, false, false],
     ]);
     const message = events[0]?.params_schema as {
       properties: Record<string, unknown>;

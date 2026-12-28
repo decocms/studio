@@ -453,6 +453,19 @@ export function isEditorConnectionFor(
 }
 
 /**
+ * Whether `ctx` runs a chat's model: a sandbox run's key (bound to its
+ * thread) or an in-process run (`dispatch-run` sets `metadata.threadId`).
+ * Chat runs get no editor app token (decision of 2026-12-05): a Blocks v8
+ * chat reaches the editor only for `edit_open_draft`, which needs none, and
+ * the open editor frame saves the change with the person's own session.
+ */
+export function isChatRunContext(
+  ctx: Pick<StudioContext, "auth" | "metadata">,
+): boolean {
+  return !!ctx.auth.boundThreadId || !!ctx.metadata?.threadId;
+}
+
+/**
  * The first-party app whose allowlisted origin (`appConnectionOrigins`)
  * `connection` points at, when the connection belongs to the org this request
  * acts in; null otherwise. Only https origins count (http for localhost dev).
@@ -529,6 +542,8 @@ export async function connectionAppToken(
         settings.appConnectionOrigins,
       );
   if (!app) return null;
+  // The editor's token never goes to a chat run (see isChatRunContext).
+  if (app.id === EDITOR_APP.id && isChatRunContext(ctx)) return null;
   const organizationId = connection.organization_id;
   const key = appTokenCacheKey(ctx, app.id, organizationId);
   const now = Date.now();

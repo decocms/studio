@@ -21,7 +21,6 @@ import {
   ChannelClaimNeedsCodeError,
 } from "../../storage/channel-accounts";
 import { ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import { PermissionRequestStorage } from "../../storage/permission-requests";
 import { DM_SOURCE_CONNECTION_ENV } from "../../tools/channel-accounts/dm-channel";
 import { createApp } from "../app";
@@ -375,9 +374,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     // Dex in it: where the provisioned org's DM channel comes from, and
     // what codes are sent through.
     await addMember(DEX_ID, SOURCE_ORG, BOT_MEMBER_ROLE);
-    await new OrganizationSettingsStorage(database.db).upsert(SOURCE_ORG, {
-      flags: { channels_enabled: true },
-    });
     const channels = new ChannelsStorage(database.db);
     const created = await channels.createConnection({
       organizationId: SOURCE_ORG,
@@ -620,9 +616,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       ).ok,
     ).toBe(true);
 
-    expect((await as("auth/api-key/create", { name: "mine" })).status).toBe(
-      403,
-    );
     expect(
       (
         await toolCall(
@@ -636,12 +629,14 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await as("auth/passkey/generate-register-options")).status).toBe(
       403,
     );
+    expect((await as("auth/passkey/verify-registration", {})).status).toBe(403);
+    // Not served to anyone (auth/served-routes.ts).
     for (const path of [
-      "auth/passkey/verify-registration",
+      "auth/api-key/create",
       "auth/link-social",
       "auth/change-email",
     ]) {
-      expect((await as(path, {})).status).toBe(403);
+      expect((await as(path, { name: "mine" })).status).toBe(404);
     }
     expect(
       (await as("auth/organization/create", { name: "Mine", slug: "mine-x" }))

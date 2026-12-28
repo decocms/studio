@@ -1,4 +1,3 @@
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
@@ -275,15 +274,11 @@ export function readScopeOf(ctx: StudioContext): ShareScope | null {
     : { labelValueIds: [], canSend: false };
 }
 
-/** Access first, then the product flag: the flag never widens access. */
+/** Every organization has channels: the caller's access is the only gate. */
 async function channelsOrg(ctx: StudioContext) {
   requireAuth(ctx);
   const org = requireOrganization(ctx);
   await ctx.access.check();
-  const settings = await ctx.storage.organizationSettings.get(org.id);
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-    throw new Error("Channels are not enabled for this organization");
-  }
   return org;
 }
 
@@ -2298,7 +2293,7 @@ export const CHANNELS_ACTION_CALL = defineTool({
 export const CHANNELS_EVENT_LIST = defineTool({
   name: "CHANNELS_EVENT_LIST",
   description:
-    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation; `conversation_optional`: it may be turned off, one run per event), and the JSON schema of the `params` that narrow it. An event that isn't conversational starts one run per event.",
+    "List the events a channel connection emits, which a channel_trigger (AUTOMATION_TRIGGER_ADD) starts on: each one's `type` (the trigger's `event_type`), what it is, whether it carries a conversation (`conversational`: its trigger takes `params.conversation`, on by default, and runs one chat per segment of a conversation; `conversation_optional`: it may be turned off, one run per event; `addressed_any`: its `params.addressed` may be \"any\", every event but the connection's own account's), and the JSON schema of the `params` that narrow it. An event that isn't conversational starts one run per event.",
   annotations: {
     title: "List Channel Events",
     readOnlyHint: true,
@@ -2315,6 +2310,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         description: z.string(),
         conversational: z.boolean(),
         conversation_optional: z.boolean(),
+        addressed_any: z.boolean(),
         params_schema: z.unknown(),
       }),
     ),
@@ -2332,6 +2328,7 @@ export const CHANNELS_EVENT_LIST = defineTool({
         description: e.description,
         conversational: e.conversational,
         conversation_optional: e.conversational && e.conversationOptional,
+        addressed_any: e.conversational && e.addressedAny,
         params_schema: z.toJSONSchema(e.paramsSchema, { io: "input" }),
       })),
     };
@@ -2682,7 +2679,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
 export const CHANNELS_CONVERSATION_DISPATCHER_SET = defineTool({
   name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
   description:
-    "Turn a channel conversation's dispatcher on or off. With it on, and the organization's channel dispatcher enabled, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are handed to an agent. Turned on, it starts after the conversation's newest message: what was said before is not answered. Nothing dispatches yet; the switch is stored.",
+    "Turn a channel conversation's dispatcher on or off. With it on, messages addressed to the channel's bot in it (a DM, a mention, a reply to it) are handed to an agent. Turned on, it starts after the conversation's newest message: what was said before is not answered. Nothing dispatches yet; the switch is stored.",
   annotations: {
     title: "Set Channel Conversation Dispatcher",
     readOnlyHint: false,

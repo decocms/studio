@@ -103,7 +103,8 @@ export async function readCommittedMetaViaGit<T>(params: {
   const url = `/api/${params.orgSlug}/decofile/${encodeURIComponent(
     params.virtualMcpId,
   )}/${encodeURIComponent(params.branch)}/meta`;
-  const res = await fetch(url, { cache: "no-store" });
+  // The browser keeps the schema and asks whether it changed.
+  const res = await fetch(url, { cache: "no-cache" });
   if (res.status === 404) return { kind: "absent" };
   if (!res.ok) {
     return throwContentResponseError(res, "Read committed meta");
