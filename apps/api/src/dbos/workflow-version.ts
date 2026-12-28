@@ -181,5 +181,16 @@
  * must not run a v25 delivery. v24 runs are started again under v25 by the
  * segment sweep (`restartStrandedChannelEvents`), as for v22 and v24. The
  * sweep's own re-offer applies the policy inside its existing step.
+ *
+ * Version 27 makes a run wait for the files of the channel messages it
+ * answers. `channelSegmentTurnWorkflow`'s `takeSegmentTurn` step may record
+ * that files are on their way instead of a turn; the run then sleeps and
+ * takes again. A `fireAutomationWorkflow` whose input has `channelMessage`
+ * runs `channelFilesOnTheWay` steps, with a sleep after each, and a
+ * `channelMessageFiles` step before `buildDispatchRequest`. A v26 pod would
+ * read the new answer as a turn, or find the new steps recorded where it
+ * dispatches, so the bump keeps those runs off v26 pods. The segment sweep
+ * cancels the v26 turns left behind and debounces their messages again
+ * under v27; a v26 fire has no `channelMessage`, so its steps are the same.
  */
-export const DBOS_WORKFLOW_VERSION = "25";
+export const DBOS_WORKFLOW_VERSION = "27";

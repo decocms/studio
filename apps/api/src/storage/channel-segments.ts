@@ -658,6 +658,26 @@ export class ChannelSegmentsStorage {
       : null;
   }
 
+  /** The messages of the segment's next turn (its first `limit` not
+   *  delivered yet) that arrived less than `ms` ago. */
+  async arrivedWithin(
+    segmentId: string,
+    limit: number,
+    ms: number,
+  ): Promise<string[]> {
+    const { rows } = await sql<{ message_id: string }>`
+      SELECT message_id FROM (
+        SELECT m.message_id, m.created_at FROM channel_segment_messages m
+        JOIN channel_segments s ON s.id = m.segment_id
+        WHERE m.segment_id = ${segmentId} AND ${PENDING}
+        ORDER BY m.created_at, m.message_id
+        LIMIT ${limit}
+      ) next
+      WHERE created_at > now() - ${ms} * interval '1 millisecond'
+    `.execute(this.db);
+    return rows.map((r) => r.message_id);
+  }
+
   /** Segments with a message since `since` and one not delivered yet, or
    *  a take older than `takenBefore` not finished (its turn stopped), with
    *  the first such message; the `limit` most recent. */

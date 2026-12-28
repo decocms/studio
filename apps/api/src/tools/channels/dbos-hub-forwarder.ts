@@ -26,6 +26,7 @@ import type { Database } from "@/storage/types";
 import { channelOrgFs } from "./channel-org-fs";
 import { syncConnectionAvatars } from "./hub-avatars";
 import { forwardConnection } from "./hub-forwarder";
+import { removeSharedMedia } from "./shared-media";
 
 const HUB_FORWARDER_CRONTAB = "* * * * *";
 
@@ -97,7 +98,10 @@ async function hubForwarderWorkflowFn(
           new ChannelsStorage(db),
           hubPool(sourceDatabaseUrl),
           connection,
-          { files: channelOrgFs(db, connection.organizationId) },
+          {
+            files: channelOrgFs(db, connection.organizationId),
+            removeCopies: (dirs) => removeSharedMedia(db, connection.id, dirs),
+          },
         );
         // After the messages, in the same step: it adds none to the workflow.
         await syncConnectionAvatars(

@@ -316,6 +316,8 @@ export interface InsertedMessage {
   agentThreadId?: string | null;
   /** Handed over by the source's agent (`handed_over`). */
   handedOver?: boolean;
+  /** It has attachments. */
+  hasFiles?: boolean;
   /** Deleted or withheld: offered to none. Reported only for a hand-over,
    *  so one taken before still answers taken. */
   gone?: boolean;
@@ -324,6 +326,21 @@ export interface InsertedMessage {
 export interface IngestResult {
   addressed: AddressedMessage[];
   inserted: InsertedMessage[];
+}
+
+/** A message with attachments, and which of their files are in Studio. */
+export interface MessageWithFiles {
+  id: string;
+  /** What its author typed. */
+  text: string | null;
+  /** What its source read from its files; null while it has sent nothing. */
+  derivedText: string | null;
+  /** Its source told Studio of it as it happened (`observed_at`), not
+   *  through a later copy. */
+  live: boolean;
+  attachments: ChannelAttachment[];
+  /** The size of each attachment's file that is stored, by its `path`. */
+  stored: Record<string, number>;
 }
 
 /** What a connection's token resolves to: the connection and its organization. */
@@ -581,6 +598,9 @@ const keep = (table: string, column: string) =>
  * its content: an omitted field can't, since omitted keeps what was stored.
  */
 const WITHHELD_RAW = sql`'{"withheld": true}'::jsonb`;
+
+/** Message `m` has attachments. */
+const HAS_FILES = sql<boolean>`coalesce(m.attachments @> '[{}]'::jsonb, false)`;
 
 /**
  * Who a message is addressed to, as its senders say. Each connection speaks
@@ -1145,6 +1165,82 @@ export class ChannelsStorage {
       attachments: Array.isArray(r.attachments)
         ? (r.attachments as ChannelAttachment[])
         : [],
+    }));
+  }
+
+  /**
+   * Those of `ids` with attachments, neither deleted nor withheld. A virtual
+   * connection's are its origin's: whether the caller may tell them to
+   * anyone is not checked here (`eventReadSource`).
+   */
+  async messagesWithFiles(
+    connectionId: string,
+    conversationId: string,
+    ids: string[],
+  ): Promise<MessageWithFiles[]> {
+    if (ids.length === 0) return [];
+    const { rows } = await sql<{
+      external_id: string;
+      text: string | null;
+      derived_text: string | null;
+      live: boolean;
+      attachments: ChannelAttachment[];
+      stored: Record<string, number> | null;
+    }>`
+      SELECT m.external_id, m.text, m.derived_text,
+        m.observed_at IS NOT NULL AS live, m.attachments,
+        (SELECT jsonb_object_agg(e.path, e.size) FROM org_fs_entry e
+          WHERE e.organization_id = m.organization_id AND e.volume = 'home'
+            AND e.kind = 'file' AND e.deleted_at IS NULL
+            AND e.path IN (SELECT a.value ->> 'path'
+              FROM jsonb_array_elements(m.attachments) a)) AS stored
+      FROM channels.connections c
+      JOIN channels.messages m
+        ON m.connection_id = coalesce(c.virtual_origin_id, c.id)
+      WHERE c.id = ${connectionId} AND m.conversation_id = ${conversationId}
+        AND m.external_id = any(${ids}::text[])
+        AND m.deleted_at IS NULL
+        AND NOT coalesce(m.raw @> ${WITHHELD_RAW}, false)
+        AND ${HAS_FILES}
+    `.execute(this.db);
+    return rows.map((r) => ({
+      id: r.external_id,
+      text: r.text,
+      derivedText: r.derived_text,
+      live: r.live,
+      attachments: r.attachments,
+      stored: r.stored ?? {},
+    }));
+  }
+
+  /**
+   * The folders that hold copies of these messages' files in the
+   * organizations their channel is shared with (`sharedMediaDir`). `dirs`:
+   * `<conversation>/<message>`, as their paths name them. The connection that
+   * tells of a message may not be the one holding its conversation, so the
+   * shares of all its organization's connections to that source count.
+   */
+  async sharedMediaDirs(
+    connectionId: string,
+    dirs: string[],
+  ): Promise<{ organizationId: string; path: string }[]> {
+    if (dirs.length === 0) return [];
+    const { rows } = await sql<{ organization_id: string; path: string }>`
+      SELECT e.organization_id, e.path
+      FROM channels.connections c
+      JOIN channels.connections o
+        ON o.organization_id = c.organization_id AND o.source = c.source
+      JOIN channels.connections v ON v.virtual_origin_id = o.id
+      CROSS JOIN unnest(${dirs}::text[]) AS d(dir)
+      JOIN org_fs_entry e
+        ON e.organization_id = v.organization_id AND e.volume = 'home'
+        AND e.path = 'channels/shared/' || v.id || '/' || d.dir
+        AND e.kind = 'dir' AND e.deleted_at IS NULL
+      WHERE c.id = ${connectionId}
+    `.execute(this.db);
+    return rows.map((r) => ({
+      organizationId: r.organization_id,
+      path: r.path,
     }));
   }
 
@@ -2281,11 +2377,12 @@ export class ChannelsStorage {
       mentions: unknown;
       addressed: boolean | null;
       addressed_connection_id: string | null;
+      has_files: boolean;
     }>`
       SELECT c.source, m.organization_id, m.connection_id, m.conversation_id,
         m.external_id, m.ts, m.thread_id, m.author_id, m.author_name, m.kind,
         coalesce(m.text, m.derived_text) AS text, m.reply_to, m.mentions,
-        m.addressed, m.addressed_connection_id
+        m.addressed, m.addressed_connection_id, ${HAS_FILES} AS has_files
       FROM (SELECT DISTINCT organization_id FROM channels.connections) o
       CROSS JOIN LATERAL (
         SELECT * FROM channels.messages m
@@ -2317,6 +2414,7 @@ export class ChannelsStorage {
         ? m.mentions.filter((x): x is string => typeof x === "string")
         : [],
       addressedConnectionId: m.addressed ? m.addressed_connection_id : null,
+      hasFiles: m.has_files,
     }));
   }
 
@@ -2642,6 +2740,9 @@ export class ChannelsStorage {
             ),
             sql<boolean>`xmax = 0`.as("inserted"),
             "offered_at",
+            sql<boolean>`coalesce(attachments @> '[{}]'::jsonb, false)`.as(
+              "has_files",
+            ),
           ])
           .execute();
         // Deleted, withheld, or deleted further down this batch: nothing to
@@ -2699,6 +2800,7 @@ export class ChannelsStorage {
                 : null,
               agentThreadId: event.agent_thread_id ?? null,
               handedOver: event.handed_over === true,
+              hasFiles: m.has_files,
               ...(gone ? { gone } : {}),
             },
           ];

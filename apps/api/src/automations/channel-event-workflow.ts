@@ -369,7 +369,7 @@ async function tidyStep(connectionId: string, files: BatchFiles) {
   const connection = await channels.connectionById(connectionId);
   if (!connection) return;
   await tidyChannelFiles(
-    { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+    { db, channels, orgFs: channelOrgFs(db, connection.organizationId) },
     connectionId,
     files,
   );
@@ -577,7 +577,8 @@ function leaveIfStopping(): void {
     throw new DBOSError.DBOSWorkflowCancelledError(DBOS.workflowID ?? "");
 }
 
-async function pause(ms: number): Promise<void> {
+/** A durable wait that leaves the run when the process shuts down. */
+export async function pause(ms: number): Promise<void> {
   leaveIfStopping();
   await DBOS.sleep(ms);
   leaveIfStopping();

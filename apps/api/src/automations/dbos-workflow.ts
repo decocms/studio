@@ -65,7 +65,9 @@ import { isPermanentRunError } from "@/core/dispatch-errors";
 import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
 import type { AnyMessage } from "@/api/routes/decopilot/part-row-builder";
 import type { AutomationsStorage } from "@/storage/automations";
+import type { ChannelsStorage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
+import { eventReadSource } from "@/tools/channels/virtual";
 import type { SimpleModeTier } from "@decocms/shared/organization/schema";
 import {
   buildStreamRequest,
@@ -74,6 +76,13 @@ import {
 } from "./build-stream-request";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { DEX_ALERTS_SYSTEM_KEY, DEX_SYSTEM_KEY } from "./builtin";
+import {
+  FILE_LOOK_MS,
+  filesOnTheWay,
+  MAX_FILE_LOOKS,
+  messageFiles,
+} from "./channel-files";
+import { plainRunFiles } from "./channel-message";
 import { computeNextRunAt, type StudioContextFactory } from "./fire";
 import { agentSandboxEnabled } from "@/settings";
 import { parseToolCall } from "@/tools/automations/trigger-schema";
@@ -153,6 +162,8 @@ export interface AutomationRuntime {
   /** For enqueueing a fire from inside a workflow or step, where the
    *  in-process API cannot (see `enqueueAutomationFire`). */
   systemDatabaseUrl?: string;
+  /** Where a fire looks for the files its channel message waits for. */
+  channels?: Pick<ChannelsStorage, "messagesWithFiles">;
 }
 
 let runtime: AutomationRuntime | null = null;
@@ -241,6 +252,18 @@ export interface FireAutomationContext {
   /** The card or Jira issues the fire is about: it runs on them instead of
    *  in a thread of its own. */
   target?: CardTarget | JiraTarget;
+  /** The channel message it answers, when that has files or replies to a
+   *  message, which may: `contextMessages` says nothing of them. */
+  channelMessage?: ChannelMessageRef;
+}
+
+export interface ChannelMessageRef {
+  connectionId: string;
+  conversationId: string;
+  id: string;
+  replyTo: string | null;
+  /** Until when (ms) its files are waited for, when it has any. */
+  filesUntil?: number;
 }
 
 export type FireAutomationOutcome =
@@ -527,6 +550,7 @@ async function buildDispatchRequestStep(
   resolvedModel: ResolvedAutomationModel,
   ctx: FireAutomationContext,
   taskId: string,
+  files: ContextMessagePart[],
 ): Promise<BuildDispatchRequestOutcome> {
   const rt = requireRuntime();
 
@@ -554,7 +578,10 @@ async function buildDispatchRequestStep(
     // message is dropped. So the event parts must ride ON the request message,
     // not be appended as a separate one (which would vanish). Prepended so the
     // event card/context precedes the automation's own instruction.
-    const extraParts = ctx.contextMessages.flatMap((m) => m.parts);
+    const extraParts = [
+      ...ctx.contextMessages.flatMap((m) => m.parts),
+      ...files,
+    ];
     const target = request.messages.find((m) => m.role !== "system");
     if (target) {
       target.parts = [...extraParts, ...target.parts] as typeof target.parts;
@@ -653,6 +680,77 @@ async function deactivateAutomationStep(automationId: string): Promise<void> {
   }
 }
 
+/** Whether the message the run answers still has a file on its way. */
+async function filesOnTheWayStep(
+  message: ChannelMessageRef,
+  until: number,
+): Promise<boolean> {
+  const { channels } = requireRuntime();
+  if (!channels || Date.now() >= until) return false;
+  return await filesOnTheWay(channels, message, [message.id]);
+}
+
+/** What the run's text says of the message's files, while its creator may
+ *  read the conversation. A file copied before isn't copied again. */
+async function channelMessageFilesStep(
+  automation: Automation,
+  message: ChannelMessageRef,
+): Promise<ContextMessagePart[]> {
+  const organizationId = automation.organization_id;
+  const studioCtx = await requireRuntime().studioContextFactory(
+    organizationId,
+    automation.created_by,
+  );
+  if (!studioCtx || !(await studioCtx.access.can("CHANNELS_MESSAGE_LIST"))) {
+    return [];
+  }
+  const from = await eventReadSource(studioCtx, organizationId, message);
+  if (!from) return [];
+  const { connectionId, conversationId } = message;
+  const files = await messageFiles(
+    studioCtx,
+    { organizationId, connectionId, conversationId, from },
+    [message],
+  );
+  return plainRunFiles(message.id, files);
+}
+
+/** The files of the message the run answers, once they are in or their time
+ *  is over (`channel-files.ts`). */
+export async function channelMessageFiles(
+  automation: Automation,
+  message: ChannelMessageRef,
+): Promise<ContextMessagePart[]> {
+  const until = message.filesUntil;
+  if (until !== undefined) {
+    for (
+      let looks = 0;
+      looks < MAX_FILE_LOOKS &&
+      (await DBOS.runStep(() => filesOnTheWayStep(message, until), {
+        name: "channelFilesOnTheWay",
+      }));
+      looks++
+    ) {
+      await DBOS.sleep(FILE_LOOK_MS);
+    }
+  }
+  try {
+    return await DBOS.runStep(
+      () => channelMessageFilesStep(automation, message),
+      { name: "channelMessageFiles", retriesAllowed: true, maxAttempts: 3 },
+    );
+  } catch (err) {
+    console.error(
+      `[fireAutomationWorkflow] automation ${automation.id}: the files of a channel message were not read; the run goes without them`,
+      err,
+    );
+    if (until === undefined) return [];
+    const text =
+      "The message has files that could not be read: tell the person, instead of ignoring them.";
+    return [{ type: "text", text }];
+  }
+}
+
 // Split into steps so a crash-recovery replay doesn't duplicate the
 // `threads` row inserted by `createRunThread`.
 export async function fireAutomationWorkflowFn(
@@ -737,6 +835,10 @@ export async function fireAutomationWorkflowFn(
     });
   }
 
+  const files = ctx.channelMessage
+    ? await channelMessageFiles(prep.automation, ctx.channelMessage)
+    : [];
+
   // Two-phase dispatch:
   //   1. `buildDispatchRequest` step — membership pre-check + assemble the
   //      serializable request. Recorded in the journal so replays reuse the
@@ -754,6 +856,7 @@ export async function fireAutomationWorkflowFn(
         prep.resolvedModel,
         ctx,
         taskId,
+        files,
       ),
     { name: "buildDispatchRequest" },
   );

@@ -83,6 +83,7 @@ import {
 } from "@/tools/channels/trigger-events";
 import { type EventShare, isOwnAuthor } from "@/tools/channels/virtual";
 import { triggerEventContext } from "./automation-event-dispatcher";
+import { FILE_WAIT_MS, type MessageFiles } from "./channel-files";
 import type {
   ContextMessage,
   ContextMessagePart,
@@ -985,6 +986,19 @@ async function startPlainRun(
           connectionId: message.connectionId,
           message,
         }),
+        ...(message.hasFiles || message.replyTo
+          ? {
+              channelMessage: {
+                connectionId: message.connectionId,
+                conversationId: message.conversationId,
+                id: message.externalId,
+                replyTo: message.replyTo,
+                ...(message.hasFiles
+                  ? { filesUntil: Date.now() + FILE_WAIT_MS }
+                  : {}),
+              },
+            }
+          : {}),
       },
       {
         idempotencyKey: `channel:${createHash("sha256")
@@ -1017,6 +1031,48 @@ export function turnMessageId(segmentKey: string, lastMessageId: string) {
   return `${TURN_ID_PREFIX}${hash}`;
 }
 
+/** How to read what the event data says of files, when it says any. */
+const FILES_INTRO =
+  "Messages with files list them in `attachments`: open each at its `path` (a new file can take about 10 seconds to show up there). `derived_text` is what was read from the files, such as a voice note's transcript. `quoted` has the messages with files that these reply to. An `error` is a file or a transcript that didn't get here: tell the person, instead of ignoring it.";
+
+/** What the event data says of a message's files. */
+const fileFields = (files: MessageFiles) => ({
+  ...(files.derivedText
+    ? { text: null, derived_text: clip(files.derivedText) }
+    : {}),
+  ...(files.error ? { error: files.error } : {}),
+  attachments: files.attachments,
+});
+
+/** The messages with files that `ids` reply to, apart from those. */
+const quotedFields = (files: MessageFiles[], ids: ReadonlySet<string>) => {
+  const quoted = files.filter((f) => !ids.has(f.id));
+  return quoted.length > 0
+    ? { quoted: quoted.map((f) => ({ id: f.id, ...fileFields(f) })) }
+    : {};
+};
+
+/**
+ * A plain run's files, after its message (`plainRunContext`), which was
+ * written when the run was enqueued, before they came.
+ */
+export function plainRunFiles(
+  messageId: string,
+  files: MessageFiles[],
+): ContextMessagePart[] {
+  if (files.length === 0) return [];
+  const own = files.find((f) => f.id === messageId);
+  const [event] = triggerEventContext({
+    source: "channels",
+    type: "channel.files",
+    data: {
+      ...(own ? { message: { id: own.id, ...fileFields(own) } } : {}),
+      ...quotedFields(files, new Set([messageId])),
+    },
+  });
+  return [{ type: "text", text: FILES_INTRO }, ...(event?.parts ?? [])];
+}
+
 /**
  * A turn's parts: the automation's own instruction on the thread's first
  * turn, then the messages as untrusted event data with where to reply.
@@ -1027,10 +1083,13 @@ export function segmentTurnParts(input: {
   conversationId: string;
   segmentKey: string;
   messages: UndeliveredMessage[];
+  /** Their files and those of the messages they reply to (`messageFiles`). */
+  files?: MessageFiles[];
   /** Dex's DM automation, which speaks only through tools (`dm-answer.ts`). */
   finalTextAnswers?: boolean;
 }): ContextMessagePart[] {
   const last = input.messages.at(-1);
+  const files = input.files ?? [];
   const [event] = triggerEventContext({
     source: "channels",
     type: "channel.message",
@@ -1046,22 +1105,28 @@ export function segmentTurnParts(input: {
             message_id: last.id,
           }
         : null,
-      messages: input.messages.map((m) => ({
-        id: m.id,
-        ts: m.ts.toISOString(),
-        author: m.authorName ?? m.authorId,
-        text: clip(m.text),
-        ...(m.derivedText ? { derived_text: clip(m.derivedText) } : {}),
-        ...(m.replyTo ? { reply_to: m.replyTo } : {}),
-        ...(m.threadId ? { thread_id: m.threadId } : {}),
-      })),
+      messages: input.messages.map((m) => {
+        const own = files.find((f) => f.id === m.id);
+        return {
+          id: m.id,
+          ts: m.ts.toISOString(),
+          author: m.authorName ?? m.authorId,
+          text: clip(m.text),
+          ...(m.derivedText ? { derived_text: clip(m.derivedText) } : {}),
+          ...(m.replyTo ? { reply_to: m.replyTo } : {}),
+          ...(m.threadId ? { thread_id: m.threadId } : {}),
+          ...(own ? fileFields(own) : {}),
+        };
+      }),
+      ...quotedFields(files, new Set(input.messages.map((m) => m.id))),
     },
   });
+  const how = input.finalTextAnswers
+    ? "New messages in a channel conversation. Only what you send with CHANNELS_ACTION_SEND reaches the founder, in their language: your text reaches nobody. Ask a question there too, with its [opção] lines, not with user_ask. If they reach you while you are still working, answer them right away, before your next tool call, then go on with the work. Read more of the conversation with CHANNELS_MESSAGE_LIST."
+    : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.";
   const intro: ContextMessagePart = {
     type: "text",
-    text: input.finalTextAnswers
-      ? "New messages in a channel conversation. Only what you send with CHANNELS_ACTION_SEND reaches the founder, in their language: your text reaches nobody. Ask a question there too, with its [opção] lines, not with user_ask. If they reach you while you are still working, answer them right away, before your next tool call, then go on with the work. Read more of the conversation with CHANNELS_MESSAGE_LIST."
-      : "New messages in a channel conversation. Answer with CHANNELS_ACTION_SEND (send_message, with `reply` from the event data as its target) when an answer is due; read more of the conversation with CHANNELS_MESSAGE_LIST.",
+    text: files.length > 0 ? `${how} ${FILES_INTRO}` : how,
   };
   return [...input.instruction, intro, ...(event?.parts ?? [])];
 }

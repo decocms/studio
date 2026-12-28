@@ -1986,6 +1986,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       getSettings().databaseUrl,
       getSettings().databasePgSsl,
     ),
+    channels: new ChannelsStorage(database.db),
   });
 
   // The per-thread gate starts the hosted run and lets the consume step write
