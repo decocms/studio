@@ -30,7 +30,9 @@ import { buildDbosConfig } from "../dbos/config";
 import { OAUTH_REFRESH_QUEUE } from "../dispatch-queue/queue-names";
 import { CredentialVault } from "../encryption/credential-vault";
 import { getSettings } from "../settings";
+import { ChannelsStorage } from "../storage/channels";
 import { ConnectionStorage } from "../storage/connection";
+import { CredentialStorage, type CredentialUse } from "../storage/credentials";
 import {
   type DownstreamTokenData,
   DownstreamTokenStorage,
@@ -43,7 +45,10 @@ import {
 } from "./dbos-token-refresh";
 
 type TokenRefresh = typeof import("./token-refresh");
-type Store = DownstreamTokenStorage | GitProviderAccountCredentialStorage;
+type Store =
+  | DownstreamTokenStorage
+  | GitProviderAccountCredentialStorage
+  | ChannelGrantStorage;
 
 interface Pod {
   database: StudioDatabase;
@@ -59,6 +64,24 @@ let podB: Pod;
 /** Waits only a moment for a refresh. */
 let impatientPod: Pod;
 let accountId: string;
+let channelUse: CredentialUse;
+let credentialId = "";
+
+/** The shared store, whose grants are saved and removed by who uses them. */
+class ChannelGrantStorage extends CredentialStorage {
+  async upsert({ accessToken: secret, ...grant }: DownstreamTokenData) {
+    const id = await this.save(channelUse, {
+      ...grant,
+      type: "oauth",
+      secret,
+      createdBy: null,
+    });
+    credentialId = id!;
+  }
+  async delete(_credentialId: string) {
+    await this.remove(channelUse);
+  }
+}
 
 /** Bun keys its module registry by specifier, so each name gets its own maps. */
 async function startPod(name: string, waitMs?: number): Promise<Pod> {
@@ -160,6 +183,16 @@ beforeAll(async () => {
     createdBy: "user_1",
   });
   accountId = account.id;
+  const channel = await new ChannelsStorage(podA.database.db).createConnection({
+    organizationId: "org_123",
+    source: "example",
+    externalId: "bot",
+  });
+  channelUse = {
+    organizationId: "org_123",
+    connectionId: channel!.connection.id,
+    purpose: "reader",
+  };
 
   DBOS.setConfig(
     buildDbosConfig({
@@ -205,6 +238,13 @@ const stores = [
     secretColumns: ["access_token", "refresh_token", "client_secret"],
     storeOf: (pod: Pod): Store =>
       new GitProviderAccountCredentialStorage(pod.database.db, vault),
+  },
+  {
+    name: "shared credentials",
+    ownerId: () => credentialId,
+    secretColumns: ["secret", "refresh_token", "client_secret"],
+    storeOf: (pod: Pod): Store =>
+      new ChannelGrantStorage(pod.database.db, vault),
   },
 ];
 

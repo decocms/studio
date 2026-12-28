@@ -78,9 +78,9 @@ these rules:
   `ON DELETE CASCADE`. Data that repeats goes in a child table with the same
   foreign key. The organization is the connection's; don't repeat it.
 - Use typed columns. No JSON for settings; a list is a child table.
-- No secrets, encrypted or not. Credentials have one shared store and one
-  OAuth refresh path (`src/oauth/token-refresh.ts`); a source never writes
-  its own.
+- No secrets, encrypted or not. Credentials have one shared store
+  (`src/storage/credentials.ts`) and one OAuth refresh path
+  (`src/oauth/token-refresh.ts`); a source never writes its own.
 - Only the source's provider reads it. Business code asks the provider and
   doesn't branch on the source's name.
 - `channels.connections.external_id` is the connected account, in the format
