@@ -1749,15 +1749,20 @@ export async function createApp(options: CreateAppOptions = {}) {
   );
   app.route("/api/auth/custom", authRoutes);
 
+  // Only the Better Auth routes Studio uses (auth/served-routes.ts) get past
+  // this. Keep it ahead of every handler that passes the request to the library.
+  app.use("/api/auth/*", async (c, next) => {
+    if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
+    await next();
+  });
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
     "/api/auth/organization/get-full-organization",
     serveFullOrganization,
   );
 
-  // The Better Auth routes Studio uses (auth/served-routes.ts), and no others.
+  // All Better Auth routes (OAuth, session management, etc.)
   app.all("/api/auth/*", async (c) => {
-    if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
     return await auth.handler(c.req.raw);
   });
 

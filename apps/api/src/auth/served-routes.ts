@@ -101,8 +101,8 @@ const SERVED_ROUTE = new RegExp(
 /**
  * Whether `request` is for a route on the list. The path is read as the
  * library's router reads it: not decoded, and different with a trailing or
- * doubled slash. It must also be `routedPath`, the one Hono matched, so the
- * handlers app.ts mounts for a route always run for it.
+ * doubled slash. It must also be `routedPath`, the one Hono matched, so a
+ * handler app.ts mounts for a route runs for that route and no other.
  */
 export function isServedAuthRoute(
   request: Request,

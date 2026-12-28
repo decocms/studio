@@ -173,6 +173,15 @@ describe("Hono App", () => {
       expect(answered.sort()).toEqual([...SERVED_AUTH_ROUTES].sort());
     });
 
+    it("checks the list before the handlers mounted for one route", async () => {
+      // Hono decodes the path and matches serveFullOrganization. The library
+      // doesn't decode it, and its own 404 has no body.
+      const path = "/api/auth/organization/get-full-organization";
+      const res = await app.request(path.replace(/n$/, "%6e"));
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not Found", path });
+    });
+
     it("advertises only the standard OAuth scopes, not one per tool", async () => {
       for (const path of [
         "/.well-known/oauth-authorization-server/mcp/gateway/conn_test",
