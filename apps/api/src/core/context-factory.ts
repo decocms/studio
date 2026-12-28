@@ -98,6 +98,7 @@ import type {
 
 import type { MemberRoleCache } from "../auth/member-role-cache";
 import { readStudioHeader } from "./studio-headers";
+import { isTaskBoardAdminUser } from "./task-board-admin";
 import {
   evictExpiredTtlCacheEntries,
   refreshTtlCacheEntry,
@@ -1357,8 +1358,14 @@ async function authenticateRequest(
 
         // A person's key stops when they leave the organization, and works
         // again if they come back. What the organization holds doesn't hang
-        // on who made it.
-        if (orgMetadata?.id && !role && !isOrgHeldKey(result.key)) {
+        // on who made it. An admin org's member needs no membership, as on
+        // the org's own routes (`memberRole`).
+        if (
+          orgMetadata?.id &&
+          !role &&
+          !isOrgHeldKey(result.key) &&
+          !(await isTaskBoardAdminUser(db, userId))
+        ) {
           console.warn("[Auth] API key refused: its owner left the org", {
             apiKeyId: result.key.id,
             organizationId: orgMetadata.id,

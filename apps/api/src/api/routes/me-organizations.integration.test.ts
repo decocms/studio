@@ -14,6 +14,7 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import type { StudioDatabase } from "../../database";
+import { getSettings, setGlobalSettings } from "../../settings";
 import { createApp } from "../app";
 
 const USER = "user_many_orgs";
@@ -141,6 +142,15 @@ describe("GET /api/_me/organizations with a large membership", () => {
     return ((await res.json()) as Body).organizations;
   };
 
+  const status = async (token: string) =>
+    (
+      await app.fetch(
+        new Request("http://test/api/_me/organizations", {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      )
+    ).status;
+
   it("returns the bound organization even when it is past the first 500 memberships", async () => {
     expect(await list(await orgBoundToken(LATE_ORG))).toEqual([
       {
@@ -165,33 +175,18 @@ describe("GET /api/_me/organizations with a large membership", () => {
   });
 
   it("refuses an API key bound to an archived organization", async () => {
-    const res = await app.fetch(
-      new Request("http://test/api/_me/organizations", {
-        headers: {
-          Authorization: `Bearer ${await orgBoundApiKey(ARCHIVED_ORG)}`,
-        },
-      }),
-    );
-    expect(res.status).toBe(401);
+    expect(await status(await orgBoundApiKey(ARCHIVED_ORG))).toBe(401);
   });
 
   it("refuses an API key while its owner is out of the organization", async () => {
     const key = await orgBoundApiKey(LATE_ORG);
-    const status = async (token = key) =>
-      (
-        await app.fetch(
-          new Request("http://test/api/_me/organizations", {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-        )
-      ).status;
     const membership = await database.db
       .deleteFrom("member")
       .where("userId", "=", USER)
       .where("organizationId", "=", LATE_ORG)
       .returningAll()
       .executeTakeFirstOrThrow();
-    expect(await status()).toBe(401);
+    expect(await status(key)).toBe(401);
     // The key of the organization's own connection stays, whoever made it.
     expect(
       await status(
@@ -206,7 +201,19 @@ describe("GET /api/_me/organizations with a large membership", () => {
         createdAt: new Date(membership.createdAt).toISOString(),
       })
       .execute();
-    expect(await status()).toBe(200);
+    expect(await status(key)).toBe(200);
+  });
+
+  it("takes the API key of an admin org's member in an organization they aren't in", async () => {
+    const key = await orgBoundApiKey(NOT_MEMBER_ORG);
+    expect(await status(key)).toBe(401);
+    const settings = getSettings();
+    setGlobalSettings({ ...settings, taskBoardAdminOrgIds: [LATE_ORG] });
+    try {
+      expect(await status(key)).toBe(200);
+    } finally {
+      setGlobalSettings(settings);
+    }
   });
 
   it("lists every active membership for an unbound sessionless token", async () => {

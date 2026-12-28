@@ -39,13 +39,35 @@ export function isOrgHeldKey(key: {
   );
 }
 
-/** A caller can't mark a key of their own as the organization's. */
-export function refuseOrgConnectionPurpose(
-  metadata: Record<string, unknown> | undefined,
-): void {
-  if (metadata?.purpose === ORG_CONNECTION_KEY_PURPOSE) {
+/** The metadata `isOrgHeldKey` goes by. Only Studio sets it. */
+function orgMarks(
+  metadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  return {
+    ...(metadata?.purpose === ORG_CONNECTION_KEY_PURPOSE
+      ? { purpose: ORG_CONNECTION_KEY_PURPOSE }
+      : {}),
+    ...(metadata?.channelsScope !== undefined
+      ? { channelsScope: metadata.channelsScope }
+      : {}),
+  };
+}
+
+/**
+ * The metadata a caller may store on a key. A mark the stored key has stays
+ * as it is (without its scope, a share key would read the whole
+ * organization); one it doesn't have is refused.
+ */
+export function callerKeyMetadata(
+  input: Record<string, unknown> | undefined,
+  stored?: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const kept = orgMarks(stored);
+  const added = Object.keys(orgMarks(input)).filter((mark) => !(mark in kept));
+  if (added.length > 0) {
     throw new Error(
-      `The purpose "${ORG_CONNECTION_KEY_PURPOSE}" is reserved for the organization's own key.`,
+      `Only Studio marks a key as the organization's: remove ${added.join(" and ")} from its metadata.`,
     );
   }
+  return { ...input, ...kept };
 }

@@ -206,7 +206,9 @@ export const ApiKeyUpdateInputSchema = z.object({
   metadata: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe("New metadata. Replaces existing metadata."),
+    .describe(
+      "New metadata. Replaces existing metadata, except what Studio set on a key the organization holds.",
+    ),
 });
 
 export type ApiKeyUpdateInput = z.infer<typeof ApiKeyUpdateInputSchema>;

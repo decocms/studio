@@ -5,10 +5,7 @@
  * Only allows updating keys that belong to the current organization.
  */
 
-import {
-  ORG_CONNECTION_KEY_PURPOSE,
-  refuseOrgConnectionPurpose,
-} from "../../auth/org-held-keys";
+import { callerKeyMetadata } from "../../auth/org-held-keys";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
 import { ApiKeyUpdateInputSchema, ApiKeyUpdateOutputSchema } from "./schema";
@@ -75,23 +72,14 @@ export const API_KEY_UPDATE = defineTool({
     }
 
     // Update the API key via Better Auth
-    // Preserve the organization in metadata to prevent org change, and a
-    // channels share key's scope: dropping it would widen the key to the
-    // whole org (see CHANNELS_SHARE_KEY_CREATE). The mark of the org's own
-    // key also stays where it is: never dropped, never added.
-    const stored = targetKey.metadata as Record<string, unknown> | undefined;
-    const isOrgConnectionKey = stored?.purpose === ORG_CONNECTION_KEY_PURPOSE;
-    if (!isOrgConnectionKey) refuseOrgConnectionPurpose(input.metadata);
+    // Preserve the organization in metadata to prevent org change, and what
+    // marks the key as the organization's.
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
-        ...input.metadata,
-        ...(stored?.channelsScope !== undefined
-          ? { channelsScope: stored.channelsScope }
-          : {}),
-        ...(isOrgConnectionKey ? { purpose: ORG_CONNECTION_KEY_PURPOSE } : {}),
+        ...callerKeyMetadata(input.metadata, targetKey.metadata),
         organization: ctx.organization, // Preserve org context
       },
     });

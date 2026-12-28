@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import type { Permission } from "../storage/types";
 import {
+  callerKeyMetadata,
   isOrgHeldKey,
   ORG_CONNECTION_KEY_PURPOSE,
-  refuseOrgConnectionPurpose,
 } from "./org-held-keys";
 
 const channelsScope = { labelValueIds: ["chlv_x"], visibility: "external" };
@@ -57,12 +57,38 @@ describe("isOrgHeldKey", () => {
   });
 });
 
-describe("refuseOrgConnectionPurpose", () => {
-  it("refuses only the reserved purpose", () => {
-    expect(() =>
-      refuseOrgConnectionPurpose({ purpose: ORG_CONNECTION_KEY_PURPOSE }),
-    ).toThrow("reserved");
-    expect(() => refuseOrgConnectionPurpose({ purpose: "ci" })).not.toThrow();
-    expect(() => refuseOrgConnectionPurpose(undefined)).not.toThrow();
+describe("callerKeyMetadata", () => {
+  const purpose = ORG_CONNECTION_KEY_PURPOSE;
+
+  it("takes a caller's metadata as it is", () => {
+    expect(callerKeyMetadata(undefined)).toEqual({});
+    expect(callerKeyMetadata({ purpose: "ci" }, { purpose: "old" })).toEqual({
+      purpose: "ci",
+    });
+  });
+
+  it("refuses a mark the stored key doesn't have", () => {
+    for (const [input, stored] of [
+      [{ purpose }, undefined],
+      [{ channelsScope }, undefined],
+      [{ channelsScope }, { purpose: "ci" }],
+      [{ channelsScope }, { purpose }],
+      [{ purpose }, { channelsScope }],
+    ]) {
+      expect(() => callerKeyMetadata(input, stored)).toThrow("Only Studio");
+    }
+  });
+
+  it("keeps the stored key's mark, whatever the caller sends", () => {
+    expect(callerKeyMetadata({ note: "x" }, { purpose })).toEqual({
+      note: "x",
+      purpose,
+    });
+    expect(callerKeyMetadata({ purpose: "ci" }, { purpose })).toEqual({
+      purpose,
+    });
+    expect(
+      callerKeyMetadata({ channelsScope: { wider: true } }, { channelsScope }),
+    ).toEqual({ channelsScope });
   });
 });

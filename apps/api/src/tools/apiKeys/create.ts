@@ -6,7 +6,7 @@
  */
 
 import { API_KEY_DEFAULT_EXPIRES_IN_SECONDS } from "../../auth/api-key-expiry";
-import { refuseOrgConnectionPurpose } from "../../auth/org-held-keys";
+import { callerKeyMetadata } from "../../auth/org-held-keys";
 import { posthog } from "../../posthog";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
@@ -23,7 +23,7 @@ function resolveExpiresIn(
 export const API_KEY_CREATE = defineTool({
   name: "API_KEY_CREATE",
   description:
-    "Create an API key with scoped permissions. The key expires in 90 days unless `expiresIn` sets another lifetime (up to 365 days) or is null for a key that never expires. It stops working if you leave the organization. The key value is returned only once — store it immediately.",
+    "Create an API key with scoped permissions. The key expires in 90 days unless `expiresIn` sets another lifetime (up to 365 days) or is null for a key that never expires. It stops working if you leave the organization, until you are back in it. The key value is returned only once — store it immediately.",
   annotations: {
     title: "Create API Key",
     readOnlyHint: false,
@@ -49,8 +49,6 @@ export const API_KEY_CREATE = defineTool({
       );
     }
 
-    refuseOrgConnectionPurpose(input.metadata);
-
     // Create the API key via Better Auth with organization context
     // This ensures the API key is scoped to the current organization
     const result = await ctx.boundAuth.apiKey.create({
@@ -58,7 +56,7 @@ export const API_KEY_CREATE = defineTool({
       permissions: input.permissions,
       expiresIn: resolveExpiresIn(input.expiresIn),
       metadata: {
-        ...input.metadata,
+        ...callerKeyMetadata(input.metadata),
         organization: ctx.organization, // Embed org context for multi-tenancy
       },
     });
