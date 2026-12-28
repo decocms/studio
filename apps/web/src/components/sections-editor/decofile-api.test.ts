@@ -49,7 +49,12 @@ describe("fetchDecofile", () => {
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       asked.push(init?.cache);
       return init?.cache === "reload"
-        ? Response.json({ version: "v1", token: "t", decofile: { home: {} } })
+        ? Response.json({
+            version: "v1",
+            token: "t",
+            apiHost: "studio.test",
+            decofile: { home: {} },
+          })
         : new Response('{"version":"v1","decofile":{"home":');
     }) as unknown as typeof fetch;
     const read = fetchDecofile(new QueryClient(), PARAMS);
