@@ -16,7 +16,7 @@ export const channels = {
   "channels.addKey.added": "{count} canais adicionados",
   "channels.emptyTitle": "Nenhum canal conectado",
   "channels.emptyDescription":
-    "Conecte um número de WhatsApp, um bot do Discord ou outra conta para ver as conversas dela aqui.",
+    "Conecte um site do Jira ou um bot do deco.chat, ou adicione um canal com uma chave que você recebeu. As conversas dele aparecem aqui.",
   "channels.emptyDescriptionNoManage":
     'Nada conectado ainda. Conectar um canal exige a permissão "Manage channels": peça a um owner ou admin.',
   "channels.errorTitle": "Não foi possível carregar os canais",
@@ -36,6 +36,7 @@ export const channels = {
   "channels.form.description":
     "O worker dele envia as conversas para o Studio com o token que você recebe em seguida.",
   "channels.form.source": "Origem",
+  "channels.form.ownWorker": "Tenho meu próprio worker",
   "channels.form.externalId": "Id da conta",
   "channels.form.externalIdHint":
     "A conta na origem: um número de telefone, o id de um bot ou de um workspace.",
