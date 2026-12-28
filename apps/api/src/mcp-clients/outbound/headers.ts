@@ -477,6 +477,30 @@ export function allowlistedAppFor(
 }
 
 /**
+ * Whether `connection` would receive a per-caller app token: either the org's
+ * built-in editor connection or a connection at a first-party app's allowlisted
+ * origin. Used by the lazy client to skip org-scoped read caching (the results
+ * depend on the caller's credential and permissions).
+ */
+export function receivesAppToken(
+  connection: Pick<
+    ConnectionEntity,
+    "id" | "organization_id" | "connection_url"
+  >,
+  organizationId: string | undefined,
+  mcpAppUrlOrigins?: readonly string[],
+  appConnectionOrigins?: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  const settings = getSettings();
+  const editorOrigins = mcpAppUrlOrigins ?? settings.mcpAppUrlOrigins;
+  const appOrigins = appConnectionOrigins ?? settings.appConnectionOrigins;
+  return (
+    isEditorConnectionFor(connection, organizationId, editorOrigins) ||
+    allowlistedAppFor(connection, organizationId, appOrigins) !== null
+  );
+}
+
+/**
  * The viewing person's app token for `connection`: the editor's on the org's
  * built-in deco Editor connection (`isEditorConnectionFor`), another app's on
  * a connection at that app's allowlisted origin (`allowlistedAppFor`); null

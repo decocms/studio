@@ -92,8 +92,10 @@ export const PLP_PERMISSIONS = {
 
 /**
  * PLP optimizer (decocms/plp-optimizer): ranks a storefront's product listing
- * pages and runs A/B tests on them. A token's site is the storefront the
- * optimizer instance serves; the instance accepts only its own organization.
+ * pages and runs A/B tests on them. A proxy token names every site the caller
+ * can read in the org (up to 100), each with its own `perms`. The instance
+ * must verify `aud` ("deco:plp"), `typ` ("at+jwt"), `iss` and `org.id`, then
+ * use only `sites[<its own site slug>].perms` and ignore other sites.
  */
 export const PLP_APP: AppManifest = {
   id: "plp",

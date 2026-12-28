@@ -8,6 +8,7 @@ import {
   appTokenCacheKey,
   connectionAppToken,
   isEditorConnectionFor,
+  receivesAppToken,
   sanitizeCustomHeaders,
   serializeRunMetadataHeader,
   stripBindingMetadata,
@@ -344,6 +345,54 @@ describe("editor app token", () => {
     ];
     expect(new Set(keys).size).toBe(keys.length);
     expect(appTokenCacheKey(c({}), "editor", "org_1")).toBeNull();
+  });
+});
+
+describe("receivesAppToken", () => {
+  const EDITOR_ORIGINS = ["https://editor.decocms.com"];
+  const APP_ORIGINS = { plp: ["https://plp.decocms.com"] };
+  const editorConn = getWellKnownEditorConnection(
+    "org_1",
+    "https://editor.decocms.com",
+  );
+
+  test("true for the built-in editor connection", () => {
+    expect(
+      receivesAppToken(editorConn, "org_1", EDITOR_ORIGINS, APP_ORIGINS),
+    ).toBe(true);
+  });
+
+  test("true for a PLP-allowlisted connection", () => {
+    expect(
+      receivesAppToken(
+        { id: "conn_x", organization_id: "org_1", connection_url: "https://plp.decocms.com/farm/mcp" },
+        "org_1",
+        EDITOR_ORIGINS,
+        APP_ORIGINS,
+      ),
+    ).toBe(true);
+  });
+
+  test("false for an ordinary connection", () => {
+    expect(
+      receivesAppToken(
+        { id: "conn_y", organization_id: "org_1", connection_url: "https://other.test/mcp" },
+        "org_1",
+        EDITOR_ORIGINS,
+        APP_ORIGINS,
+      ),
+    ).toBe(false);
+  });
+
+  test("false when no origins are allowlisted", () => {
+    expect(
+      receivesAppToken(
+        { id: "conn_y", organization_id: "org_1", connection_url: "https://plp.decocms.com/mcp" },
+        "org_1",
+        [],
+        {},
+      ),
+    ).toBe(false);
   });
 });
 
