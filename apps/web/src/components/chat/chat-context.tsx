@@ -1089,6 +1089,7 @@ function useActiveTaskStream(taskId: string): ChatStreamContextValue {
         if (stashed) conn.applyLocalMessage(stashed);
         void refreshMessageQueue(cb.orgSlug, cb.taskId); // authoritative re-sync
       }
+      void conn.applyThreadStatus(event.data.status);
       resyncDirtyQueue();
     },
     onReconnect: resyncDirtyQueue,

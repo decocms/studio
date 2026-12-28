@@ -3,6 +3,7 @@ import {
   __resetRegistry,
   dropRedundantStubs,
   getOrOpenStream,
+  lastRunErrorText,
   mergeAndSort,
   reconcileLatestPage,
   type RequestOptions,
@@ -2150,5 +2151,125 @@ describe("reconnect refetch", () => {
 
     // Both rows present, ordered ascending by created_at.
     expect(conn.messages.get().map((m) => m.id)).toEqual(["m-1", "m-2"]);
+  });
+});
+
+// ─── applyThreadStatus ───────────────────────────────────────────────────────
+
+describe("applyThreadStatus", () => {
+  const userTurn: UIMessage & { created_at: string } = {
+    id: "user-1",
+    role: "user",
+    parts: [{ type: "text", text: "hello" }],
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  const failedReply: UIMessage & { created_at: string } = {
+    id: "reply-1",
+    role: "assistant",
+    parts: [{ type: "text", text: "Error: [CREDITS] insufficient credits" }],
+    created_at: "2026-01-01T00:00:01Z",
+  };
+
+  /** Client whose latest page is empty until `persisted` is filled. */
+  function makePageClient() {
+    const persisted: UIMessage[] = [];
+    return {
+      persisted,
+      client: {
+        callTool: async () => ({
+          structuredContent: {
+            items: [...persisted].reverse(),
+            hasMore: false,
+          },
+        }),
+      },
+    };
+  }
+
+  async function submitAndWait(threadId: string) {
+    globalThis.fetch = makeFetchMock() as unknown as typeof globalThis.fetch;
+    const page = makePageClient();
+    const conn = getOrOpenStream("acme", threadId, {
+      client: page.client as never,
+    });
+    const errors: Error[] = [];
+    conn.observer = { onError: (e) => errors.push(e) };
+    await new Promise((r) => setTimeout(r, 10));
+    await conn.submit({ kind: "message", message: userTurn }, baseOpts);
+    expect(conn.status.get()).toEqual({ kind: "submitted" });
+    return { conn, page, errors };
+  }
+
+  test("a failed run whose error chunk never streamed ends the wait with the persisted error", async () => {
+    const { conn, page, errors } = await submitAndWait("thread-failed-run");
+    page.persisted.push(userTurn, failedReply);
+
+    await conn.applyThreadStatus("in_progress");
+    expect(conn.status.get()).toEqual({ kind: "submitted" });
+    await conn.applyThreadStatus("failed");
+
+    expect(conn.status.get().kind).toBe("error");
+    expect(conn.runStatusStage.get()).toBeNull();
+    expect(errors.map((e) => e.message)).toEqual([
+      "[CREDITS] insufficient credits",
+    ]);
+    expect(conn.messages.get().map((m) => m.id)).toEqual(["user-1", "reply-1"]);
+  });
+
+  test("falls back to a generic error when the page has no error part yet", async () => {
+    const { conn, errors } = await submitAndWait("thread-failed-early");
+
+    await conn.applyThreadStatus("in_progress");
+    await conn.applyThreadStatus("failed");
+
+    expect(conn.status.get().kind).toBe("error");
+    expect(errors).toHaveLength(1);
+  });
+
+  test("ignores a failed status that arrives before this run started (a stopped run's terminal)", async () => {
+    const { conn, errors } = await submitAndWait("thread-stale-failed");
+
+    await conn.applyThreadStatus("failed");
+
+    expect(conn.status.get()).toEqual({ kind: "submitted" });
+    expect(errors).toEqual([]);
+  });
+
+  test("does nothing when no run is live on the connection", async () => {
+    globalThis.fetch = makeFetchMock() as unknown as typeof globalThis.fetch;
+    const conn = getOrOpenStream("acme", "thread-idle", { client: null });
+    await new Promise((r) => setTimeout(r, 10));
+
+    await conn.applyThreadStatus("in_progress");
+    await conn.applyThreadStatus("failed");
+
+    expect(conn.status.get()).toEqual({ kind: "ready" });
+  });
+});
+
+describe("lastRunErrorText", () => {
+  test("reads the persisted error part of the last assistant message", () => {
+    expect(
+      lastRunErrorText([
+        {
+          id: "a",
+          role: "assistant",
+          parts: [
+            { type: "text", text: "partial answer" },
+            { type: "text", text: "Error: [CREDITS] out of credits" },
+          ],
+        },
+      ]),
+    ).toBe("[CREDITS] out of credits");
+  });
+
+  test("falls back when the last message is not a failed reply", () => {
+    const fallback = lastRunErrorText([]);
+    expect(fallback.length).toBeGreaterThan(0);
+    expect(
+      lastRunErrorText([
+        { id: "u", role: "user", parts: [{ type: "text", text: "Error: x" }] },
+      ]),
+    ).toBe(fallback);
   });
 });
