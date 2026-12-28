@@ -193,6 +193,8 @@ export async function botImagePost(
     method: "POST",
     token: bot.token,
     body: form,
+    // Up to 5 MB uploaded, then stored before the line is posted: more than a text post's 10s.
+    timeoutMs: 30_000,
   });
   if (!r.ok) throw await refusal(r, "the image");
   const body = (await r.json().catch(() => null)) as {
