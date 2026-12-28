@@ -121,7 +121,7 @@ export async function filesOnTheWay(
 
 /** A file as a run's text tells it: where the agent opens it, or why it
  *  can't. */
-export interface TurnFile {
+interface TurnFile {
   name?: string;
   type?: string;
   size?: number;

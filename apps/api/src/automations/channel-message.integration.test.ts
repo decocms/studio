@@ -917,6 +917,28 @@ describe("message triggers (real Postgres)", () => {
     expect(pumps.at(-1)?.firstMessageId).toBe("m-1");
   });
 
+  it("a take of the turn that was looked at leaves what arrived since to the next one", async () => {
+    const connection = await connect();
+    await trigger(connection.id);
+    const base = Date.now();
+    await dispatch([inserted(connection.id, "m-1", base, 0)], base);
+    const segmentId = pumps[0]!.segmentId;
+    await sql`UPDATE channel_segment_messages
+      SET created_at = created_at - interval '2 minutes'
+      WHERE segment_id = ${segmentId}`.execute(database.db);
+    await dispatch([inserted(connection.id, "m-2", base, 1)], base + 1);
+    const next = await segments.nextTurn(segmentId, 50, MINUTE);
+    expect(next).toEqual({ size: 2, recent: ["m-2"] });
+
+    await dispatch([inserted(connection.id, "m-3", base, 2)], base + 2);
+    const taken = await segments.take(segmentId, next.size, LONG_AGO);
+    expect(taken).toMatchObject({ through: { id: "m-2" }, more: true });
+    expect(await segments.nextTurn(segmentId, 50, MINUTE)).toEqual({
+      size: 1,
+      recent: ["m-3"],
+    });
+  });
+
   it("caps the new segments of an automation in an hour", async () => {
     const connection = await connect();
     await trigger(connection.id);

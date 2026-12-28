@@ -257,7 +257,7 @@ export interface FireAutomationContext {
   channelMessage?: ChannelMessageRef;
 }
 
-export interface ChannelMessageRef {
+interface ChannelMessageRef {
   connectionId: string;
   conversationId: string;
   id: string;

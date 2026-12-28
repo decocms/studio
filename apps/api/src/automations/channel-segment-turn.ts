@@ -124,7 +124,7 @@ export interface ChannelSegmentTurnRuntime {
     | "claimTurn"
     | "pendingSegments"
     | "conversationEventTriggers"
-    | "arrivedWithin"
+    | "nextTurn"
   >;
   /** Where the sweep finds messages never offered, and a turn the files it
    *  waits for. */
@@ -591,15 +591,14 @@ async function takeStep(
   const rt = runtime;
   if (!rt) return null;
   const segment = await rt.segments.turnSegment(segmentId);
+  let limit = TURN_MESSAGES;
   if (segment && mayWait) {
-    const recent = await rt.segments.arrivedWithin(
-      segmentId,
-      TURN_MESSAGES,
-      FILE_WAIT_MS,
-    );
-    if (await filesOnTheWay(rt.channels, segment, recent)) {
+    const next = await rt.segments.nextTurn(segmentId, limit, FILE_WAIT_MS);
+    if (await filesOnTheWay(rt.channels, segment, next.recent)) {
       return FILES_ON_THE_WAY;
     }
+    // One that arrived since is left to a turn that looks for its files.
+    limit = next.size;
   }
   const trigger = segment?.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
@@ -611,7 +610,7 @@ async function takeStep(
     )?.max_age_s ?? DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,
-    TURN_MESSAGES,
+    limit,
     new Date(Date.now() - maxAgeS * 1000 - STALE_GRACE_MS),
   );
 }
