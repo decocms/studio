@@ -461,6 +461,27 @@ describe("allowlisted app connections", () => {
     ).toBeNull();
   });
 
+  test("each app gets its own manifest from its own origin", () => {
+    const both = {
+      ...PLP,
+      "product-match": ["https://product-match.decocms.com"],
+    };
+    const pm = allowlistedAppFor(
+      conn("https://product-match.decocms.com/api/mcp"),
+      "org_1",
+      both,
+    );
+    expect(pm?.id).toBe("product-match");
+    expect(pm?.audience).toBe("deco:product-match");
+    expect(pm?.permissions.map((p) => p.id)).toEqual([
+      "product-match:read",
+      "product-match:operate",
+    ]);
+    expect(
+      allowlistedAppFor(conn("https://plp.decocms.com/mcp"), "org_1", both)?.id,
+    ).toBe("plp");
+  });
+
   test("http is allowed for localhost dev", () => {
     expect(
       allowlistedAppFor(conn("http://localhost:8787/mcp"), "org_1", {

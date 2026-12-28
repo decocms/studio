@@ -14,7 +14,7 @@ import {
   type Settings,
 } from "./types";
 import { parseMcpAppUrlOrigins } from "@decocms/shared/mcp-apps/app-url";
-import { PLP_APP } from "@decocms/shared/app-catalog";
+import { PLP_APP, PRODUCT_MATCH_APP } from "@decocms/shared/app-catalog";
 
 const DISPATCH_ROLES = new Set<DispatchRole>(["all", "worker", "api"]);
 
@@ -366,6 +366,9 @@ export function resolveConfig(
     mcpAppUrlOrigins: parseMcpAppUrlOrigins(envVars.MCP_APP_URL_ORIGINS),
     appConnectionOrigins: {
       [PLP_APP.id]: parseMcpAppUrlOrigins(envVars.PLP_APP_ORIGINS ?? ""),
+      [PRODUCT_MATCH_APP.id]: parseMcpAppUrlOrigins(
+        envVars.PRODUCT_MATCH_APP_ORIGINS ?? "",
+      ),
     },
     plansEnabled: toBool(envVars.STUDIO_PLANS_ENABLED),
     // MCP caching is on by default in production, off in development. Set
