@@ -51,6 +51,11 @@
  * Both optional: omitted keeps what is stored, so the hub's later copy of the
  * message never clears them. Each connection speaks for its own account: its
  * `false` clears only its own `true`, never another connection's.
+ *
+ * A `conversation.upsert` may say whether that account receives it now:
+ * `receiving: false` once it left or is disconnected, which Studio shows on the
+ * conversation, and `true` once it is back. Omitted keeps what is stored.
+ *
  * No route here is rate limited: a batch is bounded by its size, an upload by
  * the volume's quota. Under either address a blocked organization's writes
  * answer 403 `org_blocked`; an archived organization's token is refused.
