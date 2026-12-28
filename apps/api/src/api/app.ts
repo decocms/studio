@@ -1756,6 +1756,13 @@ export async function createApp(options: CreateAppOptions = {}) {
   // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
   // why this must exist whenever deploymentAdminUserIds does.
   app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  // Studio makes and changes API keys itself (the `API_KEY_*` tools), always
+  // tied to their organization. Nothing calls the key routes Better Auth
+  // serves on its own, so they are closed too. In-process `auth.api.*` calls
+  // don't come through here.
+  app.all("/api/auth/api-key/*", (c) =>
+    c.json({ error: "Not Found", path: c.req.path }, 404),
+  );
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
     "/api/auth/organization/get-full-organization",

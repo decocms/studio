@@ -3,6 +3,7 @@
 // the settings singleton on first access.
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
+import { apiKey } from "@better-auth/api-key";
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import {
   closeTestPgDatabase,
@@ -134,6 +135,19 @@ describe("Hono App", () => {
 
       // Should not be 500 (route exists)
       expect(res.status).toBeLessThan(500);
+    });
+
+    it("serves none of Better Auth's own API key routes", async () => {
+      const paths = Object.values(apiKey().endpoints)
+        .map((endpoint) => (endpoint as { path?: string }).path)
+        .filter((path) => path !== undefined);
+      expect(paths).toContain("/api-key/update");
+      for (const path of paths) {
+        for (const method of ["GET", "POST"]) {
+          const res = await app.request(`/api/auth${path}`, { method });
+          expect(res.status).toBe(404);
+        }
+      }
     });
 
     it("advertises only the standard OAuth scopes, not one per tool", async () => {

@@ -621,7 +621,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     ).toBe(true);
 
     expect((await as("auth/api-key/create", { name: "mine" })).status).toBe(
-      403,
+      404,
     );
     expect(
       (
