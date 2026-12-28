@@ -510,7 +510,7 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
-  /** Migration 330: when the source first proved it calls Studio's webhook. */
+  /** Migration 333: when the source first proved it calls Studio's webhook. */
   webhook_verified_at: ChannelsOptionalStamp;
 }
 
@@ -585,7 +585,7 @@ export interface ChannelsCredentialLinkTable {
   credential_id: string;
 }
 
-/** Migration 330: what a Jira connection reads, and as whom. */
+/** Migration 333: what a Jira connection reads, and as whom. */
 export interface ChannelsJiraConnectionTable {
   connection_id: string;
   site_url: string;

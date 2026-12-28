@@ -1,5 +1,5 @@
 /**
- * Migration 330 copies each `org_jira_integrations` row that has a connection
+ * Migration 333 copies each `org_jira_integrations` row that has a connection
  * to the connection's own tables: its site and account, its API token and,
  * when there is one, its webhook signing secret.
  */
