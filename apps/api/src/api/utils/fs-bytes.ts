@@ -14,6 +14,8 @@ import {
 } from "@decocms/shared/editor-uploads";
 import { normalizeFsPath } from "@/file-storage/org-fs-path";
 import { detectContentType } from "@/object-storage/key-utils";
+import { isBrowserNavigation } from "./browser-navigation";
+import { MARKDOWN_PAGE_CSP, markdownPage } from "./markdown-page";
 
 /** Besides HTML, the types a browser runs script in when one is opened as a page (XML can carry an XHTML root). */
 const SCRIPTABLE_TYPES = new Set(["image/svg+xml", "application/xml"]);
@@ -37,6 +39,16 @@ export function downloadsOnly(volume: string, path: string): boolean {
   );
   return (
     attached && !INLINE_ATTACHMENT_TYPES.has(detectContentType(normalized))
+  );
+}
+
+/**
+ * A person opened this Markdown file in a browser. A download, our own app and
+ * an agent (whose fetch may take HTML too, but names Markdown) get its text.
+ */
+function wantsMarkdownPage(c: Context): boolean {
+  return (
+    isBrowserNavigation(c) && !c.req.header("accept")?.includes("text/markdown")
   );
 }
 
@@ -77,6 +89,14 @@ export function fsByteResponse(
     // An <img> ignores this, and never ran the file's script; opened as a page, the file can't run it now either.
     headers["Content-Security-Policy"] =
       "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+  } else if (contentType.startsWith("text/markdown")) {
+    headers.Vary = "Accept, Sec-Fetch-Dest";
+    if (wantsMarkdownPage(c)) {
+      headers["Content-Type"] = "text/html; charset=utf-8";
+      headers["Content-Security-Policy"] = MARKDOWN_PAGE_CSP;
+      const text = new TextDecoder().decode(bytes);
+      return c.body(markdownPage(text, path), 200, headers);
+    }
   } else if (contentType.startsWith("text/html")) {
     /**
      * TEMP(demo 2026-07-08, REVERT): allow-same-origin gives previews a real

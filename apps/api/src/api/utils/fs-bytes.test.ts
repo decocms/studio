@@ -84,4 +84,68 @@ describe("fsByteResponse", () => {
     expect(png.get("content-security-policy")).toBeNull();
     expect(png.get("content-disposition")).toBeNull();
   });
+
+  describe("a Markdown file", () => {
+    const TEXT = "# Plan\n\nFirst step.\n";
+
+    function open(
+      headers: Record<string, string>,
+      opts?: { downloadOnly?: boolean },
+    ) {
+      const app = new Hono();
+      app.get("/", (c) =>
+        fsByteResponse(
+          c,
+          new TextEncoder().encode(TEXT),
+          "docs/plan.md",
+          true,
+          opts,
+        ),
+      );
+      return app.request("/", { headers });
+    }
+
+    it("opens as a page that runs no script, outside our origin", async () => {
+      for (const headers of [
+        { "sec-fetch-dest": "document" },
+        // A browser that sends no Sec-Fetch-Dest.
+        { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+      ]) {
+        const res = await open(headers);
+        expect(res.headers.get("content-type")).toBe(
+          "text/html; charset=utf-8",
+        );
+        const csp = res.headers.get("content-security-policy");
+        expect(csp).toStartWith("sandbox allow-downloads; default-src 'none'");
+        expect(csp).not.toMatch(/allow-scripts|allow-same-origin|script-src/);
+        expect(await res.text()).toContain("<p>First step.</p>");
+      }
+    });
+
+    it("stays its own text for a download, our app and an agent", async () => {
+      for (const headers of [
+        {},
+        // What Chrome sends for a click on `<a download>`, and for a fetch.
+        { "sec-fetch-dest": "empty", accept: "text/html" },
+        { accept: "text/markdown, text/html, */*" },
+      ]) {
+        const res = await open(headers);
+        expect(res.headers.get("content-type")).toBe("text/markdown");
+        expect(await res.text()).toBe(TEXT);
+      }
+      const attached = await open(
+        { "sec-fetch-dest": "document" },
+        { downloadOnly: true },
+      );
+      expect(attached.headers.get("content-disposition")).toBe("attachment");
+      expect(await attached.text()).toBe(TEXT);
+    });
+
+    it("tells a cache the two answers apart", async () => {
+      for (const headers of [{}, { "sec-fetch-dest": "document" }]) {
+        const res = await open(headers);
+        expect(res.headers.get("vary")).toBe("Accept, Sec-Fetch-Dest");
+      }
+    });
+  });
 });
