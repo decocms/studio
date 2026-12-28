@@ -33,7 +33,7 @@ import {
   ChannelSegmentsStorage,
   type TurnRange,
 } from "@/storage/channel-segments";
-import { ChannelsStorage } from "@/storage/channels";
+import { type ChannelAttachment, ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { ingestChannelEvents } from "@/tools/channels/ingest-events";
@@ -238,7 +238,12 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     })();
 
     /** The founder says something: its turn, taken as the workflow takes it. */
-    const say = async (id: string, words: string, derived?: string) => {
+    const say = async (
+      id: string,
+      words: string,
+      derived?: string,
+      attachments?: ChannelAttachment[],
+    ) => {
       const ts = new Date();
       await ingestChannelEvents(
         { db: env.database.db, channels, orgFs: null },
@@ -254,6 +259,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
               author_id: "5511999990000",
               author_name: "Ana",
               ...(derived ? { derived_text: derived } : {}),
+              ...(attachments ? { attachments } : {}),
             },
           },
         ],
@@ -590,6 +596,25 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     expect(given).toBe(stored);
     const next = await say("m-2", "e agora?");
     expect((await turnText(threadId, next.turnId)).stored).toContain(CURRENT);
+  });
+
+  it("a turn's text says where the files of its messages are", async () => {
+    const { threadId, say, settle } = await chat();
+    await settle("completed");
+    const path =
+      "channels/media/whatsapp/5511999990000~40s.whatsapp.net/m-1/photo.jpg";
+    await channelOrgFs(env.database.db, env.orgId).write(
+      "home",
+      path,
+      "a photo",
+      { actor: env.userId },
+    );
+    const { turnId } = await say("m-1", "what is it?", undefined, [
+      { name: "photo.jpg", type: "image/jpeg", path },
+    ]);
+    const { stored, given } = await turnText(threadId, turnId);
+    expect(stored).toContain(`"path": "/app/org/home/${path}"`);
+    expect(given).toBe(stored);
   });
 
   it("never takes a file of a member's personal folder, its owner's or shared", async () => {

@@ -12,6 +12,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
 import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
+import { rm } from "node:fs/promises";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
@@ -32,7 +33,9 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { DM_SOURCE_CONNECTION_ENV } from "@/tools/channel-accounts/dm-channel";
+import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { allowedMessages } from "@/tools/channels/policy-gate";
+import { FILE_WAIT_MS } from "./channel-files";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
@@ -57,6 +60,7 @@ import {
   sweepChannelSegments,
 } from "./channel-segment-turn";
 import { debounceTurns, placingTurns } from "./channel-step-turns";
+import { channelMessageFiles, setAutomationRuntime } from "./dbos-workflow";
 
 const ORG = "org_1";
 /** Long enough that a batch's workflow ends well inside it. */
@@ -86,6 +90,11 @@ const oldPump = DBOS.registerWorkflow(
   },
   { name: "channelSegmentPumpWorkflow" },
 );
+
+/** An automation's plain run, as far as the files of its message. */
+const plainRun = DBOS.registerWorkflow(channelMessageFiles, {
+  name: "testPlainRunFiles",
+});
 
 async function until<T>(
   read: () => Promise<T | undefined | null | false>,
@@ -237,7 +246,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         },
         body,
       });
-    return { connection, post };
+    return { connection, automation, post };
   }
 
   const batch = (id: string, extra: Record<string, unknown> = {}) =>
@@ -1121,4 +1130,180 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         ).taken_at === null,
     );
   }, 60_000);
+
+  describe("a message whose file is on its way", () => {
+    let mayRead = true;
+    const live = () => ({ observed_at: new Date().toISOString() });
+    const photoPath = (id: string) =>
+      `channels/media/whatsapp/group-1/${id}/photo.jpg`;
+    /** A message with a photo: as its source first tells of it, before the
+     *  file is sent, and (with its `path`) after. */
+    const photo = (id: string, path?: string) =>
+      batch(id, {
+        ...live(),
+        attachments: [
+          { name: "photo.jpg", type: "image/jpeg", ...(path ? { path } : {}) },
+        ],
+      });
+    const photoArrives = async (
+      { connection, post }: Awaited<ReturnType<typeof setup>>,
+      id: string,
+    ) => {
+      const path = photoPath(id);
+      await channelOrgFs(database.db, ORG).write("home", path, "a photo", {
+        actor: "source",
+      });
+      await ingest(connection.id, post, photo(id, path));
+    };
+    /** How many times the segment's turns went to take their messages. */
+    const takes = async (segmentId: string) => {
+      const steps = await Promise.all(
+        (await turnRuns(segmentId)).map((r) =>
+          DBOS.listWorkflowSteps(r.workflowID),
+        ),
+      );
+      return steps.flat().filter((s) => s?.name === "takeSegmentTurn").length;
+    };
+    /** A plain run on `id`, waiting `waitMs` at most, and its text. */
+    const runOn = async (
+      { connection, automation }: Awaited<ReturnType<typeof setup>>,
+      id: string,
+      waitMs?: number,
+    ) => {
+      const run = await DBOS.startWorkflow(plainRun)(automation, {
+        connectionId: connection.id,
+        conversationId: "group-1",
+        id,
+        replyTo: null,
+        ...(waitMs ? { filesUntil: Date.now() + waitMs } : {}),
+      });
+      return {
+        status: async () => (await run.getStatus())?.status,
+        text: async () =>
+          (await run.getResult())
+            .map((p) => (p.type === "text" ? p.text : ""))
+            .join("\n"),
+      };
+    };
+
+    beforeAll(() => {
+      setAutomationRuntime({
+        storage: automations,
+        channels,
+        studioContextFactory: async () =>
+          ({
+            db: database.db,
+            access: { can: async () => mayRead },
+            storage: { channels },
+          }) as unknown as StudioContext,
+      });
+    });
+
+    afterAll(async () => {
+      // Where the dev object storage behind `channelOrgFs` wrote the files.
+      await rm(`./data/assets/${ORG}`, { recursive: true, force: true });
+    });
+
+    it("holds the turn until it comes, and what is said meanwhile goes in that turn", async () => {
+      const chat = await setup();
+      await ingest(chat.connection.id, chat.post, photo("p-1"));
+      const segment = await segmentOf(chat.connection.id);
+      await until(async () => (await takes(segment.id)) > 1);
+      await ingest(chat.connection.id, chat.post, batch("m-2"));
+      expect(turns.get(segment.id)).toBeUndefined();
+
+      await photoArrives(chat, "p-1");
+      await until(async () => turns.get(segment.id)?.length);
+      expect(turns.get(segment.id)).toEqual([
+        turnMessageId(segment.segment_key, "m-2"),
+      ]);
+      expect(await segments.undelivered(segment.id, 50)).toEqual([]);
+    }, 60_000);
+
+    it("holds the turn no longer than its limit when it never comes", async () => {
+      const { connection, post } = await setup();
+      await ingest(connection.id, post, photo("p-2"));
+      const segment = await segmentOf(connection.id);
+      await until(async () => (await takes(segment.id)) > 1);
+      expect(turns.get(segment.id)).toBeUndefined();
+      await sql`UPDATE channel_segment_messages
+        SET created_at = created_at - ${FILE_WAIT_MS} * interval '1 millisecond'
+        WHERE segment_id = ${segment.id}`.execute(database.db);
+      await until(async () => turns.get(segment.id)?.length);
+      expect(turns.get(segment.id)).toEqual([
+        turnMessageId(segment.segment_key, "p-2"),
+      ]);
+    }, 60_000);
+
+    it("doesn't hold a turn whose messages have none", async () => {
+      const { connection, post } = await setup();
+      await ingest(connection.id, post, batch("m-1", live()));
+      const segment = await segmentOf(connection.id);
+      await until(async () => turns.get(segment.id)?.length);
+      expect(await takes(segment.id)).toBe(1);
+    }, 60_000);
+
+    it("a shutdown stops the wait, the turn left PENDING for the hand-off, and a live pod goes on with it", async () => {
+      const chat = await setup();
+      await ingest(chat.connection.id, chat.post, photo("p-3"));
+      const segment = await segmentOf(chat.connection.id);
+      await until(async () => (await takes(segment.id)) > 1);
+      let id: string;
+      try {
+        stopChannelEventRetries();
+        await new Promise((r) => setTimeout(r, 3_000));
+        const left = await takes(segment.id);
+        // Still waiting, it would have looked again by now.
+        await new Promise((r) => setTimeout(r, 5_000));
+        expect(await takes(segment.id)).toBe(left);
+        const [run] = await turnRuns(segment.id);
+        expect(run?.status).toBe("PENDING");
+        id = run!.workflowID;
+      } finally {
+        stopChannelEventRetries(false);
+      }
+      await photoArrives(chat, "p-3");
+      await DBOS.resumeWorkflow(id);
+      await until(async () => turns.get(segment.id)?.length);
+      expect(turns.get(segment.id)).toEqual([
+        turnMessageId(segment.segment_key, "p-3"),
+      ]);
+    }, 60_000);
+
+    it("holds a plain run until it comes, and the run's text says where it is", async () => {
+      const chat = await setup({ conversation: false });
+      await ingest(chat.connection.id, chat.post, photo("p-4"));
+      const run = await runOn(chat, "p-4", FILE_WAIT_MS);
+      await new Promise((r) => setTimeout(r, 3_000));
+      expect(await run.status()).toBe("PENDING");
+      await photoArrives(chat, "p-4");
+      expect(await run.text()).toContain(
+        `"path": "/app/org/home/${photoPath("p-4")}"`,
+      );
+    }, 60_000);
+
+    it("a plain run goes on at its limit, and its text says which file didn't come", async () => {
+      const chat = await setup({ conversation: false });
+      await ingest(chat.connection.id, chat.post, photo("p-5"));
+      const run = await runOn(chat, "p-5", 1_000);
+      expect(await run.text()).toContain(
+        "The file of message p-5 did not arrive.",
+      );
+    }, 60_000);
+
+    it("tells nothing to a plain run whose creator may not read messages, or of a conversation not its own", async () => {
+      const chat = await setup({ conversation: false });
+      await ingest(chat.connection.id, chat.post, photo("p-6"));
+      await photoArrives(chat, "p-6");
+      expect(await (await runOn(chat, "p-6")).text()).toContain("p-6");
+      mayRead = false;
+      try {
+        expect(await (await runOn(chat, "p-6")).text()).toBe("");
+      } finally {
+        mayRead = true;
+      }
+      const other = { ...chat, connection: { ...chat.connection, id: "none" } };
+      expect(await (await runOn(other, "p-6")).text()).toBe("");
+    }, 60_000);
+  });
 });

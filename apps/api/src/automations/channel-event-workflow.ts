@@ -559,8 +559,9 @@ let stopping = false;
  * The process is shutting down (`markShuttingDown`). `DBOS.shutdown()` waits
  * for every running workflow (dbos-sdk 4.21.6: `DBOSExecutor.destroy` →
  * `awaitRunningWorkflows`) and a `DBOS.sleep` doesn't wake for it, so a run
- * retrying would hold shutdown for up to an hour. Instead, at its next wait,
- * it leaves (`leaveIfStopping`).
+ * retrying would hold shutdown for up to an hour, and a turn that waits for
+ * files for up to a minute. Instead, at its next wait, it leaves
+ * (`leaveIfStopping`).
  */
 export function stopChannelEventRetries(stop = true): void {
   stopping = stop;

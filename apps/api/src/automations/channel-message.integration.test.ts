@@ -16,6 +16,7 @@ import {
   expect,
   it,
 } from "bun:test";
+import { rm } from "node:fs/promises";
 import { sql } from "kysely";
 import type { StudioContext, VerifiedApiKey } from "../core/studio-context";
 import type { StudioDatabase } from "../database";
@@ -37,6 +38,7 @@ import {
 } from "../storage/channel-segments";
 import {
   type ChannelEvent,
+  ChannelEventSchema,
   ChannelsStorage,
   type InsertedMessage,
 } from "../storage/channels";
@@ -49,7 +51,9 @@ import {
   setDmCutoverForTest,
 } from "../tools/channel-accounts/dm-channel";
 import { dexUserId } from "../auth/bot-role";
+import { channelOrgFs } from "../tools/channels/channel-org-fs";
 import { ingestChannelEvents } from "../tools/channels/ingest-events";
+import { copySharedMedia } from "../tools/channels/shared-media";
 import {
   eventReadSource,
   eventShares,
@@ -59,6 +63,7 @@ import {
 } from "../tools/channels/virtual";
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { ensureDexAutomation } from "./builtin";
+import { messageFiles } from "./channel-files";
 import {
   deliverTurn,
   setChannelSegmentTurnRuntime,
@@ -1035,6 +1040,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   /** What opens keys: the boundary is Better Auth's verify. */
   const ctx = () =>
     ({
+      db: database.db,
       vault,
       boundAuth: {
         apiKey: {
@@ -2465,5 +2471,425 @@ describe("message triggers through a shared channel (real Postgres)", () => {
         conversationId: "group-2",
       }),
     ).toEqual({ organizationId: SOURCE_ORG, connectionId: connection.id });
+  });
+
+  describe("files of a shared conversation", () => {
+    const home = (organizationId: string) =>
+      channelOrgFs(database.db, organizationId);
+    const MEDIA = "channels/media/whatsapp/group-1";
+    const MB = 1024 * 1024;
+
+    afterAll(async () => {
+      // Where the dev object storage behind `channelOrgFs` wrote the files.
+      for (const org of [SOURCE_ORG, SHARED_ORG]) {
+        await rm(`./data/assets/${org}`, { recursive: true, force: true });
+      }
+    });
+
+    /** A file of the source organization, as its source pushed it. */
+    const push = (path: string, body = path) =>
+      home(SOURCE_ORG).write("home", path, body, { actor: "source" });
+
+    /** Makes a stored file count as this big. */
+    const resize = (organizationId: string, path: string, size: number) =>
+      database.db
+        .updateTable("org_fs_entry")
+        .set({ size })
+        .where("organization_id", "=", organizationId)
+        .where("path", "=", path)
+        .execute();
+
+    /** What SHARED_ORG keeps of shared files. */
+    const kept = async () =>
+      (
+        await database.db
+          .selectFrom("org_fs_entry")
+          .select(["path", "seq"])
+          .where("organization_id", "=", SHARED_ORG)
+          .where("path", "like", "channels/shared/%")
+          .where("kind", "=", "file")
+          .where("deleted_at", "is", null)
+          .orderBy("path")
+          .execute()
+      ).map((e) => ({ path: e.path, seq: String(e.seq) }));
+
+    /** `group-1` shared with SHARED_ORG, and what its turns are told. */
+    const sharedGroup = async () => {
+      const { connection, labelValueId } = await source();
+      const { connectionId, plain } = await share(
+        SHARED_ORG,
+        connection.id,
+        labelValueId,
+        true,
+      );
+      const at = { connectionId, conversationId: "group-1" };
+      const send = async (event: unknown) =>
+        expect(
+          await ingestChannelEvents(
+            { db: database.db, channels, orgFs: home(SOURCE_ORG) },
+            {
+              organizationId: SOURCE_ORG,
+              id: connection.id,
+              source: "whatsapp",
+            },
+            [ChannelEventSchema.parse(event)],
+          ),
+        ).toMatchObject({ ok: true });
+      return {
+        connection,
+        labelValueId,
+        plain,
+        at,
+        send,
+        /** Where SHARED_ORG keeps the copies, and its agents open them. */
+        copies: `channels/shared/${connectionId}/group-1`,
+        say: (id: string, message: Record<string, unknown>) =>
+          send({
+            type: "message.upsert",
+            message: {
+              id,
+              conversation_id: "group-1",
+              ts: new Date().toISOString(),
+              ...message,
+            },
+          }),
+        /** What a turn that answers these messages is told of files, or null
+         *  when its organization reads nothing. */
+        told: async (...messages: { id: string; replyTo?: string }[]) => {
+          forgetOpenedShareKeys();
+          const from = await eventReadSource(ctx(), SHARED_ORG, at);
+          return (
+            from &&
+            messageFiles(
+              ctx(),
+              { organizationId: SHARED_ORG, ...at, from },
+              messages.map((m) => ({ replyTo: null, ...m })),
+            )
+          );
+        },
+      };
+    };
+    it("two files of a message are copied once, whatever their names, and the turn is told where", async () => {
+      const { say, told, copies } = await sharedGroup();
+      const id = "../m 1";
+      const from = `${MEDIA}/~2E.~2Fm~201`;
+      const to = `${copies}/~2E.~2Fm~201`;
+      await push(`${from}/photo.jpg`, "a photo");
+      await push(`${from}/~2Ereport.pdf`, "a report");
+      await say(id, {
+        text: "Look at these",
+        attachments: [
+          {
+            name: "../../photo.jpg",
+            type: "image/jpeg",
+            path: `${from}/photo.jpg`,
+          },
+          {
+            name: ".report",
+            type: "application/pdf",
+            path: `${from}/~2Ereport.pdf`,
+          },
+        ],
+      });
+
+      const expected = [
+        {
+          id,
+          derivedText: null,
+          attachments: [
+            {
+              name: "../../photo.jpg",
+              type: "image/jpeg",
+              size: 7,
+              path: `/app/org/home/${to}/photo.jpg`,
+            },
+            {
+              name: ".report",
+              type: "application/pdf",
+              size: 8,
+              path: `/app/org/home/${to}/~2Ereport.pdf`,
+            },
+          ],
+        },
+      ];
+      expect(await told({ id })).toEqual(expected);
+      const first = await kept();
+      expect(first.map((f) => f.path)).toEqual([
+        `${to}/photo.jpg`,
+        `${to}/~2Ereport.pdf`,
+      ]);
+      const bytes = await home(SHARED_ORG).read("home", `${to}/photo.jpg`);
+      expect(new TextDecoder().decode(bytes)).toBe("a photo");
+
+      // The turn retried, and another turn at the same time.
+      expect(await Promise.all([told({ id }), told({ id })])).toEqual([
+        expected,
+        expected,
+      ]);
+      expect(await kept()).toEqual(first);
+    });
+
+    it("two turns that copy a file at once both find it", async () => {
+      const { say, told, copies } = await sharedGroup();
+      await push(`${MEDIA}/m-1/photo.jpg`);
+      await say("m-1", {
+        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
+      });
+      const path = `/app/org/home/${copies}/m-1/photo.jpg`;
+      for (const files of await Promise.all([
+        told({ id: "m-1" }),
+        told({ id: "m-1" }),
+      ])) {
+        expect(files).toMatchObject([{ attachments: [{ path }] }]);
+      }
+      expect(await kept()).toHaveLength(1);
+    });
+
+    it("the files of a message it replies to are told apart from its own", async () => {
+      const { say, told, copies } = await sharedGroup();
+      await push(`${MEDIA}/m-1/photo.jpg`);
+      await say("m-1", {
+        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
+      });
+      await say("m-2", { text: "What is it?", reply_to: "m-1" });
+      expect(await told({ id: "m-2", replyTo: "m-1" })).toMatchObject([
+        {
+          id: "m-1",
+          attachments: [{ path: `/app/org/home/${copies}/m-1/photo.jpg` }],
+        },
+      ]);
+    });
+
+    it("an organization that can't read the conversation gets nothing", async () => {
+      const { connection, labelValueId, plain, at, say, told } =
+        await sharedGroup();
+      await push(`${MEDIA}/m-1/photo.jpg`);
+      await say("m-1", {
+        attachments: [{ name: "photo.jpg", path: `${MEDIA}/m-1/photo.jpg` }],
+      });
+      // A message of a conversation the key doesn't read, asked for by id.
+      const elsewhere = "channels/media/whatsapp/group-2/m-9/secret.jpg";
+      await push(elsewhere);
+      await say("m-9", {
+        conversation_id: "group-2",
+        attachments: [{ name: "secret.jpg", path: elsewhere }],
+      });
+      expect(await told({ id: "m-9" })).toEqual([]);
+
+      // The conversation is taken out of what the key reads, then put back.
+      const label = (add: string[], remove: string[]) =>
+        channels.labelConversation(SOURCE_ORG, {
+          connectionId: connection.id,
+          conversationId: at.conversationId,
+          add,
+          remove,
+          visibility: "external",
+        });
+      await label([], [labelValueId]);
+      expect(await told({ id: "m-1" })).toBeNull();
+      await label([labelValueId], []);
+      // The key is revoked.
+      const key = keys.get(plain)!;
+      keys.delete(plain);
+      expect(await told({ id: "m-1" })).toBeNull();
+      expect(await kept()).toEqual([]);
+
+      keys.set(plain, key);
+      expect(await told({ id: "m-1" })).toHaveLength(1);
+      expect(await kept()).toHaveLength(1);
+    });
+
+    it("a file stored under another message is never copied as this one's", async () => {
+      const { connection, say, told } = await sharedGroup();
+      const secret = "channels/media/whatsapp/group-2/m-9/secret.jpg";
+      await push(secret);
+      await say("m-1", { text: "hi" });
+      // Ingestion refuses such a path: this is a row gone wrong.
+      await database.db
+        .updateTable("channels.messages")
+        .set({ attachments: JSON.stringify([{ path: secret }]) as never })
+        .where("connection_id", "=", connection.id)
+        .where("external_id", "=", "m-1")
+        .execute();
+      expect(await told({ id: "m-1" })).toMatchObject([
+        {
+          attachments: [
+            { error: "The file of message m-1 could not be copied." },
+          ],
+        },
+      ]);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("a message deleted or withheld at the source leaves no copy, and a turn is told nothing of it", async () => {
+      const { send, say, told } = await sharedGroup();
+      const both = [{ id: "m-1" }, { id: "m-2" }];
+      for (const { id } of both) {
+        await push(`${MEDIA}/${id}/photo.jpg`);
+        await say(id, {
+          attachments: [
+            { name: "photo.jpg", path: `${MEDIA}/${id}/photo.jpg` },
+          ],
+        });
+      }
+      expect(await told(...both)).toHaveLength(2);
+      expect(await kept()).toHaveLength(2);
+
+      await send({
+        type: "message.delete",
+        message: { id: "m-1", conversation_id: "group-1" },
+      });
+      await say("m-2", { raw: { withheld: true } });
+      expect(await kept()).toEqual([]);
+      expect(await told(...both)).toEqual([]);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("a message deleted while its file is copied keeps no copy", async () => {
+      const { say, at } = await sharedGroup();
+      const path = `${MEDIA}/m-1/photo.jpg`;
+      await push(path);
+      await say("m-1", { attachments: [{ path }] });
+      const { gone } = await copySharedMedia(
+        database.db,
+        { from: SOURCE_ORG, organizationId: SHARED_ORG, ...at },
+        [{ id: "m-1", files: [{ path, size: 1 }] }],
+        // By the time the copy is there, the message isn't.
+        async () => new Set(),
+      );
+      expect([...gone]).toEqual(["m-1"]);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("a file over the limits isn't copied, and the turn is told why", async () => {
+      const { say, told } = await sharedGroup();
+      const refused = async (id: string) =>
+        (await told({ id }))?.[0]?.attachments.map((a) => a.error);
+
+      const path = `${MEDIA}/m-1/film.mp4`;
+      await push(path);
+      await resize(SOURCE_ORG, path, 26 * MB);
+      await say("m-1", {
+        attachments: [
+          { name: "film.mp4", type: "video/mp4", path },
+          { name: "longer.mp4", type: "video/mp4", size: 90 * MB },
+        ],
+      });
+      const over = "The file of message m-1 is over the 25 MB limit.";
+      expect(await refused("m-1")).toEqual([over, over]);
+
+      // Five of 24 MB: the fifth is past what one turn copies.
+      const names = ["0.jpg", "1.jpg", "2.jpg", "3.jpg", "4.jpg"];
+      for (const name of names) {
+        await push(`${MEDIA}/m-2/${name}`);
+        await resize(SOURCE_ORG, `${MEDIA}/m-2/${name}`, 24 * MB);
+      }
+      await say("m-2", {
+        attachments: names.map((name) => ({
+          name,
+          path: `${MEDIA}/m-2/${name}`,
+        })),
+      });
+      expect(await refused("m-2")).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "The file of message m-2 was not copied: one turn takes at most 100 MB.",
+      ]);
+      expect(await kept()).toHaveLength(4);
+    });
+
+    it("an organization with no space left gets no copy, and the turn is told", async () => {
+      const { say, told } = await sharedGroup();
+      await home(SHARED_ORG).write("home", "big.bin", "x", { actor: "user_1" });
+      await resize(SHARED_ORG, "big.bin", 10 * 1024 * MB);
+      const path = `${MEDIA}/m-1/photo.jpg`;
+      await push(path);
+      await say("m-1", { attachments: [{ path }] });
+      expect(await told({ id: "m-1" })).toMatchObject([
+        {
+          attachments: [
+            {
+              error:
+                "There is no space left in the organization's files for the file of message m-1.",
+            },
+          ],
+        },
+      ]);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("a file that isn't here is told with its message's id, and so is a transcript", async () => {
+      const { say, told } = await sharedGroup();
+      await say("m-1", {
+        observed_at: new Date().toISOString(),
+        attachments: [{ name: "voice.ogg", type: "audio/ogg" }],
+      });
+      expect(await told({ id: "m-1" })).toEqual([
+        {
+          id: "m-1",
+          derivedText: null,
+          error: "The transcript of message m-1 did not arrive.",
+          attachments: [
+            {
+              name: "voice.ogg",
+              type: "audio/ogg",
+              error: "The file of message m-1 did not arrive.",
+            },
+          ],
+        },
+      ]);
+      // Its words came, and its sound didn't.
+      await say("m-1", { derived_text: "See you at three." });
+      expect(await told({ id: "m-1" })).toEqual([
+        {
+          id: "m-1",
+          derivedText: "See you at three.",
+          attachments: [
+            {
+              name: "voice.ogg",
+              type: "audio/ogg",
+              note: "Only its transcript is here.",
+            },
+          ],
+        },
+      ]);
+    });
+
+    it("a message whose text names its file, put there by its source, is told once", async () => {
+      const { say, at } = await sharedGroup();
+      const path = `${MEDIA}/m-1/photo.jpg`;
+      await push(path);
+      await say("m-1", { attachments: [{ path }] });
+      const derivedText =
+        "[Photo saved at /app/org/home/inbox/m-1.jpg. Open it.]";
+      const from = await eventReadSource(ctx(), SHARED_ORG, at);
+      expect(
+        await messageFiles(
+          ctx(),
+          { organizationId: SHARED_ORG, ...at, from: from! },
+          [{ id: "m-1", replyTo: null, derivedText }],
+        ),
+      ).toEqual([]);
+      expect(await kept()).toEqual([]);
+    });
+
+    it("the organization that holds a file is told where it is, and nothing is copied", async () => {
+      const { connection, say } = await sharedGroup();
+      const path = `${MEDIA}/m-1/photo.jpg`;
+      await push(path);
+      await say("m-1", { attachments: [{ path }] });
+      const at = { connectionId: connection.id, conversationId: "group-1" };
+      const from = await eventReadSource(ctx(), SOURCE_ORG, at);
+      expect(
+        await messageFiles(
+          ctx(),
+          { organizationId: SOURCE_ORG, ...at, from: from! },
+          [{ id: "m-1", replyTo: null }],
+        ),
+      ).toMatchObject([{ attachments: [{ path: `/app/org/home/${path}` }] }]);
+      expect(await kept()).toEqual([]);
+    });
   });
 });
