@@ -179,7 +179,9 @@ beforeAll(() => {
     baseUrl: `http://127.0.0.1:${host.port}`,
     token: TOKEN,
     credentialLifetimeMs: { orgFsConfig: 60 * 60_000 },
-    stallMs: STALL_MS,
+    // A busy runner can stall for longer than `STALL_MS`. The tests about a
+    // silent host use `impatientProvider`.
+    stallMs: 5_000,
   });
 });
 
@@ -192,6 +194,14 @@ afterEach(() => {
 });
 
 const STALL_MS = 400;
+
+/** One that gives up on a silent host after `STALL_MS`. */
+const impatientProvider = () =>
+  new RemoteSandboxProvider({
+    baseUrl: `http://127.0.0.1:${host.port}`,
+    token: TOKEN,
+    stallMs: STALL_MS,
+  });
 
 /** An SSE response the test writes by hand. */
 function sse(write: (send: (text: string) => void) => Promise<void>): Response {
@@ -501,8 +511,12 @@ describe("RemoteSandboxProvider against the host tools", () => {
   it("gives up on an ensure once the host goes silent", async () => {
     ensureWaitMs = STALL_MS * 20;
     watchRoute = () => sse(() => new Promise(() => {}));
+    const impatient = impatientProvider();
     const started = Date.now();
-    const err = await provider.ensure(ID).catch((e: unknown) => e);
+    const err = await impatient
+      .ensure(ID)
+      .catch((e: unknown) => e)
+      .finally(() => impatient.close());
     expect(err).toBeInstanceOf(SandboxHostError);
     expect(String(err)).toContain("no progress");
     expect(Date.now() - started).toBeLessThan(STALL_MS * 10);
@@ -540,11 +554,13 @@ describe("RemoteSandboxProvider against the host tools", () => {
 
   it("fails a watch only after the host stays unreachable", async () => {
     watchRoute = () => new Response(null, { status: 503 });
+    const impatient = impatientProvider();
     const started = Date.now();
     const seen: ClaimPhase[] = [];
-    for await (const phase of provider.watchClaimLifecycle(HANDLE)) {
+    for await (const phase of impatient.watchClaimLifecycle(HANDLE)) {
       seen.push(phase);
     }
+    impatient.close();
     expect(Date.now() - started).toBeGreaterThanOrEqual(STALL_MS);
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ kind: "failed" });

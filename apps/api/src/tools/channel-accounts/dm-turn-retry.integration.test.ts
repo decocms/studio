@@ -136,7 +136,7 @@ describe("a failed DM turn run again (real Postgres, real DBOS)", () => {
   afterAll(async () => {
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   /** Dex's DM automation (or a look-alike of `createdBy`), its thread ended
    *  failed with `kind`, and the gate of its turn `turnId`. */
