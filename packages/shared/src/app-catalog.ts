@@ -85,8 +85,72 @@ export const EDITOR_APP: AppManifest = {
   ],
 };
 
+export const PLP_PERMISSIONS = {
+  read: "plp:read",
+  operate: "plp:operate",
+} as const;
+
+/**
+ * PLP optimizer (decocms/plp-optimizer): ranks a storefront's product listing
+ * pages and runs A/B tests on them. A proxy token names every site the caller
+ * can read in the org (up to 100), each with its own `perms`. The instance
+ * must verify `aud` ("deco:plp"), `typ` ("at+jwt"), `iss` and `org.id`, then
+ * use only `sites[<its own site slug>].perms` and ignore other sites.
+ */
+export const PLP_APP: AppManifest = {
+  id: "plp",
+  audience: "deco:plp",
+  permissions: [
+    {
+      id: PLP_PERMISSIONS.read,
+      memberDefault: true,
+      description: "See the dashboard, tests, predictions and reports.",
+      cms: "read",
+    },
+    {
+      id: PLP_PERMISSIONS.operate,
+      memberDefault: false,
+      description:
+        "Change the live store: apply rankings, start or stop tests, change settings.",
+      cms: "write",
+    },
+  ],
+};
+
+export const PRODUCT_MATCH_PERMISSIONS = {
+  read: "product-match:read",
+  operate: "product-match:operate",
+} as const;
+
+/**
+ * Product Match (decocms/product-match): similar-products shelves for a
+ * store's product pages. One instance serves many stores (tenants); the
+ * token's organization picks which ones the caller sees.
+ */
+export const PRODUCT_MATCH_APP: AppManifest = {
+  id: "product-match",
+  audience: "deco:product-match",
+  permissions: [
+    {
+      id: PRODUCT_MATCH_PERMISSIONS.read,
+      memberDefault: true,
+      description: "See the stores' shelves, similars, runs and rules.",
+      cms: "read",
+    },
+    {
+      id: PRODUCT_MATCH_PERMISSIONS.operate,
+      memberDefault: false,
+      description:
+        "Change the live shelves: publish rules, run the pipeline, change a store's settings.",
+      cms: "write",
+    },
+  ],
+};
+
 const CATALOG: ReadonlyMap<string, AppManifest> = new Map([
   [EDITOR_APP.id, EDITOR_APP],
+  [PLP_APP.id, PLP_APP],
+  [PRODUCT_MATCH_APP.id, PRODUCT_MATCH_APP],
 ]);
 
 /** The manifest of a first-party app, or null for any other id. */

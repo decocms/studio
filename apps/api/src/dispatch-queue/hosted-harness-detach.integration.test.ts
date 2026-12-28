@@ -216,7 +216,7 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
     });
   });
 
-  afterAll(() => DBOS.shutdown());
+  afterAll(() => DBOS.shutdown(), 60_000);
   afterEach(() => {
     __resetLeavingForTesting();
     return daemon.server.stop(true);
@@ -398,7 +398,10 @@ describe("leaving a sandbox run at shutdown (real Postgres, real DBOS)", () => {
   it("a run stopped after it was left is not revived", async () => {
     daemon = fakeDaemon({ detachRoute: true });
     const child = await startRun("stopped");
-    expect(await leaveSandboxRuns()).toContain(child.workflowID);
+    // It waits for as many runs as it detached, and here the ones earlier
+    // tests left count too, so it can return before this one is in the list.
+    const left = await leaveSandboxRuns();
+    await until(() => left.includes(child.workflowID));
 
     await DBOS.cancelWorkflow(child.workflowID);
     await requeueLeftRuns([child.workflowID]);

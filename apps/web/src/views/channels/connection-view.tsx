@@ -314,6 +314,16 @@ export function ConnectionView({
                         <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                           {conversationTitle(c, c.id)}
                         </span>
+                        {c.not_receiving_since && (
+                          <span
+                            role="img"
+                            aria-label={t("channels.notReceiving")}
+                            title={t("channels.notReceiving")}
+                            className="shrink-0 self-center text-warning"
+                          >
+                            <AlertTriangle size={14} />
+                          </span>
+                        )}
                         {c.last_message_at && (
                           <span className="text-meta shrink-0">
                             {formatRelativeTime(
@@ -577,6 +587,15 @@ function Fact({
   );
 }
 
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <Alert variant="warning" className="m-3 w-auto shrink-0">
+      <AlertTriangle />
+      <AlertDescription className="break-words">{children}</AlertDescription>
+    </Alert>
+  );
+}
+
 /** The skins that draw threads: a thread's replies fold under its first message. */
 const THREADED = new Set(["gchat", "slack", "discord", "jira", "chat"]);
 
@@ -603,8 +622,10 @@ function Reader({
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
+  const [{ language }] = usePreferences();
   const conversation =
     useConversation(connection.id, conversationId, fromList).data ?? fromList;
+  const notReceivingSince = conversation?.not_receiving_since;
   // Until asked for, the panel shows where there is room beside the messages.
   const [panel, setPanel] = useState<boolean | null>(null);
   // The thread open beside the messages, by its id; it takes the panel's place.
@@ -673,12 +694,14 @@ function Reader({
           />
         )}
       </header>
-      {notice && (
-        <Alert variant="warning" className="m-3 mb-0 w-auto shrink-0">
-          <AlertTriangle />
-          <AlertDescription className="break-words">{notice}</AlertDescription>
-        </Alert>
+      {notReceivingSince && (
+        <Notice>
+          {t("channels.notReceivingSince", {
+            time: formatRelativeTime(new Date(notReceivingSince), language),
+          })}
+        </Notice>
       )}
+      {notice && <Notice>{notice}</Notice>}
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col-reverse overflow-y-auto">
           <div className="flex flex-1 flex-col *:flex-1">

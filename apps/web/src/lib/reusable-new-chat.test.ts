@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import type { Task } from "@/components/chat/task/types";
-import { findAgentEntryThread, findReusableNewChat } from "./reusable-new-chat";
+import {
+  entryDraftBranches,
+  findAgentEntryThread,
+  findReusableNewChat,
+} from "./reusable-new-chat";
 
 const USER = "user-1";
 
@@ -265,10 +269,7 @@ describe("findAgentEntryThread", () => {
       branch: "content-draft",
       updated_at: "2026-04-01T00:00:00Z",
     });
-    const releases = [
-      { branch: "pr-branch", runtime: "sandbox" as const },
-      { branch: "content-draft", runtime: "cms" as const },
-    ];
+    const codeDrafts = new Set(["pr-branch"]);
 
     it("skips a CMS thread on a `sandbox` draft for the next draft", () => {
       expect(
@@ -278,7 +279,7 @@ describe("findAgentEntryThread", () => {
           USER,
           "cms",
           true,
-          { baseBranch: "main", releases },
+          { baseBranch: "main", codeDrafts },
         )?.id,
       ).toBe("cms-on-content-draft");
     });
@@ -287,18 +288,26 @@ describe("findAgentEntryThread", () => {
       expect(
         findAgentEntryThread([onCodeDraft], "agent-1", USER, "cms", true, {
           baseBranch: "main",
-          releases,
+          codeDrafts,
         }),
       ).toBeUndefined();
     });
 
-    it("still resumes it when the draft has no runtime", () => {
-      expect(
-        findAgentEntryThread([onCodeDraft], "agent-1", USER, "cms", true, {
-          baseBranch: "main",
-          releases: [{ branch: "pr-branch" }],
-        })?.id,
-      ).toBe("cms-on-code-draft");
+    it("looks up the branches it could land on, the newest first", () => {
+      const threads = [
+        onContentDraft,
+        onCodeDraft,
+        task({ id: "same-branch", branch: "pr-branch" }),
+        task({ id: "production", branch: "main" }),
+        task({ id: "no-branch", branch: null }),
+        task({ id: "archived", branch: "archived", hidden: true }),
+        task({ id: "theirs", branch: "theirs", created_by: "someone-else" }),
+        task({ id: "other", branch: "other", virtual_mcp_id: "agent-2" }),
+      ];
+      expect(entryDraftBranches(threads, "agent-1", USER, "main")).toEqual([
+        "pr-branch",
+        "content-draft",
+      ]);
     });
 
     it("keeps a coding entry on its `sandbox` draft", () => {
@@ -315,7 +324,7 @@ describe("findAgentEntryThread", () => {
           USER,
           "sandbox",
           true,
-          { baseBranch: "main", releases },
+          { baseBranch: "main", codeDrafts },
         )?.id,
       ).toBe("sandbox-on-code-draft");
     });

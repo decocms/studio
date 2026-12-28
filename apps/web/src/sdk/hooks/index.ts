@@ -72,6 +72,7 @@ export {
   useVirtualMCPs,
   useVirtualMCPNonBlocking,
   useVirtualMCPsNonBlocking,
+  useVirtualMCPsNonBlockingRead,
   fetchVirtualMCPs,
   useVirtualMCP,
   useVirtualMCPActions,

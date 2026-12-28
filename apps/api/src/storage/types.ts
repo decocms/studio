@@ -537,6 +537,8 @@ export interface ChannelsConversationTable {
   dispatcher_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   dispatched_through_ts: ChannelsOptionalStamp;
   dispatched_through_id: ChannelsOptional<string>;
+  /** Migration 331: when the connected account stopped receiving it; null while it does. */
+  not_receiving_since: ChannelsOptionalStamp;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -572,6 +574,33 @@ export interface ChannelsConnectionCredentialTable {
   encrypted_value: string;
   created_at: ChannelsStamp;
   updated_at: ChannelsStamp;
+}
+
+/** Which credential a connection uses for what (`api`, `webhook`, `reader`). */
+export interface ChannelsCredentialLinkTable {
+  connection_id: string;
+  purpose: string;
+  credential_id: string;
+}
+
+/** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
+export interface ChannelsConnectionPolicyTable {
+  connection_id: string;
+  allow_scope: ChannelsOptional<"room" | "author">;
+  addressed_only: ColumnType<boolean, boolean | undefined, boolean>;
+  welcome_message: ChannelsOptional<string>;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 326: one normalized entry of a connection policy's allow or block list. */
+export interface ChannelsConnectionPolicyEntryTable {
+  id: ColumnType<string, never, never>;
+  connection_id: string;
+  list: "allow" | "block";
+  kind: "email_domain" | "email" | "phone";
+  value: string;
+  created_at: ChannelsStamp;
 }
 
 /** Migration 312: a webhook delivery a native connection already took in. */
@@ -621,6 +650,8 @@ export interface ChannelsMessageTable {
   /** Migration 315: when it was offered to the message triggers;
    *  null while it never was. */
   offered_at: ChannelsOptionalStamp;
+  /** Migration 327: when its source last read it; null if it didn't say. */
+  observed_at: ChannelsOptionalStamp;
 }
 
 /** One of an org's Plan goals (migration 268). */
@@ -1195,6 +1226,27 @@ export interface ConnectionCredentialGrantTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+export type CredentialType = "token" | "oauth" | "webhook";
+
+/** The shared table for credentials (`storage/credentials.ts`). */
+export interface CredentialTable {
+  id: string;
+  organization_id: string;
+  type: CredentialType;
+  /** Encrypted: an API token, an OAuth access token or a webhook signing secret. */
+  secret: string;
+  refresh_token: string | null; // Encrypted
+  client_id: string | null;
+  client_secret: string | null; // Encrypted
+  token_endpoint: string | null;
+  scope: string | null;
+  expires_at: Date | null;
+  /** Who saved the secret the row has now, and when. A refresh changes neither. */
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
 // ============================================================================
 // OAuth Runtime Entity Types
 // ============================================================================
@@ -1258,6 +1310,15 @@ export interface DownstreamToken {
   clientId: string | null;
   clientSecret: string | null;
   tokenEndpoint: string | null;
+}
+
+/** A token as read from its row. */
+export interface StoredDownstreamToken extends DownstreamToken {
+  /**
+   * The access token's ciphertext. Every write encrypts with a new IV, so it
+   * changes on every write, even when the token itself does not.
+   */
+  version: string;
 }
 
 // ============================================================================
@@ -2412,6 +2473,54 @@ export interface CmsDraftRow {
   createdAt: string;
 }
 
+/** A site's draft as the list answers it: with the name and dot color its
+ *  `project_drafts` row gives it, null without one. */
+export interface CmsDraftListRow extends CmsDraftRow {
+  label: string | null;
+  color: string | null;
+}
+
+// ============================================================================
+// A project's named drafts (migration 328)
+// ============================================================================
+
+export interface ProjectDraftTable {
+  /** The project, a VIRTUAL row in `connections`. */
+  project_id: string;
+  /** The branch the draft is on; for a hosted CMS draft, its name. */
+  branch: string;
+  name: string;
+  /** Dot color token in the version switcher, e.g. `orange`. */
+  color: string;
+  /** The runtime a session on it opens in; null: the project's default. */
+  runtime: "cms" | "sandbox" | null;
+  /** `pull-request`: a CMS session on it renders on the deploy preview of the
+   *  branch's open pull request, so its code changes show. */
+  preview: "pull-request" | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, never>;
+}
+
+/** A project's named draft, as the version switcher lists it. */
+export interface ProjectDraft {
+  branch: string;
+  name: string;
+  color: string;
+  runtime: "cms" | "sandbox" | null;
+  preview: "pull-request" | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** A draft in the hosted CMS that no `project_drafts` row names. */
+export interface UnlistedCmsDraft {
+  name: string;
+  color: string;
+  via: CmsVia;
+  createdBy: string;
+  createdAt: string;
+}
+
 // ============================================================================
 // Fast Preview saves held in Studio (migration 264)
 // ============================================================================
@@ -2635,6 +2744,13 @@ export interface TaskBoardItemTable {
    *  `TASK_BOARD_ITEM_UPDATE`; null for a task that never named one. */
   preview_routes: ColumnType<
     string[] | null,
+    string | null | undefined,
+    string | null
+  >;
+  /** A preview URL the run recorded for a change request whose CI names none.
+   *  Only on the repository's `preview_host` — see migration 329. */
+  preview_url: ColumnType<
+    string | null,
     string | null | undefined,
     string | null
   >;
@@ -2968,6 +3084,8 @@ export interface TaskBoardItem {
   externalUrl: string | null;
   /** Paths this task's work created or edited; empty when it named none. */
   previewRoutes: string[];
+  /** A preview URL the run recorded, on the repository's preview host. */
+  previewUrl: string | null;
   /** `jira` for the hidden anchor of a Jira-triggered run; null for a card the
    *  board shows. */
   source: "jira" | null;
@@ -3218,6 +3336,12 @@ export interface RepositoryTable {
   /** Repo-scoped `mcp-github` child whose token still clones this repo. */
   legacy_connection_id: string | null;
   monitor_deploys: ColumnType<boolean, boolean | undefined, boolean>;
+  /** The one host a card's recorded preview URL may point at (migration 329). */
+  preview_host: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, never>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -3296,6 +3420,7 @@ export interface Database {
   oauth_authorization_codes: OAuthAuthorizationCodeTable;
   oauth_refresh_tokens: OAuthRefreshTokenTable;
   downstream_tokens: DownstreamTokenTable;
+  credentials: CredentialTable;
   connection_workload_tokens: ConnectionWorkloadTokenTable;
   connection_credential_grants: ConnectionCredentialGrantTable;
 
@@ -3370,6 +3495,9 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
+  "channels.credential_links": ChannelsCredentialLinkTable;
+  "channels.connection_policies": ChannelsConnectionPolicyTable;
+  "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
   alert_rule_settings: AlertRuleSettingsTable;
   alert_email_subscriptions: AlertEmailSubscriptionsTable;
@@ -3416,6 +3544,7 @@ export interface Database {
   // Asset tenancy: org ownership of globally-unique site slugs
   org_sites: OrgSiteTable;
   drafts: CmsDraftTable;
+  project_drafts: ProjectDraftTable;
   decofile_pending_blocks: DecofilePendingBlockTable;
   experiments: ExperimentTable;
 

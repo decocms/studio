@@ -93,6 +93,18 @@ const baseOpts: RequestOptions = {
 
 // ─── Test scaffolding ────────────────────────────────────────────────────────
 
+/**
+ * Wait `ms`, then let the store flush. It writes streamed messages from a
+ * timer, so when a busy runner stalls while the chunks are read, a plain wait
+ * ends before that timer.
+ */
+async function settle(ms: number) {
+  await new Promise((r) => setTimeout(r, ms));
+  for (let turn = 0; turn < 3; turn++) {
+    await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
 let originalFetch: typeof globalThis.fetch;
 
 beforeEach(() => {
@@ -137,7 +149,7 @@ describe("bootstrap", () => {
 
     const conn = getOrOpenStream("acme", "thread-boot-null", { client: null });
     expect(conn.status.get()).toEqual({ kind: "loading" });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     expect(conn.status.get()).toEqual({ kind: "ready" });
     expect(conn.messages.get()).toEqual([]);
@@ -149,7 +161,7 @@ describe("bootstrap", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-boot-err", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const s = conn.status.get();
     expect(s.kind).toBe("error");
@@ -166,7 +178,7 @@ describe("chunk handling", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-fold", { client: null });
-    await new Promise((r) => setTimeout(r, 20)); // bootstrap
+    await settle(20); // bootstrap
 
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "text-start", id: "p-1" });
@@ -174,7 +186,7 @@ describe("chunk handling", () => {
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     expect(conn.status.get()).toEqual({ kind: "ready" });
     expect(conn.finishReason.get()).toBe("stop");
@@ -196,7 +208,7 @@ describe("chunk handling", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-skew", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     await conn.submit(
       {
@@ -222,7 +234,7 @@ describe("chunk handling", () => {
     stream.enqueue({ type: "text-delta", id: "p-2", delta: "fresh" });
     stream.enqueue({ type: "text-end", id: "p-2" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
 
     expect(conn.messages.get().map((m) => m.id)).toEqual(["u-2", "m-2"]);
   });
@@ -236,7 +248,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-obs", { client: null });
     const finishSpy = mock(() => {});
     conn.observer = { onFinish: finishSpy } as ThreadObserver;
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "text-start", id: "p-1" });
@@ -244,7 +256,7 @@ describe("chunk handling", () => {
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(finishSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -254,7 +266,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-post", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const submitPromise = conn.submit(
       {
@@ -282,7 +294,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-chunk", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({
       type: "data-run-status",
@@ -290,7 +302,7 @@ describe("chunk handling", () => {
       data: { stage: "gathering-context" },
     });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("gathering-context");
     expect(conn.messages.get().filter((m) => m.role === "assistant")).toEqual(
       [],
@@ -306,7 +318,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-malformed", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({
       type: "data-run-status",
@@ -319,7 +331,7 @@ describe("chunk handling", () => {
       data: {},
     } as unknown as UIMessageChunk);
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
     expect(conn.messages.get().filter((m) => m.role === "assistant")).toEqual(
       [],
@@ -335,7 +347,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-monotonic", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({
       type: "data-run-status",
@@ -348,7 +360,7 @@ describe("chunk handling", () => {
       data: { stage: "starting-run" },
     });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("preparing-tools");
   });
 
@@ -369,7 +381,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-post-monotonic", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const submitPromise = conn.submit(
       {
@@ -389,7 +401,7 @@ describe("chunk handling", () => {
       id: "run-status",
       data: { stage: "gathering-context" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("gathering-context");
 
     resolvePost();
@@ -414,7 +426,7 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-post-cleared", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const submitPromise = conn.submit(
       {
@@ -434,7 +446,7 @@ describe("chunk handling", () => {
       id: "run-status",
       data: { stage: "gathering-context" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("gathering-context");
 
     stream.enqueue({ type: "start", messageId: "m-1" });
@@ -442,7 +454,7 @@ describe("chunk handling", () => {
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "hello" });
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
 
     resolvePost();
@@ -459,24 +471,24 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-start-step", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({
       type: "data-run-status",
       id: "run-status",
       data: { stage: "gathering-context" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("gathering-context");
 
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "start-step" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("gathering-context");
 
     stream.enqueue({ type: "text-start", id: "p-1" });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "hello" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
   });
 
@@ -489,25 +501,25 @@ describe("chunk handling", () => {
     const conn = getOrOpenStream("acme", "thread-status-clear", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({
       type: "data-run-status",
       id: "run-status",
       data: { stage: "analyzing-scope" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("analyzing-scope");
 
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "text-start", id: "p-1" });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "hello" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
 
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
   });
 });
@@ -522,13 +534,13 @@ describe("stop", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-stop-late", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Run 1 starts streaming.
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "text-start", id: "p-1" });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "partial" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     expect(conn.messages.get().at(-1)?.id).toBe("m-1");
 
@@ -556,7 +568,7 @@ describe("stop", () => {
     stream.enqueue({ type: "text-delta", id: "p-1", delta: " leftover" });
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     // Run 2 starts properly.
     stream.enqueue({ type: "start", messageId: "m-2" });
@@ -564,7 +576,7 @@ describe("stop", () => {
     stream.enqueue({ type: "text-delta", id: "p-2", delta: "fresh" });
     stream.enqueue({ type: "text-end", id: "p-2" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
 
     const ids = conn.messages.get().map((m) => m.id);
     expect(ids).toEqual(["m-1", "u-2", "m-2"]);
@@ -591,12 +603,12 @@ describe("stop", () => {
     const conn = getOrOpenStream("acme", "thread-stop-status", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     stream.enqueue({ type: "start", messageId: "m-1" });
     stream.enqueue({ type: "text-start", id: "p-1" });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "partial" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     conn.stop();
 
@@ -605,7 +617,7 @@ describe("stop", () => {
       id: "run-status",
       data: { stage: "gathering-context" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBeNull();
 
     await conn.submit(
@@ -626,7 +638,7 @@ describe("stop", () => {
       data: { stage: "waiting-runner" },
     });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: " leftover" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     expect(conn.runStatusStage.get()).toBe("waiting-runner");
 
@@ -635,7 +647,7 @@ describe("stop", () => {
     stream.enqueue({ type: "text-delta", id: "p-2", delta: "fresh" });
     stream.enqueue({ type: "text-end", id: "p-2" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
 
     const ids = conn.messages.get().map((m) => m.id);
     expect(ids).toEqual(["m-1", "u-2", "m-2"]);
@@ -654,7 +666,7 @@ describe("stop", () => {
     const conn = getOrOpenStream("acme", "thread-stop-mid-post", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const submitPromise = conn.submit(
       {
@@ -667,7 +679,7 @@ describe("stop", () => {
       },
       baseOpts,
     );
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.status.get().kind).toBe("submitted");
 
     conn.stop();
@@ -698,7 +710,7 @@ describe("submit", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-submit", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Stage a pending user_ask via the SSE.
     stream.enqueue({ type: "start", messageId: "m-1" });
@@ -710,7 +722,7 @@ describe("submit", () => {
       input: { prompt: "?" },
     });
     stream.enqueue({ type: "finish", finishReason: "tool-calls" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     // Pre-submit state.
     const before = conn.messages.get().at(-1);
@@ -736,7 +748,7 @@ describe("submit", () => {
   test("toolOutput throws if toolCallId is not found", async () => {
     globalThis.fetch = makeFetchMock() as unknown as typeof globalThis.fetch;
     const conn = getOrOpenStream("acme", "thread-missing", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     await expect(
       conn.submit(
@@ -753,7 +765,7 @@ describe("submit", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-cf", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Stage a pending user_ask and let finishReason settle to "tool-calls".
     stream.enqueue({ type: "start", messageId: "m-1" });
@@ -764,7 +776,7 @@ describe("submit", () => {
       input: { prompt: "?" },
     });
     stream.enqueue({ type: "finish", finishReason: "tool-calls" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.finishReason.get()).toBe("tool-calls");
 
     // submit() returns a promise but the finishReason clear is synchronous.
@@ -779,7 +791,7 @@ describe("submit", () => {
   test("stamps the optimistic user message with a top-level created_at", async () => {
     globalThis.fetch = makeFetchMock() as unknown as typeof globalThis.fetch;
     const conn = getOrOpenStream("acme", "thread-stamp", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     await conn.submit(
       {
@@ -823,7 +835,7 @@ describe("enqueue", () => {
     const conn = getOrOpenStream("acme", "thread-enqueue-quiet", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Put the running turn's status display in a non-null stage. "sending"
     // ranks BELOW "received", so a non-quiet POST would provably advance it
@@ -833,7 +845,7 @@ describe("enqueue", () => {
       id: "run-status",
       data: { stage: "sending" },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     expect(conn.runStatusStage.get()).toBe("sending");
     const statusBefore = conn.status.get();
     const messagesBefore = conn.messages.get();
@@ -866,7 +878,7 @@ describe("enqueue", () => {
     const conn = getOrOpenStream("acme", "thread-enqueue-remove", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     conn.applyLocalMessage({
       id: "q-1",
@@ -894,7 +906,7 @@ describe("applyLocalMessage", () => {
     const conn = getOrOpenStream("acme", "thread-apply-local-message", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     expect(conn.messages.get()).toEqual([]);
     conn.applyLocalMessage({
@@ -911,7 +923,7 @@ describe("applyLocalMessage", () => {
     const conn = getOrOpenStream("acme", "thread-apply-local-metadata-ts", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // A task-board run replays: the assistant chunks land first, then the
     // mirrored user-message chunk. Its timestamp lives in `metadata`.
@@ -943,7 +955,7 @@ describe("applyLocalMessage", () => {
     const conn = getOrOpenStream("acme", "thread-apply-local-dedupe", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // A server refetch (e.g. an SSE-reconnect refetchLatestPage) already
     // merged the persisted copy of the queued row into the body.
@@ -1020,7 +1032,7 @@ describe("submit defers POST", () => {
       });
     }
     stream.enqueue({ type: "finish", finishReason: "tool-calls" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
   }
 
   test("single approval, accept → POSTs once", async () => {
@@ -1037,7 +1049,7 @@ describe("submit defers POST", () => {
     const conn = getOrOpenStream("acme", "thread-single-appr", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, { approvalIds: ["a1"] });
 
     await conn.submit(
@@ -1060,7 +1072,7 @@ describe("submit defers POST", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-3-appr-one", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, { approvalIds: ["a1", "a2", "a3"] });
 
     await conn.submit(
@@ -1097,7 +1109,7 @@ describe("submit defers POST", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-3-appr-all", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, { approvalIds: ["a1", "a2", "a3"] });
 
     for (const id of ["a1", "a2", "a3"]) {
@@ -1132,7 +1144,7 @@ describe("submit defers POST", () => {
     const conn = getOrOpenStream("acme", "thread-mixed-ask-only", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, {
       approvalIds: ["a1"],
       userAskToolCallId: "tc-ua",
@@ -1158,7 +1170,7 @@ describe("submit defers POST", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-mixed-both", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, {
       approvalIds: ["a1"],
       userAskToolCallId: "tc-ua",
@@ -1189,7 +1201,7 @@ describe("submit defers POST", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-no-idem", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     await stageTurn(stream, { approvalIds: ["a1"] });
 
     await conn.submit(
@@ -1527,7 +1539,7 @@ describe("applyReconcile", () => {
     const conn = getOrOpenStream("acme", "thread-reconcile-guard", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20)); // bootstrap → ready
+    await settle(20); // bootstrap → ready
 
     // Turn B is streaming: its reply is a transient (no created_at) assistant
     // row not yet persisted. A reconcile fetch triggered by turn A's terminal
@@ -1558,7 +1570,7 @@ describe("applyReconcile", () => {
     const conn = getOrOpenStream("acme", "thread-reconcile-apply", {
       client: null,
     });
-    await new Promise((r) => setTimeout(r, 20)); // bootstrap → ready
+    await settle(20); // bootstrap → ready
 
     conn.messages.set([
       msg("u1", "2026-01-01T00:00:00Z", "user"),
@@ -1772,13 +1784,13 @@ describe("boot buffering", () => {
       client: ctrl.client as never,
     });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     stream.enqueue({ type: "start", messageId: "m-live" });
     stream.enqueue({ type: "text-start", id: "p-1" });
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "live" });
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     // Initial page hasn't resolved — messages must be empty so far.
     expect(conn.messages.get()).toEqual([]);
@@ -1793,7 +1805,7 @@ describe("boot buffering", () => {
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Assert the MCP call shape so a regression in argument shape is caught.
     expect(ctrl.calls).toHaveLength(1);
@@ -1819,7 +1831,7 @@ describe("boot buffering", () => {
     }) as unknown as typeof globalThis.fetch;
 
     const conn = getOrOpenStream("acme", "thread-no-client", { client: null });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     expect(conn.status.get()).toEqual({ kind: "ready" });
     expect(conn.messages.get()).toEqual([]);
@@ -1829,7 +1841,7 @@ describe("boot buffering", () => {
     stream.enqueue({ type: "text-delta", id: "p-1", delta: "hi" });
     stream.enqueue({ type: "text-end", id: "p-1" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     expect(conn.messages.get().at(-1)?.id).toBe("m-1");
   });
@@ -1844,9 +1856,9 @@ describe("boot buffering", () => {
     const conn = getOrOpenStream("acme", "thread-page-err", {
       client: ctrl.client as never,
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     ctrl.reject(new Error("boom"));
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     expect(conn.status.get().kind).toBe("error");
   });
@@ -1867,7 +1879,7 @@ describe("boot buffering", () => {
     });
 
     // Wait for loadInitialPage to reach the MCP callTool (and for SSE to open).
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     // Live chunks arrive while the initial page is still pending.
     stream.enqueue({ type: "start", messageId: "m-live-g3" });
@@ -1875,14 +1887,14 @@ describe("boot buffering", () => {
     stream.enqueue({ type: "text-delta", id: "p-g3", delta: "live content" });
     stream.enqueue({ type: "text-end", id: "p-g3" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
 
     // Status is still loading — the page hasn't resolved yet, chunks are buffered.
     expect(conn.status.get().kind).toBe("loading");
 
     // Initial page FAILS.
     ctrl.reject(new Error("MCP load failed"));
-    await new Promise((r) => setTimeout(r, 30));
+    await settle(30);
 
     // The buffer must have been drained: the live chunks folded into messages
     // and the assistant message is visible despite the initial-page failure.
@@ -1903,9 +1915,9 @@ describe("boot buffering", () => {
 
     // Yield enough microtasks for loadInitialPage to reach callTool, then
     // resolve the initial page with an empty list.
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     ctrl.resolve([]);
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
     expect(conn.messages.get()).toEqual([]);
 
     // Send real chunks — these should fold normally. The test name + the
@@ -1916,7 +1928,7 @@ describe("boot buffering", () => {
     stream.enqueue({ type: "text-delta", id: "p-real", delta: "hi" });
     stream.enqueue({ type: "text-end", id: "p-real" });
     stream.enqueue({ type: "finish", finishReason: "stop" });
-    await new Promise((r) => setTimeout(r, 50));
+    await settle(50);
 
     const ids = conn.messages.get().map((m) => m.id);
     expect(ids).toEqual(["real"]);
@@ -2005,7 +2017,7 @@ describe("fetchOlderMessages", () => {
     const conn = getOrOpenStream("acme", "thread-fetch-older", {
       client: harness.client as never,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     expect(conn.hasMoreOlder.get()).toBe(true);
     expect(conn.messages.get()).toHaveLength(5);
@@ -2063,7 +2075,7 @@ describe("fetchOlderMessages", () => {
     const conn = getOrOpenStream("acme", "thread-fetch-guard", {
       client: client as never,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     const p1 = conn.fetchOlderMessages();
     // Second call must short-circuit while the first is in flight.
@@ -2106,7 +2118,7 @@ describe("reconnect refetch", () => {
     });
 
     // Initial page resolves with one row.
-    await new Promise((r) => setTimeout(r, 10));
+    await settle(10);
     // biome-ignore lint/style/noNonNullAssertion: set by callTool closure above
     nextResolve!([
       {
@@ -2116,7 +2128,7 @@ describe("reconnect refetch", () => {
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     expect(conn.messages.get().map((m) => m.id)).toEqual(["m-1"]);
     expect(calls.length).toBe(1);
 
@@ -2125,7 +2137,7 @@ describe("reconnect refetch", () => {
     streamSlot = controllableStream();
     // streamSlot.close() is a clean exit → CLEAN_RECONNECT_DELAY_MS (50ms);
     // 1100ms is overkill but stable for test scheduling.
-    await new Promise((r) => setTimeout(r, 1100));
+    await settle(1100);
 
     // After reconnect, refetchLatestPage must have fired a second call.
     expect(calls.length).toBe(2);
@@ -2146,7 +2158,7 @@ describe("reconnect refetch", () => {
         created_at: "2026-01-01T00:00:00Z",
       },
     ]);
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
 
     // Both rows present, ordered ascending by created_at.
     expect(conn.messages.get().map((m) => m.id)).toEqual(["m-1", "m-2"]);

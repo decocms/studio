@@ -9,6 +9,18 @@ import { z } from "zod";
 const Id = z.string().min(1).max(512);
 const Ids = (max: number) => z.array(Id).min(1).max(max);
 
+/** A file of the org's `home` volume, by its plain path. Not one in a
+ *  member's own folder (`users/<id>/`): a conversation's thread is read by
+ *  others. The turn checks the path it resolves to again. */
+const InstructionFile = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (path) => !/^\/*users(\/|$)|(^|\/)\.\.?(\/|$)|[\\%]/.test(path),
+    "Not a plain path, or a file in a member's personal folder",
+  );
+
 const SegmentationConfigSchema = z
   .object({
     /** A platform thread (Slack, Google Chat) is always one segment. */
@@ -99,6 +111,14 @@ export const ChannelMessageTriggerConfigSchema = z
      * automation's creator (whom its runs act as).
      */
     thread_id: Id.optional(),
+    /**
+     * Files of the org's `home` volume holding the automation's
+     * instructions (a prompt, a skill's SKILL.md). Studio puts their current
+     * text in a turn whenever they changed since the segment's thread last
+     * got them, so a long conversation never answers from an old copy. A
+     * file over 100 kB is left out, and so is one past 200 kB in all.
+     */
+    instruction_files: z.array(InstructionFile).min(1).max(10).optional(),
     /** Messages one conversation may start per minute, per automation. */
     per_conversation_per_minute: z.number().int().min(1).max(600).default(6),
   })
@@ -116,9 +136,9 @@ export type ChannelMessageTriggerConfig = z.infer<
  * `conversation` on: each event joins a segment of its conversation, one
  * Studio chat per segment, under the config above (debounce, caps,
  * `max_age_s`…). Off: each event the filter accepts starts one plain run
- * (segmentation, debounce, delivery, `thread_id` and the per-minute rate
- * don't apply). AUTOMATION_TRIGGER_ADD stores it as written, on when left
- * out; a trigger that stores neither starts nothing.
+ * (segmentation, debounce, delivery, `thread_id`, `instruction_files` and
+ * the per-minute rate don't apply). AUTOMATION_TRIGGER_ADD stores it as
+ * written, on when left out; a trigger that stores neither starts nothing.
  */
 export const ChannelMessageEventParamsSchema =
   ChannelMessageTriggerConfigSchema.omit({ connection_ids: true })

@@ -222,17 +222,12 @@ test.describe("member permission parity (in-memory built-in role resolution)", (
         );
         const orgId = result.rows[0]!.id;
         const role = `asset-editor-${crypto.randomUUID()}`;
-        const created = await ownerCtx.post(
-          "/api/auth/organization/create-role",
-          {
-            data: {
-              organizationId: orgId,
-              role,
-              permission: { self: [grant] },
-            },
-          },
+        await callSelfMcpTool(
+          ownerCtx,
+          owner.orgSlug,
+          "ORGANIZATION_ROLE_CREATE",
+          { role, permission: { self: [grant] } },
         );
-        expect(created.ok(), await created.text()).toBe(true);
         await inviteAndAccept(ownerCtx, memberCtx, orgId, member.email);
         const membership = await db.query<{ id: string }>(
           `SELECT id FROM member WHERE "organizationId" = $1 AND "userId" = $2`,
@@ -384,20 +379,10 @@ test.describe("member permission parity (in-memory built-in role resolution)", (
     const roleSlug = `parity-custom-${Date.now()}-${Math.floor(
       Math.random() * 1e6,
     )}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      {
-        data: {
-          organizationId: orgId,
-          role: roleSlug,
-          permission: { self: ["MONITORING_STATS"] },
-        },
-      },
-    );
-    expect(
-      createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
-    ).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: { self: ["MONITORING_STATS"] },
+    });
 
     const memberCtx = await newApiContext(playwright);
     const member = await signUpViaApi(memberCtx);

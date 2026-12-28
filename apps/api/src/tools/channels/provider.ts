@@ -15,6 +15,7 @@ import type { NativeCredential } from "@/storage/channel-credentials";
 import {
   type ChannelEvent,
   type ChannelMessage,
+  type InsertedMessage,
   NATIVE_SOURCES,
 } from "@/storage/channels";
 import type { ActionInventory } from "./action-binding";
@@ -22,9 +23,15 @@ import { type ChannelTriggerEvent, MESSAGE_EVENTS } from "./trigger-events";
 import { nativeProviderOf } from "./native";
 import type {
   NativeWebhookContext,
+  NativeWebhookScope,
   WebhookDelivery,
   WebhookVerdict,
 } from "./native/webhook";
+import type {
+  ChannelPolicy,
+  PolicyIdentitySource,
+  PolicyVerdict,
+} from "./policy";
 import { ChannelRefusal } from "./refusal";
 import {
   callWorkerTool,
@@ -151,6 +158,54 @@ export interface ChannelProvider {
    * what it stored.
    */
   readMessages?(read: LiveRead): Promise<LiveMessages | LiveUnavailable | null>;
+  /**
+   * Who people are, for the connection's policy (`policy-gate.ts`), asked
+   * at the source. Without it Studio answers from what it stored
+   * (`storedIdentity`). Runs in the `channelEvent` workflow's `policy`
+   * step, with no request and no caller; each lookup must be bounded.
+   */
+  policyIdentity?(policy: PolicyContext): PolicyIdentitySource;
+  /**
+   * The policy a connection kept before policies were the connection's
+   * (`channels.connection_policies`), read while none is stored: deco.chat's
+   * reply settings in its credential. Null when it kept none.
+   */
+  legacyPolicy?(credential: NativeCredential | null): ChannelPolicy | null;
+  /**
+   * After a policy is stored on the connection: deco.chat keeps what its
+   * credential's old settings can say of it, for the previous release.
+   */
+  policySaved?(
+    ctx: NativeWebhookScope,
+    target: ChannelTarget,
+    policy: ChannelPolicy,
+  ): Promise<void>;
+  /**
+   * What the provider does with a batch's verdicts, in the same step,
+   * after they are recorded: deco.chat says its welcome on a room's first
+   * answered line and, in `room` scope, why it doesn't answer. A retry of
+   * the step runs it again, so whatever it posts must be idempotent at the
+   * source. Never throws.
+   */
+  policyApplied?(
+    policy: PolicyContext & { policy: ChannelPolicy },
+    outcomes: PolicyOutcome[],
+  ): Promise<void>;
+}
+
+/** What a provider's policy hooks run with, for one connection. */
+export interface PolicyContext {
+  ctx: NativeWebhookScope;
+  target: ChannelTarget;
+  credential: NativeCredential | null;
+}
+
+/** One message's verdict, as `policyApplied` gets it. */
+export interface PolicyOutcome {
+  message: InsertedMessage;
+  verdict: PolicyVerdict;
+  /** Its conversation held no other message: the first contact there. */
+  first: boolean;
 }
 
 /** One page of a conversation to read at its source. */

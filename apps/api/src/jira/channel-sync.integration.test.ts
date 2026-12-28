@@ -27,7 +27,6 @@ import {
 import { CredentialVault } from "../encryption/credential-vault";
 import { ChannelsStorage } from "../storage/channels";
 import { JiraIntegrationStorage } from "../storage/jira-integrations";
-import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import { channelOrgFs } from "../tools/channels/channel-org-fs";
 import { MEDIA_MAX_BYTES, MEDIA_VOLUME } from "../tools/channels/hub-media";
 import { ingestInBatches, loadBoards, planJiraIssue } from "./channel-ingest";
@@ -350,9 +349,6 @@ describe("Jira channel bulk reads (real Postgres)", () => {
       connectionId,
       { id: "board:42", kind: "unknown", title: "Board 42" },
     );
-    await new OrganizationSettingsStorage(database.db).upsert(ORG, {
-      flags: { channels_enabled: true },
-    });
     jira = fakeJira();
     sleeps = [];
     globalThis.fetch = jira.fetchMock as unknown as typeof fetch;

@@ -133,6 +133,7 @@ describe("Connection Tools", () => {
         orgFileConfigs: null as never,
         orgSites: null as never,
         cmsDrafts: null as never,
+        projectDrafts: null as never,
         decofilePendingBlocks: null as never,
         orgRepoSyncs: null as never,
         gitProviderAccounts: null as never,
@@ -2693,7 +2694,7 @@ describe("Connection Tools", () => {
           data: {
             title: "Get Test",
             connection_type: "HTTP",
-            connection_url: "https://test.com",
+            connection_url: "https://get-test.invalid",
           },
         },
         ctx,

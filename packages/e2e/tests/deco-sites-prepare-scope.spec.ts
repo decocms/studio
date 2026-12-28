@@ -3,6 +3,7 @@
 import type { Client } from "pg";
 import { connectDevDb } from "../fixtures/db";
 import { signUpViaApi } from "../fixtures/auth-api";
+import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, newApiContext, test } from "../fixtures/test";
 
 // Scoped role with no connection-management tool granted.
@@ -37,20 +38,10 @@ test.describe("deco-sites prepare — permission scope", () => {
     const orgId = await orgIdForSlug(db, owner.orgSlug);
 
     const roleSlug = `no-connections-${Date.now()}`;
-    const createRole = await ownerCtx.post(
-      "/api/auth/organization/create-role",
-      {
-        data: {
-          organizationId: orgId,
-          role: roleSlug,
-          permission: { self: MONITORING_TOOLS },
-        },
-      },
-    );
-    expect(
-      createRole.ok(),
-      `create-role failed: ${await createRole.text().catch(() => "")}`,
-    ).toBe(true);
+    await callSelfMcpTool(ownerCtx, owner.orgSlug, "ORGANIZATION_ROLE_CREATE", {
+      role: roleSlug,
+      permission: { self: MONITORING_TOOLS },
+    });
 
     const memberCtx = await newApiContext(playwright);
     const member = await signUpViaApi(memberCtx);

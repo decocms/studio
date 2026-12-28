@@ -16,7 +16,10 @@
  * `channelEvent` workflow, on the worker pods' queue, before the 200
  * (`automations/channel-event-workflow.ts`), which stores and offers it; a
  * resend is another run, which applies only what the first didn't. A
- * hand-over waits for its answer (`handed`, below).
+ * hand-over waits for its answer: `handed`, how many of its messages the
+ * worker must not answer, and `policy_refused`, how many of those the
+ * connection's policy refused, which nobody answers. With `handed: 0` the
+ * worker answers.
  *   POST /api/channels/ingest/uploads
  *
  * all three with `Authorization: Bearer chit_<64 hex>`. The older addresses
@@ -48,6 +51,11 @@
  * Both optional: omitted keeps what is stored, so the hub's later copy of the
  * message never clears them. Each connection speaks for its own account: its
  * `false` clears only its own `true`, never another connection's.
+ *
+ * A `conversation.upsert` may say whether that account receives it now:
+ * `receiving: false` once it left or is disconnected, which Studio shows on the
+ * conversation, and `true` once it is back. Omitted keeps what is stored.
+ *
  * No route here is rate limited: a batch is bounded by its size, an upload by
  * the volume's quota. Under either address a blocked organization's writes
  * answer 403 `org_blocked`; an archived organization's token is refused.
@@ -219,7 +227,11 @@ function answerHandOver(c: Ctx, accepted: number, answer: HandedAnswer | null) {
       ? c.json(ORG_BLOCKED_BODY, 403)
       : unauthorized(c);
   }
-  return c.json({ accepted, handed: answer.handed });
+  return c.json({
+    accepted,
+    handed: answer.handed,
+    ...(answer.policyRefused ? { policy_refused: answer.policyRefused } : {}),
+  });
 }
 
 async function ingestEvents(c: Ctx) {
@@ -252,6 +264,7 @@ async function ingestEvents(c: Ctx) {
     accepted: parsed.data.events.length,
     // The source's agent answers what it handed over and nothing took.
     ...(result.handed !== undefined ? { handed: result.handed } : {}),
+    ...(result.policyRefused ? { policy_refused: result.policyRefused } : {}),
     ...(named > 0
       ? { media: { copied: result.copied, pending: result.pending } }
       : {}),

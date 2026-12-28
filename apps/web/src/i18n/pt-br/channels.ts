@@ -2,9 +2,6 @@ import type { channels as channelsEn } from "../en/channels.ts";
 
 export const channels = {
   "channels.nav": "Canais",
-  "channels.unavailableTitle": "Canais não estão ativados",
-  "channels.unavailableDescription":
-    "Canais não estão ligados para esta organização.",
   "channels.connect": "Conectar um canal",
   "channels.addKey": "Adicionar com uma chave",
   "channels.addKey.title": "Adicionar um canal com uma chave",
@@ -181,6 +178,9 @@ export const channels = {
   "channels.loadMore": "Carregar mais",
   "channels.loadOlder": "Carregar mensagens anteriores",
   "channels.noMessages": "Nenhuma mensagem ainda",
+  "channels.notReceiving": "A conta conectada não está recebendo esta conversa",
+  "channels.notReceivingSince":
+    "A conta conectada parou de receber esta conversa {time}. Ela saiu daqui ou está desconectada, e as mensagens novas não chegam até ela voltar.",
   "channels.status.receiving": "Recebendo · último evento {time}",
   "channels.status.waiting": "Esperando o primeiro evento",
   "channels.status.failing": "A sincronização está falhando",

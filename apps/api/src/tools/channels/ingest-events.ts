@@ -12,12 +12,16 @@
  * automations (`automations/channel-message.ts`), and so does one handed
  * over: only the number's own connection hands a founder's DM over
  * (`handed_over`, `agent_thread_id`; dropped from any other), and then hears
- * how many Dex's DM automation took (`handed`).
+ * how many it must not answer (`handed`): the ones Dex's DM automation took
+ * and the ones the connection's policy refused (`handOverAnswer`).
  */
 
 import type { Kysely } from "kysely";
 import { z } from "zod";
-import { dispatchIngestedMessages } from "@/automations/channel-message";
+import {
+  dispatchIngestedMessages,
+  handOverAnswer,
+} from "@/automations/channel-message";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import type { OrgFs } from "@/file-storage/org-fs";
@@ -82,6 +86,8 @@ export type ChannelIngestResult =
       pending: number;
       /** Set when the batch hands a message over. */
       handed?: number;
+      /** Of those, the ones the connection's policy refused. */
+      policyRefused?: number;
     }
   | { ok: false; blocked: true }
   | { ok: false; blocked: false; issues: FileIssue[] };
@@ -198,7 +204,7 @@ export async function ingestChannelEvents(
 ): Promise<ChannelIngestResult> {
   const batch = await storeChannelEvents(deps, connection, received);
   if (!batch.ok) return batch;
-  const handed = await dispatchIngestedMessages(
+  const { handed: taken, refused } = await dispatchIngestedMessages(
     connection.organizationId,
     connection.source,
     batch.stored,
@@ -215,6 +221,7 @@ export async function ingestChannelEvents(
   }
   // Not settled (its turn wasn't debounced): an error, so the source asks
   // again, and the retry debounces it.
+  const { handed, policyRefused } = handOverAnswer(taken, refused);
   if (batch.handsOver && handed === null) {
     throw new Error("A hand-over's outcome is not settled; send it again.");
   }
@@ -222,6 +229,8 @@ export async function ingestChannelEvents(
     ok: true,
     copied: batch.copied,
     pending: batch.pending,
-    ...(batch.handsOver ? { handed: handed ?? 0 } : {}),
+    ...(batch.handsOver
+      ? { handed: handed ?? 0, ...(policyRefused ? { policyRefused } : {}) }
+      : {}),
   };
 }

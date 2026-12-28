@@ -34,7 +34,6 @@ import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
@@ -53,6 +52,7 @@ import {
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
 } from "./index";
+import { DM_SOURCE_CONNECTION_ENV } from "../channel-accounts/dm-channel";
 import { forgetOpenedShareKeys } from "./virtual";
 import { createBoundAuthClient } from "../../core/context-factory";
 
@@ -100,7 +100,6 @@ type Call = { name: string; arguments: Record<string, unknown> | undefined };
 describe("a channel added with a share key", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let users: UserStorage;
   let worker: ReturnType<typeof Bun.serve>;
   const vault = new CredentialVault("virtual-connections-test");
@@ -108,6 +107,8 @@ describe("a channel added with a share key", () => {
   /** The keys Better Auth would verify right now. */
   const keys = new Map<string, VerifiedApiKey>();
   const calls: Call[] = [];
+  /** What the worker's `list_outbox` answers. */
+  const outbox: Record<string, unknown>[] = [];
   /** Everything the receiving org was told: results and refusals. */
   const told: string[] = [];
 
@@ -180,7 +181,7 @@ describe("a channel added with a share key", () => {
       boundAuth,
       vault,
       db: database.db,
-      storage: { channels, organizationSettings, users },
+      storage: { channels, users },
       orgFs: orgFsOf(orgId),
     } as unknown as StudioContext;
   }
@@ -318,6 +319,9 @@ describe("a channel added with a share key", () => {
             structuredContent: { link: "https://w.example/p/abc" },
           });
         }
+        if (body.params.name === "list_outbox") {
+          return answer({ structuredContent: { items: outbox } });
+        }
         return answer({
           structuredContent: { id: 7, status: "queued", account: "hidden" },
         });
@@ -343,13 +347,7 @@ describe("a channel added with a share key", () => {
              ('mem-receiver', ${RECEIVER_USER}, ${RECEIVER}, 'owner', ${now})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
     users = new UserStorage(database.db);
-    for (const org of [OWNER, RECEIVER]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
 
     const connect = async (org: string, source: string, externalId: string) => {
       const created = await channels.createConnection({
@@ -377,6 +375,7 @@ describe("a channel added with a share key", () => {
         conversation: {
           id: "client@g.us",
           title: "Client group",
+          receiving: false,
           visibility: "external",
           labels: acme,
         },
@@ -576,14 +575,6 @@ describe("a channel added with a share key", () => {
       });
       await expect(add("own")).rejects.toThrow(refused);
 
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: false },
-      });
-      await expect(add(KEY)).rejects.toThrow(refused);
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: true },
-      });
-
       keys.set("nothing", shareKey("key_nothing", { labelValueIds: [] }));
       await expect(add("nothing")).rejects.toThrow("no conversations");
       expect(await channels.listVirtualConnections(RECEIVER)).toEqual([]);
@@ -678,16 +669,20 @@ describe("a channel added with a share key", () => {
     });
 
     it("lists the key's conversations under its own id, with no labels", async () => {
-      const { conversations, next_cursor } = await receive(
-        CHANNELS_CONVERSATION_LIST,
-        { connection_id: whatsapp, limit: 50 },
-      );
+      const { conversations, next_cursor } =
+        CHANNELS_CONVERSATION_LIST.outputSchema.parse(
+          await receive(CHANNELS_CONVERSATION_LIST, {
+            connection_id: whatsapp,
+            limit: 50,
+          }),
+        );
       expect(next_cursor).toBeNull();
       expect(conversations).toEqual([
         expect.objectContaining({
           connection_id: whatsapp,
           id: "client@g.us",
           title: "Client group",
+          not_receiving_since: expect.any(String),
           visibility: "internal",
           labels: [],
         }),
@@ -987,16 +982,6 @@ describe("a channel added with a share key", () => {
       ).toContain(whatsapp);
     });
 
-    it("reads empty while the issuing org has channels off", async () => {
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: false },
-      });
-      expect(await reads()).toEqual(empty);
-      await organizationSettings.upsert(OWNER, {
-        flags: { channels_enabled: true },
-      });
-    });
-
     it("reads empty once the key is no longer a share key", async () => {
       keys.set(KEY, {
         ...shareKey(KEY_ID, {}),
@@ -1042,20 +1027,6 @@ describe("a channel added with a share key", () => {
       ).toBe(404);
       await setVisibility("external");
       expect(await conversationIds(whatsapp)).toEqual(["client@g.us"]);
-    });
-
-    it("reads nothing in an org that has channels off", async () => {
-      await organizationSettings.upsert(RECEIVER, {
-        flags: { channels_enabled: false },
-      });
-      await expect(conversationIds(whatsapp)).rejects.toThrow("not enabled");
-      expect(
-        (await fetchFile(fileUrl(whatsapp, "client@g.us", "m-file", PHOTO)))
-          .status,
-      ).toBe(404);
-      await organizationSettings.upsert(RECEIVER, {
-        flags: { channels_enabled: true },
-      });
     });
   });
 
@@ -1648,6 +1619,53 @@ describe("a channel added with a share key", () => {
             _viewer: `${OWNER_USER}@test.com`,
             _on_behalf_of: ASKED_BY,
           });
+        });
+
+        it("stores a permission request's message as it is sent, from the worker's record of it", async () => {
+          const before = process.env[DM_SOURCE_CONNECTION_ENV];
+          const text = "https://studio.example.com/permission-request/o/prq_1";
+          outbox.push({
+            id: 7,
+            bot: "+5500000009001",
+            group_jid: DM,
+            text: `${text}\n\n1. Sim`,
+            status: "sent",
+            wa_id: "wamid.sent-1",
+            sent_at: new Date().toISOString(),
+          });
+          const stored = () =>
+            database.db
+              .selectFrom("channels.messages")
+              .select(["text", "author_id", "addressed"])
+              .where("connection_id", "=", whatsappOrigin)
+              .where("external_id", "=", "wamid.sent-1")
+              .execute();
+          try {
+            // Not the deployment's number: nothing is looked up.
+            await send(sending, "send_message", { group_jid: DM, text });
+            process.env[DM_SOURCE_CONNECTION_ENV] = whatsappOrigin;
+            // Nor for a message without a request's link.
+            await send(sending, "send_message", { group_jid: DM, text: "oi" });
+            expect(calls.map((c) => c.name)).toEqual([
+              "send_message",
+              "send_message",
+            ]);
+            expect(await stored()).toEqual([]);
+            expect(
+              await send(sending, "send_message", { group_jid: DM, text }),
+            ).toEqual({ result: { id: 7, status: "queued" } });
+            expect(calls.at(-1)?.arguments).toMatchObject({
+              account: "+5500000009001",
+            });
+            expect(await stored()).toEqual([
+              { text: `${text}\n\n1. Sim`, author_id: null, addressed: null },
+            ]);
+          } finally {
+            outbox.length = 0;
+            if (before === undefined)
+              delete process.env[DM_SOURCE_CONNECTION_ENV];
+            else process.env[DM_SOURCE_CONNECTION_ENV] = before;
+          }
         });
 
         it("refuses an organization the caller names", async () => {

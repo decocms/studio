@@ -346,7 +346,40 @@ describe("a run with a background task", () => {
     });
   });
 
-  test("settled as the turn ended: its report never answers the next message", async () => {
+  const state = (value: string) => ({
+    type: "system",
+    subtype: "session_state_changed",
+    state: value,
+  });
+
+  test.each([
+    ["unread: goes on to the turn that reports it", ["Waiting", "Done"]],
+    ["read in that turn: ends as the CLI goes idle", ["Done"]],
+  ])("settled before the turn ended, %s", async (_, [first, ...reported]) => {
+    clis = [
+      async function* (next) {
+        const own = await next();
+        yield state("running");
+        yield init;
+        yield started;
+        yield settled;
+        yield* answer("msg_1", first ?? "");
+        yield resultOf(own);
+        for (const text of reported) {
+          yield* answer("msg_2", text);
+          yield result({ origin: { kind: "task-notification" } });
+        }
+        yield state("idle");
+        // Only a run that missed the idle event reads this.
+        yield* answer("msg_late", "Late");
+        await silence();
+      },
+    ];
+    const turn = await runner();
+    expect((await turn()).text).toEqual([first, ...reported]);
+  });
+
+  test("a CLI that never says it is idle: its late report never answers the next message", async () => {
     clis = [
       async function* (next) {
         const own = await next();

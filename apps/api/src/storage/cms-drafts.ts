@@ -1,6 +1,11 @@
 import type { Kysely, Selectable } from "kysely";
 import type { DraftStoragePort } from "./ports";
-import type { CmsDraftRow, CmsDraftTable, Database } from "./types";
+import type {
+  CmsDraftListRow,
+  CmsDraftRow,
+  CmsDraftTable,
+  Database,
+} from "./types";
 
 function toRow(row: Selectable<CmsDraftTable>): CmsDraftRow {
   return {
@@ -17,15 +22,26 @@ function toRow(row: Selectable<CmsDraftTable>): CmsDraftRow {
 export class DraftStorage implements DraftStoragePort {
   constructor(private readonly db: Kysely<Database>) {}
 
-  async list(site: string): Promise<CmsDraftRow[]> {
+  async list(site: string): Promise<CmsDraftListRow[]> {
     const rows = await this.db
       .selectFrom("drafts")
-      .selectAll()
-      .where("site", "=", site)
-      .orderBy("created_at", "desc")
-      .orderBy("name")
+      .leftJoin("org_sites", "org_sites.slug", "drafts.site")
+      .leftJoin("project_drafts", (join) =>
+        join
+          .onRef("project_drafts.project_id", "=", "org_sites.project_id")
+          .onRef("project_drafts.branch", "=", "drafts.name"),
+      )
+      .selectAll("drafts")
+      .select(["project_drafts.name as label", "project_drafts.color as color"])
+      .where("drafts.site", "=", site)
+      .orderBy("drafts.created_at", "desc")
+      .orderBy("drafts.name")
       .execute();
-    return rows.map(toRow);
+    return rows.map((row) => ({
+      ...toRow(row),
+      label: row.label,
+      color: row.color,
+    }));
   }
 
   async get(site: string, name: string): Promise<CmsDraftRow | null> {

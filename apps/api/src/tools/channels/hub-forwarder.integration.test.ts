@@ -10,9 +10,16 @@ import {
 } from "@/database/test-db-pg";
 import { OrgFs } from "@/file-storage/org-fs";
 import { DevObjectStorage } from "@/object-storage/dev-object-storage";
+import {
+  type ChannelMessageDeps,
+  setChannelMessageDispatcher,
+} from "@/automations/channel-message";
+import { createAutomationsStorage } from "@/storage/automations";
+import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { type ChannelSourceSync, ChannelsStorage } from "@/storage/channels";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
 import { type ForwarderFiles, forwardConnection } from "./hub-forwarder";
+import { allowedMessages } from "./policy-gate";
 
 /**
  * The forwarder against a fake channels hub: a second database on the same
@@ -148,13 +155,6 @@ describe("hub forwarder", () => {
       .orderBy("external_id")
       .execute();
 
-  const setFlag = (org: string, on: boolean) =>
-    sql`
-      INSERT INTO organization_settings ("organizationId", flags, "createdAt", "updatedAt")
-      VALUES (${org}, ${JSON.stringify({ channels_enabled: on })}::jsonb, now(), now())
-      ON CONFLICT ("organizationId") DO UPDATE SET flags = excluded.flags
-    `.execute(database.db);
-
   beforeAll(async () => {
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
@@ -163,7 +163,6 @@ describe("hub forwarder", () => {
       INSERT INTO "organization" (id, name, slug, "createdAt")
       VALUES (${orgId}, ${orgId}, ${orgId}, ${new Date().toISOString()})
     `.execute(database.db);
-    await setFlag(orgId, true);
 
     const sourceUrl = new URL(
       process.env.DATABASE_URL ??
@@ -429,6 +428,47 @@ describe("hub forwarder", () => {
     ).toEqual(["g1"]);
   });
 
+  test("the hub's copies go through the connection's policy: a 1:1 message counts as addressed, a group's doesn't", async () => {
+    const { id, hubId } = await connect();
+    await channels.setConnectionPolicy(orgId, id, { addressed_only: true });
+    await conversation(hubId, "policy-chat", 10, { kind: "direct" });
+    await conversation(hubId, "policy-group", 10);
+    await message("policy-chat", "p-direct", 9, { connection: hubId });
+    await message("policy-group", "p-group", 9);
+
+    const allowed: string[] = [];
+    const deps: ChannelMessageDeps = {
+      automations: createAutomationsStorage(database.db),
+      segments: new ChannelSegmentsStorage(database.db),
+      debounceTurn: async () => {},
+      fire: async () => {},
+      // Left out: what is let through stays unmarked, what is refused is
+      // No `markOffered`: only the policy marks, what it refuses.
+      policy: async (messages) => {
+        const kept = await allowedMessages({ channels }, messages);
+        allowed.push(...kept.map((m) => m.externalId));
+        return kept;
+      },
+    };
+    setChannelMessageDispatcher(deps);
+    try {
+      expect(await forward(id)).toEqual({ forwarded: 4 });
+    } finally {
+      setChannelMessageDispatcher(null);
+    }
+    expect(allowed).toEqual(["p-direct"]);
+    const rows = await database.db
+      .selectFrom("channels.messages")
+      .select(["external_id", "offered_at"])
+      .where("connection_id", "=", id)
+      .orderBy("external_id")
+      .execute();
+    expect(rows.map((r) => [r.external_id, r.offered_at !== null])).toEqual([
+      ["p-direct", false],
+      ["p-group", true],
+    ]);
+  });
+
   test("rows younger than the settle window wait for a later tick", async () => {
     const { id, hubId } = await connect();
     await conversation(hubId, "fresh-group", 0);
@@ -458,7 +498,7 @@ describe("hub forwarder", () => {
     ).toBeNull();
   });
 
-  test("copies only connections an admin linked, and only while their org's flag is on", async () => {
+  test("copies only connections an admin linked", async () => {
     const { id } = await connect();
     // Another org connects the same account id: nobody linked it, it gets nothing.
     const other = "org_channels_forwarder_other";
@@ -467,7 +507,6 @@ describe("hub forwarder", () => {
       VALUES (${other}, ${other}, ${other}, ${new Date().toISOString()})
       ON CONFLICT (id) DO NOTHING
     `.execute(database.db);
-    await setFlag(other, true);
     const mine = await syncOf(id);
     const copy = await channels.createConnection({
       organizationId: other,
@@ -484,12 +523,6 @@ describe("hub forwarder", () => {
     listed = await channels.listSourceSyncs();
     expect(listed.some((c) => c.id === id)).toBe(false);
     await channels.setSourceLink(orgId, id, "admin-1");
-
-    // Linked but with the flag off: nothing either.
-    await setFlag(orgId, false);
-    listed = await channels.listSourceSyncs();
-    expect(listed.some((c) => c.id === id)).toBe(false);
-    await setFlag(orgId, true);
   });
 
   test("leaves the hub's accounts behind; a new conversation is internal whatever the hub says", async () => {

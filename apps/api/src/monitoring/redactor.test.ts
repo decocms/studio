@@ -24,6 +24,39 @@ describe("RegexRedactor.redactString (single-pass)", () => {
     );
   });
 
+  it("redacts a phone number in the forms channels and people write it", () => {
+    for (const phone of [
+      "+5511999990000",
+      "+55 11 99999-0000",
+      "+55 (11) 99999-0000",
+      "+1 415 555 0100",
+      "+351 912 345 678",
+      "(11) 99999-0000",
+      "(415) 555-0100",
+      "5511999990000",
+      "551133330000",
+    ]) {
+      expect(r.redactString(`call ${phone} now`)).toBe(
+        "call [REDACTED:phone] now",
+      );
+      expect(r.redactString(JSON.stringify({ to: phone }))).toBe(
+        '{"to":"[REDACTED:phone]"}',
+      );
+    }
+  });
+
+  it("leaves other numbers alone, and JSON valid", () => {
+    for (const text of [
+      '{"at":1798045465000,"ean":"7891234567895","order":"1234567890123-01"}',
+      '{"phone":5511999990000,"list":[5511999990000,5511999990000]}',
+      "2026-12-23T17:34:11+00:00",
+      "order 55119999900001",
+      "q=shoes+1234567890",
+    ]) {
+      expect(r.redactString(text)).toBe(text);
+    }
+  });
+
   it("redacts multiple distinct hits in one string", () => {
     const out = r.redactString("a@b.co and 123-45-6789");
     expect(out).toBe("[REDACTED:email] and [REDACTED:ssn]");

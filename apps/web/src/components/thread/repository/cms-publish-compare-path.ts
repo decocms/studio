@@ -72,9 +72,11 @@ export function blockComparePath(
   blockKey: string,
   blocks: Record<string, unknown> | null | undefined,
   lastPage: LastPreviewPage | null,
+  /** Page keys the draft adds: the published side has no such page. */
+  newPages?: ReadonlySet<string>,
 ): string | null | undefined {
   if (!blocks) return undefined;
-  const page = previewPageForBlock(blocks, blockKey);
+  const page = previewPageForBlock(blocks, blockKey, undefined, newPages);
   if (!page) return null;
   if (extractPathParams(page.path).length === 0) return page.path;
   if (lastPage?.path !== page.path) return page.path;

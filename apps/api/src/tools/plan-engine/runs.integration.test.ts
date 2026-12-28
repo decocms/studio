@@ -303,7 +303,7 @@ describe("PLAN_UX run tools and planUxDiagnosisWorkflow", () => {
   afterAll(async () => {
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   /** What a refused start or verification left behind for `org`. */
   async function spendOf(org: string) {

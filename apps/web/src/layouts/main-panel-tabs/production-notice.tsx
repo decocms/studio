@@ -23,7 +23,6 @@ export function ProductionNotice({ virtualMcpId }: { virtualMcpId: string }) {
   const startDraft = useStartDraft({
     virtualMcpId,
     userLabel: branchUserLabel(session?.user),
-    userId: session?.user?.id ?? "",
   });
   // One draft per click: the notice stays up until the session moves to it.
   const [opening, setOpening] = useState(false);
@@ -33,7 +32,6 @@ export function ProductionNotice({ virtualMcpId }: { virtualMcpId: string }) {
   const openDraft = () => {
     if (!task || opening) return;
     const branch = startDraft();
-    if (!branch) return;
     setOpening(true);
     if (locked) task.createTask({ branch });
     else task.setCurrentTaskBranch(branch);

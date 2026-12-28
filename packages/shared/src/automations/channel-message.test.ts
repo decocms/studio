@@ -40,6 +40,13 @@ describe("ChannelMessageTriggerConfigSchema", () => {
     });
   });
 
+  test("instruction files are kept as listed", () => {
+    expect(
+      config({ instruction_files: ["prompts/dex.md", "skills/dex/SKILL.md"] })
+        .instruction_files,
+    ).toEqual(["prompts/dex.md", "skills/dex/SKILL.md"]);
+  });
+
   test("a partial segmentation keeps the other defaults; null never splits", () => {
     expect(
       config({ segmentation: { idle_gap_s: null, scope: "author" } })
@@ -63,6 +70,13 @@ describe("ChannelMessageTriggerConfigSchema", () => {
       { debounce: { quiet_ms: 600_000 } },
       { delivery: "skip_if_busy" },
       { per_conversation_per_minute: 0 },
+      { instruction_files: [] },
+      { instruction_files: [""] },
+      { instruction_files: ["users/user_1/notes.md"] },
+      { instruction_files: ["/users/user_1/notes.md"] },
+      { instruction_files: ["prompts/../users/user_1/notes.md"] },
+      { instruction_files: ["%75sers/user_1/notes.md"] },
+      { instruction_files: Array.from({ length: 11 }, (_, i) => `${i}.md`) },
     ]) {
       expect(ChannelMessageTriggerConfigSchema.safeParse(bad).success).toBe(
         false,

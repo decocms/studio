@@ -27,7 +27,6 @@ import {
   seedCommonTestPgFixtures,
 } from "../../database/test-db-pg";
 import { ChannelsStorage } from "../../storage/channels";
-import { OrganizationSettingsStorage } from "../../storage/organization-settings";
 import type { Permission } from "../../storage/types";
 import { API_KEY_UPDATE } from "../apiKeys/update";
 import {
@@ -64,7 +63,6 @@ type Principal =
 describe("channels share keys", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let connectionId: string;
   let acmeValueId: string;
   const created: Record<string, unknown>[] = [];
@@ -143,7 +141,7 @@ describe("channels share keys", () => {
         ORG_ID,
       ),
       boundAuth,
-      storage: { channels, organizationSettings },
+      storage: { channels },
     } as unknown as StudioContext;
   }
 
@@ -173,10 +171,6 @@ describe("channels share keys", () => {
       VALUES ('mem-share', ${USER_ID}, ${ORG_ID}, 'owner', ${new Date().toISOString()})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     const own = await channels.createConnection({
       organizationId: ORG_ID,
       source: "whatsapp",
@@ -832,7 +826,7 @@ describe("channels share keys", () => {
         ),
         boundAuth,
         authInstance: realAuth,
-        storage: { channels, organizationSettings },
+        storage: { channels },
       } as unknown as StudioContext;
     }
 

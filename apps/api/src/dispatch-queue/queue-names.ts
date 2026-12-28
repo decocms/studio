@@ -64,3 +64,6 @@ export const ORDER_FORECAST_QUEUE = "order-forecasts";
  *  concurrency cap: a re-run spends its time in a durable sleep or waiting on
  *  its gate. */
 export const DM_TURN_RETRIES_QUEUE = "dm-turn-retries";
+/** OAuth token refreshes (`oauth/dbos-token-refresh.ts`), on every pod role.
+ *  No concurrency cap: each is one short HTTP call. */
+export const OAUTH_REFRESH_QUEUE = "oauth-refreshes";

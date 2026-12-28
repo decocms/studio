@@ -184,7 +184,7 @@ describe("dispatchAlertsOpened in a DBOS step (real Postgres, real DBOS)", () =>
   afterAll(async () => {
     await DBOS.shutdown();
     await closeTestPgDatabase(database);
-  });
+  }, 60_000);
 
   it("enqueues one run per alert and trigger, however often the step runs", async () => {
     const automation = await storage.create({

@@ -11,7 +11,6 @@
  * organization, its connection and the key stay inside this module's types.
  */
 import { createHash } from "node:crypto";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { z } from "zod";
 import { checkApiKeyPermission } from "@/auth/api-key-permissions";
@@ -24,6 +23,7 @@ import type {
 } from "@/storage/channels";
 import { channelOrgFs } from "./channel-org-fs";
 import { MEDIA_VOLUME } from "./hub-media";
+import { whatsappPhone } from "./whatsapp-phone";
 
 /** What `CHANNELS_SHARE_KEY_CREATE` writes in a key's metadata. */
 export const ChannelsScopeSchema = z.object({
@@ -94,10 +94,8 @@ export interface VirtualOrigin extends OpenedShareKey {
 }
 
 /**
- * The share key behind `key`, or null: not a valid key, not a share key (a
- * key without a well-formed narrowing would read a whole organization), or
- * one whose organization has channels turned off, as its own requests would
- * be refused.
+ * The share key behind `key`, or null: not a valid key, or not a share key
+ * (a key without a well-formed narrowing would read a whole organization).
  */
 export async function openShareKey(
   ctx: StudioContext,
@@ -111,10 +109,6 @@ export async function openShareKey(
     .object({ id: z.string().min(1) })
     .safeParse(verified.metadata.organization);
   if (!organization.success) return null;
-  const settings = await ctx.storage.organizationSettings.get(
-    organization.data.id,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
   return {
     organizationId: organization.data.id,
     scope: {
@@ -369,15 +363,6 @@ export async function eventShares(
 
 const conversationKey = (c: { connectionId: string; conversationId: string }) =>
   `${c.connectionId}\u0000${c.conversationId}`;
-
-/** A WhatsApp phone number, from an account id (`+5511…`) or a phone JID
- *  (`5511…@s.whatsapp.net`, with or without a device: `5511…:12@…`). */
-function whatsappPhone(id: string): string | null {
-  const match = /^\+?(\d{8,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/.exec(
-    id.trim(),
-  );
-  return match?.[1] ?? null;
-}
 
 /**
  * Whether a message was written by the connection's own account: its id is

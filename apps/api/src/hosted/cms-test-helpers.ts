@@ -33,7 +33,8 @@ export function memoryDraftTable(): DraftStoragePort & {
     async list(site) {
       return [...rows.values()]
         .filter((r) => r.site === site)
-        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+        .map((r) => ({ ...r, label: null, color: null }));
     },
     async get(site, name) {
       return rows.get(key(site, name)) ?? null;

@@ -86,6 +86,7 @@ import { endTime, startTime, timing } from "hono/timing";
 import { auth, authOrganizationApi } from "../auth";
 import { deleteExpiredApiKeys } from "../auth/expired-api-keys";
 import { createMemberRoleCache } from "../auth/member-role-cache";
+import { isServedAuthRoute } from "../auth/served-routes";
 import {
   ContextFactory,
   createStudioContextFactory,
@@ -117,11 +118,7 @@ import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
-import {
-  ADMIN_API_PREFIX,
-  createAdminRoutes,
-  fenceRawAdminSurface,
-} from "./routes/admin";
+import { ADMIN_API_PREFIX, createAdminRoutes } from "./routes/admin";
 import {
   fenceListInvitations,
   serveFullOrganization,
@@ -133,7 +130,12 @@ import {
   DownstreamTokenStorage,
   type DownstreamTokenData,
 } from "../storage/downstream-token";
+import {
+  createGrantRefreshStarter,
+  registerTokenRefreshWorkflow,
+} from "../oauth/dbos-token-refresh";
 import { resolveOriginTokenEndpoint } from "../oauth/resolve-token-endpoint";
+import { setGrantRefreshStarter } from "../oauth/token-refresh";
 import {
   createLogDeprecatedRoute,
   logDeprecatedRoute,
@@ -298,9 +300,12 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
+import { allowedMessages } from "@/tools/channels/policy-gate";
 import { eventShares } from "@/tools/channels/virtual";
+import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
+import { provisionChannelAccount } from "@/tools/channel-accounts/provision";
 import {
   registerDmTurnRetryWorkflow,
   retryDmTurn,
@@ -334,6 +339,7 @@ import {
   CHANNEL_SEGMENTS_QUEUE,
   DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
 import { setProjectorWorkflowRuntime } from "./routes/decopilot/projector-workflow";
@@ -1744,10 +1750,12 @@ export async function createApp(options: CreateAppOptions = {}) {
   );
   app.route("/api/auth/custom", authRoutes);
 
-  // Fence off the raw Better Auth admin plugin (/api/auth/admin/*) from
-  // external callers — see fenceRawAdminSurface's doc in routes/admin.ts for
-  // why this must exist whenever deploymentAdminUserIds does.
-  app.all("/api/auth/admin/*", fenceRawAdminSurface);
+  // Only the Better Auth routes Studio uses (auth/served-routes.ts) get past
+  // this. Keep it ahead of every handler that passes the request to the library.
+  app.use("/api/auth/*", async (c, next) => {
+    if (!isServedAuthRoute(c.req.raw, c.req.path)) return c.notFound();
+    return next();
+  });
   app.get("/api/auth/organization/list-invitations", fenceListInvitations);
   app.get(
     "/api/auth/organization/get-full-organization",
@@ -2239,13 +2247,23 @@ export async function createApp(options: CreateAppOptions = {}) {
       };
     })(),
     // The messages POST's `notify`, armed by the thread gate for this fence;
-    // and a failed turn of a founder's direct chat runs again.
+    // and a failed turn of a founder's direct chat runs again. A run that
+    // ended well has read the instruction files its turn carried.
     onRunEnded: (() => {
       const notify = createRunEndNotifier({
         db: database.db,
         vault: new CredentialVault(getSettings().encryptionKey),
       });
       return async (run) => {
+        if (run.turnId && run.status !== "failed") {
+          await projectorThreadStorage
+            .messageParts()
+            .markInstructionsRead(run.runId, run.turnId)
+            // The next turn carries the files again.
+            .catch((err) =>
+              console.error("[automations] read instructions not marked", err),
+            );
+        }
         await notify(run);
         await dmAnswerer.onRunEnded(run);
       };
@@ -2291,6 +2309,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerNotificationDigestWorkflow();
   registerTaskBoardMergedTagSweepWorkflow();
   registerTaskBoardGithubReadWorkflow();
+  registerTokenRefreshWorkflow();
   registerSandboxCredentialPushWorkflow();
   setPlanEngineContextFactory(automationContextFactory);
   registerPlanUxDiagnosisWorkflow();
@@ -2332,14 +2351,28 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Message triggers: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
+  const channelCredentials = new ChannelCredentialStorage(
+    database.db,
+    new CredentialVault(getSettings().encryptionKey),
+  );
   setChannelEventRuntime({
     db: database.db,
     // A native webhook's `parse` step reads (and refreshes) the connection's
-    // credential.
-    credentials: new ChannelCredentialStorage(
-      database.db,
-      new CredentialVault(getSettings().encryptionKey),
-    ),
+    // credential, and the `policy` step a provider's own policy lookups.
+    credentials: channelCredentials,
+    // A founder's first DM to the number gets them an org (`provision`).
+    provisionAccount: (account) =>
+      provisionChannelAccount(
+        {
+          db: database.db,
+          authApi: authOrganizationApi,
+          dm: {
+            vault: new CredentialVault(getSettings().encryptionKey),
+            issuer: { createApiKey: (input) => auth.api.createApiKey(input) },
+          },
+        },
+        account,
+      ),
   });
   setChannelSegmentTurnRuntime({
     segments: channelSegments,
@@ -2355,7 +2388,14 @@ export async function createApp(options: CreateAppOptions = {}) {
     debounceTurn: debounceSegmentTurn,
     fire: enqueueAutomationFire,
     markOffered: (messages) => channelsForShares.markOffered(messages),
+    policy: (messages) =>
+      allowedMessages(
+        { channels: channelsForShares, credentials: channelCredentials },
+        messages,
+      ),
     dexId: () => dexUserId(database.db),
+    decideTaps: (messages) =>
+      decideGrantTaps(database.db, messages, getSettings().baseUrl),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({
@@ -2743,7 +2783,8 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // Provisioning a channel account that has no user: the org doesn't exist
   // yet, so it can't sit under `/api/:org`. Registered before the catch-all,
-  // so it wins over an org whose slug is `internal`.
+  // so it wins over an org whose slug is `internal`. `channelEvent` also
+  // provisions, on a founder's first DM.
   app.route(
     "/api/internal/channel-accounts",
     createChannelAccountProvisionRoutes(authOrganizationApi, {
@@ -2869,6 +2910,9 @@ export async function createApp(options: CreateAppOptions = {}) {
    * — they don't need any setup here.
    */
   const initDbos = async () => {
+    // First: a run recovered at boot can already need a token refreshed.
+    setGrantRefreshStarter(await createGrantRefreshStarter(database.pool));
+    await DBOS.registerQueue(OAUTH_REFRESH_QUEUE);
     // Automation fires run on ONE partitioned queue, partitioned by orgId.
     // Per-partition concurrency gives each org its own fairness cap (a
     // saturated org blocks only its own partition), while a single queue

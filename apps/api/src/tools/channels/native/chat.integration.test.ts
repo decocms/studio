@@ -25,7 +25,6 @@ import { createApp } from "../../../api/app";
 import { getSettings } from "../../../settings";
 import { ChannelCredentialStorage } from "../../../storage/channel-credentials";
 import { ChannelsStorage } from "../../../storage/channels";
-import { OrganizationSettingsStorage } from "../../../storage/organization-settings";
 import type { Permission } from "../../../storage/types";
 import { CHANNELS_CONNECTION_CREATE, CHANNELS_MESSAGE_LIST } from "../index";
 import { READER_NOT_IN_ROOM } from "./chat";
@@ -64,7 +63,6 @@ describe("the deco.chat channel", () => {
   let app: Awaited<ReturnType<typeof createApp>>;
   let channels: ChannelsStorage;
   let credentials: ChannelCredentialStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let connectionId: string;
 
   const owner: BoundAuthClient = {
@@ -94,7 +92,6 @@ describe("the deco.chat channel", () => {
       ),
       storage: {
         channels,
-        organizationSettings,
         channelCredentials: credentials,
       },
       db: database.db,
@@ -145,10 +142,6 @@ describe("the deco.chat channel", () => {
       database.db,
       new CredentialVault(getSettings().encryptionKey),
     );
-    organizationSettings = new OrganizationSettingsStorage(database.db);
-    await organizationSettings.upsert(ORG_ID, {
-      flags: { channels_enabled: true },
-    });
     vi.spyOn(auth.api, "getMcpSession").mockResolvedValue(null);
     vi.spyOn(auth.api, "verifyApiKey").mockResolvedValue({
       valid: false,

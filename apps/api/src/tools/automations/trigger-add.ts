@@ -33,7 +33,6 @@
  */
 
 import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { builtinOwningStarter } from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
@@ -79,8 +78,8 @@ const AUTOMATION_CRON_MIN_INTERVAL_MS = 5 * 60 * 1000;
 const CRON_PROBE_RUNS = 10;
 
 /**
- * The connections, refused unless the caller reads channels (their
- * permission, the product flag) and each is a connection of this org.
+ * The connections, refused unless the caller may read channels and each is a
+ * connection of this org.
  */
 async function readableConnections(
   ctx: StudioContext,
@@ -89,10 +88,6 @@ async function readableConnections(
 ) {
   if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) {
     throw new Error("This caller can't read channel messages");
-  }
-  const settings = await ctx.storage.organizationSettings.get(organizationId);
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) {
-    throw new Error("Channels are not enabled for this organization");
   }
   const connections = [];
   for (const id of ids) {

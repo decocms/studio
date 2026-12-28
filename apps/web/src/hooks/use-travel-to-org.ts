@@ -33,7 +33,7 @@ export function useTravelToOrg(): (
      *  agent shell retains `thread` across navigations; a thread belongs to one
      *  org, so leave it behind or the new org tries to open a foreign id. */
     navigate({
-      to: "/$org/home",
+      to: "/$org/monitoring",
       params: { org: slug },
       search: { thread: undefined },
       viewTransition: true,

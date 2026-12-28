@@ -1,25 +1,27 @@
-import { callSelfMcpTool, findOrgId } from "../fixtures/mcp-tools";
+import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, test } from "../fixtures/test";
 
 test.setTimeout(120_000);
 
-async function enableTaskIntake(
-  api: Parameters<typeof findOrgId>[0],
+/** A project's Overview, the page that carries the task composer. */
+async function projectOverviewPath(
+  api: Parameters<typeof callSelfMcpTool>[0],
   orgSlug: string,
 ) {
-  const orgId = await findOrgId(api, orgSlug);
-  await callSelfMcpTool(api, orgSlug, "ORGANIZATION_SETTINGS_UPDATE", {
-    organizationId: orgId,
-    flags: { home_task_intake_enabled: true },
-  });
+  const { item } = await callSelfMcpTool<{ item: { id: string } }>(
+    api,
+    orgSlug,
+    "COLLECTION_VIRTUAL_MCP_CREATE",
+    { data: { title: "Task intake", status: "active", connections: [] } },
+  );
+  return `/${orgSlug}/projects/${item.id}?sidepanel=false`;
 }
 
-test("Task mode is Home's default and the report survives toggling it off", async ({
+test("Task mode is the Overview's default and the report survives toggling it off", async ({
   authedPage,
 }) => {
   const { page, orgSlug } = authedPage;
-  await enableTaskIntake(page.context().request, orgSlug);
-  await page.goto(`/${orgSlug}/home?sidepanel=false`);
+  await page.goto(await projectOverviewPath(page.context().request, orgSlug));
 
   const input = page.locator('[data-chat-input="true"]');
   await expect(input).toBeVisible({ timeout: 90_000 });
@@ -43,8 +45,7 @@ test("Start task sends the report and the start-task guide in one message", asyn
   authedPage,
 }) => {
   const { page, orgSlug } = authedPage;
-  await enableTaskIntake(page.context().request, orgSlug);
-  await page.goto(`/${orgSlug}/home?sidepanel=false`);
+  await page.goto(await projectOverviewPath(page.context().request, orgSlug));
 
   const input = page.locator('[data-chat-input="true"]');
   await expect(input).toBeVisible({ timeout: 90_000 });
@@ -67,7 +68,7 @@ test("Start task sends the report and the start-task guide in one message", asyn
   expect(payload).toContain("super-agent");
 
   // `sidepanel` is retained across navigation: submitting from a collapsed
-  // Home used to land on the new thread with the chat closed, so the report
+  // Overview used to land on the new thread with the chat closed, so the report
   // was invisible behind "Show chat". The hand-off must force it open.
   await page.waitForURL((url) => url.searchParams.get("sidepanel") === "true", {
     timeout: 30_000,

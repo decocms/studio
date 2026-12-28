@@ -40,7 +40,6 @@ import type {
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
 import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
@@ -56,12 +55,13 @@ import type {
   TurnSegment,
   UndeliveredMessage,
 } from "@/storage/channel-segments";
-import type { ChannelsStorage } from "@/storage/channels";
+import type { ChannelsStorage, InsertedMessage } from "@/storage/channels";
 import type { Automation } from "@/storage/types";
 import {
+  currentDmInstructions,
+  dexLibraryFiles,
   dmInstructions,
   isDexDmTrigger,
-  withFinalTextAnswer,
 } from "@/tools/channel-accounts/dm-channel";
 import {
   CONVERSATIONAL_EVENT_TYPES,
@@ -69,6 +69,7 @@ import {
 } from "@/tools/channels/trigger-events";
 import { eventReadSource } from "@/tools/channels/virtual";
 import { threadBranch } from "@/tools/sandbox/thread-repo";
+import { DEFAULT_WINDOW_SIZE } from "@/harnesses/lib/decopilot/prompt-constants";
 import { DEX_SYSTEM_KEY } from "./builtin";
 import { buildStreamRequest } from "./build-stream-request";
 import {
@@ -88,6 +89,13 @@ import {
   resolveAutomationModel,
 } from "./dbos-workflow";
 import type { StudioContextFactory } from "./fire";
+import {
+  carriedInstructions,
+  type InstructionFileRef,
+  type InstructionsTurn,
+  instructionFiles,
+  instructionsTurn,
+} from "./turn-instructions";
 
 /** Messages one turn carries; the rest go in the next one. */
 const TURN_MESSAGES = 50;
@@ -134,17 +142,13 @@ export function setChannelSegmentTurnRuntime(
 }
 
 /** Where the creator reads the conversation, as the channels read tools
- *  decide it: their permission, the product flag, a connection holding it
- *  (a virtual one through its key). Null when they don't. */
+ *  decide it: their permission and a connection holding it (a virtual one
+ *  through its key). Null when they don't. */
 async function readSource(
   ctx: StudioContext,
   segment: TurnSegment,
 ): Promise<ReadSource | null> {
   if (!(await ctx.access.can("CHANNELS_MESSAGE_LIST"))) return null;
-  const settings = await ctx.storage.organizationSettings.get(
-    segment.organizationId,
-  );
-  if (!orgFlagEnabled(settings?.flags, "channels_enabled")) return null;
   return eventReadSource(ctx, segment.organizationId, {
     connectionId: segment.connectionId,
     conversationId: segment.conversationId,
@@ -182,6 +186,63 @@ async function onlyChannelTurnRuns(threadId: string): Promise<boolean> {
     running?.status === "running" &&
     running.messageId.startsWith(TURN_ID_PREFIX)
   );
+}
+
+/**
+ * The version of the instruction files the thread's model has, or is about
+ * to get. Decopilot sends the thread's newest messages with every turn, so
+ * it is what they carry. Claude Code keeps its own session, which holds
+ * only turns that ended well: one still waiting or running counts too, so
+ * the turns queued behind it don't each carry the files.
+ */
+async function threadInstructions(
+  ctx: StudioContext,
+  threadId: string,
+  harnessId: "claude-code" | "decopilot",
+): Promise<string | null> {
+  const parts = ctx.storage.threads.messageParts();
+  if (harnessId === "decopilot") {
+    // The turn itself is one of the window's messages.
+    const [newest] = await parts.instructionCarriers(
+      threadId,
+      DEFAULT_WINDOW_SIZE - 1,
+    );
+    return newest?.hash ?? null;
+  }
+  // Before the messages: a run is marked read before its gate ends.
+  const pending = await listThreadGateQueue(threadId);
+  return carriedInstructions(
+    await parts.instructionCarriers(threadId),
+    pending.map((item) => item.messageId),
+  );
+}
+
+/**
+ * The instruction files' text when the thread's model doesn't have their
+ * current version (`turn-instructions.ts`). A failure to find them is logged
+ * and the turn goes without them; the next turn tries again.
+ */
+async function currentInstructions(
+  ctx: StudioContext,
+  automation: Pick<Automation, "id">,
+  threadId: string,
+  harnessId: "claude-code" | "decopilot",
+  refs: () => Promise<InstructionFileRef[]>,
+): Promise<InstructionsTurn | null> {
+  try {
+    const files = await instructionFiles(ctx.db, await refs());
+    if (files.length === 0) return null;
+    return await instructionsTurn(
+      files,
+      await threadInstructions(ctx, threadId, harnessId),
+    );
+  } catch (err) {
+    console.error(
+      `[automations] automation ${automation.id}: instruction files not read for thread ${threadId}; the turn goes without them`,
+      err,
+    );
+    return null;
+  }
 }
 
 type TurnOutcome =
@@ -352,7 +413,7 @@ export async function deliverTurn(
               part.type === "text"
                 ? {
                     ...part,
-                    text: withFinalTextAnswer(
+                    text: currentDmInstructions(
                       part.text,
                       segment.connectionId,
                       segment.conversationId,
@@ -374,9 +435,14 @@ export async function deliverTurn(
     messages: await turnMessages(rt, automation, config, messages),
     finalTextAnswers: dexDm,
   });
-  const message = {
+  const message: {
+    id: string;
+    role: "user";
+    parts: ContextMessagePart[];
+    metadata: { created_at: string; instructionsHash?: string };
+  } = {
     id: messageId,
-    role: "user" as const,
+    role: "user",
     parts,
     metadata: { created_at: new Date().toISOString() },
   };
@@ -404,6 +470,31 @@ export async function deliverTurn(
         : {}),
     },
     persist: "once",
+    // Only a turn of its own carries the instruction files: they are longer
+    // than a running turn takes, and the founder would wait for it to end.
+    whenQueued: async (turn) => {
+      const current = await currentInstructions(
+        ctx,
+        automation,
+        threadId,
+        harnessId,
+        async () => [
+          ...(config.instruction_files ?? []).map((path) => ({
+            organizationId: automation.organization_id,
+            path,
+            publicOnly: false,
+          })),
+          ...(dexDm ? await dexLibraryFiles(ctx.db) : []),
+        ],
+      );
+      return current
+        ? {
+            ...turn,
+            parts: [...current.parts, ...turn.parts],
+            metadata: { ...turn.metadata, instructionsHash: current.hash },
+          }
+        : turn;
+    },
     source: "automation",
     buildRequest: async (turn) => ({
       ...base,
@@ -797,13 +888,24 @@ async function reofferStep(): Promise<number> {
   for (const batch of batches.values()) {
     const [first] = batch;
     if (!first) continue;
+    let allowed: InsertedMessage[];
+    try {
+      // What the connections' policies refuse is marked offered here.
+      allowed = deps.policy ? await deps.policy(batch) : batch;
+    } catch (err) {
+      console.error(
+        `[automations] channel sweep: the policy of ${batch.length} messages was not applied; they wait for the next sweep`,
+        err,
+      );
+      continue;
+    }
     // Never throws: a failure is logged and leaves what it didn't decide
     // unoffered, for the next sweep.
     await offerIngestedMessages(
       deps,
       first.organizationId,
       first.source,
-      batch,
+      allowed,
       now,
     );
   }

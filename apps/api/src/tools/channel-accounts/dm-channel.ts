@@ -3,7 +3,6 @@ import { Cron } from "croner";
 import { type Kysely, sql } from "kysely";
 import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
-import { orgFlagEnabled } from "@decocms/shared/organization/schema";
 import { getDecopilotId } from "@decocms/shared/sdk";
 import type { ChannelMessageTriggerConfig } from "@decocms/shared/automations/channel-message";
 import {
@@ -16,8 +15,8 @@ import { ensureDexAutomation } from "@/automations/builtin";
 import { createAutomationsStorage } from "@/storage/automations";
 import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import { ChannelsStorage } from "@/storage/channels";
-import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import type { Database } from "@/storage/types";
+import type { InstructionFileRef } from "@/automations/turn-instructions";
 import { normalizeMessages } from "@/tools/automations/normalize-messages";
 import { followUpInstruction } from "@/tools/channels/follow-up-instruction";
 import {
@@ -96,7 +95,7 @@ export function dmConversationId(account: ChannelAccountRef): string | null {
  * is labeled, minted or changed again, so a person's later choice (a key
  * revoked, the chat made internal) stands. The caller serializes calls for
  * one account. Unset, or a source that can't be shared (missing, another
- * channel, not linked, channels off there, the issuer not a member there),
+ * channel, not linked, the issuer not a member there),
  * skips with a reason instead of failing: the account still gets its org.
  */
 export async function shareDmChannel(
@@ -111,7 +110,6 @@ export async function shareDmChannel(
   if (!sourceId) return { status: "off" };
   const { db } = deps;
   const channels = new ChannelsStorage(db);
-  const settings = new OrganizationSettingsStorage(db);
 
   const conversationId = dmConversationId(input.account);
   if (!conversationId) {
@@ -140,14 +138,6 @@ export async function shareDmChannel(
     .where("id", "=", source.organizationId)
     .executeTakeFirst();
   if (!sourceOrg) return { status: "skipped", reason: "source_missing" };
-  if (
-    !orgFlagEnabled(
-      (await settings.get(source.organizationId))?.flags,
-      "channels_enabled",
-    )
-  ) {
-    return { status: "skipped", reason: "source_channels_off" };
-  }
   const issuerIsMember = await db
     .selectFrom("member")
     .select("id")
@@ -206,13 +196,6 @@ export async function shareDmChannel(
     if (!created) {
       await revoke();
       return { status: "present" };
-    }
-    // Channels are off by default; one turned off on purpose stays off.
-    const flags = (await settings.get(input.organizationId))?.flags;
-    if (flags?.channels_enabled === undefined) {
-      await settings.upsert(input.organizationId, {
-        flags: { channels_enabled: true },
-      });
     }
     return { status: "added", connectionId: created.id };
   } catch (err) {
@@ -342,9 +325,53 @@ export function isDexDmTrigger(
 }
 
 /** Dex's instructions for founders, which deco's team edits in Studio's
- *  Library: the file the channels worker reads for this number. */
+ *  Library: files of deco's organization, shared by link. The prompt names
+ *  the other two. */
+const DEX_LIBRARY = {
+  orgSlug: "decocms",
+  paths: [
+    "dex-startups/prompt.md",
+    "dex-startups/skill.md",
+    "dex-startups/design.md",
+  ],
+} as const;
+
+/** Where a run reads the prompt when Studio hasn't put it in the
+ *  conversation: a deployment without deco's organization. */
 const DM_PROMPT_URL =
   "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
+
+/**
+ * The files of Dex's instructions, for Studio to put in a founder's turn
+ * when they change (`turn-instructions.ts`). None where deco's
+ * organization doesn't exist.
+ */
+export async function dexLibraryFiles(
+  db: Kysely<Database>,
+): Promise<InstructionFileRef[]> {
+  const org = await db
+    .selectFrom("organization")
+    .select("id")
+    .where("slug", "=", DEX_LIBRARY.orgSlug)
+    .executeTakeFirst();
+  return org
+    ? DEX_LIBRARY.paths.map((path) => ({
+        organizationId: org.id,
+        path,
+        publicOnly: true,
+      }))
+    : [];
+}
+
+/** How a turn is told to follow Dex's instructions. Studio puts them in the
+ *  conversation (`dexLibraryFiles`); the model reads them only where it
+ *  didn't. */
+const HOW_TO_BEHAVE = `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. Studio puts their current text in this conversation whenever they change, in a message that starts with "Current instructions": follow the latest one. Only when the conversation has none, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`;
+
+/** What Dex's DM automations stored until Studio put the instructions in
+ *  the conversation: the model chose when to read them again, by the day,
+ *  and long threads kept answering from old copies. */
+const EARLIER_DAY_RULE = `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`;
 
 /** How a run on the chat sends it a message. */
 const dmSendCall = (connectionId: string, chat: string) =>
@@ -360,24 +387,43 @@ const onlyToolsSpeak = (connectionId: string, chat: string) =>
 const finalTextSpeaks = (connectionId: string, chat: string) =>
   `Your final text is what the founder receives: when your turn ends, Studio sends it to this chat, as the instructions say of the bot passing it on. So don't send the answer with send_message: use it only for an image, or for a short note before long work, with ${dmSendCall(connectionId, chat)}. When there is nothing more to say, end with "[sem-dados]".`;
 
-/** The instructions of Dex's DM automation as its turn is told them now: one
- *  stored while Studio sent the final text says that only tools speak.
- *  Anything a person changed there stays.
- *  ponytail: the name is kept, channel-segment-turn.ts calls it and a change
- *  there is a workflow version bump. */
-export const withFinalTextAnswer = (
+/** The instructions of Dex's DM automation as its turn is told them now:
+ *  one stored while Studio sent the final text says that only tools speak,
+ *  and one stored while the model chose when to read Dex's instructions
+ *  says Studio sends them. Anything a person changed there stays. */
+export const currentDmInstructions = (
   text: string,
   connectionId: string,
   chat: string,
 ) =>
   text
     .split(finalTextSpeaks(connectionId, chat))
-    .join(onlyToolsSpeak(connectionId, chat));
+    .join(onlyToolsSpeak(connectionId, chat))
+    .split(EARLIER_DAY_RULE)
+    .join(HOW_TO_BEHAVE);
 
 /** How Dex reaches a founder more than 24 hours after their last message:
  *  only in one of the number's templates, which send_message takes. */
 const DM_TEMPLATES_NOTE =
   'More than 24 hours after the founder\'s last message, WhatsApp delivers only an approved template: send_message then takes "template", the one that fits what you are saying: "dex_daily" for the day\'s idea or improvement for their site, "dex_update" for news about something already done for them (a change went live, a PR was merged, a build finished), "dex_follow_up" only to pick up something you both agreed on that is still open. "text" is then only the middle of the message, one paragraph: no greeting ("Bom dia", "Oi", their name), no sign-off and no closing question or choices, since the template already opens and closes it. Sent without one there, nothing goes and the error says which fits: send it again with that template, once.';
+
+/** The choices that decide Dex's permission request from the chat
+ *  (`permission-requests/grant-tap.ts`). */
+export const GRANT_APPROVE = "Autorizar";
+export const GRANT_DENY = "Agora não";
+
+/** The Studio tools (`self`) a tap may grant for good: the founder reads only
+ *  Dex's words there. Any other request is decided in the browser. */
+export const TAP_PERMISSIONS: readonly string[] = ["CHANGE_REQUEST_MERGE"];
+
+/** What granting `TAP_PERMISSIONS` means, in the founder's language. A tap
+ *  approves only a message with this on a line of its own, whatever else
+ *  Dex wrote there. Update it with the list. */
+export const TAP_CONSENT =
+  "Isso dá ao Dex permissão permanente para publicar mudanças no seu site.";
+
+/** How Dex asks the founder for a permission in the chat. */
+const DM_GRANT_NOTE = `To ask the founder for a permission you lack (PERMISSION_REQUEST_CREATE, role_grant), send one message (no "---" in it) that says in plain words what it lets you do, why, and that you keep it from then on, with the returned url unchanged, as plain text on a line of its own (not "[link]"), and no other request's url. Only when the request asks for nothing but ${TAP_PERMISSIONS.join(", ")} under "self", also put this sentence in it word for word, on a line of its own, "${TAP_CONSENT}", and end that message with exactly "[opção] ${GRANT_APPROVE}" and "[opção] ${GRANT_DENY}": a tap on either decides it (without that sentence, a tap on "${GRANT_APPROVE}" doesn't), and the url stays for deciding it in the browser. Ask for that permission in a request of its own. For any other permission offer no such choices, since a tap decides nothing there: say to open the url and decide it in the browser. When the founder answers, read it with PERMISSION_REQUEST_GET before going on; if they tapped and it is still pending, read it once more, then ask them to use the url.`;
 
 /** What a founder's chat on Dex's built-in is told on each turn, as stored
  *  messages: the built-in keeps one prompt for every channel. */
@@ -387,7 +433,8 @@ export const dmInstructions = (connectionId: string, chat: string) =>
 /**
  * What the channels worker tells each run on the chat (its `contextMessage`)
  * and doesn't change between turns, sent with every turn. Dex's
- * instructions are named, not copied, so the team's edits still apply.
+ * instructions are named, not copied: Studio puts their current text in the
+ * conversation when they change.
  * `howToAnswer`: whether the run's final text reaches the founder.
  */
 function dmSystemMessage(
@@ -397,8 +444,9 @@ function dmSystemMessage(
 ) {
   const text = [
     "This is a founder's private WhatsApp conversation with Dex's number. You act as the number's bot: your own user in this organization, with only the role you were given here, not as the founder.",
-    `How to behave: Dex's instructions for founders, which deco's team edits in Studio's Library. When this conversation doesn't have them yet, or its copy was read on an earlier day, read them: curl -s "${DM_PROMPT_URL}". Then follow them.`,
+    HOW_TO_BEHAVE,
     'The channel shows plain text only (no markdown, no tables), up to 3000 characters a message, with buttons. To offer choices, end the answer with one line per choice, "[opção] <choice>": up to 3 of at most 20 characters show as buttons, up to 10 of at most 24 as a list, otherwise as numbered lines; a tap comes back as the choice\'s text. To send a link as a button that opens it, put it on a line of its own, "[link] <label of at most 20 characters> | <https url>": one per message, and not in a message with choices. A line with only "---" starts a new message (3 at most: what is past the third joins it).',
+    DM_GRANT_NOTE,
     "Say dates and times in Brasília time (America/Sao_Paulo); the messages' times here are UTC.",
     DM_TEMPLATES_NOTE,
     `${howToAnswer(connectionId, chat)} For an image, save it in the organization's files and add "image_path": "/app/org/home/<path>" (JPEG, PNG or WebP up to 5 MB), with "text" as its caption. The founder's own tools go the same way, with "chat": "${chat}": "invite" {"chat", "phone"}, "daily_ready" {"chat", "image_url", "preview_url", "summary"}, "preview_link" {"chat", "preview_url"}, "react_message" {"chat", "message_id", "emoji"}. The 9:00 morning message is the automation "Melhoria da manhã (9h)": when the founder asks to stop it, or to get it again, set its active to false or true with AUTOMATION_UPDATE.`,

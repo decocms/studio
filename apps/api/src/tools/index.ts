@@ -29,6 +29,7 @@ import * as ExperimentTools from "./experiments";
 import * as ThreadTools from "./thread";
 import * as AutomationTools from "./automations";
 import * as UserTools from "./user";
+import * as ProjectDraftTools from "./project-drafts";
 import * as ProjectSidebarTools from "./project-sidebar";
 import * as AiProvidersTools from "./ai-providers";
 import * as ChannelAccountTools from "./channel-accounts";
@@ -127,6 +128,8 @@ export const CORE_TOOLS = [
   ChannelsTools.CHANNELS_LABEL_DELETE,
   ChannelsTools.CHANNELS_CONVERSATION_LABEL,
   ChannelsTools.CHANNELS_CONVERSATION_DISPATCHER_SET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_GET,
+  ChannelsTools.CHANNELS_CONNECTION_POLICY_SET,
   ChannelsTools.CHANNELS_SHARE_KEY_CREATE,
   ChannelsTools.CHANNELS_SHARE_KEY_LIST,
   ChannelsTools.CHANNELS_SHARE_KEY_REVOKE,
@@ -281,6 +284,12 @@ export const CORE_TOOLS = [
   UserTools.USER_GET,
   UserTools.USER_MODEL_PREFERENCES_GET,
   UserTools.USER_MODEL_PREFERENCES_UPDATE,
+
+  // Project drafts: the versions in a project's version switcher
+  ProjectDraftTools.PROJECT_DRAFT_LIST,
+  ProjectDraftTools.PROJECT_DRAFT_ADD,
+  ProjectDraftTools.PROJECT_DRAFT_UPDATE,
+  ProjectDraftTools.PROJECT_DRAFT_REMOVE,
 
   // Project sidebar: org-wide folders, per-member pins and hides
   ProjectSidebarTools.SIDEBAR_GET,

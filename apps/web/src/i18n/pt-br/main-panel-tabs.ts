@@ -521,6 +521,7 @@ export const mainPanelTabs = {
   "mainPanelTabs.analyticsTab.heatmap.allClicks": "Todos os cliques",
   "mainPanelTabs.analyticsTab.heatmap.display": "Exibição",
   "mainPanelTabs.analyticsTab.heatmap.interact": "Interagir",
+  "mainPanelTabs.analyticsTab.heatmap.interactOn": "Cliques agem na página",
   "mainPanelTabs.analyticsTab.heatmap.interactHint":
     "Os cliques agem na loja de verdade: “ver mais” funciona, e “adicionar ao carrinho” muda o seu carrinho. Links para outras páginas continuam bloqueados.",
   "mainPanelTabs.analyticsTab.heatmap.zoom": "Zoom",

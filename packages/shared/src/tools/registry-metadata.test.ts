@@ -126,6 +126,8 @@ describe("channels permissions", () => {
       "CHANNELS_LABEL_CREATE",
       "CHANNELS_LABEL_DELETE",
       "CHANNELS_CONVERSATION_DISPATCHER_SET",
+      "CHANNELS_CONNECTION_POLICY_GET",
+      "CHANNELS_CONNECTION_POLICY_SET",
     ];
     for (const tool of manage) {
       expect(USER_ROLE_TOOLS.has(tool), tool).toBe(false);

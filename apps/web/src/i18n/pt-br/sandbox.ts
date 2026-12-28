@@ -993,7 +993,14 @@ export const sandbox = {
     "Descreve a imagem para leitores de tela e para quando ela não carrega. Vazio: o título do post é usado.",
   "sandbox.postEditor.coverAltLabel": "Texto alternativo da capa",
   "sandbox.postEditor.coverImageLabel": "Imagem de capa",
-  "sandbox.postEditor.dateLabel": "Data",
+  "sandbox.postEditor.dateLabel": "Data de publicação",
+  "sandbox.postEditor.dateModifiedLabel": "Data de atualização",
+  "sandbox.postEditor.markUpdatedToday": "Marcar como atualizado hoje",
+  "sandbox.postEditor.dateModifiedBeforeDate":
+    "A data de atualização é anterior à de publicação. Corrija para salvar o post.",
+  "sandbox.postEditor.notSavedDates": "Não salvo: confira as datas",
+  "sandbox.postEditor.dateInvalid": "Data inválida. Use DD/MM/AAAA.",
+  "sandbox.postEditor.datePlaceholder": "DD/MM/AAAA",
   "sandbox.postEditor.deletePost": "Excluir post",
   "sandbox.postEditor.deletePostCancel": "Cancelar",
   "sandbox.postEditor.deletePostConfirmBody":

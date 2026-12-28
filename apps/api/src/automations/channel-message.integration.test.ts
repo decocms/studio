@@ -40,7 +40,6 @@ import {
   ChannelsStorage,
   type InsertedMessage,
 } from "../storage/channels";
-import { OrganizationSettingsStorage } from "../storage/organization-settings";
 import {
   dmCutoverAt,
   dmThreadId,
@@ -69,6 +68,7 @@ import {
   channelMessageConfig,
   channelMessageEventKey,
   dispatchChannelMessages,
+  dispatchIngestedMessages,
   listeningConnections,
   type SegmentDebounce,
   setChannelMessageDispatcher,
@@ -485,6 +485,45 @@ describe("message triggers (real Postgres)", () => {
     expect(
       (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
     ).toEqual(["m-1", "m-3"]);
+  });
+
+  it("a message is offered again when a later copy first says what it replies to, and starts one turn", async () => {
+    const connection = await connect();
+    await trigger(connection.id);
+    const ts = new Date();
+    const store = async (replyTo?: string) =>
+      (
+        await channels.ingest(ORG, connection.id, [
+          {
+            type: "message.upsert",
+            message: {
+              id: "m-1",
+              conversation_id: "group-1",
+              ts,
+              text: "@dex oi",
+              author_id: "u-1",
+              addressed: true,
+              ...(replyTo ? { reply_to: replyTo } : {}),
+            },
+          } as ChannelEvent,
+        ])
+      ).inserted;
+    const offer = async (replyTo?: string) => {
+      const inserted = await store(replyTo);
+      await dispatchIngestedMessages(ORG, "whatsapp", {
+        addressed: [],
+        inserted,
+      });
+      return inserted.length;
+    };
+    expect(await offer()).toBe(1);
+    expect(await offer()).toBe(0);
+    expect(await offer("m-0")).toBe(1);
+    expect(await offer("m-0")).toBe(0);
+    expect(distinctPumps().size).toBe(1);
+    expect(
+      (await segments.undelivered(pumps[0]!.segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-1"]);
   });
 
   it("a new segment takes the trigger's thread only when the automation's runs may write it", async () => {
@@ -979,7 +1018,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
-  let organizationSettings: OrganizationSettingsStorage;
   let pumps: SegmentDebounce[];
   let pumpFails = false;
   let dexFails = false;
@@ -1004,7 +1042,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
           },
         },
       },
-      storage: { channels, organizationSettings },
+      storage: { channels },
     }) as unknown as StudioContext;
 
   beforeAll(async () => {
@@ -1012,7 +1050,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     automations = createAutomationsStorage(database.db);
     channels = new ChannelsStorage(database.db);
     segments = new ChannelSegmentsStorage(database.db);
-    organizationSettings = new OrganizationSettingsStorage(database.db);
   });
 
   beforeEach(async () => {
@@ -1025,11 +1062,6 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     // The cutover a minute from now: a message dated past it is still
     // within the dispatcher's clock skew.
     setDmCutoverForTest(Date.now() + 60_000);
-    for (const org of [SOURCE_ORG, SHARED_ORG, OTHER_ORG, THIRD_ORG]) {
-      await organizationSettings.upsert(org, {
-        flags: { channels_enabled: true },
-      });
-    }
     pumpFails = false;
     dexFails = false;
     dexMissing = false;

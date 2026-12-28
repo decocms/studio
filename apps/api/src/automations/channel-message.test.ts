@@ -1,12 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { DEX_DEFAULT_EVENTS } from "@decocms/shared/automations/channel-trigger";
-import { NATIVE_SOURCES } from "@/storage/channels";
+import { type InsertedMessage, NATIVE_SOURCES } from "@/storage/channels";
 import { sourceEvents } from "@/tools/channels/trigger-events";
 import {
   catchAllOffered,
   channelMessageConfig,
+  type ChannelMessageDeps,
   channelMessageEventKey,
+  dispatchIngestedMessages,
+  handOverAnswer,
   segmentTurnParts,
+  setChannelMessageDispatcher,
   topLevelThreads,
   turnMessageId,
   writtenByOwnAccount,
@@ -237,6 +241,51 @@ describe("segmentTurnParts", () => {
     expect(intro(true)).toContain("while you are still working");
     expect(intro(true)).toContain("CHANNELS_ACTION_SEND");
     expect(intro()).toContain("Answer with CHANNELS_ACTION_SEND");
+  });
+});
+
+describe("a hand-over's answer", () => {
+  it("counts a refused one, so the source's agent stays silent, and says it was refused", () => {
+    expect(handOverAnswer(0, 0)).toEqual({ handed: 0 });
+    expect(handOverAnswer(1, 0)).toEqual({ handed: 1 });
+    expect(handOverAnswer(0, 1)).toEqual({ handed: 1, policyRefused: 1 });
+    // Not settled: sent again.
+    expect(handOverAnswer(null, 1)).toEqual({ handed: null });
+  });
+
+  it("in the request too: one the policy refuses is offered to nothing and counted", async () => {
+    const message = (
+      externalId: string,
+      handedOver: boolean,
+    ): InsertedMessage => ({
+      connectionId: "chan_a",
+      conversationId: "chat-1",
+      externalId,
+      ts: at(0),
+      threadId: null,
+      authorId: "u-1",
+      authorName: null,
+      kind: null,
+      text: "hi",
+      replyTo: null,
+      mentions: [],
+      addressedConnectionId: "chan_a",
+      handedOver,
+    });
+    // Nothing is left to offer, so the policy is all of it that runs.
+    setChannelMessageDispatcher({
+      policy: async () => [],
+    } as unknown as ChannelMessageDeps);
+    try {
+      expect(
+        await dispatchIngestedMessages("org_example", "whatsapp", {
+          addressed: [],
+          inserted: [message("m-1", true), message("m-2", false)],
+        }),
+      ).toEqual({ handed: 0, refused: 1 });
+    } finally {
+      setChannelMessageDispatcher(null);
+    }
   });
 });
 

@@ -5,6 +5,7 @@ import {
   sandboxGitStatusQueryKey,
   sandboxGitStatusQueryOptions,
 } from "@/components/thread/repository/sandbox-git-api";
+import { useProjectDraft } from "@/components/thread/repository/use-project-drafts";
 import { useDecoServeConnection } from "@/hooks/use-deco-serve-connection";
 import { useLocalPreviewUrl } from "@/hooks/use-local-preview-url";
 import { useBlocksV8Project } from "@/hooks/use-blocks-v8-project";
@@ -24,6 +25,7 @@ export function useProductionGate(): ProductionGate {
   const entity = useVirtualMCP(session?.virtualMcpId);
   const virtualMcpId = entity?.id ?? session?.virtualMcpId ?? "";
   const branch = session?.currentBranch ?? null;
+  const found = useProjectDraft(entity?.id, branch);
   const { runtime, resolved } = useSessionRuntime(entity?.id);
   const blocksV8 = useBlocksV8Project(entity?.id);
   const { url: localPreviewUrl } = useLocalPreviewUrl(entity?.id);
@@ -62,9 +64,7 @@ export function useProductionGate(): ProductionGate {
     localPreview: !!localPreviewUrl,
     servingLocally: !!serveConnection,
     branch,
-    listedDraft: (entity?.metadata?.releases ?? []).some(
-      (r) => r.branch === branch,
-    ),
+    listedDraft: !!found?.draft,
     // A failed refetch keeps the last answer: only a read that never
     // succeeded counts as unknown.
     defaultBranch: status.data

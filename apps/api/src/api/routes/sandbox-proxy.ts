@@ -1731,6 +1731,7 @@ export const createSandboxRoutes = () => {
   // only Studio holds, so the browser cannot read it directly.
   app.get("/:virtualMcpId/:branch/site-meta", async (c) => {
     const {
+      virtualMcpId: projectId,
       virtualMcpMetadata: metadata,
       connectionIds,
       branch,
@@ -1748,6 +1749,7 @@ export const createSandboxRoutes = () => {
       c.var.studioContext,
       {
         organizationId,
+        projectId,
         metadata,
         connectionIds,
         branch,
