@@ -17,8 +17,12 @@ import {
   HOME_MOUNT_PATH,
   SANDBOX_ORG_ROOT,
 } from "@decocms/shared/organization/home-mount";
+import { retry } from "@decocms/shared/std";
 import type { StudioContext } from "@/core/studio-context";
-import type { ReadSource } from "@/storage/channel-segments";
+import type {
+  ReadSource,
+  UndeliveredMessage,
+} from "@/storage/channel-segments";
 import type {
   ChannelAttachment,
   ChannelsStorage,
@@ -72,6 +76,13 @@ export function namesItsFile(id: string, text: string | null | undefined) {
     ?.split(/\s+/)
     .some((word) => word.includes(SANDBOX_HOME) && word.includes(file));
 }
+
+/** The same, of what a run is told of the message. */
+const saysItsFile = (m: {
+  id: string;
+  text?: string | null;
+  derivedText?: string | null;
+}) => namesItsFile(m.id, m.text) || namesItsFile(m.id, m.derivedText);
 
 /** Whether a file of the message, or a voice note's words, is on its way. */
 export function filesExpected(m: MessageWithFiles): boolean {
@@ -187,9 +198,7 @@ export async function messageFiles(
     derivedText?: string | null;
   }[],
 ): Promise<MessageFiles[]> {
-  const told = messages.filter(
-    (m) => !namesItsFile(m.id, m.text) && !namesItsFile(m.id, m.derivedText),
-  );
+  const told = messages.filter((m) => !saysItsFile(m));
   const own = new Set(messages.map((m) => m.id));
   const ids = [
     ...new Set([
@@ -290,4 +299,36 @@ export async function messageFiles(
       },
     ];
   });
+}
+
+/**
+ * `messageFiles` for a conversation's turn. When they can't be read the turn
+ * goes without them and says so: what was said is never dropped for a file.
+ * Tried again here, so the turn's step keeps its attempts for the delivery.
+ */
+export async function turnFiles(
+  ctx: StudioContext,
+  run: Parameters<typeof messageFiles>[1],
+  messages: UndeliveredMessage[],
+): Promise<MessageFiles[]> {
+  if (!messages.some((m) => m.hasFiles || m.replyTo)) return [];
+  try {
+    return await retry(() => messageFiles(ctx, run, messages), {
+      maxAttempts: 3,
+    });
+  } catch (err) {
+    console.error(
+      `[automations] the files of connection ${run.connectionId}'s messages were not read; the turn goes without them`,
+      err,
+    );
+    return messages
+      .filter((m) => m.hasFiles && !saysItsFile(m))
+      .map(({ id }) => ({
+        id,
+        derivedText: null,
+        attachments: [
+          { error: `The files of message ${id} could not be read.` },
+        ],
+      }));
+  }
 }

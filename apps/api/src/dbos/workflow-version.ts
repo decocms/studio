@@ -196,9 +196,10 @@
  * runs `channelFilesOnTheWay` steps, with sleeps between them, and a
  * `channelMessageFiles` step before `buildDispatchRequest`. A v26 pod would
  * read the new answer as a turn, or find the new steps recorded where it
- * dispatches, so the bump keeps those runs off v26 pods. The segment sweep
- * cancels the v26 turns left behind and debounces their messages again
- * under v27. A fire enqueued by a v26 pod has no `channelMessage`, and the
- * same steps as before.
+ * dispatches, so the bump keeps the runs v27 pods started off v26 ones. The
+ * segment sweep cancels the v26 turns left behind and debounces their
+ * messages again under v27. A fire has no version until a pod takes it: a
+ * v26 pod runs one without the files, and one enqueued by a v26 pod has no
+ * `channelMessage`, and the same steps as before.
  */
 export const DBOS_WORKFLOW_VERSION = "27";

@@ -82,7 +82,7 @@ import {
   FILE_WAIT_MS,
   filesOnTheWay,
   MAX_FILE_LOOKS,
-  messageFiles,
+  turnFiles,
 } from "./channel-files";
 import {
   channelMessageConfig,
@@ -456,7 +456,7 @@ export async function deliverTurn(
     segmentKey: segment.segmentKey,
     messages: shown,
     // After the caps, so a turn they refuse copies nothing.
-    files: await messageFiles(
+    files: await turnFiles(
       ctx,
       {
         organizationId: automation.organization_id,

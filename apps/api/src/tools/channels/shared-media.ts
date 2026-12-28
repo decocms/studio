@@ -142,9 +142,11 @@ export async function copySharedMedia(
   );
   if (held.length > 0) {
     const still = await readable();
-    for (const { id, dir } of held) {
+    for (const { id, dir, files } of held) {
       if (still.has(id)) continue;
-      await removeMediaDirs(target, [dir]);
+      // Each file by its path too: one written as its folder was removed is
+      // there without it.
+      await removeMediaDirs(target, [...files.flatMap((f) => f.to ?? []), dir]);
       gone.add(id);
     }
   }

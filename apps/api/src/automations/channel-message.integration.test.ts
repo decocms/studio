@@ -2779,17 +2779,32 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
 
     it("a message deleted while its file is copied keeps no copy", async () => {
-      const { sayPhoto, at } = await sharedGroup();
-      const path = await sayPhoto("m-1");
-      const { gone } = await copySharedMedia(
-        database.db,
-        { from: SOURCE_ORG, organizationId: SHARED_ORG, ...at },
-        [{ id: "m-1", files: [{ path, size: 1 }] }],
-        // By the time the copy is there, the message isn't.
-        async () => new Set(),
+      const { sayPhoto, at, copies } = await sharedGroup();
+      const copied = async (id: string, meanwhile?: () => Promise<unknown>) => {
+        const path = await sayPhoto(id);
+        const { gone } = await copySharedMedia(
+          database.db,
+          { from: SOURCE_ORG, organizationId: SHARED_ORG, ...at },
+          [{ id, files: [{ path, size: 1 }] }],
+          // By the time the copy is there, the message isn't.
+          async () => {
+            await meanwhile?.();
+            return new Set();
+          },
+        );
+        expect([...gone]).toEqual([id]);
+        expect(await kept()).toEqual([]);
+      };
+      await copied("m-1");
+      // The folder went before the file was in it.
+      await copied("m-2", () =>
+        database.db
+          .updateTable("org_fs_entry")
+          .set({ deleted_at: new Date() })
+          .where("organization_id", "=", SHARED_ORG)
+          .where("path", "=", `${copies}/m-2`)
+          .execute(),
       );
-      expect([...gone]).toEqual(["m-1"]);
-      expect(await kept()).toEqual([]);
     });
 
     it("a file over the limits isn't copied, and the turn is told why", async () => {

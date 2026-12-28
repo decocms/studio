@@ -182,6 +182,8 @@ export interface UndeliveredMessage {
   derivedText?: string | null;
   replyTo: string | null;
   threadId: string | null;
+  /** Has attachments, and is neither deleted nor withheld. */
+  hasFiles?: boolean;
 }
 
 /** Where a segment's messages are stored: its own organization's
@@ -587,6 +589,7 @@ export class ChannelSegmentsStorage {
       derived_text: string | null;
       reply_to: string | null;
       thread_id: string | null;
+      has_files: boolean;
     }>`
       SELECT m.message_id, m.ts, m.created_at::text AS arrived_at, c.author_id,
         coalesce(c.author_name, p.name) AS author_name,
@@ -596,7 +599,10 @@ export class ChannelSegmentsStorage {
         CASE WHEN c.deleted_at IS NULL
           AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
           AND c.text IS NOT NULL THEN c.derived_text END AS derived_text,
-        c.reply_to, c.thread_id
+        c.reply_to, c.thread_id,
+        coalesce(c.deleted_at IS NULL
+          AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+          AND c.attachments @> '[{}]'::jsonb, false) AS has_files
       FROM channel_segment_messages m
       JOIN channel_segments s ON s.id = m.segment_id
       LEFT JOIN channels.messages c
@@ -621,6 +627,7 @@ export class ChannelSegmentsStorage {
       derivedText: r.derived_text,
       replyTo: r.reply_to,
       threadId: r.thread_id,
+      hasFiles: r.has_files,
     }));
   }
 

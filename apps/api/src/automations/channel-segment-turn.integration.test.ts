@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  spyOn,
 } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { PartEmitter } from "@/api/routes/decopilot/part-emitter";
@@ -616,6 +617,38 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     expect(stored).toContain(`"path": "/app/org/home/${path}"`);
     expect(given).toBe(stored);
   });
+
+  it("a turn whose files can't be read goes with its words and says so; an error that passes is tried again", async () => {
+    const { threadId, say, settle } = await chat();
+    await settle("completed");
+    const turn = async (
+      id: string,
+      words: string,
+      attachments?: ChannelAttachment[],
+    ) => {
+      const { turnId, finish } = await say(id, words, undefined, attachments);
+      await finish();
+      return (await turnText(threadId, turnId)).stored;
+    };
+    const photo = [{ name: "photo.jpg", type: "image/jpeg" }];
+    const read = spyOn(channels, "messagesWithFiles");
+    try {
+      read.mockRejectedValueOnce(new Error("connection lost"));
+      expect(await turn("m-1", "what is it?", photo)).toContain(
+        "The file of message m-1 did not arrive.",
+      );
+
+      read.mockRejectedValue(new Error("connection lost"));
+      const unread = await turn("m-2", "and this one?", photo);
+      expect(unread).toContain('"text": "and this one?"');
+      expect(unread).toContain("The files of message m-2 could not be read.");
+      const without = await turn("m-3", "hi");
+      expect(without).toContain('"text": "hi"');
+      expect(without).not.toContain("attachments");
+    } finally {
+      read.mockRestore();
+    }
+  }, 30_000);
 
   it("never takes a file of a member's personal folder, its owner's or shared", async () => {
     const home = channelOrgFs(env.database.db, env.orgId);
