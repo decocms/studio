@@ -4,8 +4,10 @@ import type { LiveMeta } from "./resolve-schema";
 import {
   type ConditionalSupport,
   fetchLiveMeta,
+  firstMeta,
   liveMetaQueryKey,
   metaSourceOrder,
+  type MetaSource,
   metaSourceUrl,
 } from "./use-live-meta";
 
@@ -117,6 +119,68 @@ describe("metaSourceOrder", () => {
         fastPreviewActive: true,
       }),
     ).toEqual([{ kind: "committed" }]);
+  });
+});
+
+describe("firstMeta", () => {
+  const COMMITTED: MetaSource = { kind: "committed" };
+  const DEPLOYED: MetaSource = { kind: "production", baseUrl: PROD };
+  const schema = (name: string): LiveMeta => ({
+    manifest: { blocks: {} },
+    schema: { definitions: { [name]: {} } },
+  });
+
+  /** Reads the test answers by hand, in the order they started. */
+  function heldReads() {
+    const started: string[] = [];
+    const answers = {
+      live: Promise.withResolvers<LiveMeta | null>(),
+      committed: Promise.withResolvers<LiveMeta | null>(),
+      production: Promise.withResolvers<LiveMeta | null>(),
+    };
+    const read = (source: MetaSource) => {
+      started.push(source.kind);
+      return answers[source.kind].promise;
+    };
+    return { started, answers, read };
+  }
+
+  it("together: asks every source at once and uses the first one that has it", async () => {
+    const { started, answers, read } = heldReads();
+    const found = firstMeta([COMMITTED, DEPLOYED], read, true);
+    expect(started).toEqual(["committed", "production"]);
+    answers.production.resolve(schema("Deployed"));
+    answers.committed.resolve(schema("Committed"));
+    expect(await found).toEqual(schema("Committed"));
+  });
+
+  it("together: takes the next source's schema when the first has none", async () => {
+    const { answers, read } = heldReads();
+    const found = firstMeta([COMMITTED, DEPLOYED], read, true);
+    answers.production.resolve(schema("Deployed"));
+    answers.committed.resolve(null);
+    expect(await found).toEqual(schema("Deployed"));
+  });
+
+  it("together: a failed first source fails the read, so the query retries it", async () => {
+    const { answers, read } = heldReads();
+    const found = firstMeta([COMMITTED, DEPLOYED], read, true);
+    answers.production.resolve(schema("Deployed"));
+    answers.committed.reject(new Error("rate limited"));
+    await expect(found).rejects.toThrow("rate limited");
+  });
+
+  it("in turn: leaves the next source alone while the first may answer", async () => {
+    const { started, answers, read } = heldReads();
+    const found = firstMeta([COMMITTED, DEPLOYED], read, false);
+    expect(started).toEqual(["committed"]);
+    answers.committed.resolve(schema("Committed"));
+    expect(await found).toEqual(schema("Committed"));
+    expect(started).toEqual(["committed"]);
+  });
+
+  it("no source has one: null", async () => {
+    expect(await firstMeta([COMMITTED], async () => null, true)).toBeNull();
   });
 });
 

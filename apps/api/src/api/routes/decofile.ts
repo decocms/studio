@@ -506,17 +506,15 @@ export function createDecofileRoutes(
       : ".deco/meta.gen.json";
     try {
       const client = await contentClientForScope(c);
-      /** The thread branch may not be materialized on GitHub yet (it forks
-       *  from default at first CMS touch), so fall back to the default branch —
-       *  meta.gen.json is a code artifact the CMS never edits, so the default's
-       *  copy is the schema the forked branch would carry anyway. */
-      let text = await readCommittedMeta(client, scope.branch, metaPath);
-      if (text === null) {
-        const defaultBranch = await client.getDefaultBranch();
-        if (defaultBranch !== scope.branch) {
-          text = await readCommittedMeta(client, defaultBranch, metaPath);
-        }
-      }
+      /** The thread branch may not be materialized on GitHub yet: it forks
+       *  from default at first CMS touch, with the schema default has. A branch
+       *  that exists without one is not looked up twice: the client reads the
+       *  deployed site's schema then. */
+      const head =
+        (await client.getBranch(scope.branch)) ??
+        (await client.getBranch(await client.getDefaultBranch()));
+      const text =
+        head && (await readCommittedMeta(client, head.sha, metaPath));
       if (text === null) {
         return c.json({ error: "meta.gen.json not committed" }, 404);
       }

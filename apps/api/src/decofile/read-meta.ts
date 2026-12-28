@@ -6,16 +6,18 @@ import { createSingleFlight } from "./single-flight";
 
 const metaFlight = createSingleFlight<string | null>();
 
-/** Reauthorize and resolve the mutable ref before reading an immutable cache entry. */
+/**
+ * The schema committed at `sha`, or null when the site commits none. Resolve
+ * `sha` from its branch on every request: that call is also what checks the
+ * credential still reads the repository before a cached copy is served.
+ */
 export async function readCommittedMeta(
   client: RepoContentClient,
-  branch: string,
+  sha: string,
   path: string,
 ): Promise<string | null> {
-  const head = await client.getBranch(branch);
-  if (!head) return null;
   const key = createHash("sha1")
-    .update(JSON.stringify(["committed-meta-v1", head.sha, path]))
+    .update(JSON.stringify(["committed-meta-v1", sha, path]))
     .digest("hex");
   return metaFlight.run(`${repoIdentityKey(client.repo)}:${key}`, async () => {
     const { host, path: repoPath } = client.repo;
@@ -23,7 +25,7 @@ export async function readCommittedMeta(
     // bounded admission and eviction too, with room for the complete schema.
     const cached = await getMerged(host, repoPath, key);
     if (cached !== null) return cached;
-    const text = await client.readFileAtRef(head.sha, path);
+    const text = await client.readFileAtRef(sha, path);
     if (text !== null) await putMerged(host, repoPath, key, text);
     return text;
   });

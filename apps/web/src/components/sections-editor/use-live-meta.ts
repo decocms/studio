@@ -84,6 +84,25 @@ export function metaSourceOrder(input: {
 }
 
 /**
+ * The schema of the first source that has one. `together` starts every read at
+ * once and still answers in source order.
+ */
+export async function firstMeta(
+  sources: MetaSource[],
+  read: (source: MetaSource) => Promise<LiveMeta | null>,
+  together: boolean,
+): Promise<LiveMeta | null> {
+  const reads = together ? sources.map(read) : [];
+  // An earlier source may settle it, leaving a later read with no one waiting.
+  for (const started of reads) started.catch(() => {});
+  for (const [i, source] of sources.entries()) {
+    const meta = await (reads[i] ?? read(source));
+    if (meta) return meta;
+  }
+  return null;
+}
+
+/**
  * How often Local mode re-reads the tunnel's schema. The tunnel is the user's
  * own dev server, which regenerates the schema as they edit section props, and
  * nothing pushes that change to Studio. Visible tabs only.
@@ -274,11 +293,10 @@ export function useLiveMeta(
               fastPreviewActive,
               pullRequestPreviewReady: pullRequestDraft?.state === "ready",
             });
-      for (const source of sources) {
+      const read = async (source: MetaSource) => {
         if (source.kind === "committed") {
           const committed = await readCommitted();
-          if (committed.kind === "data") return committed.data;
-          continue;
+          return committed.kind === "data" ? committed.data : null;
         }
         // Revalidate what we hold whenever the runtime gave us an etag to
         // revalidate WITH. Two reasons, both measured against a sandbox dev
@@ -290,12 +308,15 @@ export function useLiveMeta(
         // build" every couple of seconds. An etag is also what says the
         // runtime is new enough to accept the conditional request at all.
         const held = queryClient.getQueryData<LiveMeta>(queryKey);
-        const meta = await fetchLiveMeta(
+        return fetchLiveMeta(
           metaSourceUrl(source, params!),
           localOverride || held?.etag ? held : undefined,
         );
-        if (meta) return meta;
-      }
+      };
+      // Fast Preview's sites often commit no schema, and that "not found" takes
+      // as long as reading the deployed one: ask for both at once.
+      const meta = await firstMeta(sources, read, fastPreviewActive);
+      if (meta) return meta;
       const err = new Error(
         "live meta unavailable (dev server down, no committed snapshot, no production fallback)",
       );
