@@ -5,12 +5,12 @@
  * Kept separate from the components because two surfaces have to agree on it:
  * the applied-filters strip draws one chip per active field, and the filter
  * button's dot lights up when there is at least one. A field that narrows
- * nothing must appear in neither, and `project` is the one where "set" and
- * "narrows" come apart — an id the index cannot resolve lets every card
- * through (see `projectFilterNarrows`).
+ * nothing must appear in neither, and `projects` is the one where "set" and
+ * "narrows" come apart — an id the index cannot resolve narrows nothing (see
+ * `narrowingProjects`).
  */
 
-import { projectFilterNarrows, type ProjectIndex } from "@/lib/project-index";
+import { narrowingProjects, type ProjectIndex } from "@/lib/project-index";
 import type { TaskFilters } from "./task-filters-core";
 
 /** Every field the filter menu offers, in the order both surfaces list it. */
@@ -40,7 +40,7 @@ export function activeFilterFieldIds(
       case "tags":
         return filters.tags.length > 0;
       case "project":
-        return projectFilterNarrows(filters.project, index);
+        return narrowingProjects(filters.projects, index).length > 0;
       // The running sprint is where the board opens; its chip says so, since nothing else in the header does.
       case "sprint":
         return filters.sprint !== null;
@@ -67,7 +67,7 @@ export function withFieldCleared(
     case "tags":
       return { ...filters, tags: [] };
     case "project":
-      return { ...filters, project: null };
+      return { ...filters, projects: [] };
     case "sprint":
       return { ...filters, sprint: null };
     default: {

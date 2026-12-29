@@ -58,12 +58,13 @@ async function seedCard(
   orgSlug: string,
   title: string,
   repo: string | null,
+  virtualMcpId?: string,
 ) {
   const { item } = await callSelfMcpTool<{ item: CreatedItem }>(
     request,
     orgSlug,
     "TASK_BOARD_ITEM_CREATE",
-    repo ? { title, repo } : { title },
+    { title, ...(repo && { repo }), ...(virtualMcpId && { virtualMcpId }) },
   );
   return item;
 }
@@ -154,6 +155,56 @@ test.describe("task board project filter", () => {
     expect(new URL(page.url()).searchParams.get("virtualmcpid")).toBeNull();
     /** The chip reads the PROJECT, not the repository it pins. */
     await expect(chip(page, "Marketing Site")).toBeVisible();
+  });
+
+  test("a second project beside the board's own reads the two as one", async ({
+    authedPage,
+  }) => {
+    const { page, orgSlug } = authedPage;
+    const request = page.context().request;
+    const { mono, solo } = repoNames(orgSlug);
+
+    const { item: store } = await seedProject(
+      request,
+      orgSlug,
+      "Storefront",
+      mono,
+    );
+    const { item: checkout } = await seedProject(
+      request,
+      orgSlug,
+      "Checkout",
+      mono,
+    );
+    await seedProject(request, orgSlug, "Marketing Site", solo);
+    await seedCard(request, orgSlug, "Store work", mono, store.id);
+    await seedCard(request, orgSlug, "Checkout work", mono, checkout.id);
+    await seedCard(request, orgSlug, "Site work", solo);
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`/${orgSlug}/projects/${store.id}/tasks`);
+    await expect(card(page, "Store work")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Checkout work")).toBeHidden();
+
+    await openProjectFilter(page);
+    await option(page, "Checkout").click();
+
+    await expect(card(page, "Checkout work")).toBeVisible();
+    await expect(card(page, "Store work")).toBeVisible();
+    await expect(card(page, "Site work")).toBeHidden();
+    await expect
+      .poll(() => {
+        const { pathname, searchParams } = new URL(page.url());
+        return [pathname, searchParams.get("repo")];
+      })
+      .toEqual([`/${orgSlug}/tasks`, `${store.id},${checkout.id}`]);
+
+    /** The address is the view: opening it again shows the same two. */
+    await page.reload();
+    await expect(chip(page, "2 projects")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Checkout work")).toBeVisible();
+    await expect(card(page, "Store work")).toBeVisible();
+    await expect(card(page, "Site work")).toBeHidden();
   });
 
   test("the no-project bucket holds exactly the cards nothing claims", async ({

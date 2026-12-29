@@ -425,6 +425,7 @@ export const taskBoard = {
   "taskBoard.taskFilters.boardSettingsLabel": "Configurações do quadro",
   "taskBoard.taskFilters.projectSettingsLabel": "Configurações do projeto",
   "taskBoard.taskFilters.projectNone": "Sem projeto",
+  "taskBoard.taskFilters.projectsSelectedCount": "{count} projetos",
   "taskBoard.taskFilters.searchLabel": "Buscar tarefas",
   "taskBoard.taskFilters.searchPlaceholder": "Buscar tarefas…",
   "taskBoard.taskFilters.searchClearLabel": "Limpar busca",

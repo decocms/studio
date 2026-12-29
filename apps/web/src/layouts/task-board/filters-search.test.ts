@@ -30,7 +30,7 @@ const filters: TaskFilters = {
   priority: "high",
   due: "today",
   tags: ["tag-1", "tag-2"],
-  project: "acme/site",
+  projects: ["acme/site", "vir_x"],
   sprint: "sprint_abc",
 };
 
@@ -210,6 +210,7 @@ describe("board search params", () => {
         priority: "critical",
         due: "yesterday",
         tags: ",,",
+        repo: ",",
       }),
     ).toEqual(EMPTY_VIEW);
   });
@@ -223,14 +224,14 @@ describe("board search params", () => {
  * behaviour, and they still hold with the filter speaking projects.
  */
 describe("the ambient project scope does not touch the board's filter", () => {
-  test("a scoped route leaves filters.project null", () => {
-    expect(parseBoardSearch({}).filters.project).toBeNull();
+  test("a scoped route leaves filters.projects empty", () => {
+    expect(parseBoardSearch({}).filters.projects).toEqual([]);
   });
 
   test("an explicit ?repo= is still the only thing that sets it", () => {
-    expect(parseBoardSearch({ repo: "acme/other" }).filters.project).toBe(
+    expect(parseBoardSearch({ repo: "acme/other" }).filters.projects).toEqual([
       "acme/other",
-    );
+    ]);
   });
 });
 
@@ -245,19 +246,31 @@ describe("the ?repo= param carries a bucket id", () => {
     expect(
       boardSearchParams({
         ...EMPTY_VIEW,
-        filters: { ...EMPTY_FILTERS, project: "acme/site" },
+        filters: { ...EMPTY_FILTERS, projects: ["acme/site"] },
       }).repo,
     ).toBe("acme/site");
   });
 
   test("a repo-less project's id round-trips through it too", () => {
-    expect(parseBoardSearch({ repo: "vir_x" }).filters.project).toBe("vir_x");
+    expect(parseBoardSearch({ repo: "vir_x" }).filters.projects).toEqual([
+      "vir_x",
+    ]);
     expect(
       boardSearchParams({
         ...EMPTY_VIEW,
-        filters: { ...EMPTY_FILTERS, project: "vir_x" },
+        filters: { ...EMPTY_FILTERS, projects: ["vir_x"] },
       }).repo,
     ).toBe("vir_x");
+  });
+
+  test("several projects share the param, separated by commas", () => {
+    const projects = ["acme/site", "vir_x"];
+    const { repo } = boardSearchParams({
+      ...EMPTY_VIEW,
+      filters: { ...EMPTY_FILTERS, projects },
+    });
+    expect(repo).toBe("acme/site,vir_x");
+    expect(parseBoardSearch({ repo }).filters.projects).toEqual(projects);
   });
 });
 

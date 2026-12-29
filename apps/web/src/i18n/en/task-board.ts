@@ -414,6 +414,7 @@ export const taskBoard = {
   "taskBoard.taskFilters.boardSettingsLabel": "Board settings",
   "taskBoard.taskFilters.projectSettingsLabel": "Project settings",
   "taskBoard.taskFilters.projectNone": "No project",
+  "taskBoard.taskFilters.projectsSelectedCount": "{count} projects",
   "taskBoard.taskFilters.searchLabel": "Search tasks",
   "taskBoard.taskFilters.searchPlaceholder": "Search tasks…",
   "taskBoard.taskFilters.searchClearLabel": "Clear search",

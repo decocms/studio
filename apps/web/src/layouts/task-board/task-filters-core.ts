@@ -3,10 +3,7 @@
 import { parseTaskKeySeq } from "@decocms/shared/task-key";
 import type { Sprint } from "@decocms/shared/sprints";
 import type { TranslationKey } from "@/i18n/use-t.ts";
-import {
-  taskMatchesProjectFilter,
-  type ProjectIndex,
-} from "@/lib/project-index";
+import { taskMatchesProjects, type ProjectIndex } from "@/lib/project-index";
 import {
   SUPER_AGENT_ASSIGNEE_ID,
   type TaskBoardItem,
@@ -28,9 +25,10 @@ export type TaskFilters = {
   due: DueFilter | null;
   /** Org tag ids — a task matches if it has at least one of these. */
   tags: string[];
-  /** A project index bucket id — `owner/name`, a `vir_…` project with no
-   *  repository, {@link NO_PROJECT_FILTER}, or null for every project. */
-  project: string | null;
+  /** Project index bucket ids — `owner/name`, a `vir_…` project, or
+   *  {@link NO_PROJECT_FILTER}. A task matches if it is in at least one;
+   *  empty = every project. */
+  projects: string[];
   /** A sprint id | BACKLOG_SPRINT_FILTER | null (every sprint). */
   sprint: string | null;
   /** Free-text match against title/description, empty string = no filter. */
@@ -42,7 +40,7 @@ export const EMPTY_FILTERS: TaskFilters = {
   priority: null,
   due: null,
   tags: [],
-  project: null,
+  projects: [],
   sprint: null,
   search: "",
 };
@@ -128,7 +126,7 @@ export function taskMatchesFilters(
     const itemTagIds = item.tags.map((tag) => tag.id);
     if (!f.tags.some((id) => itemTagIds.includes(id))) return false;
   }
-  if (!taskMatchesProjectFilter(item, f.project, index)) return false;
+  if (!taskMatchesProjects(item, f.projects, index)) return false;
   if (f.sprint !== null) {
     const sprintId = f.sprint === BACKLOG_SPRINT_FILTER ? null : f.sprint;
     if ((item.sprintId ?? null) !== sprintId) return false;

@@ -68,8 +68,10 @@ import { Separator } from "@decocms/ui/components/separator.tsx";
 import { useT, type TranslationKey } from "@/i18n/use-t.ts";
 import {
   entryForFilter,
+  narrowingProjects,
   NO_PROJECT_FILTER,
   type ProjectIndex,
+  type ProjectIndexEntry,
 } from "@/lib/project-index";
 import {
   PRIORITIES,
@@ -117,7 +119,8 @@ interface FilterField {
   /** The chip's value side, for whatever is currently set. */
   valueLabel: (filters: TaskFilters) => string;
   valueGlyph: (filters: TaskFilters) => ReactNode;
-  /** Tags match ANY of several, so its chip reads "is any of". */
+  /** Tags and projects take several values and match ANY of them, so their
+   *  menus stay open for the next pick. */
   multi?: boolean;
   /** A row after the values that leaves the menu, such as managing sprints. */
   action?: { label: string; onSelect: () => void };
@@ -302,37 +305,63 @@ function useFilterFields({
       ),
   };
 
+  /** One pickable project. A link can spell the same project another way
+   *  (`Owner/Name`, or its id), so what is picked is told by what it names. */
+  const projectOption = (
+    id: string,
+    label: string,
+    entry?: ProjectIndexEntry,
+  ): FilterOption => {
+    const isThis = (picked: string) =>
+      picked === id ||
+      (entry !== undefined && entryForFilter(picked, index) === entry);
+    return {
+      id,
+      label,
+      glyph: <ProjectEntryIcon entry={entry} />,
+      apply: (f) => ({
+        ...f,
+        projects: f.projects.some(isThis)
+          ? f.projects.filter((picked) => !isThis(picked))
+          : [...f.projects, id],
+      }),
+      isSelected: (f) => f.projects.some(isThis),
+    };
+  };
+  const soleProject = (f: TaskFilters) => {
+    const [first, ...more] = narrowingProjects(f.projects, index);
+    return more.length === 0 ? first : undefined;
+  };
   const project: FilterField = {
     id: "project",
     label: t("taskBoard.taskFilters.projectLabel"),
     icon: <ProjectEntryIcon entry={undefined} />,
+    multi: true,
     options: [
-      {
-        id: NO_PROJECT_FILTER,
-        label: t("taskBoard.taskFilters.projectNone"),
-        glyph: <ProjectEntryIcon entry={undefined} />,
-        apply: (f) => ({ ...f, project: NO_PROJECT_FILTER }),
-        isSelected: (f) => f.project === NO_PROJECT_FILTER,
-      },
-      ...alphabetical(index.options, (entry) => entry.title).map((entry) => ({
-        id: entry.id,
-        label: entry.title,
-        glyph: <ProjectEntryIcon entry={entry} />,
-        apply: (f: TaskFilters) => ({ ...f, project: entry.id }),
-        isSelected: (f: TaskFilters) => f.project === entry.id,
-      })),
+      projectOption(NO_PROJECT_FILTER, t("taskBoard.taskFilters.projectNone")),
+      ...alphabetical(index.options, (entry) => entry.title).map((entry) =>
+        projectOption(entry.id, entry.title, entry),
+      ),
     ],
-    valueLabel: (f) =>
-      f.project === NO_PROJECT_FILTER
+    valueLabel: (f) => {
+      const sole = soleProject(f);
+      if (sole === undefined) {
+        return t("taskBoard.taskFilters.projectsSelectedCount", {
+          count: narrowingProjects(f.projects, index).length,
+        });
+      }
+      return sole === NO_PROJECT_FILTER
         ? t("taskBoard.taskFilters.projectNone")
-        : f.project
-          ? (entryForFilter(f.project, index)?.title ?? f.project)
-          : "",
-    valueGlyph: (f) => (
-      <ProjectEntryIcon
-        entry={f.project ? entryForFilter(f.project, index) : undefined}
-      />
-    ),
+        : (entryForFilter(sole, index)?.title ?? sole);
+    },
+    valueGlyph: (f) => {
+      const sole = soleProject(f);
+      return (
+        <ProjectEntryIcon
+          entry={sole ? entryForFilter(sole, index) : undefined}
+        />
+      );
+    },
   };
 
   const sprintById = new Map(sprints.map((sprint) => [sprint.id, sprint]));
@@ -419,12 +448,14 @@ function Glyph({ children }: { children: ReactNode }) {
 function FieldSubmenu({
   field,
   open,
+  isSelected,
   countFor,
   onSelect,
   onAction,
 }: {
   field: FilterField;
   open: boolean;
+  isSelected: (option: FilterOption) => boolean;
   countFor: (option: FilterOption) => number;
   onSelect: (option: FilterOption) => void;
   onAction: () => void;
@@ -454,6 +485,7 @@ function FieldSubmenu({
           <ValueRow
             key={option.id}
             option={option}
+            selected={isSelected(option)}
             count={countFor(option)}
             onSelect={() => onSelect(option)}
           />
@@ -478,13 +510,16 @@ function FieldSubmenu({
   );
 }
 
-/** One value of an already-named field, so the row carries the value alone. */
+/** One value of an already-named field, so the row carries the value alone.
+ *  A picked one wears a check, since a panel that takes several stays open. */
 function ValueRow({
   option,
+  selected,
   count,
   onSelect,
 }: {
   option: FilterOption;
+  selected: boolean;
   count: number;
   onSelect: () => void;
 }) {
@@ -496,7 +531,11 @@ function ValueRow({
     >
       <Glyph>{option.glyph}</Glyph>
       <span className="truncate">{option.label}</span>
-      <MatchCount count={count} />
+      {selected ? (
+        <Check size={14} className="ml-auto shrink-0" />
+      ) : (
+        <MatchCount count={count} />
+      )}
     </button>
   );
 }
@@ -551,7 +590,6 @@ function FilterMenu({
 
   const select = (field: FilterField, option: FilterOption) => {
     onChange(option.apply(filters));
-    // Tags accumulate, so its panel stays open for the next one.
     if (!field.multi) onClose();
   };
 
@@ -590,6 +628,7 @@ function FilterMenu({
                 key={field.id}
                 field={field}
                 open={browsing && active === field.label}
+                isSelected={(option) => option.isSelected(filters)}
                 countFor={countFor}
                 onSelect={(option) => select(field, option)}
                 onAction={() => {
@@ -1055,7 +1094,6 @@ function FieldValueMenu({
 
   const select = (option: FilterOption) => {
     onChange(option.apply(filters));
-    // Tags accumulate, so the list stays open for the next one.
     if (!field.multi) onClose();
   };
 
@@ -1174,6 +1212,7 @@ export function AppliedFiltersBar({
       {activeIds.map((id) => {
         const field = fields.find((candidate) => candidate.id === id);
         if (!field) return null;
+        const picked = field.options.filter((o) => o.isSelected(filters));
         return (
           <Badge key={id} variant="outline" size="segmented">
             <span className="flex h-full items-center gap-1.5 px-2.5 text-foreground">
@@ -1182,7 +1221,7 @@ export function AppliedFiltersBar({
             </span>
             <Separator orientation="vertical" />
             <span className="px-2 text-muted-foreground">
-              {field.multi
+              {picked.length > 1
                 ? t("taskBoard.viewControls.isAnyOf")
                 : t("taskBoard.viewControls.is")}
             </span>

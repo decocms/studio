@@ -11,7 +11,7 @@ const EMPTY_FILTERS: TaskFilters = {
   priority: null,
   due: null,
   tags: [],
-  project: null,
+  projects: [],
   sprint: null,
   search: "",
 };
@@ -50,7 +50,7 @@ describe("activeFilterFieldIds", () => {
   test("a project filter that narrows nothing gets no chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: "vir_gone" },
+        { ...EMPTY_FILTERS, projects: ["vir_gone"] },
         EMPTY_INDEX,
       ),
     ).toEqual([]);
@@ -59,7 +59,7 @@ describe("activeFilterFieldIds", () => {
   test("a resolvable project bucket does get a chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["vir_gone", "acme/site"] },
         SITE_INDEX,
       ),
     ).toEqual(["project"]);
@@ -68,7 +68,7 @@ describe("activeFilterFieldIds", () => {
   test("the no-project bucket narrows, so it gets a chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: NO_PROJECT_FILTER },
+        { ...EMPTY_FILTERS, projects: [NO_PROJECT_FILTER] },
         EMPTY_INDEX,
       ),
     ).toEqual(["project"]);
