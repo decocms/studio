@@ -1438,7 +1438,9 @@ describe("a connect link for an org Studio provisioned for a channel account", (
   it("lets a number taken over speak for its person in that org only", async () => {
     await addMember(FOUNDER, "org_example", "owner");
     const p = await provision();
-    expect((await takeOver(p)).status).toBe(200);
+    const link = await openClaim(p.org_id);
+    signedIn = FOUNDER;
+    expect((await accept(link, p.org_slug)).status).toBe(200);
     expect(await tokenStatus(p.org_id)).toBe(200);
     // Whoever writes from the number may not be who opened its link.
     expect(await tokenStatus("org_example")).toBe(404);
