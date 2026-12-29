@@ -46,7 +46,6 @@ async function wireCodingSessionDraft(
       name: updateName,
       arguments: update.arguments,
     })) as CallToolResult,
-    target.previewServerUrl,
   );
 }
 

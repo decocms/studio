@@ -143,53 +143,44 @@ describe("readCreateDraftResult", () => {
 });
 
 describe("readUpdateDraftResult", () => {
-  const origin = "https://handle-1.sandbox.example";
-
   test("names the missing editor permission as forbidden", () => {
     expect(
       readUpdateDraftResult(
         text("Missing permission editor:settings.write", true),
-        origin,
       ).kind,
     ).toBe("forbidden");
   });
 
-  test("accepts an answer that lists the sandbox among previewHosts", () => {
-    expect(
-      readUpdateDraftResult(
-        {
+  test("accepts an answer whose trusted hosts were written or already held", () => {
+    for (const state of ["written", "unchanged", "open"]) {
+      expect(
+        readUpdateDraftResult({
           content: [],
-          structuredContent: { previewHosts: ["handle-1.sandbox.example"] },
-        },
-        origin,
-      ),
-    ).toEqual({ kind: "wired" });
+          structuredContent: { previewHosts: { ok: true, state } },
+        }),
+      ).toEqual({ kind: "wired" });
+    }
     expect(
       readUpdateDraftResult(
-        text(JSON.stringify({ previewHosts: [`${origin}/`] })),
-        origin,
+        text(JSON.stringify({ previewHosts: { ok: true, state: "written" } })),
       ),
     ).toEqual({ kind: "wired" });
   });
 
-  test("fails an answer whose previewHosts leave the sandbox out", () => {
-    expect(
-      readUpdateDraftResult(
-        { content: [], structuredContent: { previewHosts: ["other.example"] } },
-        origin,
-      ).kind,
-    ).toBe("failed");
-    expect(
-      readUpdateDraftResult(
-        { content: [], structuredContent: { previewHosts: [] } },
-        origin,
-      ).kind,
-    ).toBe("failed");
+  test("fails an answer whose trusted hosts could not be written", () => {
+    const outcome = readUpdateDraftResult({
+      content: [],
+      structuredContent: {
+        previewHosts: { ok: false, error: "production moved, try again" },
+      },
+    });
+    expect(outcome.kind).toBe("failed");
+    expect(outcome.kind === "failed" && outcome.message).toContain(
+      "production moved, try again",
+    );
   });
 
   test("accepts a success without previewHosts", () => {
-    expect(readUpdateDraftResult(text("ok"), origin)).toEqual({
-      kind: "wired",
-    });
+    expect(readUpdateDraftResult(text("ok"))).toEqual({ kind: "wired" });
   });
 });

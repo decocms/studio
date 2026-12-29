@@ -173,31 +173,32 @@ export function readCreateDraftResult(
   return failure(CREATE_DRAFT_TOOL, result);
 }
 
-function hostOf(value: unknown): string | null {
-  if (typeof value !== "string" || !value) return null;
-  try {
-    return new URL(value).host.toLowerCase();
-  } catch {
-    return value.toLowerCase();
-  }
-}
-
 /**
- * `update_draft`'s answer. When it lists the hosts the draft previews on
- * (`previewHosts`), the sandbox's must be one of them.
+ * `update_draft`'s answer. The editor saves the address, then writes the
+ * sandbox's host into the live release's trusted hosts and reports that as
+ * `previewHosts: { ok: true, state } | { ok: false, error }`. When that write
+ * failed, the draft's preview would not render, so the wiring failed (setting
+ * the address again retries it).
  */
 export function readUpdateDraftResult(
   result: CallToolResult,
-  previewServerUrl: string,
 ): CodingSessionDraftOutcome {
   if (result.isError) return failure(UPDATE_DRAFT_TOOL, result);
   const previewHosts = resultObject(result)?.previewHosts;
-  if (!Array.isArray(previewHosts)) return { kind: "wired" };
-  const host = hostOf(previewServerUrl);
-  return previewHosts.some((entry) => hostOf(entry) === host)
-    ? { kind: "wired" }
-    : {
-        kind: "failed",
-        message: `${UPDATE_DRAFT_TOOL} did not list ${host} in previewHosts`,
-      };
+  if (
+    typeof previewHosts === "object" &&
+    previewHosts !== null &&
+    "ok" in previewHosts &&
+    previewHosts.ok === false
+  ) {
+    const error =
+      "error" in previewHosts && typeof previewHosts.error === "string"
+        ? ` (${previewHosts.error})`
+        : "";
+    return {
+      kind: "failed",
+      message: `${UPDATE_DRAFT_TOOL}: the sandbox's host is not trusted yet${error}`,
+    };
+  }
+  return { kind: "wired" };
 }
