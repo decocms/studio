@@ -68,10 +68,12 @@ export async function turnSaid(
         from.connectionId,
       ])
     ).get(from.connectionId);
-    // In a direct chat, the account's own sends can come without an author.
+    // By its id alone: anyone can take its name, and the agent reads these as
+    // its own words. In a direct chat its sends can come without an author.
+    const byId = account && { ...account, name: null };
     const fromAccount = (m: SaidMessage) =>
       (m.direct && !m.authorId && !m.authorName) ||
-      writtenByOwnAccount(account, m);
+      writtenByOwnAccount(byId, m);
     return {
       quoted: quoted.map((m) => ({ ...m, fromAccount: fromAccount(m) })),
       account: recent

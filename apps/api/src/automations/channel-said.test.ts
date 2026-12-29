@@ -53,12 +53,15 @@ const storage = (quoted: SaidMessage[], recent: SaidMessage[]) => {
 
 describe("turnSaid", () => {
   it("tells what is replied to, and only the account's own messages since the chat ran", async () => {
+    // Someone else who goes by the account's name.
+    const namesake = { authorId: "u-9", authorName: "Dex" };
     const segments = storage(
-      [said("q-1", { authorId: "u-2", authorName: "Bia" })],
+      [said("q-1", namesake)],
       [
         said("a-1", { authorId: "bot-1" }),
         said("other", { authorId: "u-2", authorName: "Bia" }),
-        said("a-2", { authorId: "u-9", authorName: "Dex" }),
+        said("posing", namesake),
+        said("a-2", { authorId: "bot-1", authorName: "Dex" }),
       ],
     );
     const { quoted, account } = await turnSaid(
