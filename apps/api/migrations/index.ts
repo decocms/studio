@@ -68,6 +68,7 @@ import * as migration329taskboardpreviewurl from "./329-task-board-preview-url";
 import * as migration331channelconversationnotreceiving from "./331-channel-conversation-not-receiving";
 import * as migration332credentials from "./332-credentials";
 import * as migration334channelconnectwaits from "./334-channel-connect-waits";
+import * as migration335permissionrequestconversation from "./335-permission-request-conversation";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -700,6 +701,8 @@ const migrations: Record<string, Migration> = {
     migration331channelconversationnotreceiving,
   "332-credentials": migration332credentials,
   "334-channel-connect-waits": migration334channelconnectwaits,
+  "335-permission-request-conversation":
+    migration335permissionrequestconversation,
 };
 
 export default migrations;

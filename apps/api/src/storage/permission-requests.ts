@@ -212,6 +212,52 @@ export class PermissionRequestStorage {
   }
 
   /**
+   * Keep the channel conversation where these requests' links were just
+   * sent, when the thread `threadId` is a segment's and `requesterUserId`
+   * made them. A link sent again moves its request to the latest one.
+   */
+  async keepConversation(input: {
+    organizationId: string;
+    requesterUserId: string;
+    threadId: string;
+    ids: string[];
+  }): Promise<void> {
+    await this.db
+      .updateTable("permission_requests as r")
+      .from((eb) =>
+        eb
+          .selectFrom("channel_segments")
+          .select("id")
+          .where("organization_id", "=", input.organizationId)
+          .where("thread_id", "=", input.threadId)
+          .orderBy("last_message_at", "desc")
+          .limit(1)
+          .as("s"),
+      )
+      .set((eb) => ({ channel_segment_id: eb.ref("s.id") }))
+      .where("r.organization_id", "=", input.organizationId)
+      .where("r.requester_user_id", "=", input.requesterUserId)
+      .where("r.id", "in", input.ids)
+      .where("r.status", "=", "pending")
+      .execute();
+  }
+
+  /** The segment of the channel conversation the request's link was sent
+   *  to; null when it was sent to none. */
+  async conversationSegment(
+    organizationId: string,
+    id: string,
+  ): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("permission_requests")
+      .select("channel_segment_id")
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", id)
+      .executeTakeFirst();
+    return row?.channel_segment_id ?? null;
+  }
+
+  /**
    * What granting a connection's creator on connect checks: who made it and
    * their role in the org, its type and status, and whether `bot-extras` was
    * ever given it (false for grants made before that was recorded).

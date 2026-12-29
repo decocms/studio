@@ -44,6 +44,7 @@ import type {
 import { announceConnected } from "@/tools/channels/provider";
 import { takeAnnounceSlot } from "./announce-slot";
 import { audit } from "./audit";
+import { announceDecided } from "./decided";
 import { creatingBot, grantToCreator, NOT_GRANTED } from "./grant-to-bot";
 
 /** How long a request can be decided. */
@@ -507,6 +508,7 @@ export const PERMISSION_REQUEST_DECIDE = defineTool({
       request.id,
     );
     if (!updated) throw new Error(NOT_FOUND);
+    await announceDecided(org.id, updated);
     return { request: updated };
   },
 });

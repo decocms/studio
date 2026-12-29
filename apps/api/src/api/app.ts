@@ -295,6 +295,10 @@ import {
   resumeConnectWaits,
 } from "@/automations/channel-connect-waits";
 import {
+  registerChannelNoticeWorkflow,
+  resumeDecidedRequest,
+} from "@/automations/channel-decided-requests";
+import {
   registerChannelEventWorkflow,
   setChannelEventRuntime,
   setChannelEventStarter,
@@ -304,9 +308,11 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
+import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { allowedMessages } from "@/tools/channels/policy-gate";
 import { setConnectWaitsResumer } from "@/tools/channels/provider";
 import { eventShares } from "@/tools/channels/virtual";
+import { setDecidedRequestListener } from "@/tools/permission-requests/decided";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
 import { createDmAnswerer } from "@/tools/channel-accounts/dm-answer";
@@ -2310,6 +2316,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
   registerChannelConnectedWorkflow();
+  registerChannelNoticeWorkflow();
   registerChannelEventWorkflow();
   registerDmTurnRetryWorkflow();
   registerNotificationDigestWorkflow();
@@ -2391,6 +2398,14 @@ export async function createApp(options: CreateAppOptions = {}) {
   // link go on.
   setConnectWaitsResumer((connected) =>
     resumeConnectWaits(new ChannelsStorage(database.db), connected),
+  );
+  // The same for a permission request someone just decided on its page.
+  setDecidedRequestListener((organizationId, request) =>
+    resumeDecidedRequest(
+      new PermissionRequestStorage(database.db),
+      organizationId,
+      request,
+    ),
   );
   const channelsForShares = new ChannelsStorage(database.db);
   setChannelMessageDispatcher({
