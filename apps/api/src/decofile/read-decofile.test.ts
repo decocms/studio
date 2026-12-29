@@ -138,13 +138,20 @@ describe("readDecofileSnapshot on a site whose cache is missing a few blocks", (
   it("downloads each content once, side by side, and keeps the order", async () => {
     let now = 0;
     let most = 0;
+    // The first ones wait for twelve to start, so a slow machine counts the
+    // same. If they never do, the count says so.
+    const twelve = Promise.withResolvers<void>();
+    const giveUp = setTimeout(twelve.resolve, 2000);
     const { texts, missing, downloads, read } = await site(async (text) => {
       most = Math.max(most, ++now);
+      if (now === 12) twelve.resolve();
+      await twelve.promise;
       await new Promise((resolve) => setTimeout(resolve, 5));
       now--;
       return text;
     });
     const merged = (await read()) as Record<string, unknown>;
+    clearTimeout(giveUp);
     expect(Object.values(merged).map((block) => JSON.stringify(block))).toEqual(
       texts,
     );
