@@ -878,21 +878,9 @@ describe("POST /:site/key-pairs", () => {
     ...original,
     analyticsKeyPairsEnabled: true,
     siteTokenSigningKey: signingKey,
-    decoSupabaseUrl: "https://deco.test",
-    decoSupabaseServiceKey: "test",
   };
-  let fetchSpy: ReturnType<typeof spyOn>;
-  let decoSites: unknown[] = [];
-  beforeEach(() => {
-    decoSites = [];
-    setGlobalSettings(enabled);
-    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
-      Response.json(decoSites)) as unknown as typeof fetch);
-  });
-  afterEach(() => {
-    fetchSpy.mockRestore();
-    setGlobalSettings(original);
-  });
+  beforeEach(() => setGlobalSettings(enabled));
+  afterEach(() => setGlobalSettings(original));
   const nothingIssued = async (t: ReturnType<typeof cmsTestApp>) =>
     expect((await t.call("GET", "acme/site-tokens")).body.tokens).toEqual([]);
   const as = (t: ReturnType<typeof cmsTestApp>, role: string) =>
@@ -910,6 +898,12 @@ describe("POST /:site/key-pairs", () => {
       const listed = await t.call("GET", "acme/site-tokens");
       expect(listed.body.tokens).toEqual([record]);
       expect(record.publicKey).toBe(publicKey);
+      expect(record.analyticsSiteId).toBe("acme");
+      expect(
+        JSON.parse(
+          Buffer.from(publicKey.split(".")[1], "base64url").toString(),
+        ),
+      ).toMatchObject({ site_id: "acme", site_slug: "acme" });
       expect(JSON.stringify(listed.body)).not.toContain(privateKey);
     }
   });
@@ -949,8 +943,7 @@ describe("POST /:site/key-pairs", () => {
   });
 
   it("issues neither key when the analytics id isn't proven", async () => {
-    decoSites = [{ id: 42 }];
-    const t = cmsTestApp({ siteSource: "project-create" });
+    const t = cmsTestApp({ siteProjects: {} });
     as(t, "owner");
     const res = await t.call("POST", "acme/key-pairs");
     expect([res.status, res.body.code]).toEqual([
@@ -959,27 +952,6 @@ describe("POST /:site/key-pairs", () => {
     ]);
     expect(Object.keys(res.body).sort()).toEqual(["code", "error"]);
     await nothingIssued(t);
-  });
-
-  it("answers 503 with no key while the analytics id can't be checked", async () => {
-    fetchSpy.mockImplementation(
-      (async () =>
-        new Response("down", { status: 500 })) as unknown as typeof fetch,
-    );
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const t = cmsTestApp();
-      as(t, "owner");
-      const res = await t.call("POST", "acme/key-pairs");
-      expect([res.status, res.body.code]).toEqual([
-        503,
-        "analytics_site_unavailable",
-      ]);
-      expect(Object.keys(res.body).sort()).toEqual(["code", "error"]);
-      await nothingIssued(t);
-    } finally {
-      errors.mockRestore();
-    }
   });
 
   it("records who issued each key and logs it once, without listing it or logging a key", async () => {

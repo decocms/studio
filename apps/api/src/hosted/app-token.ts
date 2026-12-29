@@ -168,7 +168,7 @@ export interface AppTokenSite {
     productionUrl: string | null;
     fastPreviewInPlace: boolean;
   };
-  /** The site's `site_id` in Deco Analytics. */
+  /** The site's id in Deco Analytics: its slug (../analytics/site-id.ts). */
   analyticsSiteId?: string;
 }
 

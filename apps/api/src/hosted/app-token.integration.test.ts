@@ -564,20 +564,20 @@ describe("issueAppToken", () => {
           acme: {
             projectId,
             perms: [...perms],
-            analyticsSiteId: "d-acme-1a2b3c4d",
+            analyticsSiteId: "acme",
           },
         });
       }
     });
 
     it("refuses without a site, and when the id isn't proven", async () => {
-      await site("acme", ORG, { decoAnalytics: { id: "s7", key: "dq_x" } });
+      await site("s7", ORG, null);
       expect(await issueAnalytics("owner")).toMatchObject({
         status: 422,
         code: "site_required",
       });
       await sql`DELETE FROM member`.execute(database.db);
-      expect(await issueAnalytics("owner", "acme")).toMatchObject({
+      expect(await issueAnalytics("owner", "s7")).toMatchObject({
         status: 409,
         code: "analytics_site_unproven",
       });
