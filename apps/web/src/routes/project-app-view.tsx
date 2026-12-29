@@ -37,6 +37,7 @@ import {
   projectToolArgs,
 } from "@/routes/project-app-context.ts";
 import { useState } from "react";
+import { useCodingSessionDraft } from "@/routes/use-coding-session-draft.ts";
 
 function AppRenderer({
   client,
@@ -204,12 +205,8 @@ export function AppViewContent({
   view?: string;
 }) {
   const { org } = useProjectContext();
-  const project = projectAppContext(
-    useCurrentProjectEditorV8(),
-    org.slug,
-    useProjectScope().project?.metadata?.siteSlug,
-    view,
-  );
+  const editorV8 = useCurrentProjectEditorV8();
+  const siteSlug = useProjectScope().project?.metadata?.siteSlug;
   const client = useMCPClient({
     connectionId,
     orgId: org.id,
@@ -239,6 +236,18 @@ export function AppViewContent({
     });
 
   const resourceURI = tool?._meta ? getUIResourceUri(tool._meta) : undefined;
+
+  const draft = useCodingSessionDraft({
+    client,
+    tools: toolsResult.tools,
+    appToolName: tool
+      ? stripToolNamespace(tool.name, getGatewayClientId(tool._meta))
+      : decodedToolName,
+    editorV8,
+    org: org.slug,
+    site: siteSlug,
+  });
+  const project = projectAppContext(editorV8, org.slug, siteSlug, view, draft);
 
   if (!tool || !resourceURI) {
     return (

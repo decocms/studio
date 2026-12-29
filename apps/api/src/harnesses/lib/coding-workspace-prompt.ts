@@ -1,3 +1,5 @@
+import { siteEditorSessionInstructions } from "./site-editor-session";
+
 export interface CodingWorkspacePromptInput {
   repo?: {
     owner: string;
@@ -24,6 +26,12 @@ export interface CodingWorkspacePromptInput {
    * {@link HOSTED_V8_CONTENT_RULES} block replaces the `.deco/blocks` rules.
    */
   blocksV8?: boolean;
+  /**
+   * Whether the project's Site Editor is the deco Editor app ("Editor v8",
+   * `isEditorV8Project`), which previews this branch's sandbox: adds
+   * {@link siteEditorSessionInstructions}.
+   */
+  editorV8?: boolean;
 }
 
 function line(label: string, value: string | null | undefined): string | null {
@@ -95,6 +103,10 @@ export function buildCodingWorkspacePrompt(
       ? "\n\nIf the workspace has no linked repository, do not assume authenticated remote operations are available."
       : "";
 
+  const siteEditor = input?.editorV8
+    ? siteEditorSessionInstructions(input.branch)
+    : null;
+
   return `<coding-workspace>
 You are running in a coding workspace for this conversation.
 
@@ -114,6 +126,6 @@ Use the tools for the checkout's actual git provider for pull or merge requests,
       : input?.isDecoSite
         ? `\n\n${DECO_CMS_CONTENT_RULES}`
         : ""
-  }
+  }${siteEditor ? `\n\n${siteEditor}` : ""}
 </coding-workspace>`;
 }

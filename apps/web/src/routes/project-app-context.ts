@@ -23,17 +23,19 @@ export function projectToolArgs(
   };
 }
 
-/** The project context an app view sends, only with editor v8; `site` only from an explicit `metadata.siteSlug`; `view` only from the sidebar's `?view=`. */
+/** The project context an app view sends, only with editor v8; `site` only from an explicit `metadata.siteSlug`; `view` only from the sidebar's `?view=`; `draft` only once a coding session's draft is wired (`useCodingSessionDraft`). */
 export function projectAppContext(
   editorV8: boolean,
   orgSlug: string,
   siteSlug: string | null | undefined,
   view?: string,
+  draft?: string,
 ): McpHostProject | undefined {
   if (!editorV8) return undefined;
   return {
     org: orgSlug,
     ...(siteSlug && { site: siteSlug }),
     ...(view && { view }),
+    ...(draft && { draft }),
   };
 }
