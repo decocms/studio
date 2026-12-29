@@ -332,6 +332,55 @@ describe("project stamp on task board cards", () => {
     });
   });
 
+  /** The trigger of the org's built-in Implementer. */
+  const implementerTrigger = async () => {
+    await ensureBuiltinAutomations(database.db, { id: ORG, createdBy: USER });
+    const found = await createAutomationsStorage(
+      database.db,
+    ).findBuiltinTrigger(ORG, IMPLEMENTER_SYSTEM_KEY);
+    return found!.triggerId;
+  };
+
+  /** A thread in `project`: a run `triggerId` started, or a person's chat. */
+  const threadIn = async (project: string, triggerId?: string) => {
+    const { id } = await new SqlThreadStorage(database.db).create({
+      organization_id: ORG,
+      title: "work",
+      virtual_mcp_id: project,
+      created_by: USER,
+      ...(triggerId ? { trigger_id: triggerId } : {}),
+    });
+    return id;
+  };
+
+  it("knows a built-in's run from another automation's and from a chat", async () => {
+    const automations = createAutomationsStorage(database.db);
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "Made by someone",
+      created_by: USER,
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: "vir_north",
+    });
+    const trigger = await automations.addTrigger({
+      automation_id: automation.id,
+      type: "cron",
+      cron_expression: "0 0 * * *",
+    });
+    const run = await threadIn("vir_north", await implementerTrigger());
+
+    expect(await taskBoard.isBuiltinRun(run, ORG)).toBe(true);
+    expect(await taskBoard.isBuiltinRun(run, OTHER_ORG)).toBe(false);
+    const others = [
+      await threadIn("vir_north", trigger.id),
+      await threadIn("vir_north"),
+    ];
+    for (const id of others) {
+      expect(await taskBoard.isBuiltinRun(id, ORG)).toBe(false);
+    }
+  });
+
   it("releases its cards when the project is deleted", async () => {
     await insertProject("vir_doomed", ORG, null);
     const { item } = await TASK_BOARD_ITEM_CREATE.handler(
@@ -346,25 +395,10 @@ describe("project stamp on task board cards", () => {
   it("keeps a card's runs when the project they ran as is deleted, not its chats", async () => {
     await insertProject("vir_closing", ORG, null);
     const card = await cardIn("vir_closing");
-    await ensureBuiltinAutomations(database.db, { id: ORG, createdBy: USER });
-    const implementer = await createAutomationsStorage(
-      database.db,
-    ).findBuiltinTrigger(ORG, IMPLEMENTER_SYSTEM_KEY);
-    const threads = new SqlThreadStorage(database.db);
-    const createThread = async (triggerId?: string) => {
-      const { id } = await threads.create({
-        organization_id: ORG,
-        title: "work",
-        virtual_mcp_id: "vir_closing",
-        created_by: USER,
-        ...(triggerId ? { trigger_id: triggerId } : {}),
-      });
-      return id;
-    };
-    const run = await createThread(implementer!.triggerId);
-    const chat = await createThread();
-    // A run on no card.
-    await createThread(implementer!.triggerId);
+    const trigger = await implementerTrigger();
+    const run = await threadIn("vir_closing", trigger);
+    const chat = await threadIn("vir_closing");
+    const runOnNoCard = await threadIn("vir_closing", trigger);
     await taskBoard.linkThread(card.id, run, ORG);
     await taskBoard.linkThread(card.id, chat, ORG);
 
@@ -373,7 +407,7 @@ describe("project stamp on task board cards", () => {
     const left = await database.db
       .selectFrom("threads")
       .select(["id", "virtual_mcp_id"])
-      .where("organization_id", "=", ORG)
+      .where("id", "in", [run, chat, runOnNoCard])
       .execute();
     expect(left).toEqual([{ id: run, virtual_mcp_id: getDecopilotId(ORG) }]);
   });

@@ -1435,13 +1435,15 @@ async function prepareRun(
       userContext,
     };
 
-    const previewWatched = isPreviewWatched({
+    const previewWatched = await isPreviewWatched({
       agentRepository: (
         effectiveVirtualMcp.metadata as {
           repository?: RepositoryBinding | null;
         } | null
       )?.repository,
       thread: mem.thread,
+      startedByBuiltin: () =>
+        ctx.storage.taskBoard.isBuiltinRun(mem.thread.id, input.organizationId),
     });
     const wireHarnessInput: WireHarnessInput = {
       threadId: mem.thread.id,

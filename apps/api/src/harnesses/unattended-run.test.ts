@@ -87,22 +87,65 @@ describe("isUnattendedThread", () => {
 
 describe("isPreviewWatched", () => {
   const agentRepository = { url: "https://github.com/acme/web" };
-
-  test("a chat is watched when its agent has a repository", () => {
-    expect(isPreviewWatched({ agentRepository, thread: chat })).toBe(true);
-    for (const none of [null, undefined, {}]) {
-      expect(isPreviewWatched({ agentRepository: none, thread: chat })).toBe(
-        false,
-      );
-    }
+  const builtin = async () => true;
+  const madeBySomeone = async () => false;
+  const notAsked = async (): Promise<boolean> => {
+    throw new Error("only a card's run on an agent with a repository asks");
+  };
+  const cardRun = (metadata: Record<string, unknown> = {}) => ({
+    ...chat,
+    metadata: {
+      [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card.",
+      repository: agentRepository,
+      ...metadata,
+    },
   });
 
-  test("a card's run never is, its agent having a repository or not", () => {
-    const thread = {
-      ...chat,
-      metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
-    };
-    expect(isPreviewWatched({ agentRepository, thread })).toBe(false);
-    expect(isPreviewWatched({ agentRepository: null, thread })).toBe(false);
+  test("a chat is, when its agent has a repository", async () => {
+    const watched = (repository: typeof agentRepository | null | undefined) =>
+      isPreviewWatched({
+        agentRepository: repository,
+        thread: chat,
+        startedByBuiltin: notAsked,
+      });
+    expect(await watched(agentRepository)).toBe(true);
+    expect(await watched(null)).toBe(false);
+    expect(await watched(undefined)).toBe(false);
+  });
+
+  test("a card's run is not when a built-in started it", async () => {
+    const thread = cardRun();
+    expect(
+      await isPreviewWatched({
+        agentRepository,
+        thread,
+        startedByBuiltin: builtin,
+      }),
+    ).toBe(false);
+    expect(
+      await isPreviewWatched({
+        agentRepository,
+        thread,
+        startedByBuiltin: madeBySomeone,
+      }),
+    ).toBe(true);
+    expect(
+      await isPreviewWatched({
+        agentRepository: null,
+        thread,
+        startedByBuiltin: notAsked,
+      }),
+    ).toBe(false);
+  });
+
+  test("a built-in's run on a pull request's branch is, in the agent's repository", async () => {
+    const pinned = (repository: { url: string }) =>
+      isPreviewWatched({
+        agentRepository,
+        thread: cardRun({ pinnedRef: "fix/header", repository }),
+        startedByBuiltin: builtin,
+      });
+    expect(await pinned({ url: "https://github.com/acme/web.git" })).toBe(true);
+    expect(await pinned({ url: "https://github.com/acme/other" })).toBe(false);
   });
 });
