@@ -29,6 +29,8 @@ type ChannelTakeover =
       organization: { slug: string; name: string };
       /** Whether Studio can send a code to the account. */
       delivery: boolean;
+      /** Someone used the org as the account: what they made is turned off. */
+      cleared?: boolean;
       /** Why this person can't take it, if so. */
       refused?: string;
     };
@@ -183,6 +185,9 @@ export function ChannelTakeoverScreen({
       <ul className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left text-sm text-muted-foreground">
         <li>{t("common.channelTakeover.actsAsYou", names)}</li>
         <li>{t("common.channelTakeover.becomeOwner", names)}</li>
+        {takeover.cleared && (
+          <li>{t("common.channelTakeover.cleared", names)}</li>
+        )}
       </ul>
       <p className="flex items-start gap-2 text-left text-sm text-warning">
         <AlertTriangle className="mt-0.5 size-4 shrink-0" />

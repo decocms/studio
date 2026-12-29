@@ -326,6 +326,8 @@ export const common = {
     "When {account} writes to the bot on {channel}, it acts as you ({email}) in all your organizations.",
   "common.channelTakeover.becomeOwner":
     "You become the owner of {org}, the organization Studio created for this number.",
+  "common.channelTakeover.cleared":
+    "Connections and automations made in Studio as {account} are turned off, and the other members are removed from the organization.",
   "common.channelTakeover.warning":
     "Only continue if this number is yours. If someone sent you this link, close this page.",
   "common.channelTakeover.sendCode": "Send a code to {account}",

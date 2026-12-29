@@ -256,7 +256,7 @@ function ClaimSignInScreen({
  */
 const SignInOwnContext = createContext<(() => void) | null>(null);
 
-/** The link as the login returns to it: `takeover`, no secret, opens the
+/** The link, claim and all, as the login returns to it: `takeover` opens the
  *  code screen. */
 function withCodeScreen(next: string): string {
   const link = new URL(next, window.location.origin);
@@ -310,10 +310,18 @@ export function ConnectOrgGate({
     setSigningInOwn(true);
     if (!session.data) return;
     // In as a number's user: out first, since the login sends anyone who is
-    // signed in straight back. The org is kept as that user sees it.
+    // signed in straight back. Unless the claim was spent since the page
+    // opened: it can't lead to another account anymore.
+    const { data: current } = await claimSignIn.refetch();
+    if (current?.signIn === false && current.spent) {
+      return setSigningInOwn(false);
+    }
     clearPersistedQueryCache();
-    const { error } = await authClient.signOut();
+    const { error } = await authClient
+      .signOut()
+      .catch((error: unknown) => ({ error }));
     if (error) return setSigningInOwn(false);
+    // The org is kept as that user sees it.
     queryClient.removeQueries({ queryKey: KEYS.activeOrganization(org) });
   };
 

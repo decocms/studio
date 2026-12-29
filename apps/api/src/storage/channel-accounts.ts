@@ -5,6 +5,7 @@ import { ChannelTakeoverCodeStorage } from "./channel-account-codes";
 import {
   claimIdsOf,
   claimTokenHash,
+  hasSignedIn,
   isProvisionalUser,
   lockChannelAccount,
   takeOverProvisionalUser,
@@ -152,6 +153,12 @@ export class ChannelAccountStorage {
   ): Promise<boolean> {
     const holder = await this.provisionalHolder(claim);
     return !!holder && holder !== userId;
+  }
+
+  /** Whether handing the org over turns off what the account's user made. */
+  async handsOverClean(claim: ChannelAccountClaim): Promise<boolean> {
+    const holder = await this.provisionalHolder(claim);
+    return !!holder && (await hasSignedIn(this.db, holder));
   }
 
   /**

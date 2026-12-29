@@ -120,14 +120,36 @@ test("back from that login, the code screen opens by itself", async ({
   page,
 }) => {
   await serve(page, "signed in");
+  let codes = 0;
+  await page.route(
+    (url) => url.pathname === `${CLAIM}/code`,
+    (route) => {
+      codes++;
+      return route.fulfill({ json: { sent: true } });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === CLAIM,
+    (route) =>
+      route.fulfill({
+        json: { takeover: true, delivery: true, cleared: true, ...NUMBER },
+      }),
+  );
   await mount(<ConnectLinkHarness href={BACK} />);
 
   await expect(
     page.getByRole("heading", { name: "Link +55 ••• 1234 to your account" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Send a code to +55 ••• 1234" }),
+    page.getByText(/^Connections and automations made in Studio as/),
   ).toBeVisible();
+  // Opening it sends nothing to the number: only the button does.
+  expect(codes).toBe(0);
+  await page
+    .getByRole("button", { name: "Send a code to +55 ••• 1234" })
+    .click();
+  await expect(page.getByRole("button", { name: "Confirm" })).toBeVisible();
+  expect(codes).toBe(1);
 });
 
 test("when Studio can't send that code, the link's other way in is one step back", async ({
