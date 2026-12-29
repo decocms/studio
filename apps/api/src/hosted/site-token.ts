@@ -72,7 +72,7 @@ function parseRecords(
     }));
 }
 
-export async function listSiteTokens(
+async function listSiteTokens(
   kv: KVStorage,
   organizationId: string,
   site: string,

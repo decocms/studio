@@ -20,6 +20,7 @@ import {
   down as down237,
   up as up237,
 } from "./237-org-sites-project-link";
+import { down as down333, up as up333 } from "./333-guard-used-site-slugs";
 
 type Row = {
   slug: string;
@@ -39,9 +40,12 @@ describe("migration 237 — org_sites project link", () => {
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
     db = database.db;
+    // The later guard reads the columns 237 adds, and these tests drop them.
+    await down333(db);
   });
 
   afterEach(async () => {
+    await up333(db);
     await closeTestPgDatabase(database);
   });
 

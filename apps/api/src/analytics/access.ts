@@ -45,6 +45,11 @@ export async function analyticsAccess(
  * The warehouse id an owned slug's analytics reads: the registration its
  * project carries when the control-plane doesn't host it, else the
  * control-plane's. The caller has already checked that the org owns `site`.
+ *
+ * Not yet the id Studio signs, which is the slug (./site-id.ts): a site with
+ * keys and no registration reads as `unregistered` here, though it has data
+ * under its slug. The same goes for the callers of `analyticsAccess`. Moving
+ * these reads to the slug is a separate change.
  */
 export async function ownedAnalyticsSiteId(
   ctx: StudioContext,
