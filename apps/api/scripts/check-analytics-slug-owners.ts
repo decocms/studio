@@ -34,14 +34,21 @@
  *                     deleted and taken again on deco.cx.
  *
  * `--reserve` adds a row with no organization for each slug NOT IN STUDIO, and
- * touches no other row, so running it again changes nothing. A slug that a
- * project already names (`named_by`) is left alone: a reservation would hide
- * that project's site from its own organization. Claim it for its owner
- * (deployment admin, source `manual`), or hold its id in the map (`-,site_id`).
- * To give a reserved slug to its owner later:
+ * touches no other row, so running it again changes nothing. A project that
+ * names a slug (`named_by`) doesn't stop it: anybody can write a project's
+ * title or slug, so that proves nothing and would keep the name open. But if
+ * that project does own the site, its experiments and analytics can't find it
+ * while the slug is reserved. So look at the dry run first, and hand those over
+ * right after.
  *
- *   UPDATE org_sites SET organization_id = '<org>', source = 'manual'
- *   WHERE slug = '<slug>' AND source = 'reserved' AND organization_id IS NULL;
+ * To hand a reserved slug to its owner, run HAND_OVER_SQL below with the slug
+ * and the owner's project. It is final: from then on the slug can't move to
+ * another organization. It changes one row, or none if the slug isn't reserved
+ * or the project has another slug. The SQL doesn't create the site's asset
+ * storage (the `managed` file config), which Studio adds when it claims or
+ * links a slug. To get it, save the slug on the project if it has none there,
+ * or run the deployment admin's `hosted/site-claims/backfill` (Blocks v8
+ * projects only).
  *
  * It also lists every slug in Studio with a refused name (what to do about
  * one: migrations/333-guard-used-site-slugs.ts). The output names customers:
@@ -70,6 +77,16 @@ export function slugsOfMap(csv: string): string[] {
 }
 
 const RESERVED_BY = "system:reserve-analytics-slugs";
+
+/** The organization is the project's own, so the two can't disagree. */
+export const HAND_OVER_SQL = `
+UPDATE org_sites s
+   SET organization_id = c.organization_id, project_id = c.id,
+       source = 'manual', updated_at = now()
+  FROM connections c
+ WHERE s.slug = '<slug>' AND s.source = 'reserved' AND s.organization_id IS NULL
+   AND c.id = '<project>' AND c.connection_type = 'VIRTUAL'
+   AND NOT EXISTS (SELECT 1 FROM org_sites o WHERE o.project_id = c.id);`;
 
 interface Row {
   slug: string;
@@ -156,7 +173,7 @@ export async function readSlugOwners(client: pg.ClientBase, slugs: string[]) {
   }
 }
 
-/** Reserves the slugs with no row that no project names. */
+/** Reserves every slug with no row. `named`: the ones a project names. */
 export async function reserveSlugs(
   client: pg.ClientBase,
   slugs: string[],
@@ -165,7 +182,7 @@ export async function reserveSlugs(
   const { owners } = await readSlugOwners(client, slugs);
   const free = owners.filter((o) => o.check === "NOT IN STUDIO");
   const named = free.filter((o) => o.named_by).map((o) => o.slug);
-  const toReserve = free.filter((o) => !o.named_by).map((o) => o.slug);
+  const toReserve = free.map((o) => o.slug).sort();
   if (!apply) return { reserved: toReserve, named };
   // One statement, so all or none; a claim made meanwhile keeps its row.
   const { rows } = await client.query<{ slug: string }>(
@@ -211,8 +228,11 @@ async function main() {
         console.log(`${apply ? "reserved" : "would reserve"}  ${slug}`);
       }
       for (const slug of named) {
-        console.log(`left alone, a project names it  ${slug}`);
+        console.log(
+          `a project names it (named_by): hand it over if that is the owner  ${slug}`,
+        );
       }
+      if (named.length > 0) console.log(HAND_OVER_SQL);
       console.log(
         `${reserved.length} slug(s) ${apply ? "reserved" : "to reserve. Dry run, nothing was written; add --apply"}.\n`,
       );

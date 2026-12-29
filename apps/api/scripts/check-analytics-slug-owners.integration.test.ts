@@ -8,6 +8,8 @@ import {
 } from "bun:test";
 import { sql } from "kysely";
 import pg from "pg";
+import { provenAnalyticsSiteId } from "../src/analytics/site-id";
+import type { StudioContext } from "../src/core/studio-context";
 import type { StudioDatabase } from "../src/database";
 import {
   closeTestPgDatabase,
@@ -20,6 +22,7 @@ import { OrgSiteStorage } from "../src/storage/org-sites";
 import { siteSlugAvailability } from "../src/hosted/claim-site";
 import {
   blocks,
+  HAND_OVER_SQL,
   parseArgs,
   readSlugOwners,
   reserveSlugs,
@@ -138,7 +141,7 @@ describe("check-analytics-slug-owners", () => {
         }>`SELECT slug FROM org_sites ORDER BY slug`.execute(database.db)
       ).rows.map((r) => r.slug);
 
-    it("writes nothing unless applied, then reserves only free slugs, once", async () => {
+    it("writes nothing unless applied, then reserves every free slug, once", async () => {
       const sites = new OrgSiteStorage(database.db);
       await sites.claimSite({
         slug: "taken",
@@ -150,7 +153,7 @@ describe("check-analytics-slug-owners", () => {
       await project("Old-Title", null);
       const slugs = ["shop", "taken", "named", "old-title", "toys", "Bad"];
       const expected = {
-        reserved: ["shop", "toys"],
+        reserved: ["named", "old-title", "shop", "toys"],
         named: ["named", "old-title"],
       };
 
@@ -158,7 +161,13 @@ describe("check-analytics-slug-owners", () => {
       expect(await slugsInStudio()).toEqual(["taken"]);
 
       expect(await reserveSlugs(client, slugs, true)).toEqual(expected);
-      expect(await slugsInStudio()).toEqual(["shop", "taken", "toys"]);
+      expect(await slugsInStudio()).toEqual([
+        "named",
+        "old-title",
+        "shop",
+        "taken",
+        "toys",
+      ]);
       expect(await sites.getBySlug("taken")).toEqual(taken);
       expect(await sites.getBySlug("shop")).toMatchObject({
         organizationId: null,
@@ -168,8 +177,11 @@ describe("check-analytics-slug-owners", () => {
       });
 
       expect((await reserveSlugs(client, slugs, true)).reserved).toEqual([]);
-      const { owners } = await readSlugOwners(client, ["shop", "toys"]);
-      expect(owners.map((o) => o.check)).toEqual(["RESERVED", "RESERVED"]);
+      const { owners } = await readSlugOwners(client, ["shop", "named"]);
+      expect(owners.map((o) => [o.check, o.named_by])).toEqual([
+        ["RESERVED", ""],
+        ["RESERVED", "org_1"],
+      ]);
       expect(owners.some(blocks)).toBe(false);
     });
 
@@ -189,6 +201,57 @@ describe("check-analytics-slug-owners", () => {
         ),
       ).toEqual({ available: false, reason: "reserved" });
       expect(await slugsInStudio()).toEqual(["shop"]);
+    });
+
+    it("hands a reserved slug to its owner's project, once and for good", async () => {
+      const sites = new OrgSiteStorage(database.db);
+      const handOver = async (slug: string, projectId: string) =>
+        (
+          await client.query(
+            HAND_OVER_SQL.replace("<slug>", slug).replace(
+              "<project>",
+              projectId,
+            ),
+          )
+        ).rowCount;
+      const owner = (await project("Owner", null)).id!;
+      const other = (await project("Other", null)).id!;
+      await sites.claimSite({
+        slug: "taken",
+        organizationId: "org_456",
+        by: "user_1",
+      });
+      await reserveSlugs(client, ["shop", "toys"], true);
+
+      expect(await handOver("shop", "no-such-project")).toBe(0);
+      expect(await handOver("taken", owner)).toBe(0);
+      expect(await handOver("shop", owner)).toBe(1);
+      expect(await sites.getBySlug("shop")).toMatchObject({
+        organizationId: "org_1",
+        projectId: owner,
+        linkedAt: expect.any(String),
+        source: "manual",
+      });
+      const { owners } = await readSlugOwners(client, ["shop"]);
+      expect(owners[0]?.check).toBe("confirm");
+      const ctx = {
+        storage: {
+          orgSites: sites,
+          virtualMcps: new VirtualMCPStorage(database.db),
+        },
+      } as unknown as StudioContext;
+      expect(await provenAnalyticsSiteId(ctx, "org_1", "shop")).toEqual({
+        id: "shop",
+      });
+
+      // Neither again, nor a second slug for the same project.
+      expect(await handOver("shop", other)).toBe(0);
+      expect(await handOver("toys", owner)).toBe(0);
+      await expect(
+        client.query(
+          "UPDATE org_sites SET organization_id = 'org_456' WHERE slug = 'shop'",
+        ),
+      ).rejects.toThrow(/was used by a project/);
     });
 
     it("applies only when both flags are given", () => {
