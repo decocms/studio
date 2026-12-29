@@ -6,6 +6,7 @@ import {
   resetTestPgDatabase,
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
+import { THREAD_EXPIRY_MS } from "../tools/thread/helpers";
 import { SqlThreadStorage } from "./threads";
 
 describe("SqlThreadStorage", () => {
@@ -141,6 +142,59 @@ describe("SqlThreadStorage", () => {
         expect(cleared.run_config).toBeNull();
         expect(cleared.run_started_at).toBeNull();
       });
+    });
+  });
+
+  describe("hasActiveRun", () => {
+    it("follows the thread's runs, however each one ends", async () => {
+      const { id } = await storage.create({
+        organization_id: "org_1",
+        created_by: "user_1",
+      });
+      expect(await storage.hasActiveRun(id, "org_1")).toBe(false);
+
+      const ends = [
+        () => storage.completeRunIfNotCompleted(id, "org_1"),
+        () => storage.requiresActionIfInProgress(id, "org_1"),
+        () => storage.markRunFailed(id, "org_1", "synthetic", "harness"),
+        () => storage.forceFailIfInProgress(id, "org_1"),
+      ];
+      for (const [turn, end] of ends.entries()) {
+        await storage.setRunFence(id, `fence_${turn}`);
+        expect(await storage.hasActiveRun(id, "org_1")).toBe(true);
+        await end();
+        expect(await storage.hasActiveRun(id, "org_1")).toBe(false);
+      }
+    });
+
+    it("counts a run that still streams, not one left in progress", async () => {
+      const { id } = await storage.create({
+        organization_id: "org_1",
+        created_by: "user_1",
+        status: "in_progress",
+      });
+      const longAgo = new Date(
+        Date.now() - THREAD_EXPIRY_MS - 60_000,
+      ).toISOString();
+      await database.db
+        .updateTable("threads")
+        .set({ updated_at: longAgo, last_progress_at: longAgo })
+        .where("id", "=", id)
+        .execute();
+      expect(await storage.hasActiveRun(id, "org_1")).toBe(false);
+
+      await storage.bumpProgress(id, "org_1");
+      expect(await storage.hasActiveRun(id, "org_1")).toBe(true);
+    });
+
+    it("is false for another organization's thread and for a missing one", async () => {
+      const { id } = await storage.create({
+        organization_id: "org_1",
+        created_by: "user_1",
+        status: "in_progress",
+      });
+      expect(await storage.hasActiveRun(id, "org_2")).toBe(false);
+      expect(await storage.hasActiveRun("thrd_missing", "org_1")).toBe(false);
     });
   });
 
