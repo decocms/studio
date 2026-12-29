@@ -15,11 +15,8 @@
 import type { StudioContext } from "@/core/studio-context";
 import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import { takesClaim } from "./connect-links";
+import { whatsappPhone } from "./whatsapp-phone";
 import type { WorkerActor } from "./worker";
-
-/** The account of a direct chat: the digits of `<digits>@s.whatsapp.net`. */
-const accountOf = (conversationId: string) =>
-  /^(\d+)@s\.whatsapp\.net$/.exec(conversationId)?.[1];
 
 /**
  * The claim for the links in `text`, about to go to a conversation of the
@@ -35,7 +32,8 @@ export async function linkClaimFor(
   text: unknown,
 ): Promise<WorkerActor["claim"]> {
   const org = ctx.organization;
-  const accountId = accountOf(to.conversationId);
+  // Null for a group.
+  const accountId = whatsappPhone(to.conversationId);
   if (
     !org?.slug ||
     !accountId ||
