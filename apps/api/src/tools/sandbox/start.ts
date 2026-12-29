@@ -236,6 +236,7 @@ export const SANDBOX_START = defineTool({
       metadata,
       repository,
       threadRepos: await getThreadAdditionalRepositories(ctx, askingThreadId),
+      askingThreadId,
       existing,
       runner,
       ...(input.provider ? { provider: input.provider } : {}),
@@ -428,6 +429,7 @@ export async function ensureSandbox(
       metadata,
       repository: primary,
       threadRepos,
+      askingThreadId: provisioningThreadId,
       existing: revalidate ? existing : null,
       runner,
       ...(input.purpose ? { purpose: input.purpose } : {}),
@@ -473,6 +475,9 @@ type StartParams = {
   repository: RepositoryBinding | null;
   /** The thread's secondary checkouts, accumulated by `TASK_ADD_REPO`. */
   threadRepos?: RepositoryBinding[];
+  /** The thread this is for. A real branch doesn't name it, and the browser's
+   *  call has it only in its input. */
+  askingThreadId: string | undefined;
   existing: SandboxRecord | null;
   runner: SandboxProvider;
   /** See `ensureSandbox`'s `purpose`. `harness-run` implies checkout-only. */
@@ -597,6 +602,7 @@ async function provisionSandbox(params: StartParams): Promise<{
     branch,
     metadata,
     threadRepos,
+    askingThreadId,
     existing,
     runner,
     purpose,
@@ -611,7 +617,9 @@ async function provisionSandbox(params: StartParams): Promise<{
   // per card: each would stay in its branch picker and hide the member's own
   // sandbox from what looks for the newest one.
   const cardRun = isBoardRunThread(
-    threadId ? await ctx.storage.threads.get(threadId).catch(() => null) : null,
+    askingThreadId
+      ? await ctx.storage.threads.get(askingThreadId).catch(() => null)
+      : null,
   );
   // One agent loop needs the checkout, not the install + dev server.
   const cloneOnly = purpose === "harness-run";
@@ -1016,8 +1024,15 @@ async function provisionSandbox(params: StartParams): Promise<{
   // the thread — the only place the frontend reads previewUrl/handle from for
   // these sandboxes. Applies to EVERY provisioning path (load_repo,
   // SANDBOX_START auto-start, fs tools).
-  if (threadId) {
-    await setThreadSandboxMapEntry(ctx, threadId, sandboxUserId, branch, entry);
+  const recordThreadId = cardRun ? askingThreadId : threadId;
+  if (recordThreadId) {
+    await setThreadSandboxMapEntry(
+      ctx,
+      recordThreadId,
+      sandboxUserId,
+      branch,
+      entry,
+    );
   }
 
   mark("map-writes");

@@ -31,7 +31,6 @@ import {
   branchUserLabel,
   generateBranchName,
 } from "@decocms/shared/branch-name";
-import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
 import {
   useThreadActions,
   useThreadManager,
@@ -48,6 +47,7 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { EmptyState } from "@/components/empty-state";
 import { useChatLayoutState } from "@/hooks/use-chat-layout-state";
 import { useRefreshViewedThreadMetadata } from "@/hooks/use-refresh-viewed-thread-metadata";
+import { isOwnDraftThread } from "@/lib/own-draft-thread";
 import { getActiveRepository } from "@/lib/repository-binding";
 import { useBaseBranch } from "@/components/thread/repository/use-version-gate";
 import {
@@ -274,13 +274,11 @@ function VmEventsBridge({
   const draftsBase = useBaseBranch(draftsVm, currentBranch);
   const currentDraft = useProjectDraft(virtualMcpId, currentBranch)?.draft;
   const { addDraft, updateDraft } = useProjectDraftActions(virtualMcpId);
-  const isOwnDraftThread = !!userId && activeTask?.created_by === userId;
+  const ownDraftThread = isOwnDraftThread(activeTask, userId);
   const currentIsUnnamedDraft =
     !!sessionRuntime &&
-    isOwnDraftThread &&
+    ownDraftThread &&
     !!currentBranch &&
-    // A card's run has a sandbox key in place of a branch.
-    !isSyntheticBranch(currentBranch) &&
     currentBranch !== draftsBase &&
     currentDraft === null;
   const namedDraftForBranchRef = useRef<string | null>(null);
@@ -303,7 +301,7 @@ function VmEventsBridge({
   const currentDraftNeedsSandboxStamp =
     sessionRuntime === "sandbox" &&
     isThreadLocked &&
-    isOwnDraftThread &&
+    ownDraftThread &&
     !!currentDraft &&
     currentDraft.runtime !== "sandbox" &&
     !currentDraft.preview;

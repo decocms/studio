@@ -54,6 +54,8 @@ export interface ThreadMetadata {
    * legacy row (see `readThreadRuntime`).
    */
   runtime?: ThreadRuntime;
+  /** How a run the board started on a card works. A chat never has it. */
+  taskRunInstructions?: string;
   [key: string]: unknown;
 }
 

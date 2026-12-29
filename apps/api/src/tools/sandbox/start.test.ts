@@ -542,17 +542,17 @@ describe("SANDBOX_START", () => {
     const virtualMcp = makeVirtualMcp(ORG_ID, {
       repository: BASE_METADATA.repository,
     } as unknown as Metadata);
-    const provision = async (metadata: Record<string, unknown>) => {
+    const provision = async (
+      metadata: Record<string, unknown>,
+      where: { branch: string; threadId?: string },
+    ) => {
       const updateSpy = mock(async () => {});
       const ctx = makeCtx({
         virtualMcp,
         updateSpy,
         thread: { created_by: USER_ID, metadata },
       });
-      await SANDBOX_START.handler(
-        { virtualMcpId: VMCP_ID, branch: "thread:t1/conn_a" },
-        ctx,
-      );
+      await SANDBOX_START.handler({ virtualMcpId: VMCP_ID, ...where }, ctx);
       const threadUpdate = ctx.storage.threads
         .update as unknown as typeof updateSpy;
       return {
@@ -561,16 +561,24 @@ describe("SANDBOX_START", () => {
       };
     };
 
-    const chat = await provision({});
-    expect(chat.project).toContain('"selected":"deno"');
-    expect(chat.project).toContain('"sandboxHandle":"vm_xyz"');
-    expect(chat.thread).toContain('"sandboxHandle":"vm_xyz"');
+    const ownKey = { branch: "thread:t1/conn_a" };
+    // A pull request's branch, as the browser asks for it from an open chat.
+    const realBranch = { branch: "fix/header", threadId: "t1" };
+    for (const where of [ownKey, realBranch]) {
+      const chat = await provision({}, where);
+      expect(chat.project).toContain('"selected":"deno"');
+      expect(chat.project).toContain('"sandboxHandle":"vm_xyz"');
 
-    const run = await provision({
-      [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card.",
-    });
-    expect(run.project).toBe("[]");
-    expect(run.thread).toContain('"sandboxHandle":"vm_xyz"');
+      const run = await provision(
+        { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
+        where,
+      );
+      expect(run.project).toBe("[]");
+      expect(run.thread).toContain('"sandboxHandle":"vm_xyz"');
+    }
+    // A chat's sandbox on a real branch stays the project's alone to record.
+    expect((await provision({}, ownKey)).thread).toContain("vm_xyz");
+    expect((await provision({}, realBranch)).thread).not.toContain("vm_xyz");
   });
 
   it("persists the hosted sandbox under the fixed map key", async () => {
