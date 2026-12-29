@@ -70,6 +70,7 @@ import { ConnectionItem, ConnectionItemSkeleton } from "./connection-item";
 import { ProjectViewsSection } from "./settings/views-section";
 import { useProjectViews } from "./settings/use-project-views";
 import { AssetStorageSettings } from "./settings/asset-storage-settings";
+import { BoardSettings } from "./settings/board-settings";
 import { ProjectIdentity } from "./settings/project-identity";
 import { ProjectSettingsTabs } from "./settings/settings-tabs";
 import {
@@ -1025,6 +1026,9 @@ function VirtualMcpDetailViewWithData({
                 <>
                   <ProjectIdentity form={form} onCommit={flushAndSave} />
                   <AssetStorageSettings form={form} onCommit={flushAndSave} />
+                  {hasClonableSource && (
+                    <BoardSettings form={form} onCommit={flushAndSave} />
+                  )}
                 </>
               )}
               {section === "connections" && (

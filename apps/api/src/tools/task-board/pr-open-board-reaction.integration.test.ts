@@ -39,12 +39,15 @@ describe("applyBoardDecision", () => {
     "thr_done",
     "thr_race",
     "thr_moved",
+    "thr_record_update",
+    "thr_record_create",
   ];
 
   const apply = (
     decision: BoardDecision,
     openCards: TaskBoardItem[],
     thread: string,
+    claim = true,
   ) =>
     applyBoardDecision(taskBoard, {
       orgId: ORG,
@@ -53,6 +56,7 @@ describe("applyBoardDecision", () => {
       pr: PR,
       decision,
       openCards,
+      mayClaim: async () => claim,
     });
 
   beforeAll(async () => {
@@ -139,6 +143,34 @@ describe("applyBoardDecision", () => {
     const prs = await taskBoard.listPrs(card.id, ORG);
     expect(prs.map((p) => p.number)).toEqual([7]);
     expect(await taskBoard.linkedTaskIds("thr_update", ORG)).toContain(card.id);
+  });
+
+  it("records the PR without an owner where the board is only a record", async () => {
+    const card = await taskBoard.create({
+      organizationId: ORG,
+      title: "Recorded work",
+      status: "todo",
+      by: USER,
+    });
+    const updated = await apply(
+      { action: "update", taskId: card.id },
+      [card],
+      "thr_record_update",
+      false,
+    );
+    const created = await apply(
+      { action: "create", title: "New recorded work" },
+      [],
+      "thr_record_create",
+      false,
+    );
+    for (const item of [updated, created]) {
+      expect(item!.status).toBe("in_review");
+      expect(item!.assigneeId).toBeNull();
+      expect(item!.assignedBy).toBeNull();
+      const prs = await taskBoard.listPrs(item!.id, ORG);
+      expect(prs.map((p) => p.number)).toEqual([7]);
+    }
   });
 
   it("update leaves a human assignee in place when entering review", async () => {

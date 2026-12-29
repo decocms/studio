@@ -4964,6 +4964,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -5552,6 +5553,7 @@ export interface StudioToolIO {
               productionUrl?: string | null | undefined;
               fieldDescriptionTooltips?: boolean | null | undefined;
               vtexMediaUpload?: boolean | null | undefined;
+              boardAutoPickup?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
@@ -5768,6 +5770,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -6030,6 +6033,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -6283,6 +6287,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -6544,6 +6549,7 @@ export interface StudioToolIO {
               productionUrl?: string | null | undefined;
               fieldDescriptionTooltips?: boolean | null | undefined;
               vtexMediaUpload?: boolean | null | undefined;
+              boardAutoPickup?: boolean | null | undefined;
               legacyBlogPostFormat?: boolean | null | undefined;
               fastPreview?: boolean | null | undefined;
               fastPreviewInPlace?: boolean | null | undefined;
@@ -6768,6 +6774,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -7019,6 +7026,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;
@@ -8845,6 +8853,7 @@ export interface StudioToolIO {
           productionUrl?: string | null | undefined;
           fieldDescriptionTooltips?: boolean | null | undefined;
           vtexMediaUpload?: boolean | null | undefined;
+          boardAutoPickup?: boolean | null | undefined;
           legacyBlogPostFormat?: boolean | null | undefined;
           fastPreview?: boolean | null | undefined;
           fastPreviewInPlace?: boolean | null | undefined;

@@ -923,6 +923,13 @@ const VirtualMcpMetadataFields = {
     .describe(
       "CMS images (up to 4 MB) and MP4 videos (up to 30 MB) go straight to the store's VTEX File Manager through the project's one VTEX connection (raw upload, authorized as its VTEX_FILE_MANAGER_UPLOAD tool); videos play through the connection's /media route. Other files, and any refusal or failure, save to the project's bucket. Off by default: turn it on only when the store's VTEX key has the \"Upload Image\" License Manager resource.",
     ),
+  boardAutoPickup: z
+    .boolean()
+    .nullable()
+    .optional()
+    .describe(
+      "Whether Studio's agent takes this project's unowned board cards on its own, when one enters a column an automation watches or a chat opens a pull request for it. null/absent = on. false = the board is only a record: the agent works on a card when someone assigns it, runs it or mentions the agent.",
+    ),
   legacyBlogPostFormat: z
     .boolean()
     .nullable()

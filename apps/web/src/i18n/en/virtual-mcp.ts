@@ -8,6 +8,10 @@ export const virtualMcp = {
   "virtualMcp.settings.assetStorage.loading": "Loading storage configurations…",
   "virtualMcp.settings.assetStorage.loadError":
     "Could not load storage configurations.",
+  "virtualMcp.settings.boardAutoPickup.label":
+    "Super Agent picks up cards on its own",
+  "virtualMcp.settings.boardAutoPickup.description":
+    "On, it takes cards nobody owns when they enter In Progress. Off, the board is only a record, and the agent works on a card only when someone assigns it, clicks Run or mentions the agent.",
 
   "virtualMcp.addConnectionDialog.addConnectionTitle": "Add Connection",
   "virtualMcp.addConnectionDialog.authenticationFailedError":

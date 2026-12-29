@@ -6,6 +6,7 @@
  * a GitHub-imported agent has no card, so nothing happens. This reaction fills
  * that gap: one focused LLM call decides whether the work is already tracked,
  * then the action runs in code (create/update the card, link the PR + thread, claim it for the Super Agent so reviewers pick it up).
+ * In a project whose board is only a record, all of it but the claim.
  *
  * Kept as code (not a system-prompt instruction the main loop may skip) so the
  * bookkeeping is deterministic; kept as a single LLM call (not a heuristic) so
@@ -15,6 +16,7 @@
 
 import { generateObject } from "ai";
 import { builtinActive, CHAT_PR_SYSTEM_KEY } from "@/automations/builtin";
+import { agentMayTakeCard, agentMayTakeCardOfChat } from "./auto-pickup";
 import { atOrBefore } from "./lanes";
 import { z } from "zod";
 import { LANES, SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
@@ -137,9 +139,12 @@ export async function applyBoardDecision(
     decision: BoardDecision;
     /** The card set the decision was made against (this org's), for taskId validation. */
     openCards: TaskBoardItem[];
+    /** Whether the Super Agent may own the card: the one updated, or, with no
+     *  id, the one created. */
+    mayClaim: (taskId?: string) => Promise<boolean>;
   },
 ): Promise<TaskBoardItem | null> {
-  const { orgId, userId, threadId, pr, decision, openCards } = params;
+  const { orgId, userId, threadId, pr, decision, openCards, mayClaim } = params;
 
   const linkPr = (taskBoardItemId: string) =>
     storage.linkPr({
@@ -177,6 +182,7 @@ export async function applyBoardDecision(
             target.status,
             advanceTo,
             userId,
+            await mayClaim(target.id),
           );
     if (advanced) {
       await storage.openReviewCycleIfInProgress(target.id, orgId);
@@ -186,14 +192,15 @@ export async function applyBoardDecision(
     item = advanced ?? (await storage.getById(target.id, orgId));
   } else {
     // Create (also the unknown-taskId fallback), owned by the Super Agent so reviewers pick it up.
+    const claim = await mayClaim();
     item = await storage.create({
       organizationId: orgId,
       title:
         decision.title?.trim() ||
         changeRequestLabel(pr.repo.provider, pr.number),
       status: LANES.progress,
-      assigneeId: SUPER_AGENT_ASSIGNEE_ID,
-      assignedBy: userId,
+      assigneeId: claim ? SUPER_AGENT_ASSIGNEE_ID : null,
+      assignedBy: claim ? userId : null,
       by: userId,
     });
     if (item) await storage.openReviewCycleIfInProgress(item.id, orgId);
@@ -271,6 +278,10 @@ export async function reactToPrOpenedForBoard(
       pr,
       decision,
       openCards,
+      mayClaim: (taskId) =>
+        taskId
+          ? agentMayTakeCard(ctx, orgId, taskId)
+          : agentMayTakeCardOfChat(ctx, orgId, thread?.virtual_mcp_id),
     });
   } catch (err) {
     console.error("[task-board] PR-open board reaction failed", err);

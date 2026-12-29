@@ -2606,7 +2606,8 @@ export class TaskBoardStorage {
 
   /**
    * Atomically move a card into its in-progress lane when a PR opens, claiming
-   * it for the Super Agent in the SAME statement when nobody owns it yet.
+   * it for the Super Agent in the SAME statement when nobody owns it yet and
+   * `claim` is set.
    *
    * Both writes are fenced on `fromLane`, the status the caller decided
    * against: that decision is made from a card snapshot taken before an LLM
@@ -2622,6 +2623,7 @@ export class TaskBoardStorage {
     fromLane: string,
     toLane: string,
     by: string,
+    claim: boolean,
   ): Promise<TaskBoardItem | null> {
     const row = await this.db
       .updateTable("task_board_items")
@@ -2629,8 +2631,12 @@ export class TaskBoardStorage {
         status: toLane,
         // Column reads on the right-hand side are the row's OLD values, so this
         // claims only an unowned card and leaves a human's ownership intact.
-        assignee_id: sql`coalesce(assignee_id, ${SUPER_AGENT_ASSIGNEE_ID})`,
-        assigned_by: sql`case when assignee_id is null then ${by} else assigned_by end`,
+        ...(claim
+          ? {
+              assignee_id: sql`coalesce(assignee_id, ${SUPER_AGENT_ASSIGNEE_ID})`,
+              assigned_by: sql`case when assignee_id is null then ${by} else assigned_by end`,
+            }
+          : {}),
         // Same rule as `update()`: leaving the review phase ends the cycle.
         ...(REVIEW_PHASE_LANES.has(toLane)
           ? {}

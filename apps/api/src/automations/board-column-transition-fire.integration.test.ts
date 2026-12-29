@@ -34,7 +34,9 @@ import {
   setBoardMoveListener,
   TaskBoardStorage,
 } from "../storage/task-board";
+import { TaskBoardAnalyticsStorage } from "../storage/task-board-analytics";
 import type { TaskBoardItemStatus } from "../storage/types";
+import { VirtualMCPStorage } from "../storage/virtual";
 import {
   type BoardTransitionDeps,
   settleBoardMove,
@@ -86,7 +88,12 @@ describe("board column transition trigger (real Postgres)", () => {
     const ctx = {
       organization: { id: ORG, slug: "org-test", name: ORG },
       auth: { user: { id: USER } },
-      storage: { taskBoard, automations },
+      storage: {
+        taskBoard,
+        automations,
+        virtualMcps: new VirtualMCPStorage(database.db),
+        taskBoardAnalytics: new TaskBoardAnalyticsStorage(database.db),
+      },
     } as unknown as StudioContext;
     handed = [];
     // The fire workflow's own card step, minus the queue.
@@ -281,6 +288,63 @@ describe("board column transition trigger (real Postgres)", () => {
     expect(await fires()).toBe(1);
     expect((await taskBoard.getById(owned.id, ORG))?.assigneeId).toBe(USER);
     expect(await claimedForAgent(owned.id)).toBe(false);
+  });
+
+  it("leaves the cards of a project whose board is only a record unowned", async () => {
+    const project = (id: string, boardAutoPickup?: boolean) =>
+      sql`
+        insert into connections (id, organization_id, created_by, title, connection_type, connection_url, metadata)
+        values (${id}, ${ORG}, ${USER}, ${id}, 'VIRTUAL', ${`virtual://${id}`}, ${JSON.stringify(
+          {
+            boardAutoPickup,
+            repository: {
+              url: `https://github.com/acme/${id}`,
+              owner: "acme",
+              name: id,
+            },
+          },
+        )})
+      `.execute(database.db);
+    await project("vir_record", false);
+    await project("vir_open");
+    const trigger = await triggerOn("in_progress");
+    const moved = async (of: { virtualMcpId?: string; repo?: string }) => {
+      const item = await card([
+        { from: "triage", to: "in_progress", secondsAgo: 30 },
+      ]);
+      await taskBoard.update(item.id, ORG, of, USER);
+      return item.id;
+    };
+    const stamped = await moved({ virtualMcpId: "vir_record" });
+    const onItsRepo = await moved({ repo: "acme/vir_record" });
+    const ofAnother = await moved({
+      virtualMcpId: "vir_open",
+      repo: "acme/vir_record",
+    });
+    const ofNone = await moved({});
+
+    await sweepSettledMoves(deps, NOW, SETTLE_MS);
+
+    expect(await claimedForAgent(stamped)).toBe(false);
+    expect(await claimedForAgent(onItsRepo)).toBe(false);
+    expect(await claimedForAgent(ofAnother)).toBe(true);
+    expect(await claimedForAgent(ofNone)).toBe(true);
+
+    // Run on the card still gets to the dispatch, which this tier refuses.
+    const automation = await automations.findById(trigger.automation_id, ORG);
+    const run = {
+      kind: "card" as const,
+      itemId: stamped,
+      columnKey: "in_progress",
+      eventKey: "run:1",
+      movedBy: USER,
+    };
+    expect(await runOnCardStep(automation!, trigger.id, run)).toEqual({
+      skipped: "record_only",
+    });
+    expect(
+      await runOnCardStep(automation!, trigger.id, { ...run, manual: {} }),
+    ).toMatchObject({ skipped: "rejected" });
   });
 
   it("answers only the moves its origin rule names", async () => {

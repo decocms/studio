@@ -17,6 +17,7 @@ import {
   enqueueSuperAgentForTask,
   type SuperAgentPromptOpts,
 } from "@/tools/task-board/enqueue-super-agent";
+import { agentMayTakeCard } from "@/tools/task-board/auto-pickup";
 import { emitTaskBoardUpdated } from "@/tools/task-board/run-reactions";
 import {
   enqueueReviewerForTask,
@@ -86,6 +87,7 @@ export type CardRunSkip =
   | "busy"
   | "owned"
   | "delegated"
+  | "record_only"
   | "lost_claim"
   | "rejected";
 
@@ -95,10 +97,10 @@ export type CardRunOutcome =
 
 /**
  * Run `automation` on the target card. It skips a card that left the column
- * since, one with a run still going (runs on a card take turns), and one a
- * person owns. An unassigned card is claimed for the agent in the same
- * conditional write that checks its column, so two fires can never both
- * start a run.
+ * since, one with a run still going (runs on a card take turns), one a person
+ * owns, and an unassigned one whose project keeps its board as a record only.
+ * Any other unassigned card is claimed for the agent in the same conditional
+ * write that checks its column, so two fires can never both start a run.
  */
 export async function runAutomationOnCard(
   ctx: StudioContext,
@@ -157,6 +159,9 @@ export async function runAutomationOnCard(
   let card = item;
   let claimed = false;
   if (!item.assigneeId) {
+    if (!(await agentMayTakeCard(ctx, item.organizationId, item.id))) {
+      return { skipped: "record_only" };
+    }
     const won = await ctx.storage.taskBoard.claimUnassignedForSuperAgent(
       item.id,
       item.organizationId,

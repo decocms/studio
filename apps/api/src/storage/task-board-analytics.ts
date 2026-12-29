@@ -674,6 +674,19 @@ export class TaskBoardAnalyticsStorage {
     return result.rows as Row[];
   }
 
+  /** Whether a card is one of the project's, by the rule the reports narrow
+   *  to a project with. */
+  async isProjectCard(
+    project: AnalyticsProject,
+    itemId: string,
+  ): Promise<boolean> {
+    const rows = await this.rows(sql`
+      select 1 from task_board_items i
+       where i.id = ${itemId} and ${projectIn(project)}
+    `);
+    return rows.length > 0;
+  }
+
   /** Runs a report against `operationFacts(q)` computed once: a report reads
    *  it up to ten times, and each read scans the org's cards. */
   private withFacts<T>(
