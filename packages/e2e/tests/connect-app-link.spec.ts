@@ -553,6 +553,8 @@ test("already signed in as the number, a later link also leads to an account of 
   const link = `${path}?claim=${await openClaim(service, org.org_slug, phone)}`;
   await page.goto(link);
   await expect(page.getByText(`You're signed in as ${masked}.`)).toBeVisible();
+  // The number is this user's already.
+  await expect(page.getByText(/^Connecting also links/)).toHaveCount(0);
   await own.click();
   // Out of the number's session, or the login would send them straight back.
   await expect(page).toHaveURL(

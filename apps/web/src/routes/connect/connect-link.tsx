@@ -475,7 +475,7 @@ export function SignedInAsNote({ email }: { email: string | null }) {
   const account = provisionalAccount(email);
   if (!account) return null;
   return (
-    <div className="flex flex-col items-center gap-1 text-sm text-muted-foreground">
+    <div className="flex flex-col items-center gap-1 pb-2 text-sm text-muted-foreground">
       <p>{t("common.connectLink.signedInAs", { account })}</p>
       {signInOwn && (
         <Button
@@ -491,13 +491,15 @@ export function SignedInAsNote({ email }: { email: string | null }) {
   );
 }
 
+/** What the claim adds, except to a number's own user, who has it already. */
 export function ChannelClaimNote({
   claim,
 }: {
   claim: { channel: string; accountName: string } | null | undefined;
 }) {
   const t = useT();
-  if (!claim) return null;
+  const email = authClient.useSession().data?.user.email ?? null;
+  if (!claim || provisionalAccount(email)) return null;
   return (
     <p className="rounded-lg border border-border bg-card px-4 py-3 text-left text-sm text-muted-foreground">
       {t("common.connectLink.claimNote", {
