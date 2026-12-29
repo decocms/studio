@@ -15,6 +15,7 @@ import type { NativeCredential } from "@/storage/channel-credentials";
 import {
   type ChannelEvent,
   type ChannelMessage,
+  type ChannelsStorage,
   type InsertedMessage,
   NATIVE_SOURCES,
 } from "@/storage/channels";
@@ -37,6 +38,7 @@ import {
   callWorkerTool,
   listWorkerTools,
   notifyConnected,
+  showWhatsappSeen,
   type WorkerActor,
   type WorkerTool,
   workerOf,
@@ -90,6 +92,15 @@ export interface ChannelProvider {
     connectionId: string,
     app?: string,
     name?: string,
+  ): Promise<void>;
+  /**
+   * An automation took a message, and its answer is coming: shows that at
+   * the source, as the connection's own account (read, "typing…", a
+   * reaction). A source without it shows nothing before the answer.
+   */
+  showSeen?(
+    account: SourceAccount,
+    message: Pick<InsertedMessage, "conversationId" | "externalId">,
   ): Promise<void>;
   /**
    * A native source that receives webhooks
@@ -193,6 +204,13 @@ export interface ChannelProvider {
   ): Promise<void>;
 }
 
+/** A connection's own account: its id at the source, and the kind the
+ *  source gives it. */
+export interface SourceAccount {
+  externalId: string;
+  kind: string | null;
+}
+
 /** What a provider's policy hooks run with, for one connection. */
 export interface PolicyContext {
   ctx: NativeWebhookScope;
@@ -255,7 +273,9 @@ export function workerProvider(source: string): ChannelProvider {
     listTools: () => listWorkerTools(source),
     callTool: ({ tool, args, actor, signal }) =>
       callWorkerTool(source, tool, args, actor, undefined, signal),
-    ...(source === "whatsapp" ? { onConnected: notifyConnected } : {}),
+    ...(source === "whatsapp"
+      ? { onConnected: notifyConnected, showSeen: showWhatsappSeen }
+      : {}),
   };
 }
 
@@ -291,6 +311,28 @@ export async function announceConnected(
       }
     }),
   );
+}
+
+/** Shows a message an automation took as seen, where its connection's
+ *  provider does (`showSeen`). Only a linked connection: that is what says
+ *  the account is its organization's. */
+export function showMessageSeen(
+  channels: Pick<ChannelsStorage, "actionTarget">,
+) {
+  return async (
+    organizationId: string,
+    message: Pick<
+      InsertedMessage,
+      "connectionId" | "conversationId" | "externalId"
+    >,
+  ): Promise<void> => {
+    const account = await channels.actionTarget(
+      organizationId,
+      message.connectionId,
+    );
+    if (!account?.linked) return;
+    await providerOf(account.source).showSeen?.(account, message);
+  };
 }
 
 const CALL_TIMEOUT_MS = 30_000;

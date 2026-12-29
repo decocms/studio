@@ -13,6 +13,7 @@ import {
   type ChannelProvider,
   providerOf,
   runProviderCall,
+  showMessageSeen,
   workerProvider,
 } from "./provider";
 import { ChannelRefusal } from "./refusal";
@@ -61,6 +62,47 @@ describe("providerOf", () => {
   test("only whatsapp waits to hear a connection was authorized", () => {
     expect(
       CHANNEL_SOURCES.filter((s) => providerOf(s).onConnected !== undefined),
+    ).toEqual(["whatsapp"]);
+  });
+});
+
+describe("showMessageSeen", () => {
+  const message = {
+    connectionId: "chan_example",
+    conversationId: "room-1",
+    externalId: "m-1",
+  };
+  const show = (account: { source: string; linked: boolean }) =>
+    showMessageSeen({
+      actionTarget: async () => ({
+        externalId: "bot-1",
+        kind: "bot",
+        ownerEmail: null,
+        ...account,
+      }),
+    })("org_example", message);
+  afterEach(() => {
+    delete chatProvider.showSeen;
+  });
+
+  test("the provider shows it, only for a linked connection", async () => {
+    const shown: unknown[] = [];
+    chatProvider.showSeen = async ({ externalId }, m) => {
+      shown.push([externalId, m]);
+    };
+    await show({ source: "chat", linked: false });
+    expect(shown).toEqual([]);
+    await show({ source: "chat", linked: true });
+    expect(shown).toEqual([["bot-1", message]]);
+    // One that shows nothing.
+    await expect(
+      show({ source: "jira", linked: true }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("only whatsapp shows it", () => {
+    expect(
+      CHANNEL_SOURCES.filter((s) => providerOf(s).showSeen !== undefined),
     ).toEqual(["whatsapp"]);
   });
 });

@@ -8,6 +8,7 @@
  * when that is someone else's name, who asked (`_on_behalf_of`).
  * Arguments and results carry message content: never log them.
  */
+import { DEX_EMAIL } from "@decocms/shared/auth/bot-account";
 import { z } from "zod";
 import { type ChannelWorkerSource, getSettings } from "@/settings";
 import { ChannelRefusal } from "./refusal";
@@ -219,6 +220,45 @@ export async function callWorkerTool(
       signal,
     ),
   );
+}
+
+/** Past this, what it shows is late. */
+const SEEN_TIMEOUT_MS = 5_000;
+
+/**
+ * What a WhatsApp bot number shows on a message being answered: in a group,
+ * a reaction on it and "typing…"; in a direct chat, the blue ticks and
+ * "typing…" (one call on a Cloud number). A person's own number shows
+ * nothing: it would say that they read it.
+ */
+export async function showWhatsappSeen(
+  account: { externalId: string; kind: string | null },
+  message: { conversationId: string; externalId: string },
+): Promise<void> {
+  if (account.kind !== "cloud" && account.kind !== "bot") return;
+  const on = {
+    bot: account.externalId,
+    chat: message.conversationId,
+    message_id: message.externalId,
+  };
+  const calls: [tool: string, args: Record<string, unknown>][] = [
+    ["typing", on],
+  ];
+  if (account.kind === "bot") {
+    calls.push(
+      message.conversationId.endsWith("@g.us")
+        ? ["react_message", { ...on, emoji: "👀" }]
+        : ["mark_read", on],
+    );
+  }
+  const shown = await Promise.allSettled(
+    calls.map(([tool, args]) =>
+      callWorkerTool("whatsapp", tool, args, DEX_EMAIL, SEEN_TIMEOUT_MS),
+    ),
+  );
+  for (const result of shown) {
+    if (result.status === "rejected") throw result.reason;
+  }
 }
 
 const NOTIFY_TIMEOUT_MS = 5_000;

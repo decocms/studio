@@ -180,6 +180,12 @@ export interface ChannelMessageDeps {
    *  (`decideGrantTaps`), before any trigger is offered the taps. Never
    *  throws. */
   decideTaps?: (messages: InsertedMessage[]) => Promise<unknown>;
+  /** Shows a message an automation took as seen, at its source
+   *  (`showMessageSeen`). Not waited on: a failure is only logged. */
+  showSeen?: (
+    organizationId: string,
+    message: InsertedMessage,
+  ) => Promise<void>;
   /** Runs `fn` with storages on one transaction. Unset, on these. */
   transaction?: <T>(fn: (tx: Store) => Promise<T>) => Promise<T>;
   /**
@@ -667,6 +673,34 @@ export async function dispatchChannelMessages(
     else taken?.add(ref);
   }
   for (const ref of lost) if (!placedNow.has(ref)) unsettled?.add(ref);
+
+  // The newest message taken in each conversation; not a later copy of a
+  // hand-over, which was shown when it was taken.
+  const seen = new Map<string, InsertedMessage>();
+  const placed = new Set(
+    started.flatMap((turn) => [...(placedIn.get(turn.segmentId) ?? [])]),
+  );
+  for (const m of inserted) {
+    if (
+      !placed.has(conversationRef(m.conversationId, m.externalId)) ||
+      takenBefore(m)
+    ) {
+      continue;
+    }
+    const newest = seen.get(m.conversationId);
+    if (!newest || m.ts.getTime() > newest.ts.getTime()) {
+      seen.set(m.conversationId, m);
+    }
+  }
+  for (const m of seen.values()) {
+    deps
+      .showSeen?.(organizationId, m)
+      .catch((err) =>
+        console.warn(
+          `[channels] a message taken was not shown as seen: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+  }
   return started;
 }
 

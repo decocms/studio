@@ -301,6 +301,7 @@ import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
 import { allowedMessages } from "@/tools/channels/policy-gate";
+import { showMessageSeen } from "@/tools/channels/provider";
 import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
 import { showDmTyping } from "@/tools/channel-accounts/dm-channel";
@@ -2396,6 +2397,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     dexId: () => dexUserId(database.db),
     decideTaps: (messages) =>
       decideGrantTaps(database.db, messages, getSettings().baseUrl),
+    showSeen: showMessageSeen(channelsForShares),
     transaction: (fn) =>
       database.db.transaction().execute((trx) =>
         fn({

@@ -1019,6 +1019,8 @@ describe("message triggers through a shared channel (real Postgres)", () => {
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
   let pumps: SegmentDebounce[];
+  /** The messages shown as seen at their source. */
+  let seen: [organizationId: string, connectionId: string, id: string][];
   let pumpFails = false;
   let dexFails = false;
   let dexMissing = false;
@@ -1059,6 +1061,7 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     verified.length = 0;
     forgetOpenedShareKeys();
     pumps = [];
+    seen = [];
     // The cutover a minute from now: a message dated past it is still
     // within the dispatcher's clock skew.
     setDmCutoverForTest(Date.now() + 60_000);
@@ -1085,6 +1088,9 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       // No plain trigger here: nothing to enqueue.
       fire: async () => {},
       markOffered: (messages) => channels.markOffered(messages),
+      showSeen: async (organizationId, m) => {
+        seen.push([organizationId, m.connectionId, m.externalId]);
+      },
       dexId: async () => {
         if (dexFails) throw new Error("db down");
         return dexMissing ? null : dexUserId(database.db);
@@ -1880,6 +1886,11 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       .execute();
     expect(await say("m-4", { handed_over: true })).toBe(0);
     expect(pumps).toEqual([]);
+    // Shown as seen at the number once each, when taken: not on a later
+    // copy, nor one nobody took.
+    expect(seen).toEqual(
+      ["m-1", "m-2", "m-3"].map((id) => [SOURCE_ORG, connection.id, id]),
+    );
   });
 
   it("only Dex's DM automation takes a hand-over in the chat, so the worker answers whatever else would", async () => {
