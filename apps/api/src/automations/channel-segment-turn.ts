@@ -413,8 +413,9 @@ export async function deliverTurn(
  * Deliver a text of Studio's to a segment's thread as a turn of its own, by
  * a turn's rules: its automation is on, its creator still reads the
  * conversation, and the hourly caps. `id` names it, so a retried delivery
- * collapses onto the one already queued. Nothing is delivered when the
- * thread was deleted.
+ * collapses onto the one already queued. The answer to what the run then
+ * says continues the segment. Nothing is delivered when the thread was
+ * deleted.
  */
 export async function deliverNotice(
   segmentId: string,
@@ -443,6 +444,7 @@ export async function deliverNotice(
   await deliverToSegment(rt, run, thread, messageId, async () => [
     { type: "text", text: said },
   ]);
+  await rt.segments.resumed(segment.id);
   return { delivered: 1, threadId: thread.id };
 }
 
@@ -463,7 +465,7 @@ async function deliverToSegment(
   const harnessId =
     thread.harness_id === "claude-code" ? "claude-code" : "decopilot";
 
-  // Dex's DM automation: Studio sends the turn's final text (`dm-answer.ts`).
+  // Dex's DM automation, which speaks only through tools (`dm-answer.ts`).
   const dexDm = isDexDmTrigger(
     automation.created_by,
     config,

@@ -162,13 +162,14 @@ describe("keepConnectWaits", () => {
       keepConnectWaits(context(chat, keep), org, { tool, arguments: { text } });
     await send({ boundThreadId: "thrd_1" }, "send_message", link);
     await send({ threadId: "thrd_2" }, "bot_say", link);
+    await send({ threadId: "thrd_3" }, "open_thread", link);
     // By hand, another action, no text, no link.
     await send({}, "send_message", link);
-    await send({ threadId: "thrd_3" }, "edit_message", link);
-    await send({ threadId: "thrd_3" }, "send_message", undefined);
-    await send({ threadId: "thrd_3" }, "send_message", "oi");
+    await send({ threadId: "thrd_4" }, "edit_message", link);
+    await send({ threadId: "thrd_4" }, "send_message", undefined);
+    await send({ threadId: "thrd_4" }, "send_message", "oi");
     expect(kept).toEqual(
-      ["thrd_1", "thrd_2"].map((threadId) => ({
+      ["thrd_1", "thrd_2", "thrd_3"].map((threadId) => ({
         organizationId: "org_1",
         threadId,
         targets: [{ kind: "connection", connectionId: "conn_1" }],
