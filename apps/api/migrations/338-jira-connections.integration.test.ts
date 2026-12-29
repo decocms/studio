@@ -1,5 +1,5 @@
 /**
- * Migration 334 copies each `org_jira_integrations` row that has a connection
+ * Migration 338 copies each `org_jira_integrations` row that has a connection
  * to the connection's own tables: its site and account, its API token and,
  * when there is one, its webhook signing secret.
  */
@@ -15,11 +15,11 @@ import {
 import { CredentialVault } from "../src/encryption/credential-vault";
 import { ChannelsStorage } from "../src/storage/channels";
 import { JiraConnectionStorage } from "../src/storage/jira-connections";
-import { up } from "./334-jira-connections";
+import { up } from "./338-jira-connections";
 
 const vault = new CredentialVault("0".repeat(64));
 
-describe("migration 334 — Jira connections", () => {
+describe("migration 338 — Jira connections", () => {
   let database: StudioDatabase;
   let jira: JiraConnectionStorage;
 
