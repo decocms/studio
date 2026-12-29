@@ -1,3 +1,5 @@
+import { siteEditorSessionInstructions } from "./site-editor-session";
+
 export interface CodingWorkspacePromptInput {
   repo?: {
     owner: string;
@@ -26,9 +28,8 @@ export interface CodingWorkspacePromptInput {
   blocksV8?: boolean;
   /**
    * Whether the project's Site Editor is the deco Editor app ("Editor v8",
-   * `isEditorV8Project`). Studio points the editor's draft named after this
-   * branch at the sandbox's preview, so its form reads the section schema
-   * pushed for that draft: {@link schemaPushRule}.
+   * `isEditorV8Project`), which previews this branch's sandbox: adds
+   * {@link siteEditorSessionInstructions}.
    */
   editorV8?: boolean;
 }
@@ -73,13 +74,6 @@ const HOSTED_V8_CONTENT_RULES = `This is a Blocks v8 site: its content (page cop
 - If there is no App Context from deco Editor (the editor is not open next to this chat), or the change was refused, tell the person what to do (open the site's editor on the draft, or the reason given) and stop: do not retry another way, and do not fall back to editing repository files for a content change.
 - Never call \`publish\` or \`rollback\` unless the person explicitly asks for it in this chat.
 - Code changes (sections, loaders, components, styles) still go in the working tree, as above.`;
-
-/** Without a push, the editor's form keeps the published schema and never
- *  shows a field the session added. */
-function schemaPushRule(branch: string | null | undefined): string {
-  const draft = branch?.trim() || "<branch>";
-  return `This project's Site Editor is deco Editor, previewing this branch's draft on the sandbox. After changing a section's or loader's Props, run \`npx deco schema push --draft ${draft}\` so the editor's form shows the new fields.`;
-}
 
 export function buildCodingWorkspacePrompt(
   input?: CodingWorkspacePromptInput | null,
@@ -128,6 +122,6 @@ Use the tools for the checkout's actual git provider for pull or merge requests,
       : input?.isDecoSite
         ? `\n\n${DECO_CMS_CONTENT_RULES}`
         : ""
-  }${input?.editorV8 ? `\n\n${schemaPushRule(input.branch)}` : ""}
+  }${input?.editorV8 ? `\n\n${siteEditorSessionInstructions(input.branch)}` : ""}
 </coding-workspace>`;
 }

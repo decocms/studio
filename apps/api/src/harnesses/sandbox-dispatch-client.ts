@@ -135,6 +135,7 @@ import {
 } from "@/api/routes/decopilot/run-status-stage";
 import { POD_SHUTDOWN_ABORT_REASON } from "@/api/routes/decopilot/run-registry";
 import { endTurnClock, markTurn } from "./turn-latency";
+import { siteEditorSessionInstructions } from "./lib/site-editor-session";
 import {
   getThreadRepository,
   getCodingAgentProjectMetadata,
@@ -896,6 +897,7 @@ export class SandboxDispatchClient {
     // continuation lands on a replacement pod, which may be the other kind.
     let warmPoolAdopted = false;
     let detached = false;
+    const projectMetadata = (await agent)?.metadata;
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
@@ -955,7 +957,12 @@ export class SandboxDispatchClient {
               // First: it is who the agent's own instructions are addressed to.
               identity,
               wireInput.agent.instructions,
-              sandboxStateInstruction(warmPoolAdopted, wireInput.workspace),
+              sandboxContextInstruction({
+                warmPoolAdopted,
+                workspace: wireInput.workspace,
+                interactive,
+                projectMetadata,
+              }),
               recovered === "replaced" && REPLACED_SANDBOX_INSTRUCTION,
               orgOutputFallbackInstruction(input.threadId),
             ]
@@ -1316,6 +1323,33 @@ export function sandboxStateInstruction(
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/**
+ * What the run is told about its sandbox. A coding session the person watches
+ * (`interactive`) in an "Editor v8" project gets
+ * {@link siteEditorSessionInstructions} instead of {@link sandboxStateInstruction}:
+ * its pod is provisioned with the dev server running, which the Site Editor
+ * previews, so the cold "bare CHECKOUT ... start the server" text would send it
+ * to start a second one. Exported for the unit test.
+ */
+export function sandboxContextInstruction(args: {
+  warmPoolAdopted: boolean;
+  workspace: HarnessStreamInput["workspace"];
+  interactive: boolean;
+  projectMetadata: object | null | undefined;
+}): string {
+  const { workspace } = args;
+  if (
+    args.interactive &&
+    isEditorV8Project(args.projectMetadata) &&
+    workspace.cwd !== null &&
+    workspace.repo &&
+    workspace.branch
+  ) {
+    return siteEditorSessionInstructions(workspace.branch);
+  }
+  return sandboxStateInstruction(args.warmPoolAdopted, workspace);
 }
 
 /**
