@@ -398,6 +398,7 @@ export const taskBoard = {
   "taskBoard.viewControls.is": "is",
   "taskBoard.viewControls.isAnyOf": "is any of",
   "taskBoard.viewControls.matchCount": "{count} tasks",
+  "taskBoard.viewControls.matchCountOne": "1 task",
   "taskBoard.viewControls.noMatches": "No filters found.",
   "taskBoard.viewControls.removeFilter": "Remove {field} filter",
   "taskBoard.taskFilters.assigneeLabel": "Assignee",

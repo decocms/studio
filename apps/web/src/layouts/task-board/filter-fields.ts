@@ -11,7 +11,8 @@
  */
 
 import { narrowingProjects, type ProjectIndex } from "@/lib/project-index";
-import type { TaskFilters } from "./task-filters-core";
+import type { TaskBoardItem } from "./config";
+import { taskMatchesFilters, type TaskFilters } from "./task-filters-core";
 
 /** Every field the filter menu offers, in the order both surfaces list it. */
 const FILTER_FIELD_IDS = [
@@ -75,4 +76,18 @@ export function withFieldCleared(
       return exhaustive;
     }
   }
+}
+
+/** How many cards have one value of a field, with the other fields' filters
+ *  still on. The field is cleared first: a field that takes several values
+ *  would count the cards of those already picked too. */
+export function countWithValue(
+  items: readonly TaskBoardItem[],
+  filters: TaskFilters,
+  id: FilterFieldId,
+  pick: (filters: TaskFilters) => TaskFilters,
+  index: ProjectIndex,
+): number {
+  const alone = pick(withFieldCleared(filters, id));
+  return items.filter((item) => taskMatchesFilters(item, alone, index)).length;
 }

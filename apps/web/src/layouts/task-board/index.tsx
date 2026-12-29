@@ -1692,7 +1692,7 @@ function TaskBoardBody() {
               onClick={() =>
                 handleFiltersChange({
                   ...EMPTY_FILTERS,
-                  project: shownFilters.project,
+                  projects: shownFilters.projects,
                 })
               }
             >

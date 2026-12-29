@@ -96,7 +96,6 @@ import {
   DUE_FILTERS,
   dueFilterLabelKey,
   EMPTY_FILTERS,
-  taskMatchesFilters,
   UNASSIGNED_FILTER,
   type TaskFilters,
 } from "./task-filters-core";
@@ -426,12 +425,16 @@ function useFilterFields({
   return [sprintField, assignee, priority, due, tagField, project];
 }
 
-/** How many cards a choice would leave, right-aligned like Linear's. */
-function MatchCount({ count }: { count: number }) {
+/** How many cards have a value, right-aligned like Linear's. Null is a value
+ *  already picked, which wears a check instead. */
+function MatchCount({ count }: { count: number | null }) {
   const t = useT();
+  if (count === null) return <Check size={14} className="ml-auto shrink-0" />;
   return (
     <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-      {t("taskBoard.viewControls.matchCount", { count })}
+      {count === 1
+        ? t("taskBoard.viewControls.matchCountOne")
+        : t("taskBoard.viewControls.matchCount", { count })}
     </span>
   );
 }
@@ -448,15 +451,13 @@ function Glyph({ children }: { children: ReactNode }) {
 function FieldSubmenu({
   field,
   open,
-  isSelected,
   countFor,
   onSelect,
   onAction,
 }: {
   field: FilterField;
   open: boolean;
-  isSelected: (option: FilterOption) => boolean;
-  countFor: (option: FilterOption) => number;
+  countFor: (option: FilterOption) => number | null;
   onSelect: (option: FilterOption) => void;
   onAction: () => void;
 }) {
@@ -485,7 +486,6 @@ function FieldSubmenu({
           <ValueRow
             key={option.id}
             option={option}
-            selected={isSelected(option)}
             count={countFor(option)}
             onSelect={() => onSelect(option)}
           />
@@ -510,17 +510,14 @@ function FieldSubmenu({
   );
 }
 
-/** One value of an already-named field, so the row carries the value alone.
- *  A picked one wears a check, since a panel that takes several stays open. */
+/** One value of an already-named field, so the row carries the value alone. */
 function ValueRow({
   option,
-  selected,
   count,
   onSelect,
 }: {
   option: FilterOption;
-  selected: boolean;
-  count: number;
+  count: number | null;
   onSelect: () => void;
 }) {
   return (
@@ -531,11 +528,7 @@ function ValueRow({
     >
       <Glyph>{option.glyph}</Glyph>
       <span className="truncate">{option.label}</span>
-      {selected ? (
-        <Check size={14} className="ml-auto shrink-0" />
-      ) : (
-        <MatchCount count={count} />
-      )}
+      <MatchCount count={count} />
     </button>
   );
 }
@@ -550,7 +543,7 @@ function FlatRow({
 }: {
   field: FilterField;
   option: FilterOption;
-  count: number;
+  count: number | null;
   onSelect: () => void;
 }) {
   return (
@@ -593,10 +586,10 @@ function FilterMenu({
     if (!field.multi) onClose();
   };
 
-  const countFor = (option: FilterOption) =>
-    items.filter((item) =>
-      taskMatchesFilters(item, option.apply(filters), index),
-    ).length;
+  const countFor = (field: FilterField, option: FilterOption) =>
+    option.isSelected(filters)
+      ? null
+      : countWithValue(items, filters, field.id, option.apply, index);
 
   // An org with no tags has no tag filter: the field would open onto nothing.
   const offered = fields.filter(
@@ -628,8 +621,7 @@ function FilterMenu({
                 key={field.id}
                 field={field}
                 open={browsing && active === field.label}
-                isSelected={(option) => option.isSelected(filters)}
-                countFor={countFor}
+                countFor={(option) => countFor(field, option)}
                 onSelect={(option) => select(field, option)}
                 onAction={() => {
                   onClose();
@@ -646,7 +638,7 @@ function FilterMenu({
                   key={`${field.id}:${option.id}`}
                   field={field}
                   option={option}
-                  count={countFor(option)}
+                  count={countFor(field, option)}
                   onSelect={() => select(field, option)}
                 />
               )),
@@ -1073,7 +1065,7 @@ function ViewChips({
 /** The values of ONE field, reached from the chip that already names it — so
  *  changing "Priority is Medium" to High is a click on the value, not a trip
  *  back through the add-filter menu. What is set floats to the top and wears a
- *  check; the rest carry how many cards they would leave. */
+ *  check; the rest carry how many cards have them. */
 function FieldValueMenu({
   field,
   filters,
@@ -1097,27 +1089,13 @@ function FieldValueMenu({
     if (!field.multi) onClose();
   };
 
-  const row = (option: FilterOption, showCount: boolean) => (
-    <button
+  const row = (option: FilterOption, count: number | null) => (
+    <ValueRow
       key={option.id}
-      type="button"
-      className={cn(commandItemVariants({ highlight: "hover" }))}
-      onClick={() => select(option)}
-    >
-      <Glyph>{option.glyph}</Glyph>
-      <span className="truncate">{option.label}</span>
-      {showCount ? (
-        <MatchCount
-          count={
-            items.filter((item) =>
-              taskMatchesFilters(item, option.apply(filters), index),
-            ).length
-          }
-        />
-      ) : (
-        <Check size={14} className="ml-auto shrink-0" />
-      )}
-    </button>
+      option={option}
+      count={count}
+      onSelect={() => select(option)}
+    />
   );
 
   return (
@@ -1125,9 +1103,14 @@ function FieldValueMenu({
       <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
         {field.label}
       </p>
-      {selected.map((option) => row(option, false))}
+      {selected.map((option) => row(option, null))}
       {selected.length > 0 && rest.length > 0 && <Separator className="my-1" />}
-      {rest.map((option) => row(option, true))}
+      {rest.map((option) =>
+        row(
+          option,
+          countWithValue(items, filters, field.id, option.apply, index),
+        ),
+      )}
     </div>
   );
 }

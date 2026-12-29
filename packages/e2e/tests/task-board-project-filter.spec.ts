@@ -97,7 +97,12 @@ const option = (page: Page, label: string) =>
     .getByText(label, { exact: true });
 
 async function openProjectFilter(page: Page) {
-  await chip(page, "Filter").click();
+  // The button's whole name: with a chip on, "Remove Project filter" and "Add
+  // another filter" stand beside it.
+  await page
+    .getByTestId("main-panel")
+    .getByRole("button", { name: "Filter", exact: true })
+    .click();
   await page.getByRole("option", { name: "Project", exact: true }).hover();
 }
 
