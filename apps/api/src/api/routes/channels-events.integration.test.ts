@@ -376,7 +376,8 @@ describe("the channel ingestion route", () => {
   });
 
   describe("files a worker uploads itself", () => {
-    const DIR = "channels/media/discord/chat-1/m-1";
+    /** The folder of message m-1 all the channel's connections used to share. */
+    const SHARED = "channels/media/discord/chat-1/m-1";
     const PNG = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
     ]);
@@ -455,7 +456,7 @@ describe("the channel ingestion route", () => {
       const mine = await connect("org_1", "bot-1");
       const before = Date.now();
       const { path, upload_url, expires_at } = await granted(mine, photo);
-      expect(path).toBe(`${DIR}/0.png`);
+      expect(path).toBe(`channels/media/${mine.id}/chat-1/m-1/0.png`);
       expect(Date.parse(expires_at)).toBeGreaterThan(before + 9 * 60_000);
       expect(Date.parse(expires_at)).toBeLessThanOrEqual(
         Date.now() + 10 * 60_000,
@@ -527,13 +528,127 @@ describe("the channel ingestion route", () => {
       });
     });
 
+    it("two connections of a channel whose own chats share an id each keep their own file", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const sibling = await connect("org_1", "bot-2");
+      const paths: string[] = [];
+      for (const connection of [mine, sibling]) {
+        const { path, upload_url } = await granted(connection, photo);
+        expect((await upload(upload_url, PNG)).status).toBe(200);
+        const res = await post(
+          "org_1",
+          connection.id,
+          { events: [message([{ type: "image/png", path }])] },
+          connection.token,
+        );
+        expect(await res.json()).toMatchObject({ media: { copied: 1 } });
+        paths.push(path);
+      }
+      expect(new Set(paths).size).toBe(2);
+      // Neither may name the other's file.
+      const theirs = await post(
+        "org_1",
+        mine.id,
+        { events: [message([{ type: "image/png", path: paths[1] }])] },
+        mine.token,
+      );
+      expect(theirs.status).toBe(400);
+      // And one's delete leaves the other's.
+      await post(
+        "org_1",
+        mine.id,
+        {
+          events: [
+            {
+              type: "message.delete",
+              message: { id: "m-1", conversation_id: "chat-1" },
+            },
+          ],
+        },
+        mine.token,
+      );
+      expect(await files().get("org_1", "home", paths[0]!)).toBeNull();
+      expect(await files().get("org_1", "home", paths[1]!)).not.toBeNull();
+    });
+
+    it("a group's file goes with its message, whichever connection stored it and whichever deletes it", async () => {
+      const first = await connect("org_1", "bot-1");
+      const second = await connect("org_1", "bot-2");
+      const send = async (
+        connection: { id: string; token: string },
+        event: unknown,
+      ) => {
+        const group = { id: "chat-1", kind: "group" };
+        const events = [
+          { type: "conversation.upsert", conversation: group },
+          event,
+        ];
+        const { id, token } = connection;
+        const res = await post("org_1", id, { events }, token);
+        expect(res.status).toBe(200);
+        return res.json();
+      };
+      const { path, upload_url } = await granted(first, photo);
+      expect((await upload(upload_url, PNG)).status).toBe(200);
+      const sent = message([{ type: "image/png", path }]);
+      expect(await send(first, sent)).toMatchObject({ media: { copied: 1 } });
+
+      // The group is the second's now, whose own copy is still to come.
+      const later = await granted(second, photo);
+      expect(
+        await send(second, message([{ type: "image/png", path: later.path }])),
+      ).toMatchObject({ media: { pending: 1 } });
+      expect((await stored(second.id))[0]?.attachments).toMatchObject([
+        { path, media: { status: "copied" } },
+      ]);
+
+      await send(second, {
+        type: "message.delete",
+        message: { id: "m-1", conversation_id: "chat-1" },
+      });
+      expect(await files().get("org_1", "home", path)).toBeNull();
+
+      // A path in the folder the channel shared is either's too.
+      const shared = message(
+        [
+          {
+            type: "image/png",
+            path: "channels/media/discord/chat-1/m-2/0.png",
+          },
+        ],
+        { id: "m-2" },
+      );
+      await send(second, shared);
+      await send(first, shared);
+    });
+
+    it("a file in the folder the channel shared stays its own connection's", async () => {
+      const mine = await connect("org_1", "bot-1");
+      const sibling = await connect("org_1", "bot-2");
+      const path = `${SHARED}/0.png`;
+      const batch = { events: [message([{ type: "image/png", path }])] };
+      // Granted by the previous release: nobody's message has it yet.
+      expect((await post("org_1", mine.id, batch, mine.token)).status).toBe(
+        200,
+      );
+      expect((await post("org_1", mine.id, batch, mine.token)).status).toBe(
+        200,
+      );
+      const theirs = await post("org_1", sibling.id, batch, sibling.token);
+      expect(theirs.status).toBe(400);
+      expect(await stored(sibling.id)).toEqual([]);
+    });
+
     it("refuses a path that is not this connection's, conversation's and message's own, storing nothing", async () => {
       const mine = await connect("org_1", "bot-1");
+      const sibling = await connect("org_1", "bot-2");
       for (const path of [
         "channels/media/slack/chat-1/m-1/0.png",
         "channels/media/discord/chat-2/m-1/0.png",
         "channels/media/discord/chat-1/m-2/0.png",
-        `${DIR}/1.png`,
+        `channels/media/${sibling.id}/chat-1/m-1/0.png`,
+        `channels/media/${mine.id}/chat-1/m-1/1.png`,
+        `${SHARED}/1.png`,
         "users/someone/notes.md",
       ]) {
         const res = await post(
@@ -906,7 +1021,7 @@ describe("the channel ingestion route", () => {
         path: string;
         upload_url: string;
       };
-      expect(path).toBe("channels/media/discord/chat-1/m-1/0.png");
+      expect(path).toBe(`channels/media/${mine.id}/chat-1/m-1/0.png`);
       const target = new URL(upload_url).pathname;
       expect(target).toStartWith("/api/ingest-team/fs/home/upload/");
 

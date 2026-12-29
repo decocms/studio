@@ -220,6 +220,25 @@ export async function conversationHolders(
   return holders;
 }
 
+/** Those of these conversation ids that every connection of the organization
+ *  and source holds in common: one copy, whichever of them sends it. */
+export async function conversationsInCommon(
+  db: Db,
+  organizationId: string,
+  connectionId: string,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const { rows } = await sql<{ external_id: string; kinds: string[] }>`
+    SELECT c.external_id, array_agg(c.kind) AS kinds
+    ${copiesOf(organizationId, connectionId, ids)}
+    GROUP BY c.external_id
+  `.execute(db);
+  return new Set(
+    rows.flatMap((r) => (sameConversation(r.kinds) ? [r.external_id] : [])),
+  );
+}
+
 /**
  * Lock these conversations of one connection, in the order
  * `lockConversationCopies` takes them, and return the ids still stored.

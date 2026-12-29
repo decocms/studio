@@ -16,6 +16,7 @@ import {
 import {
   ConversationCopiesChanged,
   conversationHolders,
+  conversationsInCommon,
   copyPeople,
   lockConversations,
   settleConversations,
@@ -96,6 +97,23 @@ const AttachmentSchema = z.object({
 export const ChannelFilePathSchema = z.union([mediaPath, avatarPath]);
 
 export type ChannelAttachment = z.infer<typeof AttachmentSchema>;
+
+/** Where some messages' files are (`ChannelsStorage.messageFiles`). */
+export interface MessageFiles {
+  /** The organization's connections to the channel. */
+  connections: string[];
+  /** Conversations they hold in common: one copy of each message, whichever
+   *  of them sends it. */
+  inCommon: Set<string>;
+  /** The files' paths. `own`: this connection's message has it, or one of a
+   *  conversation in common; else another connection's has. */
+  files: {
+    conversationId: string;
+    messageId: string;
+    path: string;
+    own: boolean;
+  }[];
+}
 
 export const ChannelEventSchema = z.discriminatedUnion("type", [
   z.object({
@@ -659,8 +677,10 @@ const keepUnlessWithheld = (column: string) =>
  * (same `name` and `type`). So does one that comes `pending` with no `path`
  * over a stored one with `media`: a source re-sending the file it sent
  * before (Jira's re-read) doesn't know whether Studio copied it, left it at
- * the source, or how many tries it took. Anything else replaces the stored
- * list as given, and a withheld or deleted message keeps nothing.
+ * the source, or how many tries it took. And so does one still to come over
+ * one that is there: each connection that sends a group's message stores its
+ * files in a folder of its own. Anything else replaces the stored list as
+ * given, and a withheld or deleted message keeps nothing.
  */
 const mergedAttachments = sql<never>`case
   when excluded.raw @> '{"withheld": true}'::jsonb then null
@@ -674,14 +694,15 @@ const mergedAttachments = sql<never>`case
       case
         when jsonb_typeof(incoming.value) = 'object'
           and jsonb_typeof(stored.value) = 'object'
-          and not incoming.value ? 'path'
           and incoming.value ->> 'name' is not distinct from stored.value ->> 'name'
           and incoming.value ->> 'type' is not distinct from stored.value ->> 'type'
-          and (
-            (stored.value ? 'path' and not incoming.value ? 'media')
-            or (incoming.value #>> '{media,status}' = 'pending'
-              and stored.value ? 'media')
-          )
+          and case when incoming.value ? 'path'
+            then incoming.value #>> '{media,status}' = 'pending'
+              and stored.value #>> '{media,status}' = 'copied'
+            else (stored.value ? 'path' and not incoming.value ? 'media')
+              or (incoming.value #>> '{media,status}' = 'pending'
+                and stored.value ? 'media')
+          end
         then incoming.value
           || case when stored.value ? 'path'
             then jsonb_build_object('path', stored.value -> 'path')
@@ -1172,6 +1193,61 @@ export class ChannelsStorage {
         ? (r.attachments as ChannelAttachment[])
         : [],
     }));
+  }
+
+  /** Where these messages' files are, as the organization's connections to
+   *  this one's channel have them. */
+  async messageFiles(
+    connection: { id: string; organizationId: string; source: string },
+    messages: { conversationId: string; messageId: string }[],
+  ): Promise<MessageFiles> {
+    const { id, organizationId, source } = connection;
+    const conversations = messages.map((m) => m.conversationId);
+    const inCommon = await conversationsInCommon(
+      this.db,
+      organizationId,
+      id,
+      conversations,
+    );
+    const connections = await this.db
+      .selectFrom("channels.connections")
+      .select("id")
+      .where("organization_id", "=", organizationId)
+      .where("source", "=", source)
+      .execute();
+    const ids = connections.map((c) => c.id);
+    const { rows } = await sql<{
+      conversation_id: string;
+      external_id: string;
+      path: string;
+      own: boolean;
+    }>`
+      SELECT m.conversation_id, m.external_id, a.value ->> 'path' AS path,
+        m.connection_id = ${id}
+          OR m.conversation_id = any(${[...inCommon]}::text[]) AS own
+      FROM unnest(
+        ${conversations}::text[],
+        ${messages.map((m) => m.messageId)}::text[]
+      ) AS x(conversation_id, message_id)
+      JOIN channels.messages m
+        ON m.connection_id = any(${ids}::text[])
+          AND m.conversation_id = x.conversation_id
+          AND m.external_id = x.message_id
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(m.attachments) = 'array'
+          THEN m.attachments ELSE '[]'::jsonb END) a
+      WHERE m.deleted_at IS NULL AND a.value ->> 'path' IS NOT NULL
+    `.execute(this.db);
+    return {
+      connections: ids,
+      inCommon,
+      files: rows.map((r) => ({
+        conversationId: r.conversation_id,
+        messageId: r.external_id,
+        path: r.path,
+        own: r.own,
+      })),
+    };
   }
 
   /**

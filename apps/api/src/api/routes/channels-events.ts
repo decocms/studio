@@ -197,7 +197,13 @@ async function recordEvents(
   start: ChannelEventStarter,
 ) {
   // Only the paths: whether each file is there yet is the workflow's.
-  const files = await resolveEventFiles(owner, events, async () => new Set());
+  const files = await resolveEventFiles(
+    owner,
+    events,
+    async () => new Set(),
+    (messages) =>
+      c.get("studioContext").storage.channels.messageFiles(owner, messages),
+  );
   if (!files.ok) {
     return c.json({ error: "Invalid body", details: files.issues }, 400);
   }
@@ -286,7 +292,7 @@ async function grantUpload(c: Ctx) {
   if (!ctx.orgFs) {
     return c.json({ error: "Object storage not configured" }, 503);
   }
-  const plan = planChannelUpload(owner.source, parsed.data);
+  const plan = planChannelUpload(owner, parsed.data);
   if (!plan.ok) return c.json({ error: plan.error }, plan.status);
 
   const { grant } = plan;

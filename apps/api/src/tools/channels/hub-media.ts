@@ -1,14 +1,14 @@
 /**
  * Where the files of channel messages live in the org's filesystem: volume
- * `home`, at `channels/media/<channel>/<conversation>/<message>/<file name>`,
+ * `home`, at `channels/media/<connection>/<conversation>/<message>/<file name>`,
  * where agents read them like any other file of the org and the browser loads
  * them through the filesystem's read route. The path is the same every time,
  * so whoever stores a message's file (see `channel-uploads.ts`) and whoever
  * reads the message agree on it without asking.
  *
- * Two connections of one channel in an org share that folder. Each is to have
- * its own, `channels/media/<connection>/…` (`connectionMediaDir`): every
- * reader takes both already, and a later release writes there.
+ * Files stored before each connection had its folder are under the channel's
+ * name in its place, one folder for all its connections in the org
+ * (`channelMediaDir`). They stay there, and nothing new is written there.
  */
 
 import { detectContentType } from "@/object-storage/key-utils";
@@ -116,7 +116,8 @@ export function mediaFileNames(
   });
 }
 
-/** The folder of one message's files in the org's `home` volume, or null. */
+/** The folder a message's files were in when the channel's connections shared
+ *  one, or null. */
 export function channelMediaDir(
   source: string,
   conversationId: string,
@@ -130,9 +131,10 @@ export function channelMediaDir(
     : null;
 }
 
-/** The same folder under the connection the message came through, whose id
- *  Studio made (and no channel is named like). */
-function connectionMediaDir(
+/** The folder of one message's files in the org's `home` volume, or null.
+ *  Under the connection the message came through, whose id Studio made (and no
+ *  channel is named like). */
+export function connectionMediaDir(
   connectionId: string,
   conversationId: string,
   messageId: string,
