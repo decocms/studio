@@ -1,9 +1,10 @@
 /**
  * Dragging a card over a lane says, before the drop, whether the lane's
  * automations will pick it up: an unowned card over In Progress names the
- * built-in Implementer, and a card a person owns, or a lane with nothing on
- * it, says nothing. The lane under the drag also shows its header actions, as
- * on a plain hover.
+ * built-in Implementer, and a card a person owns, a card of a project that
+ * keeps the agent from taking its cards, or a lane with nothing on it, says
+ * nothing. The lane under the drag also shows its header actions, as on a
+ * plain hover.
  *
  * A real pointer drag (dnd-kit's PointerSensor ignores Playwright's
  * `dragTo`), held over the lane so the hint can be read, then cancelled.
@@ -56,6 +57,22 @@ test.describe("task board drop hint", () => {
       id: owned.id,
       assigneeId: user.userId,
     });
+    const { item: project } = await call<{ item: { id: string } }>(
+      "COLLECTION_VIRTUAL_MCP_CREATE",
+      {
+        data: {
+          title: "Record only",
+          description: null,
+          status: "active",
+          connections: [],
+          metadata: { boardAutoPickup: false },
+        },
+      },
+    );
+    await call("TASK_BOARD_ITEM_CREATE", {
+      title: "Only recorded here",
+      virtualMcpId: project.id,
+    });
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/${orgSlug}/tasks`);
@@ -99,15 +116,19 @@ test.describe("task board drop hint", () => {
     await page.keyboard.press("Escape");
     await page.mouse.up();
 
-    // A person's card is never taken over.
-    await holdOver(
-      page,
-      page.locator('button:has-text("Someone owns this")'),
-      inProgress,
-    );
-    await expect(hint).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await page.mouse.up();
+    // A person's card is never taken over, nor one of a project that turned
+    // the agent's own pickup off.
+    for (const title of ["Someone owns this", "Only recorded here"]) {
+      await holdOver(
+        page,
+        page.locator(`button:has-text("${title}")`),
+        inProgress,
+      );
+      await expect(inProgress).toHaveAttribute("data-drop-target", "true");
+      await expect(hint).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+    }
   });
 });
 

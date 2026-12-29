@@ -1721,6 +1721,7 @@ function TaskBoardBody() {
         <Lanes
           visible={!openItem}
           items={laneCards(visibleItems, items)}
+          index={projectIndex}
           members={members}
           memberByUserId={memberByUserId}
           selectedIds={selectedIds}
@@ -2327,6 +2328,7 @@ function isWellId(id: string) {
 
 function Lanes({
   items,
+  index,
   members,
   memberByUserId,
   selectedIds,
@@ -2344,6 +2346,7 @@ function Lanes({
   visible,
 }: {
   items: TaskBoardItem[];
+  index: ProjectIndex;
   members: Member[];
   memberByUserId: Map<string, Member>;
   selectedIds: Set<string>;
@@ -2655,14 +2658,17 @@ function Lanes({
     : null;
   const activeGroup = activeId ? groupOf(activeId) : [];
   // Dropping here starts the lane's automations when the drag brings in cards
-  // nobody owns from another lane: a person's card is never taken over, and a
-  // card staying in its lane is no move. Read from the saved cards, not the
-  // preview, which already shows them in the lane under the cursor.
-  const dropBringsUnownedCards = (lane: string) =>
+  // nobody owns from another lane: a person's card is never taken over, a card
+  // staying in its lane is no move, and a project can keep the agent from
+  // taking its cards. Read from the saved cards, not the preview, which already
+  // shows them in the lane under the cursor.
+  const dropIsPickedUp = (lane: string) =>
     activeGroup.length > 0 &&
     activeGroup.every((id) => {
       const saved = items.find((item) => item.id === id);
-      return !!saved && !saved.assigneeId && saved.status !== lane;
+      if (!saved || saved.assigneeId || saved.status === lane) return false;
+      const [project] = entryForTask(saved, index)?.projects ?? [];
+      return project?.metadata?.boardAutoPickup !== false;
     });
 
   return (
@@ -2723,7 +2729,7 @@ function Lanes({
               // strobe the background.
               isTarget={activeItem?.status === status}
               firesOnDrop={
-                activeItem?.status === status && dropBringsUnownedCards(status)
+                activeItem?.status === status && dropIsPickedUp(status)
               }
               draggedCount={activeGroup.length}
               hiddenIds={activeGroup}
