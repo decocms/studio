@@ -93,14 +93,17 @@ describe("readDecofileSnapshot on a site whose cache is missing a few blocks", (
   });
 
   /** 240 blocks in path order, every tenth one missing from the cache, so
-   * neighbours in the merge rarely miss together. */
+   * neighbours in the merge rarely miss together. The first two that miss,
+   * block-009 and block-019, have the same content. */
   async function site(readBlob: (text: string) => Promise<string>) {
     const repo = {
       provider: "github",
       host: "github.com",
       path: "acme/site",
     } as const;
-    const texts = Array.from({ length: 240 }, (_, n) => JSON.stringify({ n }));
+    const texts = Array.from({ length: 240 }, (_, n) =>
+      JSON.stringify({ n: n === 19 ? 9 : n }),
+    );
     const missing = texts.filter((_, n) => n % 10 === 9);
     for (const text of texts) {
       if (!missing.includes(text)) await primeBlobCache(repo, text);
@@ -132,7 +135,7 @@ describe("readDecofileSnapshot on a site whose cache is missing a few blocks", (
     return { texts, missing, downloads, read };
   }
 
-  it("downloads them side by side, once each, and keeps the order", async () => {
+  it("downloads each content once, side by side, and keeps the order", async () => {
     let now = 0;
     let most = 0;
     const { texts, missing, downloads, read } = await site(async (text) => {
@@ -145,7 +148,7 @@ describe("readDecofileSnapshot on a site whose cache is missing a few blocks", (
     expect(Object.values(merged).map((block) => JSON.stringify(block))).toEqual(
       texts,
     );
-    expect(downloads.toSorted()).toEqual(missing.toSorted());
+    expect(downloads.toSorted()).toEqual([...new Set(missing)].toSorted());
     expect(most).toBe(12);
   });
 

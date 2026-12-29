@@ -594,18 +594,20 @@ async function mergeToCache(
       for (let i = 0; i < entries.length; i += BLOB_FETCH_CONCURRENCY) {
         while (ahead.size < BLOB_FETCH_CONCURRENCY && missing.length > 0) {
           const next = missing.shift()!;
+          // Blocks with the same content are one download.
+          if (ahead.has(next.sha)) continue;
           const text = readBlock(client, next, extracted);
           // An earlier block that fails ends the merge before this one's turn.
           text.catch(() => {});
-          ahead.set(next.path, text);
+          ahead.set(next.sha, text);
         }
         const window = entries.slice(i, i + BLOB_FETCH_CONCURRENCY);
         const contents = await Promise.all(
           window.map(
-            (e) => ahead.get(e.path) ?? readBlock(client, e, extracted),
+            (e) => ahead.get(e.sha) ?? readBlock(client, e, extracted),
           ),
         );
-        for (const e of window) ahead.delete(e.path);
+        for (const e of window) ahead.delete(e.sha);
         for (const [j, content] of contents.entries()) {
           blockBytes += Buffer.byteLength(content);
           assertReadableSize(blockBytes);
