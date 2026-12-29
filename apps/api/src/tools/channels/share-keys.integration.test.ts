@@ -38,7 +38,6 @@ import {
   CHANNELS_LABEL_RULE_DELETE,
   CHANNELS_LABEL_RULE_LIST,
   CHANNELS_LABEL_RULE_SAVE,
-  CHANNELS_LABEL_RULE_TRUST_SET,
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
@@ -257,11 +256,6 @@ describe("channels share keys", () => {
         { connection_id: connectionId, id },
         makeCtx("CHANNELS_LABEL_RULE_DELETE", principal),
       );
-    const trust = (principal: Principal) =>
-      CHANNELS_LABEL_RULE_TRUST_SET.handler(
-        { connection_id: connectionId, trusted: true },
-        makeCtx("CHANNELS_LABEL_RULE_TRUST_SET", principal),
-      );
     const { id } = await save(owner);
     if (!id) throw new Error("rule not saved");
     await expect(save(owner)).rejects.toThrow("already has that rule");
@@ -275,13 +269,8 @@ describe("channels share keys", () => {
       await expect(save(principal, "b.example")).rejects.toThrow(refusal);
       await expect(list(principal)).rejects.toThrow(refusal);
       await expect(remove(principal, id)).rejects.toThrow(refusal);
-      await expect(trust(principal)).rejects.toThrow(refusal);
     }
-    const listed = await list(owner);
-    expect(listed.rules.map((r) => r.id)).toEqual([id]);
-    expect(listed.trusted_at).toBeNull();
-    expect(await trust(owner)).toEqual({ trusted: true, to_share: null });
-    expect((await list(owner)).trusted_at).toEqual(expect.any(String));
+    expect((await list(owner)).rules.map((r) => r.id)).toEqual([id]);
     expect(await remove(owner, id)).toEqual({ deleted: true });
   });
 

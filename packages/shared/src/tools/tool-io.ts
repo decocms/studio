@@ -1184,7 +1184,6 @@ export interface StudioToolIO {
         value: string;
         label: { key_id: string; key: string; value_id: string; value: string };
       }[];
-      trusted_at: string | null;
       shares: {
         conversation_id: string;
         title: string | null;
@@ -1216,21 +1215,6 @@ export interface StudioToolIO {
   CHANNELS_LABEL_RULE_DELETE: {
     input: { connection_id: string; id: string };
     output: { deleted: boolean };
-  };
-  CHANNELS_LABEL_RULE_TRUST_SET: {
-    input: {
-      connection_id: string;
-      trusted: boolean;
-      confirm_sharing?: string | undefined;
-    };
-    output: {
-      trusted: boolean;
-      to_share: {
-        count: number;
-        conversations: { id: string; title: string | null }[];
-        confirm: string;
-      } | null;
-    };
   };
   CHANNELS_CONVERSATION_DISPATCHER_SET: {
     input: { connection_id: string; conversation_id: string; enabled: boolean };

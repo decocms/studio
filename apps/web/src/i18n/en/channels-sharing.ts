@@ -90,6 +90,8 @@ export const channelsSharing = {
   "channelsSharing.rules.editTitle": "Edit rule",
   "channelsSharing.rules.formDescription":
     "Applies to new conversations and to the ones already here, now or when the channel reports who takes part. Conversations marked internal by hand stay internal, but one marked before label rules existed may not be recognized.",
+  "channelsSharing.rules.unchecked":
+    "Studio doesn't check who took part in a conversation: it uses the list the channel sends. Use a rule only if the channel's source checks its participants.",
   "channelsSharing.rules.participant": "When someone taking part has",
   "channelsSharing.rules.domain": "An email at the domain",
   "channelsSharing.rules.email": "The email",
@@ -103,13 +105,6 @@ export const channelsSharing = {
   "channelsSharing.rules.confirm":
     "This shares {count} conversations already here with whoever has a share key for the label:",
   "channelsSharing.rules.more": "and {count} more",
-  "channelsSharing.rules.trust": "Trust the participants this channel reports",
-  "channelsSharing.rules.trustHint":
-    "Rules only work with this on. Studio doesn't check who takes part: anyone the channel reports counts, and on some channels anyone can add a person. Turn it on only if the source verifies them. A conversation the channel reports later is shared without asking.",
-  "channelsSharing.rules.untrusted":
-    "These rules don't share anything until this is on.",
-  "channelsSharing.rules.trustTitle": "Share these conversations?",
-  "channelsSharing.rules.trustAndShare": "Share and turn on",
   "channelsSharing.rules.shares": "Latest conversations shared by rules",
   "channelsSharing.rules.share": "{label}, by the rule for {rule}, {when}",
   "channelsSharing.rules.emailHint":

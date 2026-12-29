@@ -510,9 +510,6 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
-  /** Migration 337: since when label rules act on the participants its source reports; null: they don't. */
-  participants_trusted_at: ChannelsOptionalStamp;
-  participants_trusted_by: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {

@@ -28,31 +28,14 @@ describe("channel label rules", () => {
   let acme: string;
   let globex: string;
 
-  /** Believe who a connection says takes part, whatever that opens. */
-  const trust = async (connectionId: string, org = ORG) => {
-    const set = (confirmed?: string) =>
-      channels.trustParticipants(org, connectionId, {
-        trusted: true,
-        userId: "user_1",
-        confirmed,
-      });
-    const asked = await set();
-    if ("toShare" in asked) await set(asked.toShare.confirm);
-  };
-
   // A source of its own: a conversation id never moves between tests.
-  const connect = async (
-    org = ORG,
-    source = `source-${++n}`,
-    trusted = true,
-  ) => {
+  const connect = async (org = ORG, source = `source-${++n}`) => {
     const created = await channels.createConnection({
       organizationId: org,
       source,
       externalId: `+5500000300${++n}`,
     });
     if (!created) throw new Error("connection not created");
-    if (trusted) await trust(created.connection.id, org);
     return created.connection.id;
   };
 
@@ -570,40 +553,6 @@ describe("channel label rules", () => {
     });
     expect(await readBy(other, at)).toEqual(["a", "labelled", "swapped-in"]);
     expect(await readBy(acme, at)).toEqual(["labelled"]);
-  });
-
-  it("acts on reported participants only where a person trusts them", async () => {
-    const at = await connect(ORG, `source-${++n}`, false);
-    await channels.ingest(ORG, at, [meeting("private"), message("private")]);
-    await rule(at, "acme.com", acme);
-    // Whoever holds the token names the client in a stored conversation.
-    const forged = meeting("private", ["anyone@acme.com"]);
-    await channels.ingest(ORG, at, [forged]);
-    expect(await stateOf(at, "private")).toEqual(["internal", false]);
-    expect(await channels.listLabelRuleShares(ORG, at)).toEqual([]);
-
-    // Trusting them asks about that conversation like any other change.
-    const asked = await channels.trustParticipants(ORG, at, {
-      trusted: true,
-      userId: "user_1",
-    });
-    if (!("toShare" in asked)) throw new Error("trusted without asking");
-    expect(asked.toShare.conversations.map((c) => c.id)).toEqual(["private"]);
-    expect(await channels.participantsTrustedAt(ORG, at)).toBeNull();
-    expect(await readBy(acme, at)).toEqual([]);
-    await trust(at);
-    expect(await readBy(acme, at)).toEqual(["private"]);
-
-    await channels.trustParticipants(ORG, at, { trusted: false, userId: null });
-    expect(await stateOf(at, "private")).toEqual(["internal", false]);
-    // Nobody trusts them for another organization.
-    expect(
-      await channels.trustParticipants(OTHER_ORG, at, {
-        trusted: true,
-        userId: null,
-      }),
-    ).toEqual({ done: false });
-    expect(await channels.participantsTrustedAt(ORG, at)).toBeNull();
   });
 
   it("a batch never opens a conversation another connection holds or held", async () => {

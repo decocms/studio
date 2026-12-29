@@ -28,7 +28,6 @@ const RULE_TOOLS = [
   LIST,
   "CHANNELS_LABEL_RULE_SAVE",
   "CHANNELS_LABEL_RULE_DELETE",
-  "CHANNELS_LABEL_RULE_TRUST_SET",
 ];
 
 describe("migration 337 — channel label rules", () => {
@@ -126,17 +125,17 @@ describe("migration 337 — channel label rules", () => {
     expect(
       conversations.filter((c) => c.visibility_by_person).map((c) => c.id),
     ).toEqual(["by-hand"]);
-    await channels.saveLabelRule(ORG, at, {
+    const asked = await channels.saveLabelRule(ORG, at, {
       kind: "email_domain",
       value: "acme.example",
       labelValueId: id,
     });
-    const asked = await channels.trustParticipants(ORG, at, {
-      trusted: true,
-      userId: null,
-    });
-    expect(
-      "toShare" in asked && asked.toShare.conversations.map((c) => c.id),
-    ).toEqual(["by-source", "untraced"]);
+    if (!asked || typeof asked === "string" || !("toShare" in asked)) {
+      throw new Error("saved without asking");
+    }
+    expect(asked.toShare.conversations.map((c) => c.id)).toEqual([
+      "by-source",
+      "untraced",
+    ]);
   });
 });

@@ -4,8 +4,9 @@
  * channels; the caller checks.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Edit01, Plus, Trash01 } from "@untitledui/icons";
+import { AlertTriangle, Edit01, Plus, Trash01 } from "@untitledui/icons";
 import { useState } from "react";
+import { Alert, AlertDescription } from "@decocms/ui/components/alert.tsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,7 +35,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@decocms/ui/components/select.tsx";
-import { Switch } from "@decocms/ui/components/switch.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
@@ -95,8 +95,6 @@ export function LabelRulesPanel({
   const studio = useStudioTools();
   const queryClient = useQueryClient();
   const [{ language }] = usePreferences();
-  /** What trusting the participants would share, waiting for a yes. */
-  const [opening, setOpening] = useState<Preview | null>(null);
   /** The rule being edited, or `new`; each opens a form of its own. */
   const [editing, setEditing] = useState<Rule | "new" | null>(null);
   // The question stays filled while its dialog closes.
@@ -107,20 +105,6 @@ export function LabelRulesPanel({
     queryKey: KEYS.channelsLabelRules(org.id, connectionId),
     queryFn: () =>
       studio.call("CHANNELS_LABEL_RULE_LIST", { connection_id: connectionId }),
-  });
-  const trust = useMutation({
-    mutationFn: (input: { trusted: boolean; confirm?: string }) =>
-      studio.call("CHANNELS_LABEL_RULE_TRUST_SET", {
-        connection_id: connectionId,
-        trusted: input.trusted,
-        confirm_sharing: input.confirm,
-      }),
-    onSuccess: (result) => {
-      setOpening(result.to_share);
-      if (result.to_share) return;
-      return queryClient.invalidateQueries({ queryKey: KEYS.channels(org.id) });
-    },
-    onError: (error: Error) => toast.error(error.message),
   });
   const remove = useMutation({
     mutationFn: (id: string) =>
@@ -157,30 +141,6 @@ export function LabelRulesPanel({
           {t("channelsSharing.rules.new")}
         </Button>
       </div>
-      {rules.data && (
-        <div className="flex items-start gap-3 rounded-xl border px-3 py-2.5">
-          <Switch
-            id="label-rules-trust"
-            className="mt-0.5"
-            checked={rules.data.trusted_at !== null}
-            disabled={trust.isPending}
-            onCheckedChange={(trusted) => trust.mutate({ trusted })}
-          />
-          <div className="flex min-w-0 flex-col gap-1">
-            <Label htmlFor="label-rules-trust">
-              {t("channelsSharing.rules.trust")}
-            </Label>
-            <p className="text-xs text-muted-foreground">
-              {t("channelsSharing.rules.trustHint")}
-            </p>
-            {!rules.data.trusted_at && rules.data.rules.length > 0 && (
-              <p className="text-xs text-warning">
-                {t("channelsSharing.rules.untrusted")}
-              </p>
-            )}
-          </div>
-        </div>
-      )}
       {rules.isPending ? (
         <Skeleton className="h-16 w-full rounded-xl" />
       ) : rules.isError ? (
@@ -253,34 +213,6 @@ export function LabelRulesPanel({
           </ul>
         </details>
       )}
-
-      <AlertDialog
-        open={opening !== null}
-        onOpenChange={(open) => !open && setOpening(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("channelsSharing.rules.trustTitle")}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("channelsSharing.rules.trustHint")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {opening && <SharingPreview preview={opening} />}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("channelsSharing.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() =>
-                opening &&
-                trust.mutate({ trusted: true, confirm: opening.confirm })
-              }
-            >
-              {t("channelsSharing.rules.trustAndShare")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       {editing && (
         <RuleDialog
@@ -386,6 +318,12 @@ function RuleDialog({
               {t("channelsSharing.rules.formDescription")}
             </DialogDescription>
           </DialogHeader>
+          <Alert variant="warning">
+            <AlertTriangle />
+            <AlertDescription>
+              {t("channelsSharing.rules.unchecked")}
+            </AlertDescription>
+          </Alert>
           <div className="flex flex-col gap-2">
             <Label htmlFor="label-rule-kind">
               {t("channelsSharing.rules.participant")}

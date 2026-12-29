@@ -152,10 +152,9 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        *
        * Studio believes them as they come: with a rule for `acme.com`, an
        * event naming anyone at acme.com opens that whole conversation, stored
-       * messages included, to other organizations. So they only count once a
-       * person trusts this connection's source (CHANNELS_LABEL_RULE_TRUST_SET),
-       * and never for a conversation another connection holds or handed over.
-       * Send only addresses the source itself verified as taking part.
+       * messages included, to other organizations. They never count for a
+       * conversation another connection holds or handed over. Send only
+       * addresses the source itself verified as taking part.
        */
       participants: z
         .array(z.object({ email: label.nullish() }))
@@ -2601,8 +2600,7 @@ export class ChannelsStorage {
         // `visibility` is left out of the update above on purpose: a
         // source names it for a new conversation, and from then on it can't
         // set it. What it says of who takes part can still open the
-        // conversation, through a label rule (`applyLabelRules`), once a
-        // person trusts it for that.
+        // conversation, through a label rule (`applyLabelRules`).
         for (const [home, held] of byHome(conversations, (c) => c.id)) {
           const labelled = new Map(
             held.flatMap((c) => (c.labels ? [[c.id, c.labels] as const] : [])),
@@ -3649,97 +3647,6 @@ export class ChannelsStorage {
     return rows.map((r) => ({ ...r, shared_at: iso(r.shared_at) }));
   }
 
-  /** Since when rules act on the participants a connection reports; null: they don't. */
-  async participantsTrustedAt(
-    organizationId: string,
-    connectionId: string,
-  ): Promise<string | null> {
-    const row = await this.db
-      .selectFrom("channels.connections")
-      .select("participants_trusted_at")
-      .where("organization_id", "=", organizationId)
-      .where("id", "=", connectionId)
-      .executeTakeFirst();
-    return isoOrNull(row?.participants_trusted_at ?? null);
-  }
-
-  /**
-   * Run a rule change; when it would open stored conversations `confirmed`
-   * doesn't stand for, nothing is changed and they are returned.
-   */
-  private async confirmedChange<T>(
-    organizationId: string,
-    connectionId: string,
-    change: (trx: Transaction<Database>) => Promise<T>,
-    confirmed: string | undefined,
-  ): Promise<{ done: T } | { toShare: ChannelSharingPreview }> {
-    try {
-      return {
-        done: await changeLabelRules(
-          this.db,
-          organizationId,
-          [connectionId],
-          change,
-          confirmed,
-        ),
-      };
-    } catch (err) {
-      if (!(err instanceof UnconfirmedSharing)) throw err;
-      const ids = [...new Set(err.opened.map((o) => o.conversation_id))].sort();
-      const conversations = await this.db
-        .selectFrom("channels.conversations")
-        .select(["external_id as id", "title"])
-        .where("organization_id", "=", organizationId)
-        .where("connection_id", "=", connectionId)
-        .where("external_id", "in", ids.slice(0, LISTED_SHARES))
-        .orderBy("external_id")
-        .execute();
-      return {
-        toShare: {
-          count: ids.length,
-          conversations,
-          confirm: sharingDigest(err.opened),
-        },
-      };
-    }
-  }
-
-  /**
-   * Whether rules act on the participants this connection's source reports.
-   * Turned off, everything only a rule shared goes back. Null when the
-   * organization has no such connection of its own.
-   */
-  async trustParticipants(
-    organizationId: string,
-    connectionId: string,
-    input: { trusted: boolean; userId: string | null; confirmed?: string },
-  ): Promise<{ done: boolean } | { toShare: ChannelSharingPreview }> {
-    return this.confirmedChange(
-      organizationId,
-      connectionId,
-      async (trx) => {
-        const res = await trx
-          .updateTable("channels.connections")
-          .set({
-            // Trusting again keeps who first did.
-            participants_trusted_at: input.trusted
-              ? sql`coalesce(participants_trusted_at, now())`
-              : null,
-            participants_trusted_by: input.trusted
-              ? sql`CASE WHEN participants_trusted_at IS NULL
-                  THEN ${input.userId} ELSE participants_trusted_by END`
-              : null,
-          })
-          .where("organization_id", "=", organizationId)
-          .where("id", "=", connectionId)
-          .where("virtual_origin_id", "is", null)
-          .executeTakeFirst();
-        return Number(res.numUpdatedRows) > 0;
-      },
-      input.confirmed,
-    );
-  }
-
   /**
    * Create a label rule, or change the one `id` names, and apply it to every
    * stored conversation; `value` is stored as given (`labelRuleValue`
@@ -3771,9 +3678,10 @@ export class ChannelsStorage {
       label_value_id: rule.labelValueId,
     };
     try {
-      const saved = await this.confirmedChange(
+      return await changeLabelRules(
+        this.db,
         organizationId,
-        connectionId,
+        [connectionId],
         async (trx) => {
           const known = await trx
             .selectFrom("channels.connections as c")
@@ -3819,8 +3727,22 @@ export class ChannelsStorage {
         },
         confirmed,
       );
-      return "toShare" in saved ? saved : saved.done;
     } catch (err) {
+      if (err instanceof UnconfirmedSharing) {
+        const ids = [
+          ...new Set(err.opened.map((o) => o.conversation_id)),
+        ].sort();
+        const conversations = await this.db
+          .selectFrom("channels.conversations")
+          .select(["external_id as id", "title"])
+          .where("organization_id", "=", organizationId)
+          .where("connection_id", "=", connectionId)
+          .where("external_id", "in", ids.slice(0, LISTED_SHARES))
+          .orderBy("external_id")
+          .execute();
+        const confirm = sharingDigest(err.opened);
+        return { toShare: { count: ids.length, conversations, confirm } };
+      }
       if (isUniqueViolation(err)) return "duplicate";
       // The connection or the label went away since the check.
       if (isForeignKeyViolation(err)) return null;

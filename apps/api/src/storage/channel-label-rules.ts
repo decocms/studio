@@ -20,11 +20,12 @@ import type { ChannelLabelRuleKind, Database } from "./types";
  * back to internal once no rule matches it. A person's word stands: a label
  * they set is never removed, and a visibility they set is never changed.
  *
- * Who takes part is what the source says, and nothing here verifies it. So a
- * rule acts only where a person decided to believe it, per connection
- * (`participants_trusted_at`), and only on conversations that began there: a
- * batch can pull a conversation over from another connection of the
- * organization, and must not open its history that way (`moved_from`).
+ * Who takes part is what the source says, and nothing here verifies it:
+ * whoever creates the connection's token and gives it to the source vouches
+ * for it, and the rule form warns of that. A rule acts only on conversations
+ * that began on its connection: a batch can pull one over from another
+ * connection of the organization, and must not open its history that way
+ * (`moved_from`).
  */
 
 /** How often a rule change is tried before a deadlock is the caller's. */
@@ -166,8 +167,6 @@ export async function applyLabelRules(
   const ruled = sql`
     SELECT DISTINCT p.conversation_id, r.label_value_id, r.id, r.value
     FROM channels.label_rules r
-    JOIN channels.connections k
-      ON k.id = r.connection_id AND k.participants_trusted_at IS NOT NULL
     JOIN channels.conversation_participants p
       ON p.connection_id = r.connection_id
       AND r.value = CASE r.kind

@@ -7,9 +7,6 @@ import { type Kysely, sql } from "kysely";
  * - `label_rules`: a participant with this email (`email`) or at exactly this
  *   domain (`email_domain`) gives the conversation this label value, and
  *   shares it through that label. Values are stored normalized.
- * - `connections.participants_trusted_at` / `_by`: who decided to believe the
- *   participants this connection's source reports, and when. Null: they are
- *   stored, but no rule acts on them.
  * - `label_rule_shares`: one row each time a rule opened a conversation to a
  *   label's readers. The rule's value and the label's text are copied, and
  *   nothing but the connection is referenced, so it outlives them.
@@ -42,7 +39,6 @@ const RULE_TOOLS = [
   "CHANNELS_LABEL_RULE_LIST",
   "CHANNELS_LABEL_RULE_SAVE",
   "CHANNELS_LABEL_RULE_DELETE",
-  "CHANNELS_LABEL_RULE_TRUST_SET",
 ];
 
 export async function up(db: Kysely<unknown>): Promise<void> {
@@ -161,11 +157,6 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   // Fail fast instead of queueing every writer behind a blocked ALTER.
   await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
   await sql`
-    ALTER TABLE channels.connections
-      ADD COLUMN IF NOT EXISTS participants_trusted_at timestamptz,
-      ADD COLUMN IF NOT EXISTS participants_trusted_by text
-  `.execute(db);
-  await sql`
     ALTER TABLE channels.conversation_labels
       ADD COLUMN IF NOT EXISTS rule_state text,
       DROP CONSTRAINT IF EXISTS conversation_labels_rule_state_check,
@@ -204,11 +195,6 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await ch.dropTable("conversation_participants").ifExists().execute();
   await ch.dropTable("label_rules").ifExists().execute();
   await ch.dropTable("label_rule_shares").ifExists().execute();
-  await ch
-    .alterTable("connections")
-    .dropColumn("participants_trusted_at")
-    .dropColumn("participants_trusted_by")
-    .execute();
   await ch.alterTable("conversation_labels").dropColumn("rule_state").execute();
   await ch
     .alterTable("conversations")
