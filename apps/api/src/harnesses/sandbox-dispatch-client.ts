@@ -1913,7 +1913,16 @@ export function harnessSessionKey(
         workspace:
           workspace.cwd === null ? null : [workspace.cwd, workspace.branch],
         mcp: mcp.url,
-        orgMcps: orgMcps?.map((server) => [server.name, server.url]) ?? [],
+        // A kept process holds the headers its servers started with. A server
+        // the sandbox signs in to directly carries the user's token there, so
+        // a renewed token needs a new process. The others carry the run's key,
+        // which is new every turn.
+        orgMcps:
+          orgMcps?.map((server) =>
+            signsInFromSandbox(server.url)
+              ? [server.name, server.url, server.headers]
+              : [server.name, server.url],
+          ) ?? [],
       }),
     )
     .digest("hex");

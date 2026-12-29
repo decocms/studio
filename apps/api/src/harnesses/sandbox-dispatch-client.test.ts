@@ -682,6 +682,29 @@ describe("harnessSessionKey", () => {
     ).not.toBe(harnessSessionKey(turn()));
   });
 
+  test("a renewed token of a server the sandbox signs in to directly gets a new session, a new run key on the others doesn't", () => {
+    const key = (tokens: { direct: string; run: string }) =>
+      harnessSessionKey(
+        turn({
+          orgMcps: [
+            {
+              name: "figma",
+              url: "https://mcp.figma.com/mcp",
+              headers: { Authorization: `Bearer ${tokens.direct}` },
+            },
+            {
+              name: "tracker",
+              url: "https://studio.test/api/example-org/mcp/conn_tracker",
+              headers: { Authorization: `Bearer ${tokens.run}` },
+            },
+          ],
+        }),
+      );
+    const first = key({ direct: "token_first", run: "key_first" });
+    expect(key({ direct: "token_first", run: "key_second" })).toBe(first);
+    expect(key({ direct: "token_second", run: "key_first" })).not.toBe(first);
+  });
+
   test("anything that shapes the session gets a new one", () => {
     expect(harnessSessionKey(turn({ mode: "plan" }))).not.toBe(
       harnessSessionKey(turn()),
