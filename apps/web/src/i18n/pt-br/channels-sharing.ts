@@ -93,7 +93,7 @@ export const channelsSharing = {
   "channelsSharing.rules.formDescription":
     "Vale para as conversas novas e para as que já estão aqui, agora ou quando o canal informar quem participa. Conversas marcadas como internas à mão continuam internas, mas uma marcada antes de existirem regras de rótulo pode não ser reconhecida.",
   "channelsSharing.rules.unchecked":
-    "O Studio não confere quem participou de uma conversa: usa a lista que o canal envia. Use uma regra só se a origem do canal confere os participantes.",
+    "O Studio não confere quem participou de uma conversa: usa a lista que o canal envia. Use uma regra só se a origem do canal confere os participantes. Uma conversa que o canal informar depois é compartilhada sem perguntar.",
   "channelsSharing.rules.participant": "Quando alguém que participa tem",
   "channelsSharing.rules.domain": "Um e-mail do domínio",
   "channelsSharing.rules.email": "O e-mail",

@@ -91,7 +91,7 @@ export const channelsSharing = {
   "channelsSharing.rules.formDescription":
     "Applies to new conversations and to the ones already here, now or when the channel reports who takes part. Conversations marked internal by hand stay internal, but one marked before label rules existed may not be recognized.",
   "channelsSharing.rules.unchecked":
-    "Studio doesn't check who took part in a conversation: it uses the list the channel sends. Use a rule only if the channel's source checks its participants.",
+    "Studio doesn't check who took part in a conversation: it uses the list the channel sends. Use a rule only if the channel's source checks its participants. A conversation the channel reports later is shared without asking.",
   "channelsSharing.rules.participant": "When someone taking part has",
   "channelsSharing.rules.domain": "An email at the domain",
   "channelsSharing.rules.email": "The email",
