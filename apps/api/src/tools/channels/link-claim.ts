@@ -13,9 +13,8 @@
  */
 
 import type { StudioContext } from "@/core/studio-context";
-import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
 import { takesClaim } from "./connect-links";
-import { whatsappPhone } from "./whatsapp-phone";
+import { type ConversationRef, founderChatPhone } from "./founder-chat";
 import type { WorkerActor } from "./worker";
 
 /**
@@ -28,20 +27,12 @@ import type { WorkerActor } from "./worker";
  */
 export async function linkClaimFor(
   ctx: StudioContext,
-  to: { connectionId: string; conversationId: string },
+  to: ConversationRef,
   text: unknown,
 ): Promise<WorkerActor["claim"]> {
   const org = ctx.organization;
-  // Null for a group.
-  const accountId = whatsappPhone(to.conversationId);
-  if (
-    !org?.slug ||
-    !accountId ||
-    to.connectionId !== dmSourceConnectionId() ||
-    typeof text !== "string"
-  ) {
-    return undefined;
-  }
+  const accountId = founderChatPhone(to);
+  if (!org?.slug || !accountId || typeof text !== "string") return undefined;
   try {
     if (!takesClaim(text, ctx.baseUrl, org.slug)) return undefined;
     const id = await ctx.storage.channelAccounts.linkClaim({
