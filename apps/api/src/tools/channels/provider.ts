@@ -11,6 +11,7 @@
  */
 import type { StudioContext } from "@/core/studio-context";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
+import type { ChannelAccountRef } from "@/storage/channel-accounts";
 import type { NativeCredential } from "@/storage/channel-credentials";
 import {
   type ChannelEvent,
@@ -68,6 +69,9 @@ export interface DexGuide {
    * own (`ownInstructions`).
    */
   files: readonly string[];
+  /** Whom a private chat is with: the channel account that a member of the
+   *  organization links to their Studio user. */
+  person?: ChannelAccountRef;
   /** What every turn is told, as its system message. */
   told(conversation: {
     connectionId: string;
@@ -78,6 +82,8 @@ export interface DexGuide {
     membersUrl: string;
     /** The file of the organization's Library with its own instructions. */
     ownInstructions: string;
+    /** Whether `person` is linked to a member of the organization. */
+    member: boolean;
   }): string;
 }
 
@@ -97,9 +103,10 @@ export interface ChannelProvider {
   actions: ActionInventory;
   /** What a `channel_trigger` on its connections may start on. */
   events: readonly ChannelTriggerEvent[];
-  /** How the built-in Dex speaks in a conversation here. Null, or no hook:
-   *  its own prompt says enough. */
-  dexGuide?(conversationId: string): DexGuide | null;
+  /** How the built-in Dex speaks in a conversation here, with an account of
+   *  the hub's `kind` (null: another organization's, or not known). Null, or
+   *  no hook: its own prompt says enough. */
+  dexGuide?(conversationId: string, kind: string | null): DexGuide | null;
   /** Throws, before any argument is checked, when it can't act now. */
   ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
   /** The tools it has now; `actions` picks the ones that run. */

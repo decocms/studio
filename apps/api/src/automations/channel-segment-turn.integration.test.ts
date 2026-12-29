@@ -200,16 +200,17 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
   };
 
   /** Dex's DM automation on a chat, and its thread with the run answering
-   *  `turnId` working on it. `instructionFiles`: its trigger's. `group`: a
-   *  group instead, on the automation it makes there. */
+   *  `turnId` working on it. `instructionFiles`: its trigger's. `made`: a
+   *  group instead, or the chat `on`, on the automation it makes there. */
   const chat = async (
     turnId = `chmsg-running-${++n}`,
     instructionFiles?: string[],
-    group?: (
+    made?: (
       connectionId: string,
     ) => Promise<{ automationId: string; triggerId: string }>,
+    on = GROUP,
   ) => {
-    const conversationId = group ? GROUP : CHAT;
+    const conversationId = made ? on : CHAT;
     const created = await channels.createConnection({
       organizationId: env.orgId,
       source: "whatsapp",
@@ -219,11 +220,11 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const connectionId = created.connection.id;
     await channels.ensureConversation(env.orgId, connectionId, {
       id: conversationId,
-      kind: group ? "group" : "direct",
+      kind: conversationId === GROUP ? "group" : "direct",
     });
     const threadId = crypto.randomUUID();
-    const { automationId, triggerId } = group
-      ? await group(connectionId)
+    const { automationId, triggerId } = made
+      ? await made(connectionId)
       : await automationOn(connectionId, {
           conversation_ids: [CHAT],
           thread_id: threadId,
@@ -640,6 +641,65 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     }
   };
 
+  const builtInDex = async () => {
+    const automationId = await ensureDexAutomation(env.database.db, {
+      organizationId: env.orgId,
+      dexId,
+    });
+    if (!automationId) throw new Error("Dex built-in not seeded");
+    await automations.update(automationId, env.orgId, {
+      models: JSON.stringify({ modelId: "model-1", credentialId }),
+    });
+    return { automationId, triggerId: `trg_${automationId}` };
+  };
+
+  it("the built-in Dex in a person's private chat knows whether they are one of the organization's own", async () => {
+    const { db } = env.database;
+    const phone = "5511988887777";
+    const on = `${phone}@s.whatsapp.net`;
+    const dex = await chat(undefined, undefined, builtInDex, on);
+    // A number Studio can't send to a private chat with.
+    const paired = await dex.say("m-0", "oi");
+    expect((await turnText(dex.threadId, paired.turnId)).system).toBe("");
+    await paired.finish();
+
+    await channels.recordSourceAccount(dex.connectionId, {
+      kind: "cloud",
+      ownerEmail: null,
+    });
+    const asked = await dex.say("m-1", "quanto vendeu?");
+    const stranger = await turnText(dex.threadId, asked.turnId);
+    expect(stranger.system).toContain("Studio doesn't know them as a member");
+    await asked.finish();
+
+    await db
+      .insertInto("member")
+      .values({
+        id: "member_private_chat",
+        organizationId: env.orgId,
+        userId: env.userId,
+        role: "user",
+        createdAt: new Date().toISOString(),
+      })
+      .execute();
+    await db
+      .insertInto("channel_accounts")
+      .values({
+        channel: "whatsapp",
+        account_id: phone,
+        account_name: "Ana",
+        user_id: env.userId,
+        organization_id: env.orgId,
+      })
+      .execute();
+    const again = await dex.say("m-2", "e agora?");
+    const known = await turnText(dex.threadId, again.turnId);
+    expect(known.system).toContain("They are a member of this organization");
+    expect(known.system).toContain(
+      `{"connection_id": "${dex.connectionId}", "tool": "send_message", "arguments": {"group_jid": "${on}", "text": …}}`,
+    );
+  });
+
   it("the built-in Dex in a WhatsApp group: how to answer there, with its team's instructions and then the org's; no other automation is told", async () => {
     const { db } = env.database;
     await db
@@ -655,17 +715,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     await libraryFile("org_deco", "dex/whatsapp.md", "Sem markdown.", true);
     await libraryFile(env.orgId, "dex/override.md", "Fale de moda.");
 
-    const dex = await chat(undefined, undefined, async () => {
-      const automationId = await ensureDexAutomation(db, {
-        organizationId: env.orgId,
-        dexId,
-      });
-      if (!automationId) throw new Error("Dex built-in not seeded");
-      await automations.update(automationId, env.orgId, {
-        models: JSON.stringify({ modelId: "model-1", credentialId }),
-      });
-      return { automationId, triggerId: `trg_${automationId}` };
-    });
+    const dex = await chat(undefined, undefined, builtInDex);
     const asked = await dex.say("m-1", "@Dex quanto vendeu?");
     const turn = await turnText(dex.threadId, asked.turnId);
     expect(turn.system).toContain(

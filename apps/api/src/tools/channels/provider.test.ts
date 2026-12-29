@@ -68,7 +68,9 @@ describe("providerOf", () => {
   test("only a whatsapp group tells the built-in Dex how to speak there", () => {
     const group = "120363000000000000@g.us";
     expect(
-      CHANNEL_SOURCES.filter((s) => providerOf(s).dexGuide?.(group) != null),
+      CHANNEL_SOURCES.filter(
+        (s) => providerOf(s).dexGuide?.(group, "bot") != null,
+      ),
     ).toEqual(["whatsapp"]);
   });
 });
