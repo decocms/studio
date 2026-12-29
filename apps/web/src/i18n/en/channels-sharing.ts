@@ -4,8 +4,13 @@ export const channelsSharing = {
   "channelsSharing.internal": "Internal",
   "channelsSharing.external": "External",
   "channelsSharing.internalHint": "Only this organization reads it.",
+  "channelsSharing.internalByDefault":
+    "Nobody chose this, so a label rule can share it. Press Internal to keep it internal.",
   "channelsSharing.externalHint":
     "Share keys for one of its labels read it too.",
+  "channelsSharing.externalByRuleHint":
+    "A label rule shares it: share keys for the rule's label read it too.",
+  "channelsSharing.shareAllLabels": "Share through its other labels too",
   "channelsSharing.externalNoLabels":
     "External, but without a label no share key reads it.",
   "channelsSharing.internalWithLabels":
@@ -19,7 +24,7 @@ export const channelsSharing = {
   "channelsSharing.noLabelsYet": "This organization has no labels yet.",
   "channelsSharing.manageLabels": "Manage labels",
   "channelsSharing.keptBySource":
-    "Kept by the channel's source. Remove it there: removed here, it comes back.",
+    "Kept by the channel's source or a label rule. Change it there: removed here, it comes back.",
   "channelsSharing.needShare":
     'You need the "Share channels" permission to change this.',
   "channelsSharing.readBy": "Share keys that read it",
@@ -47,7 +52,7 @@ export const channelsSharing = {
   "channelsSharing.bulkFailed":
     "{failed} of {count} could not be updated: {error}",
   "channelsSharing.bulkKept":
-    "{count} labels kept by the source stayed where they were.",
+    "{count} labels kept by the source or a rule stayed where they were.",
   "channelsSharing.moreLabels": "+{count}",
   "channelsSharing.labelsTitle": "Labels",
   "channelsSharing.labelsDescription":
@@ -69,12 +74,48 @@ export const channelsSharing = {
     "Delete the key {key} and its {count} values?",
   "channelsSharing.deleteValueTitle": "Delete the label {label}?",
   "channelsSharing.deleteConsequence":
-    "Every conversation loses it, and share keys stop reading through it. This can't be undone: a label created again with the same name is a new label, and keys made for the old one won't read through it. If the channel's source still sends it, it comes back that way.",
+    "Every conversation loses it, and share keys stop reading through it. This can't be undone: a label created again with the same name is a new label, and keys made for the old one won't read through it. Label rules that give it are deleted. If the channel's source still sends it, it comes back that way.",
   "channelsSharing.deleteAffectsKeys":
     "Share keys that read through it: {names}.",
   "channelsSharing.delete": "Delete",
   "channelsSharing.cancel": "Cancel",
   "channelsSharing.labelDeleted": "Label deleted",
+  "channelsSharing.rules.title": "Label rules",
+  "channelsSharing.rules.description":
+    "Label and share conversations by who takes part in them. Whoever has a share key for the label reads the whole conversation. Works on channels that report their participants.",
+  "channelsSharing.rules.empty": "No rules yet.",
+  "channelsSharing.rules.new": "New rule",
+  "channelsSharing.rules.edit": "Edit the rule for {value}",
+  "channelsSharing.rules.delete": "Delete the rule for {value}",
+  "channelsSharing.rules.editTitle": "Edit rule",
+  "channelsSharing.rules.formDescription":
+    "Applies to new conversations and to the ones already here, now or when the channel reports who takes part. Conversations marked internal by hand stay internal, but one marked before label rules existed may not be recognized.",
+  "channelsSharing.rules.unchecked":
+    "Studio doesn't check who took part in a conversation: it uses the list the channel sends. Use a rule only if the channel's source checks its participants. A conversation the channel reports later is shared without asking.",
+  "channelsSharing.rules.participant": "When someone taking part has",
+  "channelsSharing.rules.domain": "An email at the domain",
+  "channelsSharing.rules.email": "The email",
+  "channelsSharing.rules.domainHint":
+    "Exactly this domain: a subdomain needs its own rule.",
+  "channelsSharing.rules.label": "Give the label and share",
+  "channelsSharing.rules.pickLabel": "Pick a label",
+  "channelsSharing.rules.save": "Save rule",
+  "channelsSharing.rules.confirmOne":
+    "This shares 1 conversation already here with whoever has a share key for the label:",
+  "channelsSharing.rules.confirm":
+    "This shares {count} conversations already here with whoever has a share key for the label:",
+  "channelsSharing.rules.more": "and {count} more",
+  "channelsSharing.rules.shares": "Latest conversations shared by rules",
+  "channelsSharing.rules.share": "{label}, by the rule for {rule}, {when}",
+  "channelsSharing.rules.emailHint":
+    "Exactly this address: ana+work@example.com is another one.",
+  "channelsSharing.rules.saveAndShare": "Share and save",
+  "channelsSharing.rules.saving": "Saving…",
+  "channelsSharing.rules.saved": "Rule saved",
+  "channelsSharing.rules.deleted": "Rule deleted",
+  "channelsSharing.rules.deleteTitle": "Delete the rule for {value}?",
+  "channelsSharing.rules.deleteConsequence":
+    "Conversations that have {label} only because of this rule lose it, and share keys stop reading them. Labels and visibility someone set by hand stay.",
   "channelsSharing.keysTitle": "Share keys",
   "channelsSharing.keysDescription":
     "A share key lets another organization read the external conversations that carry one of its labels, and nothing else. With sending on, it also posts to those conversations.",

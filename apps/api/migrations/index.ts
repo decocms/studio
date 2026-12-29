@@ -68,6 +68,7 @@ import * as migration329taskboardpreviewurl from "./329-task-board-preview-url";
 import * as migration331channelconversationnotreceiving from "./331-channel-conversation-not-receiving";
 import * as migration332credentials from "./332-credentials";
 import * as migration333guardusedsiteslugs from "./333-guard-used-site-slugs";
+import * as migration337channellabelrules from "./337-channel-label-rules";
 import * as migration338jiraconnections from "./338-jira-connections";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
@@ -701,6 +702,7 @@ const migrations: Record<string, Migration> = {
     migration331channelconversationnotreceiving,
   "332-credentials": migration332credentials,
   "333-guard-used-site-slugs": migration333guardusedsiteslugs,
+  "337-channel-label-rules": migration337channellabelrules,
   "338-jira-connections": migration338jiraconnections,
 };
 
