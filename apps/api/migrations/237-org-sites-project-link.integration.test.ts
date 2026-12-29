@@ -20,7 +20,7 @@ import {
   down as down237,
   up as up237,
 } from "./237-org-sites-project-link";
-import { down as down333, up as up333 } from "./333-org-sites-used-slug-guard";
+import { down as down333, up as up333 } from "./333-guard-used-site-slugs";
 
 type Row = {
   slug: string;

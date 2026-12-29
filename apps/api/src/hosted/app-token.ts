@@ -36,7 +36,8 @@
  * `analyticsSiteId` is only in the tokens of an app that asks for it
  * (`AppManifest.analyticsSiteId`). Such a token names one site, carries no
  * `settings`, and isn't issued when the id can't be proven to be the site's,
- * nor while `analyticsKeyPairsEnabled` is off.
+ * nor while `analyticsKeyPairsEnabled` is off, except for a site registered by
+ * its domain, whose token carries that registration's id until then.
  *
  * Not issued (pending product decisions, see the PR): Studio-signed JWTs
  * (`x-studio-token`, the gateway), on-behalf-of API keys, impersonated
@@ -54,7 +55,10 @@ import {
   credentialOrganizationFence,
   DENY,
 } from "@/api/routes/me";
-import { provenAnalyticsSiteId } from "@/analytics/site-id";
+import {
+  provenAnalyticsSiteId,
+  registeredAnalyticsSiteId,
+} from "@/analytics/site-id";
 import type { StudioContext } from "@/core/studio-context";
 import { getSettings } from "@/settings";
 import type { AppSigner } from "./app-token-key";
@@ -169,7 +173,7 @@ export interface AppTokenSite {
     productionUrl: string | null;
     fastPreviewInPlace: boolean;
   };
-  /** The site's id in Deco Analytics: its slug (../analytics/site-id.ts). */
+  /** The site's id in Deco Analytics (../analytics/site-id.ts). */
   analyticsSiteId?: string;
 }
 
@@ -334,16 +338,22 @@ export async function issueAppToken(
     return { status: 404, error: "site not found", code: "site_not_found" };
   }
   if (app.analyticsSiteId && input.site !== undefined) {
-    if (!getSettings().analyticsKeyPairsEnabled) {
+    let id: string | null;
+    if (getSettings().analyticsKeyPairsEnabled) {
+      const proven = await provenAnalyticsSiteId(ctx, org.id, input.site);
+      if (!("id" in proven)) return proven;
+      id = proven.id;
+    } else {
+      id = await registeredAnalyticsSiteId(ctx, org.id, input.site);
+    }
+    if (!id) {
       return {
         status: 503,
         error: "Analytics credentials are not enabled on this Studio yet",
         code: "key_pairs_disabled",
       };
     }
-    const proven = await provenAnalyticsSiteId(ctx, org.id, input.site);
-    if (!("id" in proven)) return proven;
-    sites[input.site]!.analyticsSiteId = proven.id;
+    sites[input.site]!.analyticsSiteId = id;
   }
   // A one-site token from the proxy still carries that site's settings (the
   // editor's one-time import).

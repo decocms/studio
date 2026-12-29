@@ -1,4 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test";
 import { sql } from "kysely";
 import pg from "pg";
 import type { StudioDatabase } from "../src/database";
@@ -9,7 +16,15 @@ import {
   seedCommonTestPgFixtures,
 } from "../src/database/test-db-pg";
 import { VirtualMCPStorage } from "../src/storage/virtual";
-import { readSlugOwners, slugsOfMap } from "./check-analytics-slug-owners";
+import { OrgSiteStorage } from "../src/storage/org-sites";
+import { siteSlugAvailability } from "../src/hosted/claim-site";
+import {
+  blocks,
+  parseArgs,
+  readSlugOwners,
+  reserveSlugs,
+  slugsOfMap,
+} from "./check-analytics-slug-owners";
 
 describe("check-analytics-slug-owners", () => {
   let database: StudioDatabase;
@@ -17,10 +32,12 @@ describe("check-analytics-slug-owners", () => {
 
   beforeAll(async () => {
     database = await connectTestPgDatabase();
-    await resetTestPgDatabase(database);
-    await seedCommonTestPgFixtures(database);
     client = new pg.Client({ connectionString: process.env.DATABASE_URL });
     await client.connect();
+  });
+  beforeEach(async () => {
+    await resetTestPgDatabase(database);
+    await seedCommonTestPgFixtures(database);
   });
   afterAll(async () => {
     await client?.end();
@@ -76,6 +93,7 @@ describe("check-analytics-slug-owners", () => {
       "backfilled",
       "reserved",
       "s42",
+      "Shop",
     ]);
     expect(owners.map((o) => [o.slug, o.check])).toEqual([
       ["missing", "NOT IN STUDIO"],
@@ -83,8 +101,15 @@ describe("check-analytics-slug-owners", () => {
       ["by-admin", "confirm"],
       ["created", "OWNER NOT PROVEN"],
       ["backfilled", "OWNER NOT PROVEN, NOT LINKED"],
-      ["reserved", "NO ORGANIZATION, NOT LINKED"],
+      ["reserved", "RESERVED"],
       ["s42", "REFUSED NAME"],
+      ["Shop", "NOT A SLUG"],
+    ]);
+    expect(owners.filter(blocks).map((o) => o.slug)).toEqual([
+      "missing",
+      "created",
+      "backfilled",
+      "Shop",
     ]);
     expect(owners[1]).toMatchObject({
       source: "deco-import",
@@ -95,5 +120,87 @@ describe("check-analytics-slug-owners", () => {
       linked_at: expect.any(Date),
     });
     expect(refusedNames).toEqual(["d-other", "s42"]);
+  });
+
+  describe("--reserve", () => {
+    const project = (title: string, metadata: Record<string, unknown> | null) =>
+      new VirtualMCPStorage(database.db).create("org_1", "user_1", {
+        title,
+        metadata,
+        connections: [],
+        status: "active",
+        pinned: false,
+      });
+    const slugsInStudio = async () =>
+      (
+        await sql<{
+          slug: string;
+        }>`SELECT slug FROM org_sites ORDER BY slug`.execute(database.db)
+      ).rows.map((r) => r.slug);
+
+    it("writes nothing unless applied, then reserves only free slugs, once", async () => {
+      const sites = new OrgSiteStorage(database.db);
+      await sites.claimSite({
+        slug: "taken",
+        organizationId: "org_1",
+        by: "user_1",
+      });
+      const taken = await sites.getBySlug("taken");
+      await project("Named", { siteSlug: "named" });
+      await project("Old-Title", null);
+      const slugs = ["shop", "taken", "named", "old-title", "toys", "Bad"];
+      const expected = {
+        reserved: ["shop", "toys"],
+        named: ["named", "old-title"],
+      };
+
+      expect(await reserveSlugs(client, slugs, false)).toEqual(expected);
+      expect(await slugsInStudio()).toEqual(["taken"]);
+
+      expect(await reserveSlugs(client, slugs, true)).toEqual(expected);
+      expect(await slugsInStudio()).toEqual(["shop", "taken", "toys"]);
+      expect(await sites.getBySlug("taken")).toEqual(taken);
+      expect(await sites.getBySlug("shop")).toMatchObject({
+        organizationId: null,
+        projectId: null,
+        linkedAt: null,
+        source: "reserved",
+      });
+
+      expect((await reserveSlugs(client, slugs, true)).reserved).toEqual([]);
+      const { owners } = await readSlugOwners(client, ["shop", "toys"]);
+      expect(owners.map((o) => o.check)).toEqual(["RESERVED", "RESERVED"]);
+      expect(owners.some(blocks)).toBe(false);
+    });
+
+    it("leaves a slug nobody can claim, in any letter case", async () => {
+      await reserveSlugs(client, ["shop"], true);
+      const sites = new OrgSiteStorage(database.db);
+      for (const slug of ["shop", "Shop", "SHOP", " shop"]) {
+        const claim = { slug, organizationId: "org_1", by: "user_1" };
+        await expect(sites.claimSite(claim)).rejects.toThrow();
+        await expect(sites.reassignSite(claim)).rejects.toThrow();
+      }
+      // With no deco.cx to ask, the row alone refuses it.
+      expect(
+        await siteSlugAvailability(
+          { orgSites: sites, isDecoSite: async () => false },
+          { slug: "shop", organizationId: "org_1" },
+        ),
+      ).toEqual({ available: false, reason: "reserved" });
+      expect(await slugsInStudio()).toEqual(["shop"]);
+    });
+
+    it("applies only when both flags are given", () => {
+      expect(parseArgs(["m.csv"])).toMatchObject({
+        reserve: false,
+        apply: false,
+      });
+      expect(parseArgs(["m.csv", "--reserve"]).apply).toBe(false);
+      expect(parseArgs(["m.csv", "--reserve", "--apply"]).apply).toBe(true);
+      for (const args of [[], ["m.csv", "--apply"], ["m.csv", "--aply"]]) {
+        expect(() => parseArgs(args)).toThrow("usage");
+      }
+    });
   });
 });

@@ -599,6 +599,22 @@ describe("issueAppToken", () => {
       expect(editor).toHaveProperty("token");
     });
 
+    it("keeps the id of a site registered by its domain while the switch is off", async () => {
+      enable(false);
+      await site("acme", ORG, registered);
+      const off = await issueAnalytics("owner", "acme");
+      if (!("token" in off)) throw new Error(JSON.stringify(off));
+      expect(off.claims.sites.acme?.analyticsSiteId).toBe("d-acme-1a2b3c4d");
+
+      // Not an id ANALYTICS_INSTALL writes.
+      await sql`DELETE FROM member`.execute(database.db);
+      await site("shop", ORG, { decoAnalytics: { id: "s7", key: "dq_x" } });
+      expect(await issueAnalytics("owner", "shop")).toMatchObject({
+        status: 503,
+        code: "key_pairs_disabled",
+      });
+    });
+
     it("refuses without a site, and when the id isn't proven", async () => {
       await site("s7", ORG, null);
       expect(await issueAnalytics("owner")).toMatchObject({
