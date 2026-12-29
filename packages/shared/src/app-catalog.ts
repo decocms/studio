@@ -34,6 +34,11 @@ export interface AppManifest {
   /** The token's `aud`. Distinct per app, never Studio's own base URL. */
   audience: string;
   permissions: readonly AppPermission[];
+  /**
+   * Its tokens name one site and carry that site's `analyticsSiteId`, proven
+   * to be the project's (`apps/api/src/analytics/site-id.ts`).
+   */
+  analyticsSiteId?: true;
 }
 
 export const EDITOR_PERMISSIONS = {
@@ -147,10 +152,41 @@ export const PRODUCT_MATCH_APP: AppManifest = {
   ],
 };
 
+export const ANALYTICS_PERMISSIONS = {
+  settingsRead: "analytics:settings.read",
+  settingsWrite: "analytics:settings.write",
+} as const;
+
+/**
+ * Deco Analytics' admin API (decocms/analytics): which hosts may send a
+ * site's browser data. The API picks the site by `analyticsSiteId`, never by
+ * slug. Creating the site's key pair needs `settingsWrite` too.
+ */
+export const ANALYTICS_APP: AppManifest = {
+  id: "analytics",
+  audience: "deco:analytics",
+  analyticsSiteId: true,
+  permissions: [
+    {
+      id: ANALYTICS_PERMISSIONS.settingsRead,
+      memberDefault: true,
+      description: "See a site's allowed and refused hosts.",
+      cms: "read",
+    },
+    {
+      id: ANALYTICS_PERMISSIONS.settingsWrite,
+      memberDefault: false,
+      description: "Change a site's allowed hosts and create its key pairs.",
+      cms: "write",
+    },
+  ],
+};
+
 const CATALOG: ReadonlyMap<string, AppManifest> = new Map([
   [EDITOR_APP.id, EDITOR_APP],
   [PLP_APP.id, PLP_APP],
   [PRODUCT_MATCH_APP.id, PRODUCT_MATCH_APP],
+  [ANALYTICS_APP.id, ANALYTICS_APP],
 ]);
 
 /** The manifest of a first-party app, or null for any other id. */

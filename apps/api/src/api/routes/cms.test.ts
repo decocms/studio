@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
 import { clearRevisionCache } from "@/hosted/cms-release";
 import { clearSchemaCache } from "@/hosted/cms-storage";
 import { seedRelease } from "@/hosted/cms-test-helpers";
@@ -15,6 +16,7 @@ import {
 } from "@/hosted/delivery-store";
 import { newRevisionId } from "@/hosted/revision-id";
 import { SCHEMA_TEXT } from "@/hosted/hosted-test-helpers";
+import { getSettings, setGlobalSettings } from "@/settings";
 import type { Hono, MiddlewareHandler } from "hono";
 import type { Env } from "../hono-env";
 import { cmsTestApp } from "./cms-test-app";
@@ -866,3 +868,99 @@ describe.each(MOUNTS)(
     });
   },
 );
+
+describe("POST /:site/key-pairs", () => {
+  const original = getSettings();
+  const signingKey = generateKeyPairSync("ed25519")
+    .privateKey.export({ format: "der", type: "pkcs8" })
+    .toString("base64");
+  const enabled = {
+    ...original,
+    analyticsKeyPairsEnabled: true,
+    siteTokenSigningKey: signingKey,
+    decoSupabaseUrl: "https://deco.test",
+    decoSupabaseServiceKey: "test",
+  };
+  let fetchSpy: ReturnType<typeof spyOn>;
+  let decoSites: unknown[] = [];
+  beforeEach(() => {
+    decoSites = [];
+    setGlobalSettings(enabled);
+    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+      Response.json(decoSites)) as unknown as typeof fetch);
+  });
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    setGlobalSettings(original);
+  });
+  const as = (t: ReturnType<typeof cmsTestApp>, role: string) =>
+    t.as({ userId: "usr_ana", method: "mcpOAuth", role });
+
+  it("gives an owner or admin both keys once; every member sees the pair", async () => {
+    for (const role of ["owner", "admin"]) {
+      const t = cmsTestApp();
+      as(t, role);
+      const issued = await t.call("POST", "acme/key-pairs");
+      expect(issued.status).toBe(200);
+      const { privateKey, publicKey, record } = issued.body;
+      as(t, "user");
+      const listed = await t.call("GET", "acme/site-tokens");
+      expect(listed.body.tokens).toEqual([record]);
+      expect(record.publicKey).toBe(publicKey);
+      expect(JSON.stringify(listed.body)).not.toContain(privateKey);
+    }
+  });
+
+  it("refuses a plain member, though they may still issue a site token", async () => {
+    const t = cmsTestApp();
+    as(t, "user");
+    const res = await t.call("POST", "acme/key-pairs");
+    expect([res.status, res.body.code]).toEqual([403, "forbidden"]);
+    expect((await t.call("POST", "acme/site-tokens")).status).toBe(200);
+  });
+
+  it("bounds an API key to its allowlist, whoever owns it", async () => {
+    const t = cmsTestApp();
+    const key = (tools: string[]) =>
+      t.as({
+        userId: "usr_ana",
+        method: "apiKey",
+        apiKey: true,
+        role: "owner",
+        permissions: { self: tools },
+      });
+    key(["CMS_READ", "CMS_WRITE", "CMS_SITE_TOKEN_ISSUE"]);
+    expect((await t.call("POST", "acme/key-pairs")).status).toBe(403);
+    key(["analytics:settings.write"]);
+    expect((await t.call("POST", "acme/key-pairs")).status).toBe(200);
+  });
+
+  it("issues nothing while the switch is off, and site tokens still work", async () => {
+    setGlobalSettings({ ...enabled, analyticsKeyPairsEnabled: false });
+    const t = cmsTestApp();
+    as(t, "owner");
+    const res = await t.call("POST", "acme/key-pairs");
+    expect([res.status, res.body.code]).toEqual([503, "key_pairs_disabled"]);
+    expect((await t.call("GET", "acme/site-tokens")).body.tokens).toEqual([]);
+    expect((await t.call("POST", "acme/site-tokens")).status).toBe(200);
+  });
+
+  it("issues neither key when the analytics id isn't proven", async () => {
+    decoSites = [{ id: 42 }];
+    const t = cmsTestApp({ siteSource: "project-create" });
+    as(t, "owner");
+    const res = await t.call("POST", "acme/key-pairs");
+    expect([res.status, res.body.code]).toEqual([
+      409,
+      "analytics_site_unproven",
+    ]);
+    expect(res.body.privateKey).toBeUndefined();
+    expect((await t.call("GET", "acme/site-tokens")).body.tokens).toEqual([]);
+  });
+
+  it("answers 404 for a site of an organization the caller isn't in", async () => {
+    const t = cmsTestApp({ sites: { acme: "org_2" } });
+    as(t, "owner");
+    expect((await t.call("POST", "acme/key-pairs")).status).toBe(404);
+  });
+});

@@ -15,6 +15,7 @@
  *   PUT    /api/cms/:site/schema                      `deco schema push`
  *   GET    /api/cms/:site/site-tokens                 list
  *   POST   /api/cms/:site/site-tokens                 issue (shown once)
+ *   POST   /api/cms/:site/key-pairs                   private + browser key (private shown once)
  *
  * The path names no organization: `org_sites` (slug is its key) resolves
  * the site's. Every route runs, in order (§4.1): an authenticated caller
@@ -23,7 +24,8 @@
  * so existence doesn't leak); the caller's project scope over the site's
  * project (403 `project_not_allowed`, `isProjectAllowed`); the route's
  * `CMS_READ` / `CMS_WRITE` / `CMS_PUBLISH` (publish and rollback) /
- * `CMS_SITE_TOKEN_ISSUE` permission (403
+ * `CMS_SITE_TOKEN_ISSUE` / `analytics:settings.write` (key pairs: owners,
+ * admins and roles that list it) permission (403
  * `forbidden`, `ctx.access.check`); the `cms` plan
  * gate on that organization (403, failing open); a blocked organization's
  * writes (403 `org_blocked`); then a configured delivery bucket (503). No
@@ -33,6 +35,7 @@
  * `encodeURIComponent`-encoded (`/` as `%2F`).
  */
 
+import { ANALYTICS_PERMISSIONS } from "@decocms/shared/app-catalog";
 import { createContentHandler } from "@decocms/blocks/protocol/server";
 import { StorageUnavailableError } from "@decocms/blocks/protocol";
 import {
@@ -44,6 +47,7 @@ import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-ur
 import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { provenAnalyticsSiteId } from "@/analytics/site-id";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { resolveCallerProjectScope } from "@/core/project-scope";
 import { isProjectAllowed } from "@decocms/shared/auth/project-scope";
@@ -256,7 +260,10 @@ const SITE_TOKENS_ROUTE = "/:site/site-tokens";
  * `/api/:org/*` middleware) also match these paths, so the last matched
  * pattern is not the CMS handler's.
  */
-function gates(options: CmsRoutesOptions, permission: CmsPermission) {
+function gates(
+  options: CmsRoutesOptions,
+  permission: CmsPermission | typeof ANALYTICS_PERMISSIONS.settingsWrite,
+) {
   return createMiddleware<CmsEnv>(async (c, next) => {
     const ctx = c.var.studioContext;
     const userId = ctx.auth?.user?.id;
@@ -447,6 +454,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
   const write = gates(options, CMS_PERMISSIONS.write);
   const publish = gates(options, CMS_PERMISSIONS.publish);
   const issueSiteToken = gates(options, CMS_PERMISSIONS.issueSiteToken);
+  const issueKeyPair = gates(options, ANALYTICS_PERMISSIONS.settingsWrite);
 
   app.get("/:site/drafts", read, async (c) => {
     try {
@@ -711,6 +719,44 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
     }
     try {
       return c.json(await tokens.issue(site.organizationId, site.site));
+    } catch (err) {
+      return cmsError(c, err);
+    }
+  });
+
+  app.post("/:site/key-pairs", issueKeyPair, async (c) => {
+    if (!getSettings().analyticsKeyPairsEnabled) {
+      return fail(
+        c,
+        503,
+        "key_pairs_disabled",
+        "Key pairs are not enabled on this Studio",
+      );
+    }
+    const site = c.get("cmsSite");
+    const tokens = siteTokens(c);
+    if (!tokens) {
+      return fail(
+        c,
+        503,
+        "hosted_delivery_unconfigured",
+        "site tokens not configured",
+      );
+    }
+    try {
+      const proven = await provenAnalyticsSiteId(
+        c.var.studioContext,
+        site.organizationId,
+        site.site,
+      );
+      if (!("id" in proven)) {
+        return fail(c, proven.status, proven.code, proven.error);
+      }
+      return c.json(
+        await tokens.issuePair(site.organizationId, site.site, proven.id),
+        200,
+        { "Cache-Control": "no-store" },
+      );
     } catch (err) {
       return cmsError(c, err);
     }

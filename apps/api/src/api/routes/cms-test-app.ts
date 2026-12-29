@@ -40,6 +40,8 @@ export function cmsTestApp(
     blocked?: string[];
     /** The project `org_sites` links each site to (default: acme to p1). */
     siteProjects?: Record<string, string>;
+    /** How the sites were claimed (`org_sites.source`). */
+    siteSource?: string;
     /** Whether p1's "Blocks v8 site" switch is on (default: on). */
     blocksV8?: boolean;
     /** Called as the plan and block gates start and finish (`start:plan`, `end:blocked`, ...). */
@@ -53,6 +55,7 @@ export function cmsTestApp(
 ) {
   const delivery = memoryDeliveryStore();
   const table = memoryDraftTable();
+  const kv = memoryKv();
   const patches: Array<{ set: Record<string, unknown>; unset: string[] }> = [];
   const project = {
     id: "p1",
@@ -97,7 +100,7 @@ export function cmsTestApp(
       },
       access: accessControl(),
       storage: {
-        kv: memoryKv(),
+        kv,
         virtualMcps: {
           findById: async (id: string) => (id === project.id ? project : null),
           patchMetadata: async (p: {
@@ -115,6 +118,7 @@ export function cmsTestApp(
                   slug,
                   organizationId: sites[slug],
                   projectId: siteProjects[slug] ?? null,
+                  source: options.siteSource ?? "deco-import",
                 }
               : null,
         },

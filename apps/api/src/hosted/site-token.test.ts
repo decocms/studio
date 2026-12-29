@@ -49,6 +49,45 @@ describe("site tokens", () => {
     );
   });
 
+  it("issues a pair: a site token and a browser key without a site claim, under one kid", async () => {
+    const { pkcs8, publicKey } = await keyPair();
+    const tokens = setup(pkcs8);
+    const pair = await tokens.issuePair("org", "acme", "s42");
+    const { kid, iat } = pair.record;
+    const claims = async (token: string) => {
+      const [h, p, sig] = token.split(".");
+      expect(
+        await crypto.subtle.verify(
+          { name: "Ed25519" },
+          publicKey,
+          Buffer.from(sig!, "base64url"),
+          new TextEncoder().encode(`${h}.${p}`),
+        ),
+      ).toBe(true);
+      expect(JSON.parse(Buffer.from(h!, "base64url").toString())).toEqual({
+        alg: "EdDSA",
+        typ: "JWT",
+      });
+      return JSON.parse(Buffer.from(p!, "base64url").toString());
+    };
+    expect(await claims(pair.privateKey)).toEqual({ site: "acme", kid, iat });
+    // Exactly these: a `site` here would make it a server credential.
+    expect(await claims(pair.publicKey)).toEqual({
+      use: "analytics",
+      site_id: "s42",
+      site_slug: "acme",
+      kid,
+      iat,
+    });
+    const older = await tokens.issue("org", "acme");
+    const listed = await tokens.list("org", "acme");
+    expect(listed).toEqual([
+      { kid, iat, analyticsSiteId: "s42", publicKey: pair.publicKey },
+      older.record,
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(pair.privateKey);
+  });
+
   it("issues as many tokens as asked, each listed by kid", async () => {
     const { pkcs8 } = await keyPair();
     const tokens = setup(pkcs8);

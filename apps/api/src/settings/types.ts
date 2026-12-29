@@ -439,6 +439,11 @@ export interface Settings {
   /** Ed25519 private key (base64 PKCS8) that signs site tokens. */
   siteTokenSigningKey: string | undefined;
   /**
+   * Whether `POST /api/cms/:site/key-pairs` issues. Off until the OTel
+   * collector refuses browser keys: they share the site tokens' signing key.
+   */
+  analyticsKeyPairsEnabled: boolean;
+  /**
    * The Cloudflare zone serving the delivery bucket and a token with Zone →
    * Cache Purge on it: latest.json is purged after every write. Unset = the
    * purge is skipped with a warning (local/dev/tests).
