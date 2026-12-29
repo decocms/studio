@@ -180,8 +180,9 @@ test.describe("chat layout composition", () => {
       await expect(
         page.locator('[data-testid="page-header"]:visible'),
       ).toHaveCount(1);
-      if (width > 768) await expect(toggle).toBeHidden();
-      else await expect(toggle).toBeVisible();
+      // The count waits while both layouts show theirs. toBeVisible fails at
+      // once when it finds two.
+      await expect(toggle).toHaveCount(width > 768 ? 0 : 1);
     }
     const topbar = page.locator('[data-slot="panel-topbar"]:visible');
     await expect(topbar).toHaveCount(1);

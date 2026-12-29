@@ -29,6 +29,9 @@ async function pointerDrag(page: Page, source: Locator, target: Locator) {
   // Cross the activation threshold, then travel to the target lane.
   await page.mouse.move(from.x + from.width / 2, from.y + 30, { steps: 5 });
   await page.mouse.move(to.x + to.width / 2, to.y + 60, { steps: 15 });
+  // The card lands in the lane the board last drew it over, so a release
+  // before that drawing leaves it in the lane the pointer came through.
+  await expect(target).toHaveAttribute("data-drop-target", "true");
   await page.mouse.up();
 }
 
