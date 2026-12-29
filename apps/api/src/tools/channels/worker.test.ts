@@ -132,12 +132,20 @@ describe("forwardedArguments", () => {
       _owner: "x",
       _access: "admin",
       _on_behalf_of: "anyone@example.com",
+      _claim: { org: "o", id: "chc_1" },
     };
     expect(forwardedArguments(args, { viewer: "me@example.com" })).toEqual({
       chat: "c1",
       _viewer: "me@example.com",
     });
     expect(args._viewer).toBe("someone-else@example.com");
+  });
+
+  test("stamps the claim of a message's links", () => {
+    const claim = { org: "acme", id: "chc_1" };
+    expect(
+      forwardedArguments({ text: "oi" }, { viewer: "me@example.com", claim }),
+    ).toEqual({ text: "oi", _viewer: "me@example.com", _claim: claim });
   });
 
   test("stamps who asked when the worker acts as someone else", () => {

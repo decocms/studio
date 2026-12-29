@@ -466,6 +466,103 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     ).toBeGreaterThanOrEqual(400);
   });
 
+  it("signs in from a link sent to the account's own chat, with a claim its sender never sees", async () => {
+    const p = await provision();
+    const asUser = await signInWithLink(p);
+    withRealSessions();
+    // The org's channel to the number opens its own key.
+    (auth.api.verifyApiKey as unknown as { mockRestore(): void }).mockRestore();
+    const base = getSettings().baseUrl ?? "http://test";
+    const connect = (org = p.org_slug) => `${base}/connect-app/${org}/conn_1`;
+    /** The claim the worker got with `text`, sent to the account's chat. */
+    const send = async (text: string) => {
+      sent.length = 0;
+      const res = await asUser(`${p.org_slug}/tools/CHANNELS_ACTION_SEND`, {
+        tool: "send_message",
+        arguments: { group_jid: `${PHONE}@s.whatsapp.net`, text },
+      });
+      const answer = await res.text();
+      expect({ status: res.status, answer }).toMatchObject({ status: 200 });
+      const args = sent.find((s) => s.name === "send_message")?.arguments;
+      expect(args?.text).toBe(text);
+      const claim = args?._claim as { org: string; id: string } | undefined;
+      if (claim) expect(answer).not.toContain(claim.id);
+      return claim;
+    };
+
+    // One answer in two messages: the second doesn't end the first's link.
+    const claim = await send(`Conecte o Google: ${connect()}`);
+    expect(claim).toEqual({
+      org: p.org_slug,
+      id: expect.stringMatching(/^chc_[0-9a-f]{64}$/),
+    });
+    expect(
+      await send(`E o repositório: ${base}/connect-repo/${p.org_slug}/github`),
+    ).toEqual(claim);
+    const stored = await database.db
+      .selectFrom("channel_account_claims")
+      .select("id")
+      .execute();
+    expect(stored).toEqual([{ id: claimTokenHash(claim!.id) }]);
+
+    // Nothing to sign in to: no claim, and the last one still works.
+    for (const text of ["oi", connect("org_example"), `${connect()}?claim=x`]) {
+      expect(await send(text)).toBeUndefined();
+    }
+    const tapped = await followLink(claim!.id, claim!.org);
+    expect(tapped.status).toBe(200);
+    expect((await followLink(claim!.id, claim!.org)).status).toBe(409);
+
+    // One the channels service opened isn't given again: only its hash is
+    // stored.
+    const opened = await openClaim(p.org_id);
+    const next = await send(connect());
+    expect(await unspent(p.org_id, next!.id)).toBe(true);
+    expect(await unspent(p.org_id, opened)).toBe(false);
+
+    // A later answer has its own, which ends the one before; two at once
+    // share it.
+    const minutesLater = () =>
+      sql`UPDATE channel_account_claims
+        SET created_at = created_at - interval '3 minutes'`.execute(
+        database.db,
+      );
+    await minutesLater();
+    const later = await send(connect());
+    expect(await unspent(p.org_id, later!.id)).toBe(true);
+    expect(await unspent(p.org_id, next!.id)).toBe(false);
+    await minutesLater();
+    const own = {
+      ...ACCOUNT,
+      organizationId: p.org_id,
+      accountName: `+${PHONE}`,
+      returnUrl: base,
+    };
+    const [one, other] = await Promise.all([
+      accounts.linkClaim(own),
+      accounts.linkClaim(own),
+    ]);
+    expect(one).toBe(other);
+    expect(await unspent(p.org_id, one!)).toBe(true);
+
+    // Nor for the account in another org.
+    expect(
+      await accounts.linkClaim({ ...own, organizationId: "org_example" }),
+    ).toBeNull();
+
+    // Only through the deployment's own number.
+    const source = process.env[DM_SOURCE_CONNECTION_ENV];
+    process.env[DM_SOURCE_CONNECTION_ENV] = "chan_another";
+    expect(await send(connect())).toBeUndefined();
+    process.env[DM_SOURCE_CONNECTION_ENV] = source;
+
+    // Not once a person holds the account: they sign in as themselves.
+    await sql`UPDATE channel_accounts SET user_id = ${FOUNDER}`.execute(
+      database.db,
+    );
+    expect(await send(connect())).toBeUndefined();
+  });
+
   it("shows the connection the link is for, only from the link's org", async () => {
     const p = await provision();
     await seedOrgData(p);

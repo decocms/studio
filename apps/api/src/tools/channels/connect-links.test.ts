@@ -5,6 +5,7 @@ import {
   connectTargets,
   keepConnectWaits,
   repositoryName,
+  takesClaim,
 } from "./connect-links";
 
 const STUDIO = "https://studio.example.com";
@@ -82,6 +83,41 @@ describe("connectTargets", () => {
     expect(
       connectTargets(`${STUDIO}/connect-wp`, STUDIO, [undefined, "org_1"]),
     ).toEqual([]);
+  });
+});
+
+describe("takesClaim", () => {
+  const takes = (text: string) => takesClaim(text, STUDIO, "acme");
+
+  test("a link of the organization's to connect or approve something, with no claim yet", () => {
+    for (const path of [
+      "connect-app/acme/conn_1",
+      "connect-repo/acme/github",
+      "connect-wp/acme",
+      "permission-request/acme/prq_1",
+    ]) {
+      expect(takes(`Toque aqui: ${STUDIO}/${path}.`)).toBe(true);
+      expect(takes(`${STUDIO}/${path}?claim=abc`)).toBe(false);
+    }
+    expect(
+      takes(
+        `${STUDIO}/connect-wp/acme?claim=abc e ${STUDIO}/connect-app/acme/conn_1`,
+      ),
+    ).toBe(true);
+  });
+
+  test("no other link", () => {
+    for (const text of [
+      "oi",
+      `${STUDIO}/acme/settings`,
+      `${STUDIO}/permission-request/acme`,
+      `${STUDIO}/connect-channel/acme/chc_1`,
+      `${STUDIO}/connect-app/globex/conn_1`,
+      `https://evil.example/connect-app/acme/conn_1`,
+      `https://evil.example/?next=${STUDIO}/connect-app/acme/conn_1`,
+    ]) {
+      expect(takes(text)).toBe(false);
+    }
   });
 });
 
