@@ -2,8 +2,9 @@
  * Real-Postgres coverage for stamping a card with its project
  * (`task_board_items.virtual_mcp_id`): the project must be this org's and
  * within the caller's project scope, the card takes the project's repository
- * when it names none, the built-in automations run the card as the project, and
- * deleting the project releases the card and its runs.
+ * when it names none, the built-in automations run the card as the project when
+ * the member they act as may use it, and deleting the project releases the card
+ * and its runs.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -90,8 +91,23 @@ describe("project stamp on task board cards", () => {
       .execute();
   };
 
+  /** Someone in ORG; a role other than the built-in ones needs its row. */
+  const insertMember = async (userId: string, role: string) => {
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${userId}, ${`${userId}@test.com`}, false, ${userId}, ${now}, ${now})
+      ON CONFLICT (id) DO NOTHING
+    `.execute(database.db);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES (${`member_${userId}`}, ${userId}, ${ORG}, ${role}, ${now})
+    `.execute(database.db);
+  };
+
   const ctx = () =>
     ({
+      db: database.db,
       timings: {
         measure: async <T>(_name: string, cb: () => Promise<T>) => await cb(),
       },
@@ -130,6 +146,7 @@ describe("project stamp on task board cards", () => {
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${USER}, 'stamp@test.com', false, ${USER}, ${now}, ${now})
     `.execute(database.db);
+    await insertMember(USER, "owner");
     taskBoard = new TaskBoardStorage(database.db);
     virtualMcps = new VirtualMCPStorage(database.db);
     ({ id: repositoryId } = await database.db
@@ -319,6 +336,56 @@ describe("project stamp on task board cards", () => {
         card: stamped,
         project: null,
       });
+    }
+  });
+
+  it("runs a built-in as the project only for a member whose role covers it", async () => {
+    const now = new Date().toISOString();
+    for (const [role, permission] of [
+      ["north-only", { projects: ["vir_north"] }],
+      ["south-only", { projects: ["vir_south"] }],
+      ["no-projects", { projects: [] }],
+      ["unscoped", { self: ["TASK_BOARD_ITEM_LIST"] }],
+    ] as const) {
+      await sql`
+        INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
+        VALUES (${`role_${role}`}, ${ORG}, ${role}, ${JSON.stringify(permission)}, ${now})
+      `.execute(database.db);
+      await insertMember(`user_${role}`, role);
+    }
+    await insertMember("user_builtin", "user");
+    await insertMember("user_both", "south-only,north-only");
+
+    // Made by an owner: who the run acts as is who the card is assigned by.
+    const card = await cardIn("vir_north");
+    const runFor = async (assignedBy: string | null) => {
+      const assigned = { ...card, assignedBy };
+      const run = await agentForCard(ctx(), BUILTIN, assigned);
+      if (!run.project) {
+        expect(run).toEqual({
+          agentId: BUILTIN.virtual_mcp_id,
+          card: assigned,
+          project: null,
+        });
+      }
+      return run.agentId;
+    };
+    for (const member of [
+      null,
+      USER,
+      "user_builtin",
+      "user_unscoped",
+      "user_north-only",
+      "user_both",
+    ]) {
+      expect(await runFor(member)).toBe("vir_north");
+    }
+    for (const member of [
+      "user_south-only",
+      "user_no-projects",
+      "user_not_in_the_org",
+    ]) {
+      expect(await runFor(member)).toBe(BUILTIN.virtual_mcp_id);
     }
   });
 

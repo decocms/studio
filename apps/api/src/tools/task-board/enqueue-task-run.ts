@@ -79,6 +79,14 @@ async function emitRunLinked(
   }
 }
 
+/** The member a card's run acts as: its chat is theirs, and their role limits
+ *  what it reaches. */
+export function memberRunActsAs(
+  task: Pick<TaskBoardItem, "assignedBy" | "createdBy">,
+): string {
+  return task.assignedBy ?? task.createdBy;
+}
+
 /**
  * The single home for the "run the org's agent on a task" plumbing, shared by
  * the Super Agent and the reviewer enqueues (which used to duplicate it): create
@@ -154,7 +162,7 @@ export async function enqueueAgentRunForTask(
   },
 ): Promise<{ threadId: string; isNew: boolean }> {
   const organizationId = task.organizationId;
-  const userId = task.assignedBy ?? task.createdBy;
+  const userId = memberRunActsAs(task);
   const harnessId = taskRunHarness(task.harnessId, opts.runClass);
 
   // The Kanban gate, at the point that spends.

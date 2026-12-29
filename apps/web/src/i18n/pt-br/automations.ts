@@ -201,7 +201,7 @@ export const automations = {
   "automations.triggerCard.alertOpened": "Um alerta do Monitor abre",
   "automations.builtin.badge": "Nativa",
   "automations.builtin.implementerDescription":
-    "Pega cada card sem dono que chega em In Progress e trabalha nele como o projeto do card, com as instruções e conexões desse projeto, ou como o Super Agent quando o card não tem projeto. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",
+    "Pega cada card sem dono que chega em In Progress e trabalha nele como o projeto do card, com as instruções e conexões desse projeto, ou como o Super Agent quando o card não tem projeto ou a pessoa em nome de quem a run roda não tem acesso a ele. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",
   "automations.builtin.reviewerDescription":
     "Revisa o pull request de um card quando ele fica pronto para review (aberto, checks terminados, preview no último commit) e registra um veredito: aprovar manda o card para QA, pedir mudanças passa o card para uma pessoa. Num card com projeto, a revisão também recebe as instruções e conexões desse projeto. Desligar aqui é o mesmo que desligar o Reviewer em Settings → Review. A revisão segue as instruções e skills da coluna In Review no board; mude lá.",
   "automations.builtin.linkedChatsDescription":
