@@ -1476,6 +1476,10 @@ function TaskBoardBody() {
         ...activeProjectStamp,
       })
       .then(({ item }) => openTask(item), onHierarchyError);
+  const newButton =
+    layout === "epics"
+      ? { label: t("taskBoard.epics.newEpic"), onClick: createEpic }
+      : { label: t("taskBoard.taskBoard.newTask"), onClick: openCreate };
 
   const closeCreate = () => {
     setDialogOpen(false);
@@ -1652,28 +1656,21 @@ function TaskBoardBody() {
             <TaskBoardAdminControls />
             <DemoBoardResetButton isDemoBoard={demoFrozenItemIds.length > 0} />
             <TaskBoardAnalyticsButton project={scopeId} />
-            {layout === "epics" ? (
-              <Button size="sm" onClick={createEpic}>
+            <FoldedLabelTooltip label={newButton.label}>
+              <Button
+                size="sm"
+                className="max-md:w-7 max-md:px-0 @max-xl/panel-header:w-7 @max-xl/panel-header:px-0"
+                onClick={newButton.onClick}
+              >
                 <Plus size={16} />
-                {t("taskBoard.epics.newEpic")}
-              </Button>
-            ) : (
-              <FoldedLabelTooltip label={t("taskBoard.taskBoard.newTask")}>
-                <Button
-                  size="sm"
-                  className="max-md:w-7 max-md:px-0 @max-xl/panel-header:w-7 @max-xl/panel-header:px-0"
-                  onClick={openCreate}
+                <span
+                  data-folding-label
+                  className="max-md:sr-only @max-xl/panel-header:sr-only"
                 >
-                  <Plus size={16} />
-                  <span
-                    data-folding-label
-                    className="max-md:sr-only @max-xl/panel-header:sr-only"
-                  >
-                    {t("taskBoard.taskBoard.newTask")}
-                  </span>
-                </Button>
-              </FoldedLabelTooltip>
-            )}
+                  {newButton.label}
+                </span>
+              </Button>
+            </FoldedLabelTooltip>
           </Page.Actions>
           <Panel.Toolbar.Left.Portal>{layoutTabs}</Panel.Toolbar.Left.Portal>
           <Panel.Toolbar.Right.Portal>
