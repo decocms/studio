@@ -84,6 +84,7 @@ import {
 } from "./config";
 import {
   activeFilterFieldIds,
+  countWithValue,
   withFieldCleared,
   type FilterFieldId,
 } from "./filter-fields";
