@@ -131,7 +131,9 @@ export class ChannelAccountStorage {
    * the links of a message Studio sends to the account's own direct chat.
    * Null when no provisional user holds it in that org. One answer often
    * goes out as several messages, and a new claim ends the links of the one
-   * before: a claim made here in the last two minutes is given again.
+   * before: a claim made here in the last two minutes is given again. Null
+   * too when `createClaim` made one in that time: the channel's worker asked
+   * for it, to put on these links itself, and a new one would end it.
    */
   async linkClaim(input: NewChannelAccountClaim): Promise<string | null> {
     if (!signsIn(input)) return null;
@@ -155,8 +157,7 @@ export class ChannelAccountStorage {
         .executeTakeFirst();
       if (last) {
         const token = linkClaimToken(input, last.created_at);
-        // Else `createClaim` made it: nobody can tell its token.
-        if (claimTokenHash(token) === last.id) return token;
+        return claimTokenHash(token) === last.id ? token : null;
       }
       return (await accounts.saveClaim(input, linkClaimToken(input, now), now))
         .id;

@@ -513,20 +513,23 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(tapped.status).toBe(200);
     expect((await followLink(claim!.id, claim!.org)).status).toBe(409);
 
-    // One the channels service opened isn't given again: only its hash is
-    // stored.
+    const minutesLater = () =>
+      sql`UPDATE channel_account_claims
+        SET created_at = created_at - interval '3 minutes'`.execute(
+        database.db,
+      );
+
+    // One the worker just asked for isn't ended: it goes on these links there.
     const opened = await openClaim(p.org_id);
+    expect(await send(connect())).toBeUndefined();
+    expect(await unspent(p.org_id, opened)).toBe(true);
+    await minutesLater();
     const next = await send(connect());
     expect(await unspent(p.org_id, next!.id)).toBe(true);
     expect(await unspent(p.org_id, opened)).toBe(false);
 
     // A later answer has its own, which ends the one before; two at once
     // share it.
-    const minutesLater = () =>
-      sql`UPDATE channel_account_claims
-        SET created_at = created_at - interval '3 minutes'`.execute(
-        database.db,
-      );
     await minutesLater();
     const later = await send(connect());
     expect(await unspent(p.org_id, later!.id)).toBe(true);
