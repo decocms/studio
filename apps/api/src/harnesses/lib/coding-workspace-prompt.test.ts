@@ -199,4 +199,20 @@ describe("buildCodingWorkspacePrompt", () => {
     expect(prompt).not.toContain("read_prompt");
     expect(prompt).not.toContain("todo_write");
   });
+
+  test("tells an Editor v8 project to push the section schema for its draft", () => {
+    const prompt = buildCodingWorkspacePrompt({
+      branch: "dev-abc123",
+      cwd: "/repo",
+      editorV8: true,
+    });
+    expect(prompt).toContain("npx deco schema push --draft dev-abc123");
+
+    expect(
+      buildCodingWorkspacePrompt({ cwd: "/repo", editorV8: true }),
+    ).toContain("npx deco schema push --draft <branch>");
+    expect(
+      buildCodingWorkspacePrompt({ branch: "dev-abc123", cwd: "/repo" }),
+    ).not.toContain("deco schema push");
+  });
 });

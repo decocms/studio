@@ -91,4 +91,8 @@ export const siteEditor = {
   "siteEditor.productionLocked.title": "Produção não pode ser editada aqui",
   "siteEditor.productionLocked.body":
     "As alterações são feitas em um draft e chegam ao site quando você o publica. Crie um novo draft para continuar editando.",
+  "siteEditor.codingSession.forbidden":
+    "O Site Editor não pode mostrar a prévia desta sessão de código: você precisa de permissão para mudar as configurações do site. Peça a um admin da organização.",
+  "siteEditor.codingSession.failed":
+    "O Site Editor não conseguiu trocar para a prévia desta sessão de código. Recarregue a página para tentar de novo.",
 } satisfies Record<keyof typeof siteEditorEn, string>;

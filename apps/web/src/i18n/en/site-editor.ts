@@ -92,4 +92,8 @@ export const siteEditor = {
   "siteEditor.productionLocked.title": "Production can't be edited here",
   "siteEditor.productionLocked.body":
     "Changes are made in a draft and reach your site when you publish it. Start a new draft to keep editing.",
+  "siteEditor.codingSession.forbidden":
+    "The Site Editor can't show this coding session's preview: you need permission to change the site's settings. Ask an organization admin.",
+  "siteEditor.codingSession.failed":
+    "The Site Editor couldn't switch to this coding session's preview. Reload the page to try again.",
 };
