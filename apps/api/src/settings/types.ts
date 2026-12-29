@@ -378,8 +378,8 @@ export interface Settings {
    *  projection for every store. See monitoring/order-forecast.ts. */
   timestralUrl: string | undefined;
   timestralToken: string | undefined;
-  /** OneDollarStats backend key — the legacy platform's pageview source
-   *  (pageviews do not live in the warehouse). Unset = pageviews render "—". */
+  /** OneDollarStats backend key, the legacy platform's tracker: the Audience tab
+   *  and A/B results of sites not on Deco Analytics. Unset = Deco Analytics only. */
   oneDollarStatsApiKey: string | undefined;
   /** Reports service internal API (the service historically named "Commerce
    *  Discovery" — REPORTS_INTERNAL_API_URL, with the legacy

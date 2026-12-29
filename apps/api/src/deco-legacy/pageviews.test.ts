@@ -57,8 +57,13 @@ describe("pageviewsByDayOrNull", () => {
     expect(await read()).toBeNull();
   });
 
-  it("is an empty map for a month with no pageviews", async () => {
+  it("is null when no tracker has a row for the period", async () => {
     warehouse(true, async () => []);
-    expect((await read())?.size).toBe(0);
+    expect(await read()).toBeNull();
+  });
+
+  it("keeps a day a tracker measured as zero", async () => {
+    warehouse(true, async () => [{ bucket: "2026-12-01", pageviews_total: 0 }]);
+    expect([...((await read()) ?? [])]).toEqual([["2026-12-01", 0]]);
   });
 });

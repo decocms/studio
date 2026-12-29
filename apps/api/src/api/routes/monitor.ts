@@ -301,7 +301,7 @@ export interface CdnSummary {
   status_4xx_count: number;
   status_5xx_count: number;
   unique_countries: number;
-  /** Pageviews over the range, from the view the invoice reads, so the tab can
+  /** Pageviews over the range, by the rule the invoice uses, so the tab can
    *  show the hybrid Requests/Pageview and Bandwidth/10k-Pageviews cards the old
    *  admin Monitor showed. */
   pageviews: number;
