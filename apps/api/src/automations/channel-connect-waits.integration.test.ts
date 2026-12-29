@@ -514,7 +514,7 @@ describe("a link sent in a channel conversation (real Postgres, real DBOS)", () 
       expect(await last.told()).toEqual([
         approved,
         last.turn(
-          `${event(no, `negado por ${by}`)}. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.`,
+          `${event(no, "negado")}. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.`,
         ),
       ]);
       expect(await first.notices("channelNoticeWorkflow")).toEqual([]);

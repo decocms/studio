@@ -191,10 +191,12 @@ export function connectedNotice(connectionId: string, name: string | null) {
 export function decidedNotice(
   request: Pick<PermissionRequestView, "id" | "status" | "decided_by">,
 ) {
+  const what = `[Evento externo] O pedido de permissão ${request.id}`;
+  if (request.status !== "approved") {
+    // Not by whom: any member can deny one, and chose the name they go by.
+    return `${what} foi negado. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.`;
+  }
   const name = noticeName(request.decided_by?.name ?? "");
   const by = name ? ` por ${name}` : "";
-  const what = `[Evento externo] O pedido de permissão ${request.id}`;
-  return request.status === "approved"
-    ? `${what} foi aprovado${by}. Continue de onde parou nesta conversa: pegue o acesso e termine o que foi pedido.`
-    : `${what} foi negado${by}. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.`;
+  return `${what} foi aprovado${by}. Continue de onde parou nesta conversa: pegue o acesso e termine o que foi pedido.`;
 }
