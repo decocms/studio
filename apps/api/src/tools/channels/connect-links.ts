@@ -14,7 +14,7 @@ import type { ConnectTarget } from "@/storage/channels";
 const CONNECT_WAIT_MS = 23 * 60 * 60_000;
 
 /** The actions that say something in a conversation. */
-const SPEAKS = new Set(["send_message", "bot_say"]);
+const SPEAKS = new Set(["send_message", "bot_say", "open_thread"]);
 
 /** A URL in a message, with nothing but a space or mark-up before it: one
  *  inside another URL is not a link. */

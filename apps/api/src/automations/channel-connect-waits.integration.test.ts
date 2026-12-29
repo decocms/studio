@@ -234,29 +234,33 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
       event_type: "message",
       params: JSON.stringify({ conversation: true, conversation_ids: [id] }),
     });
-    const placed = await segments.place(
-      {
-        native_threads: true,
-        follow_replies: true,
-        idle_gap_s: null,
-        scope: "conversation",
-      },
-      {
-        organizationId: env.orgId,
-        automationId: automation.id,
-        triggerId: trigger.id,
-        connectionId: channelId,
-        conversationId: id,
-        messageId: "m-1",
-        authorId: "u-1",
-        ts: new Date(),
-        threadId: null,
-        replyTo: null,
-        topLevelThreads: false,
-      },
-    );
-    if (!placed.placed) throw new Error(`not placed: ${placed.why}`);
-    const { segmentId } = placed;
+    /** Someone writes in the conversation: the segment it goes to. */
+    const write = async (messageId: string) => {
+      const placed = await segments.place(
+        {
+          native_threads: true,
+          follow_replies: true,
+          idle_gap_s: 45 * 60,
+          scope: "conversation",
+        },
+        {
+          organizationId: env.orgId,
+          automationId: automation.id,
+          triggerId: trigger.id,
+          connectionId: channelId,
+          conversationId: id,
+          messageId,
+          authorId: "u-1",
+          ts: new Date(),
+          threadId: null,
+          replyTo: null,
+          topLevelThreads: false,
+        },
+      );
+      if (!placed.placed) throw new Error(`not placed: ${placed.why}`);
+      return placed.segmentId;
+    };
+    const segmentId = await write("m-1");
     const threadId = await newThread();
     await segments.bindThread(segmentId, threadId);
 
@@ -315,7 +319,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
       ["system", "Be brief."],
       ["user", text],
     ];
-    return { automation, segmentId, say, notices, told, turn };
+    return { automation, segmentId, write, say, notices, told, turn };
   };
 
   it("once authorized, tells its thread once, and not the worker", async () => {
@@ -349,6 +353,23 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
     expect(await chat.notices()).toHaveLength(2);
     expect(await chat.told()).toEqual([...once, ...once]);
     expect(heard).toEqual([]);
+  }, 60_000);
+
+  it("keeps the conversation going, however long after its last message", async () => {
+    const chat = await conversation();
+    const hoursPass = () =>
+      sql`UPDATE channel_segments
+        SET last_message_at = now() - interval '3 hours'
+        WHERE id = ${chat.segmentId}`.execute(env.database.db);
+    await chat.say(connect("conn_slow"));
+    await hoursPass();
+    await announceConnected(env.orgId, "conn_slow");
+    await chat.notices();
+    expect(await chat.write("m-2")).toBe(chat.segmentId);
+
+    // Alone, the hours start another.
+    await hoursPass();
+    expect(await chat.write("m-3")).not.toBe(chat.segmentId);
   }, 60_000);
 
   it("for a WordPress or a repository, waits for the organization's next one, connected by that flow", async () => {
