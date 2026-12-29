@@ -441,6 +441,7 @@ export class SandboxDispatchClient {
      *
      * A task run is the other case: one headless loop, nobody watching, so it
      * stays checkout-only and its pod is dropped as soon as the run settles.
+     * `isPreviewWatched` decides, exceptions included.
      */
     interactive?: boolean;
   }) {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
 import { NO_PREVIEW_REASON, PREVIEW_NAVIGATE } from "./preview-navigate";
 import { chatToolContext } from "./test-helpers";
 
@@ -49,6 +50,37 @@ describe("preview_navigate", () => {
       expect(result).toEqual({ shown: false, reason: NO_PREVIEW_REASON });
       expect(PREVIEW_NAVIGATE.modelSummary?.(result)).toBe(NO_PREVIEW_REASON);
     }
+  });
+
+  it("says a built-in automation's run on a card has no preview", async () => {
+    const shown = async (isBuiltinRun: () => Promise<boolean>) => {
+      const ctx = runContext(withRepository);
+      const result = await PREVIEW_NAVIGATE.handler(
+        { path: "/products" },
+        chatToolContext({
+          ...ctx,
+          storage: {
+            ...ctx.storage,
+            threads: {
+              get: async (id: string) => ({
+                id,
+                virtual_mcp_id: "vmcp_1",
+                metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
+              }),
+            },
+            taskBoard: { isBuiltinRun },
+          },
+        }),
+      );
+      return result.shown;
+    };
+    expect(await shown(async () => true)).toBe(false);
+    expect(await shown(async () => false)).toBe(true);
+    expect(
+      await shown(async () => {
+        throw new Error("storage down");
+      }),
+    ).toBe(true);
   });
 
   it("reads the thread a run key is bound to before the request's own", async () => {
