@@ -665,6 +665,8 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
       author_name: "Ana",
     });
     await settle("completed");
+    // The two times are compared in whole milliseconds.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     await accountSays("o-2", "Bom dia! Troquei o título.");
 
     const first = await turn("m-1", "Quero ver", "o-1");
