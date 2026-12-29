@@ -12,7 +12,7 @@
 
 import { mapBounded } from "@decocms/shared/std";
 import { analyticsQuery, isAnalyticsConfigured } from "./clickhouse-analytics";
-import { dailyPageviews, toOneDollarHostname } from "./onedollarstats";
+import { pageviewsByDayOrNull } from "./pageviews";
 import { getDecoSupabaseConfig, supabaseGet } from "./supabase";
 import { retrieveSubscription } from "../billing/stripe-api";
 
@@ -101,13 +101,13 @@ interface UsageRow {
   egress_bytes: string | number;
 }
 
-/** Hosts fanned out to. Bounds both the `IN` list and the pageview requests. */
+/** Bounds the `IN` list of the shared-infra read. */
 const MAX_HOSTNAMES = 25;
 
 /**
  * Busiest distinct hosts across the whole selection. Deduped on purpose: two
  * sites can share an origin host, and counting that host's shared-infra traffic
- * (or its pageviews) twice would inflate the total.
+ * twice would inflate the total.
  */
 async function siteHostnames(
   siteSlugs: string[],
@@ -470,7 +470,7 @@ export async function getSiteInfraBilling(params: {
       ]);
       const [sharedRows, pageviews] = await Promise.all([
         sharedInfraUsageRows(hostnames, since, until),
-        dailyPageviews(hostnames.map(toOneDollarHostname), since, until),
+        pageviewsByDayOrNull(siteSlugs, since, until),
       ]);
       return {
         infra: aggregateUsage([...cdnRows, ...sharedRows]),

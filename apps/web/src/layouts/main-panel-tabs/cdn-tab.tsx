@@ -6,8 +6,8 @@
  * surface (previously embedded as an MCP-UI iframe). It mirrors that surface's
  * two sub-tabs:
  *   - Performance — CDN / edge facts (requests, pageviews, bandwidth, cache,
- *     status codes, top paths/countries) from the stats-lake `fact_usage_*` and
- *     `fact_analytics_*` views.
+ *     status codes, top paths/countries) from the stats-lake `fact_usage_*`
+ *     views, and pageviews from `view_site_pageviews_daily`.
  *   - Audience — pageviews / visitors / sessions and their breakdowns from
  *     `fact_analytics_daily_view` — the native replacement for the old admin's
  *     OneDollarStats widget.

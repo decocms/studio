@@ -141,6 +141,31 @@ describe("EXPERIMENT_RESULTS fallback to Deco Analytics", () => {
     }
   });
 
+  it("asks Deco Analytics when the legacy source answers only zeros", async () => {
+    const zeros = { ...legacyResults, visitors: { default: 0, variant: 0 } };
+    const legacySpy = spyOn(legacy, "queryExperimentResults").mockResolvedValue(
+      { status: "ok", results: zeros },
+    );
+    const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json(decoPayload),
+    );
+    try {
+      const out = await EXPERIMENT_RESULTS.handler(input, ctx as never);
+      expect(out.source).toBe("deco-analytics");
+      expect(out.results?.visitors).toEqual({ default: 10, variant: 0 });
+      // Without a configured experiment the legacy zeros still stand.
+      expect(
+        await EXPERIMENT_RESULTS.handler(
+          input,
+          withExperiment(async () => null),
+        ),
+      ).toMatchObject({ available: true, source: "legacy", results: zeros });
+    } finally {
+      legacySpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("answers from the legacy source with the saved goals and never asks Deco Analytics", async () => {
     const legacySpy = spyOn(legacy, "queryExperimentResults").mockResolvedValue(
       { status: "ok", results: legacyResults },

@@ -204,19 +204,28 @@ export const EXPERIMENT_RESULTS = defineTool({
       goalOnDash: statsGoal,
     });
 
-    if (outcome.status === "ok") {
-      return {
-        available: true,
-        reason: null,
-        analyticsSite: slug,
-        source: "legacy" as const,
-        results: { ...outcome.results, statsGoal },
-      };
+    const legacy =
+      outcome.status === "ok"
+        ? {
+            available: true,
+            reason: null,
+            analyticsSite: slug,
+            source: "legacy" as const,
+            results: { ...outcome.results, statsGoal },
+          }
+        : null;
+    // A backend that is down or no longer collecting still answers "ok", with
+    // zeros: only visitors prove it has the experiment.
+    if (
+      legacy &&
+      legacy.results.visitors.default + legacy.results.visitors.variant > 0
+    ) {
+      return legacy;
     }
 
-    const unavailable = {
+    const unavailable = legacy ?? {
       available: false,
-      reason: outcome.status,
+      reason: outcome.status === "ok" ? null : outcome.status,
       analyticsSite: slug,
       results: null,
     };
@@ -236,7 +245,12 @@ export const EXPERIMENT_RESULTS = defineTool({
         : {}),
     });
     if (deco === "failed") {
-      return { ...unavailable, reason: "load_failed" as const };
+      return {
+        available: false,
+        reason: "load_failed" as const,
+        analyticsSite: slug,
+        results: null,
+      };
     }
     return deco
       ? {
