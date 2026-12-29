@@ -15,9 +15,13 @@ const FILES = ["dex/prompt.md", "dex/whatsapp.md"];
 const fileUrl = (path: string) =>
   `"https://studio.decocms.com/api/decocms/fs/home/read?path=${encodeURIComponent(path)}"`;
 
+/** A group's id, and nothing else: `told` writes it in the instructions, and
+ *  another organization may have sent it (a shared connection). */
+const GROUP = /^[\d-]+@g\.us$/;
+
 /** Null outside a group. */
 export const whatsappDexGuide = (conversationId: string): DexGuide | null =>
-  conversationId.endsWith("@g.us") ? { files: FILES, told } : null;
+  GROUP.test(conversationId) ? { files: FILES, told } : null;
 
 const told: DexGuide["told"] = ({
   connectionId,
