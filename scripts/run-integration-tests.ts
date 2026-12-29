@@ -144,10 +144,12 @@ async function runFile(
   worker: number,
   cwd: string,
 ): Promise<{ ok: boolean; crashed: boolean; output: string }> {
-  // `2>&1` inside one shell keeps bun's stdout and stderr in order.
+  // `2>&1` inside one shell keeps bun's stdout and stderr in order. The
+  // per-test timeout is the unit tier's: with bun's default 5s, a busy CI
+  // machine fails tests that pass (TESTING.md).
   const absolute = resolve(file);
   const proc = Bun.spawn(
-    ["sh", "-c", 'exec bun test "$1" 2>&1', "sh", absolute],
+    ["sh", "-c", 'exec bun test --timeout=30000 "$1" 2>&1', "sh", absolute],
     {
       cwd,
       env: {
