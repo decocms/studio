@@ -104,6 +104,9 @@ export async function shareDmChannel(
     account: ChannelAccountRef;
     organizationId: string;
     issuerUserId: string;
+    /** What answers the chat, stored with a new channel or not at all: a
+     *  channel already there is never given it again. */
+    withChannel: (trx: Kysely<Database>, connectionId: string) => Promise<void>;
   },
 ): Promise<DmChannelResult> {
   const sourceId = process.env[DM_SOURCE_CONNECTION_ENV]?.trim();
@@ -184,14 +187,19 @@ export async function shareDmChannel(
   });
   const revoke = () => sql`DELETE FROM apikey WHERE id = ${key.id}`.execute(db);
   try {
-    const created = await channels.createVirtualConnection({
-      organizationId: input.organizationId,
-      source: source.source,
-      // One per origin, whatever key it holds: a second can't be stored.
-      externalId: virtualOriginExternalId(source.id),
-      createdBy: input.issuerUserId,
-      encryptedKey: await deps.vault.encrypt(key.key),
-      originId: source.id,
+    const encryptedKey = await deps.vault.encrypt(key.key);
+    const created = await db.transaction().execute(async (trx) => {
+      const channel = await new ChannelsStorage(trx).createVirtualConnection({
+        organizationId: input.organizationId,
+        source: source.source,
+        // One per origin, whatever key it holds: a second can't be stored.
+        externalId: virtualOriginExternalId(source.id),
+        createdBy: input.issuerUserId,
+        encryptedKey,
+        originId: source.id,
+      });
+      if (channel) await input.withChannel(trx, channel.id);
+      return channel;
     });
     if (!created) {
       await revoke();

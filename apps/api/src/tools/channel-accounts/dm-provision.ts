@@ -3,10 +3,12 @@
  * phone a user and an org (`provisionChannelAccount`), in `channelEvent`'s
  * `provision` step, between the policy and the offer: the offer then finds
  * the org's share of the chat and Dex's DM automation, and the first message
- * is answered.
+ * is answered. A later message gives the org back what answers it, when that
+ * is missing.
  */
 
 import { type Kysely, sql } from "kysely";
+import { dexUserId } from "@/auth/bot-role";
 import { isProvisionalUser } from "@/storage/channel-account-takeover";
 import {
   type ChannelAccountRef,
@@ -19,6 +21,7 @@ import type {
   ProvisionChannelAccountInput,
   ProvisionedChannelAccount,
 } from "./provision";
+import { placeProvisionedOrgPlan } from "./provisioned-plan";
 
 /** A phone's direct chat. A chat known only by its `@lid` has no phone. */
 const PHONE_CHAT = /^(\d+)@s\.whatsapp\.net$/;
@@ -101,11 +104,15 @@ export function provisionNeverPasses(err: unknown): boolean {
  * number's connection knows them (`channels.people`, else the message's
  * author name; else `provisionChannelAccount`'s default). A new org's DM
  * trigger is moved back to the founder's first message here, which it
- * would otherwise start too late for. An org made for the phone without its
- * chat (`provisionChannelAccount` only logs what stopped that) is given it
- * here: nothing else would, and nobody would answer there. Throws on the
- * first failure, a chat still missing included: the step tries again, and
- * what was provisioned is found mapped.
+ * would otherwise start too late for.
+ *
+ * An org already made for the phone is provisioned again when what answers
+ * its chat is missing (`answersItsChat`), and put on its plan if it has none:
+ * nothing else would, and nobody would answer there. Never a person's org.
+ *
+ * Goes through every founder, then throws what a retry may pass, a chat that
+ * failed to be shared included: the step tries again, and what was
+ * provisioned is found mapped.
  */
 export async function provisionDmFounders(
   deps: {
@@ -116,43 +123,62 @@ export async function provisionDmFounders(
   },
   founders: readonly DmFounder[],
 ): Promise<void> {
-  const accounts = new ChannelAccountStorage(deps.db);
-  const settled = async (founder: DmFounder) => {
+  const { db } = deps;
+  const dexId = await dexUserId(db);
+  const accounts = new ChannelAccountStorage(db);
+  const provision = async (founder: DmFounder) => {
     const account = await accounts.get(founder.account);
-    return account !== null && (await hasItsChat(deps.db, account, founder));
-  };
-  for (const founder of founders) {
-    if (await settled(founder)) continue;
+    if (account) {
+      const { userId, organizationId } = account;
+      if (!(await isProvisionalUser(db, userId, founder.account))) return;
+      if (dexId && (await answersItsChat(db, organizationId, founder, dexId))) {
+        // Not waited for: it asks the AI gateway, and the worker waits for
+        // this batch's answer. It never throws.
+        void placeProvisionedOrgPlan(organizationId, dexId);
+        return;
+      }
+    }
     const made = await deps.provision({
       ...founder.account,
-      accountName: (await nameOf(deps.db, founder)).slice(0, MAX_NAME),
+      accountName: (await nameOf(db, founder)).slice(0, MAX_NAME),
     });
     if (made.created) {
-      await startDmTriggersAt(deps.db, made.organizationId, founder);
+      await startDmTriggersAt(db, made.organizationId, founder);
     }
-    if (!(await settled(founder))) {
+    if (made.chatFailed) {
       throw new Error("A founder's chat was not shared with their org.");
     }
+  };
+  const failures: unknown[] = [];
+  for (const founder of founders) {
+    await provision(founder).catch((err) => failures.push(err));
+  }
+  if (failures.length > 0) {
+    throw failures.find((err) => !provisionNeverPasses(err)) ?? failures[0];
   }
 }
 
-/** Whether the phone's org shares its chat with the number. A person's org
- *  (one with a login) is never given it, so nothing is missing there. */
-async function hasItsChat(
+/** Whether the org has what answers the founder's chat with the number: the
+ *  channel, stored with its automation, and Dex as a member. */
+async function answersItsChat(
   db: Kysely<Database>,
-  account: { userId: string; organizationId: string },
+  organizationId: string,
   founder: DmFounder,
+  dexId: string,
 ): Promise<boolean> {
-  if (!(await isProvisionalUser(db, account.userId, founder.account))) {
-    return true;
-  }
   const chat = await db
     .selectFrom("channels.connections")
     .select("id")
-    .where("organization_id", "=", account.organizationId)
+    .where("organization_id", "=", organizationId)
     .where("virtual_origin_id", "=", founder.connectionId)
     .executeTakeFirst();
-  return chat !== undefined;
+  const dex = await db
+    .selectFrom("member")
+    .select("id")
+    .where("organizationId", "=", organizationId)
+    .where("userId", "=", dexId)
+    .executeTakeFirst();
+  return chat !== undefined && dex !== undefined;
 }
 
 async function nameOf(

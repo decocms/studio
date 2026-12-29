@@ -1138,6 +1138,8 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     const provisioned: ProvisionChannelAccountInput[] = [];
     /** What each next call throws, in order; past it, it provisions. */
     const failures: Error[] = [];
+    /** The same, for each next key of a chat's channel. */
+    const keyFailures: Error[] = [];
     setChannelEventRuntime({
       db: database.db,
       provisionAccount: async (input) => {
@@ -1150,7 +1152,13 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
             authApi: authOrganizationApi,
             dm: {
               vault: new CredentialVault("test"),
-              issuer: { createApiKey: (key) => auth.api.createApiKey(key) },
+              issuer: {
+                createApiKey: async (key) => {
+                  const failure = keyFailures.shift();
+                  if (failure) throw failure;
+                  return auth.api.createApiKey(key);
+                },
+              },
             },
           },
           input,
@@ -1199,8 +1207,11 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         VALUES ('mem_dex', 'user_dex', ${ORG}, 'bot', ${now})
       `.execute(database.db);
       failures.push(new Error("connection reset"));
+      // Then an org without the chat.
+      keyFailures.push(new Error("no keys now"));
       await ingest(connection.id, post, body(ana, message("m-2")));
       expect(provisioned.slice(1)).toEqual([
+        { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
         { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
         { channel: "whatsapp", accountId: phone, accountName: "Ana Souza" },
       ]);
@@ -1244,7 +1255,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         other.post,
         body(message("m-8", { conversation_id: "15550000004@s.whatsapp.net" })),
       );
-      expect(provisioned).toHaveLength(3);
+      expect(provisioned).toHaveLength(4);
 
       // Under a policy, only the phone it lets through is provisioned.
       await channels.setConnectionPolicy(ORG, connection.id, {
@@ -1258,9 +1269,79 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
           message("m-10", { conversation_id: "15550000006@s.whatsapp.net" }),
         ),
       );
-      expect(provisioned.slice(3).map((p) => p.accountId)).toEqual([
+      expect(provisioned.slice(4).map((p) => p.accountId)).toEqual([
         "15550000006",
       ]);
+    } finally {
+      setChannelEventRuntime({ db: database.db });
+      delete process.env[DM_SOURCE_CONNECTION_ENV];
+    }
+  }, 60_000);
+
+  it("a hand-over from a founder whose chat can't be shared is answered in time: the worker answers", async () => {
+    // Its own automation doesn't take direct chats.
+    const { connection, post } = await setup({ conversation_ids: ["group-1"] });
+    process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES ('mem_dex', 'user_dex', ${ORG}, 'bot', ${now})
+      ON CONFLICT DO NOTHING
+    `.execute(database.db);
+    let tries = 0;
+    setChannelEventRuntime({
+      db: database.db,
+      provisionAccount: (input) => {
+        tries++;
+        return provisionChannelAccount(
+          {
+            db: database.db,
+            authApi: authOrganizationApi,
+            dm: {
+              vault: new CredentialVault("test"),
+              issuer: {
+                createApiKey: () => Promise.reject(new Error("no keys")),
+              },
+            },
+          },
+          input,
+        );
+      },
+    });
+    const handOver = async (id: string) => {
+      const res = await post(
+        JSON.stringify({
+          events: [
+            {
+              type: "message.upsert",
+              message: {
+                id,
+                conversation_id: "15550000009@s.whatsapp.net",
+                ts: new Date().toISOString(),
+                text: "oi",
+                addressed: true,
+                handed_over: true,
+              },
+            },
+          ],
+        }),
+      );
+      return { status: res.status, body: await res.json() };
+    };
+    const untaken = { status: 200, body: { accepted: 1, handed: 0 } };
+    try {
+      // The number isn't linked, so its chats can't be shared: no retry.
+      expect(await handOver("m-1")).toEqual(untaken);
+      expect(tries).toBe(1);
+      // A failure that never passes, found out in three tries.
+      await channels.setSourceLink(ORG, connection.id, "user_1");
+      expect(await handOver("m-2")).toEqual(untaken);
+      expect(tries).toBe(4);
     } finally {
       setChannelEventRuntime({ db: database.db });
       delete process.env[DM_SOURCE_CONNECTION_ENV];

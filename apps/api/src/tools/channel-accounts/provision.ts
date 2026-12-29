@@ -46,6 +46,9 @@ export interface ProvisionedChannelAccount {
   organizationSlug: string;
   /** False when the account was already mapped before this call. */
   created: boolean;
+  /** Its direct chat's channel was not made, for a reason a later call may
+   *  get past (logged). */
+  chatFailed: boolean;
 }
 
 /** No verified Dex user on this deployment: nobody could answer in the org. */
@@ -105,9 +108,15 @@ export async function provisionChannelAccount(
   const { db, authApi, dm } = deps;
   const dexId = await dexUserId(db);
   if (!dexId) throw new DexUserMissingError();
+  let chatFailed = false;
   const shareDm = async (organizationId: string) => {
     if (dm) {
-      await addDmChannel({ ...dm, db }, input, organizationId, dexId);
+      chatFailed = !(await addDmChannel(
+        { ...dm, db },
+        input,
+        organizationId,
+        dexId,
+      ));
     }
   };
   const email = channelAccountEmail(input.channel, input.accountId);
@@ -128,6 +137,7 @@ export async function provisionChannelAccount(
         organizationId: existing.organizationId,
         organizationSlug: await slugOf(trx, existing.organizationId),
         created: false,
+        chatFailed,
       };
     }
 
@@ -157,6 +167,7 @@ export async function provisionChannelAccount(
       organizationId,
       organizationSlug: await slugOf(trx, organizationId),
       created: true,
+      chatFailed,
     };
   });
   if (
@@ -184,19 +195,28 @@ async function emailOf(
  * The direct chat's channel, and the automation that answers it there
  * (`ensureDmAutomation`, Dex's), are extra to the org:
  * whatever stops them is logged, and the account still gets its org now and
- * the channel on a later call.
+ * the channel on a later call. False when that call may get past it: a
+ * failure, not a number that can't be shared.
  */
 async function addDmChannel(
   deps: DmChannelDeps,
   account: ChannelAccountRef,
   organizationId: string,
   dexId: string,
-): Promise<void> {
+): Promise<boolean> {
+  const answer = async (trx: Kysely<Database>, connectionId: string) => {
+    const input = { organizationId, dexId, connectionId, account };
+    await ensureDmAutomation(trx, input);
+    await ensureMorningFollowUp(trx, input);
+  };
   try {
+    // Only with a new channel: a person's later choice (the automation
+    // removed) stands. Orgs that had one before are migration 308's.
     const result = await shareDmChannel(deps, {
       account,
       organizationId,
       issuerUserId: dexId,
+      withChannel: answer,
     });
     if (result.status === "added" || result.status === "skipped") {
       console.info(
@@ -210,46 +230,29 @@ async function addDmChannel(
         }),
       );
     }
-    // Only with the channel: a person's later choice (the automation
-    // removed) stands. Orgs that had it before are migration 308's. One an
-    // earlier release made on a channel already there is made Dex's now.
-    const channel =
-      result.status === "added" || result.status === "present"
-        ? result.connectionId
-        : undefined;
+    // One an earlier release made on a channel already there is made Dex's
+    // now. One transaction: it is never taken out without Dex's added in its
+    // place.
     const chat = dmConversationId(account);
-    // One transaction: an earlier one is never taken out without Dex's
-    // added in its place.
-    const replace = async (trx: Kysely<Database>, connectionId: string) => {
-      const earlier =
-        result.status === "present" && chat
-          ? await dropEarlierDmAutomation(trx, {
-              organizationId,
-              dexId,
-              connectionId,
-              chat,
-            })
-          : 0;
-      if (result.status !== "added" && earlier === 0) return null;
-      const input = { organizationId, dexId, connectionId, account };
-      const added = await ensureDmAutomation(trx, input);
-      await ensureMorningFollowUp(trx, input);
-      return added;
-    };
-    const automation = channel
-      ? await (deps.db.isTransaction
-          ? replace(deps.db, channel)
-          : deps.db.transaction().execute((trx) => replace(trx, channel)))
-      : null;
-    if (automation === "added") {
-      console.info(
-        JSON.stringify({
-          event: "channel_account_dm_automation_added",
-          channel: account.channel,
-          organizationId,
-        }),
-      );
+    if (result.status === "present" && result.connectionId && chat) {
+      const { connectionId } = result;
+      const replaced = await deps.db.transaction().execute(async (trx) => {
+        const input = { organizationId, dexId, connectionId, chat };
+        if ((await dropEarlierDmAutomation(trx, input)) === 0) return false;
+        await answer(trx, connectionId);
+        return true;
+      });
+      if (replaced) {
+        console.info(
+          JSON.stringify({
+            event: "channel_account_dm_automation_added",
+            channel: account.channel,
+            organizationId,
+          }),
+        );
+      }
     }
+    return true;
   } catch (err) {
     console.error(
       JSON.stringify({
@@ -259,6 +262,7 @@ async function addDmChannel(
         error: String(err).slice(0, 300),
       }),
     );
+    return false;
   }
 }
 
