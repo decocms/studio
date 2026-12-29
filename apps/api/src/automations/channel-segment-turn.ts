@@ -113,6 +113,7 @@ export interface ChannelSegmentTurnRuntime {
     | "finishTake"
     | "bindThread"
     | "claimTurn"
+    | "resumed"
     | "pendingSegments"
     | "conversationEventTriggers"
   >;
