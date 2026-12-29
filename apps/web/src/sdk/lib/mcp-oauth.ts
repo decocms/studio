@@ -27,6 +27,7 @@ import {
   MCP_OAUTH_CLIENT_NAME,
   OAUTH_CLIENT_METADATA_PATH,
 } from "@decocms/shared/oauth-client-metadata";
+import { isSameOriginPath } from "@/lib/same-origin-path";
 import { resolveStudioUrl } from "./studio-url";
 
 function getOAuthRedirectOrigin(): string {
@@ -84,13 +85,6 @@ export type OAuthWindowMode = "popup" | "tab" | "redirect";
 
 /** Where a redirect-mode flow waits while the page is at the provider. */
 const OAUTH_REDIRECT_STORAGE_KEY = "mcp:oauth:redirect:";
-
-/** Same path the router accepts after login: one leading slash, no scheme. */
-function isSameOriginPath(path: string): boolean {
-  return (
-    path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\")
-  );
-}
 
 /** What a redirect-mode flow keeps in localStorage until it comes back. */
 const redirectFlowSchema = z.object({

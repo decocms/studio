@@ -11,6 +11,7 @@ import {
   defaultAuthFormActions,
   type AuthFormActions,
 } from "@/components/auth-form-actions";
+import { sameOriginPath } from "@/lib/same-origin-path";
 import { useAuthConfig } from "@/providers/auth-config-provider";
 import { useT } from "@/i18n/use-t.ts";
 
@@ -42,15 +43,6 @@ export interface AuthEntryProps {
 
 class RetriableAutoLoginResponse {
   constructor(readonly response: Response) {}
-}
-
-export function safeRelativeRedirect(redirectTo: string): string {
-  // A leading "/\" resolves like "//" once a browser parses it as a URL.
-  return redirectTo.startsWith("/") &&
-    !redirectTo.startsWith("//") &&
-    !redirectTo.startsWith("/\\")
-    ? redirectTo
-    : "/";
 }
 
 /**
@@ -118,7 +110,7 @@ function AutoLogin({
         }
         if (!cancelled) {
           emitAuthEvent({ type: "succeeded", method: "local" });
-          window.location.href = safeRelativeRedirect(redirectTo);
+          window.location.href = sameOriginPath(redirectTo);
         }
       } catch (err) {
         if (!cancelled) {

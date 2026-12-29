@@ -2,6 +2,7 @@ import { AuthEntry, AuthWait } from "@/components/auth-entry";
 import { AuthSplitLayout } from "@/components/auth-split-layout";
 import { LegacyAdminWelcomeDialog } from "@/components/legacy-admin-welcome-dialog";
 import { authClient } from "@/lib/auth-client";
+import { sameOriginPath } from "@/lib/same-origin-path";
 import { captureSignupAttribution } from "@/lib/signup-attribution";
 import { Navigate, useSearch } from "@tanstack/react-router";
 
@@ -60,13 +61,7 @@ export default function LoginRoute() {
   // safe to call on every render — no effect needed.
   captureSignupAttribution({ src, ref });
 
-  // Prevent open redirect — a leading "/\" resolves like "//" in a browser.
-  const next =
-    rawNext.startsWith("/") &&
-    !rawNext.startsWith("//") &&
-    !rawNext.startsWith("/\\")
-      ? rawNext
-      : "/";
+  const next = sameOriginPath(rawNext);
 
   // Build OAuth authorize URL if this is an OAuth flow
   const oauthAuthorizeUrl = buildOAuthAuthorizeUrl({
