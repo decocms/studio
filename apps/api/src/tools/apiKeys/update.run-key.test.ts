@@ -21,7 +21,8 @@ async function savedMetadata(
           metadata: { ...stored, organization },
         }),
         update: async (data: { name?: string; metadata?: unknown }) => {
-          saved.push(data.metadata);
+          // As Better Auth stores it: a field set to undefined is left out.
+          saved.push(JSON.parse(JSON.stringify(data.metadata)));
           return {
             id: "key_1",
             name: data.name,
