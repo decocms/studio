@@ -1461,6 +1461,12 @@ export interface PermissionRequestTable {
     Date | null | undefined,
     Date | null
   >;
+  /** The channel conversation its link was sent to, told once it is decided. */
+  channel_segment_id: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   created_at: ColumnType<Date, Date | undefined, never>;
 }
 
