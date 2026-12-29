@@ -49,14 +49,15 @@ const MAX_MENTIONS = 100;
 
 /**
  * Where `channels/media/<channel>/<conversation>/<message>/<file>` files live
- * in the org's `home` volume. Segments are Studio's own encoding, so a `path`
- * can't name anything outside that folder.
+ * in the org's `home` volume, or a connection's own under its id in place of
+ * the channel. Segments are Studio's own encoding, so a `path` can't name
+ * anything outside that folder.
  */
 const mediaPath = z
   .string()
   .max(1000)
   .regex(
-    /^channels\/media\/[a-z0-9_-]{1,64}(?:\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*){3}$/,
+    /^channels\/media\/[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*){3}$/,
   );
 
 /** A person's picture, `channels/avatars/<channel>/<person>`, same encoding. */

@@ -30,7 +30,11 @@ import type {
   ChannelsStorage,
 } from "@/storage/channels";
 import { planEventFiles, removeMediaDirs } from "./channel-uploads";
-import { channelMediaDir, MEDIA_VOLUME } from "./hub-media";
+import {
+  MEDIA_VOLUME,
+  type MediaConnection,
+  messageMediaDirs,
+} from "./hub-media";
 
 /** Rows per connection per tick, conversations and messages together. */
 const HUB_BATCH = 1000;
@@ -362,14 +366,15 @@ function cutAt(batch: HubBatch, last: HubMessage): HubBatch {
  * folders to remove, the batch is cut after that many.
  */
 export async function resolveBatchFiles(
-  source: string,
+  connection: MediaConnection,
   batch: HubBatch,
   files: Pick<ForwarderFiles, "entryKinds"> | undefined,
   maxRemovals: number = MEDIA_REMOVALS_PER_TICK,
 ): Promise<{ batch: HubBatch; events: ChannelEvent[]; remove: string[] }> {
+  const { source } = connection;
   const events = toEvents(source, batch);
   if (!files) return { batch, events, remove: [] };
-  const plan = planEventFiles(source, events);
+  const plan = planEventFiles(connection, events);
   if (plan.paths.length === 0 && plan.removed.length === 0) {
     return { batch, events, remove: [] };
   }
@@ -384,17 +389,21 @@ export async function resolveBatchFiles(
   const lastDir = remove.length > maxRemovals ? remove[maxRemovals - 1] : null;
   const last =
     lastDir &&
-    batch.messages.find(
-      (m) =>
-        channelMediaDir(source, m.conversation_external_id, m.external_id) ===
-        lastDir,
+    batch.messages.find((m) =>
+      messageMediaDirs(
+        connection,
+        m.conversation_external_id,
+        m.external_id,
+      ).includes(lastDir),
     );
   if (!last) return { batch, events: plan.locate(live), remove };
   const cut = cutAt(batch, last);
+  const kept = planEventFiles(connection, toEvents(source, cut));
   return {
     batch: cut,
-    events: planEventFiles(source, toEvents(source, cut)).locate(live),
-    remove: remove.slice(0, maxRemovals),
+    events: kept.locate(live),
+    // Both folders of the last message, when it has two.
+    remove: remove.filter((dir) => kept.removed.includes(dir)),
   };
 }
 
@@ -423,7 +432,7 @@ export async function forwardConnection(
     const account = await readHubAccount(source, hubConnectionId);
     if (account) await storage.recordSourceAccount(connection.id, account);
     const { batch, events, remove } = await resolveBatchFiles(
-      connection.source,
+      connection,
       await readHub(
         source,
         hubConnectionId,
