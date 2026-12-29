@@ -9,7 +9,11 @@
 
 import { z } from "zod";
 import type { OrgFsUploadGrant } from "@/file-storage/upload-grant";
-import type { ChannelAttachment, ChannelEvent } from "@/storage/channels";
+import type {
+  ChannelAttachment,
+  ChannelEvent,
+  MessageFiles,
+} from "@/storage/channels";
 import {
   AVATAR_ACTOR,
   AVATAR_MAX_BYTES,
@@ -18,6 +22,7 @@ import {
 } from "./hub-avatars";
 import {
   channelMediaDir,
+  connectionMediaDir,
   MEDIA_ACTOR,
   MEDIA_MAX_BYTES,
   MEDIA_VOLUME,
@@ -72,30 +77,23 @@ function mediaFileName(
 }
 
 /**
- * The paths an attachment of a message may have, in each of the message's
- * folders: the one its own name and type give, the one its type alone gives
- * (a worker leaves the name out of the grant to keep two files of one name
- * apart), and the one `mediaFileNames` gives it among the message's other
- * files.
+ * The paths an attachment of a message may have in `dir`: the one its own
+ * name and type give, the one its type alone gives (a worker leaves the name
+ * out of the grant to keep two files of one name apart), and the one
+ * `mediaFileNames` gives it among the message's other files.
  */
 function mediaPaths(
-  connection: MediaConnection,
-  message: { id: string; conversation_id: string },
+  dir: string | null,
   attachments: ChannelAttachment[],
   position: number,
 ): string[] {
   const file = attachments[position];
-  if (!file) return [];
-  const names = [
+  if (!dir || !file) return [];
+  return [
     mediaFileName(file, position),
     mediaFileName({ type: file.type }, position),
     mediaFileNames(attachments)[position],
-  ];
-  return messageMediaDirs(
-    connection,
-    message.conversation_id,
-    message.id,
-  ).flatMap((dir) => names.flatMap((name) => (name ? [`${dir}/${name}`] : [])));
+  ].flatMap((name) => (name ? [`${dir}/${name}`] : []));
 }
 
 /**
@@ -127,9 +125,9 @@ type UploadPlan =
   | { ok: true; grant: Omit<OrgFsUploadGrant, "organizationId"> }
   | { ok: false; status: 400 | 413; error: string };
 
-/** The one file a worker of a `source` connection may upload for `request`. */
+/** The one file a connection's worker may upload for `request`. */
 export function planChannelUpload(
-  source: string,
+  connection: MediaConnection,
   request: ChannelUploadRequest,
   now: number = Date.now(),
 ): UploadPlan {
@@ -152,9 +150,13 @@ export function planChannelUpload(
   }
   const dir = avatar
     ? null
-    : channelMediaDir(source, request.conversation_id, request.message_id);
+    : connectionMediaDir(
+        connection.id,
+        request.conversation_id,
+        request.message_id,
+      );
   const path = avatar
-    ? channelAvatarPath(source, request.person_id)
+    ? channelAvatarPath(connection.source, request.person_id)
     : dir && `${dir}/${mediaFileName(request, request.position)}`;
   if (!path) {
     return {
@@ -294,23 +296,67 @@ interface ResolvedFiles {
 
 export type FileIssue = { path: (string | number)[]; message: string };
 
+/** A message, as its channel names it. */
+interface MessageRef {
+  conversationId: string;
+  messageId: string;
+}
+
+/**
+ * Every folder with files of a message that keeps none: this connection's,
+ * the channel's others in a conversation they hold in common, the one they
+ * shared, and wherever else its files are (under a connection deleted since).
+ * Not one where another connection's message has a file.
+ */
+function goneMediaDirs(
+  connection: MediaConnection,
+  { conversationId, messageId }: MessageRef,
+  { connections, inCommon, files }: MessageFiles,
+): string[] {
+  const holders = inCommon.has(conversationId) ? connections : [];
+  const dirs = [
+    ...[connection.id, ...holders].map((id) =>
+      connectionMediaDir(id, conversationId, messageId),
+    ),
+    channelMediaDir(connection.source, conversationId, messageId),
+    ...files.flatMap((f) =>
+      f.own && f.conversationId === conversationId && f.messageId === messageId
+        ? [f.path.slice(0, f.path.lastIndexOf("/"))]
+        : [],
+    ),
+  ];
+  return dirs.filter(
+    (dir): dir is string =>
+      dir !== null &&
+      !files.some((f) => !f.own && f.path.startsWith(`${dir}/`)),
+  );
+}
+
 /**
  * Checks every file path a batch of events names against the one Studio
  * builds for that connection, and marks each attachment by whether its file
  * is there (`exist`: one lookup for the batch). A path that isn't Studio's
  * own fails the batch; a file not uploaded yet leaves its attachment
  * `pending`. A withheld message keeps no file.
+ *
+ * A path in the folder the channel's connections shared is still taken, for
+ * the files stored there, unless only another connection's message has it.
+ * `filesOf` tells whose it is, and where else a message that keeps no file
+ * has some; it isn't asked for a batch with neither.
  */
 export async function resolveEventFiles(
   connection: MediaConnection,
   events: ChannelEvent[],
   exist: (volume: string, paths: string[]) => Promise<Set<string>>,
+  filesOf: (messages: MessageRef[]) => Promise<MessageFiles>,
 ): Promise<
   { ok: true; files: ResolvedFiles } | { ok: false; issues: FileIssue[] }
 > {
   const issues: FileIssue[] = [];
   const named = new Set<string>();
   const removed = new Set<string>();
+  const gone: MessageRef[] = [];
+  const shared: { message: MessageRef; path: string; issue: FileIssue }[] = [];
   events.forEach((event, at) => {
     if (event.type === "person.upsert") {
       const path = event.person.avatar_path;
@@ -326,29 +372,49 @@ export async function resolveEventFiles(
       return;
     }
     if (event.type === "conversation.upsert") return;
+    const { id: messageId, conversation_id: conversationId } = event.message;
+    const message = { conversationId, messageId };
     if (event.type === "message.delete" || isWithheld(event.message.raw)) {
-      for (const dir of removedMediaDirs(connection, event)) removed.add(dir);
+      gone.push(message);
       return;
     }
-    const { message } = event;
-    const attachments = message.attachments ?? [];
-    attachments.forEach((attachment, position) => {
-      if (attachment.path === undefined) return;
-      if (
-        !mediaPaths(connection, message, attachments, position).includes(
-          attachment.path,
-        )
-      ) {
-        issues.push({
-          path: ["events", at, "message", "attachments", position, "path"],
-          message:
-            "Not the path an upload grant returns for this connection, conversation, message and attachment",
-        });
+    const own = connectionMediaDir(connection.id, conversationId, messageId);
+    const common = channelMediaDir(
+      connection.source,
+      conversationId,
+      messageId,
+    );
+    const attachments = event.message.attachments ?? [];
+    attachments.forEach(({ path }, position) => {
+      if (path === undefined) return;
+      named.add(path);
+      if (mediaPaths(own, attachments, position).includes(path)) return;
+      const issue = {
+        path: ["events", at, "message", "attachments", position, "path"],
+        message:
+          "Not the path an upload grant returns for this connection, conversation, message and attachment",
+      };
+      if (mediaPaths(common, attachments, position).includes(path)) {
+        shared.push({ message, path, issue });
+      } else {
+        issues.push(issue);
       }
-      named.add(attachment.path);
     });
   });
   if (issues.length > 0) return { ok: false, issues };
+  if (gone.length > 0 || shared.length > 0) {
+    const held = await filesOf([...gone, ...shared.map((s) => s.message)]);
+    for (const { path, issue } of shared) {
+      const having = held.files.filter((f) => f.path === path);
+      if (having.length > 0 && !having.some((f) => f.own)) issues.push(issue);
+    }
+    if (issues.length > 0) return { ok: false, issues };
+    for (const message of gone) {
+      for (const dir of goneMediaDirs(connection, message, held)) {
+        removed.add(dir);
+      }
+    }
+  }
 
   // Media and pictures share a volume, so one lookup tells both.
   const live =

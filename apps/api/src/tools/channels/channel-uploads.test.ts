@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { type ChannelEvent, ChannelEventSchema } from "@/storage/channels";
+import {
+  type ChannelEvent,
+  ChannelEventSchema,
+  type MessageFiles,
+} from "@/storage/channels";
 import {
   ChannelUploadRequestSchema,
   planChannelUpload,
@@ -9,13 +13,18 @@ import {
 } from "./channel-uploads";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
-const DIR = "channels/media/whatsapp/g1~40g.us/m1";
-/** The connection the events come through, and its own folder of that message. */
+/** The connection the events come through, and its own folder of message m1. */
 const WHATSAPP = { id: "chan_Aa1", source: "whatsapp" };
 const OWN = "channels/media/chan_Aa1/g1~40g.us/m1";
+/** The folder of that message all the channel's connections used to share. */
+const DIR = "channels/media/whatsapp/g1~40g.us/m1";
 
 const plan = (source: string, body: unknown) =>
-  planChannelUpload(source, ChannelUploadRequestSchema.parse(body), NOW);
+  planChannelUpload(
+    { id: WHATSAPP.id, source },
+    ChannelUploadRequestSchema.parse(body),
+    NOW,
+  );
 
 const attachment = (extra: Record<string, unknown> = {}) => ({
   kind: "attachment",
@@ -63,22 +72,22 @@ describe("the upload request", () => {
 });
 
 describe("planChannelUpload", () => {
-  test("an attachment's path is the connection's channel, the conversation, the message and a safe name", () => {
+  test("an attachment's path is the connection, the conversation, the message and a safe name", () => {
     expect(pathOf("whatsapp", attachment({ type: "image/jpeg" }))).toBe(
-      `${DIR}/0.jpg`,
+      `${OWN}/0.jpg`,
     );
     expect(
       pathOf(
         "whatsapp",
         attachment({ name: "Q3 numbers.pdf", type: "application/pdf" }),
       ),
-    ).toBe(`${DIR}/Q3~20numbers.pdf`);
+    ).toBe(`${OWN}/Q3~20numbers.pdf`);
     expect(
       pathOf("whatsapp", attachment({ type: "audio/ogg", position: 2 })),
-    ).toBe(`${DIR}/2.ogg`);
+    ).toBe(`${OWN}/2.ogg`);
     // A name the read route would serve as a page never keeps its extension.
     expect(pathOf("whatsapp", attachment({ name: "x.html" }))).toBe(
-      `${DIR}/x.html.bin`,
+      `${OWN}/x.html.bin`,
     );
   });
 
@@ -92,7 +101,7 @@ describe("planChannelUpload", () => {
       }),
     );
     expect(escaped).toBe(
-      "channels/media/slack/~2E.~2F..~2Fusers~2Fsomeone/~2E./secret.md.bin",
+      "channels/media/chan_Aa1/~2E.~2F..~2Fusers~2Fsomeone/~2E./secret.md.bin",
     );
   });
 
@@ -101,7 +110,7 @@ describe("planChannelUpload", () => {
       ok: true,
       grant: {
         volume: "home",
-        path: `${DIR}/0.png`,
+        path: `${OWN}/0.png`,
         userId: "system:channels-media",
         maxBytes: 25 * 1024 * 1024,
         typeFrom: "name",
@@ -158,15 +167,13 @@ describe("planChannelUpload", () => {
     ).toBe(true);
   });
 
-  test("a connection whose channel can't be a folder gets no grant", () => {
-    expect(plan("Not A Channel", attachment())).toMatchObject({
-      ok: false,
-      status: 400,
-    });
-    expect(plan("../home", { kind: "avatar", person_id: "p1" })).toMatchObject({
-      ok: false,
-      status: 400,
-    });
+  test("a connection whose channel can't be a folder gets no grant for a picture", () => {
+    for (const source of ["Not A Channel", "../home"]) {
+      expect(plan(source, { kind: "avatar", person_id: "p1" })).toMatchObject({
+        ok: false,
+        status: 400,
+      });
+    }
   });
 });
 
@@ -197,27 +204,47 @@ describe("resolveEventFiles", () => {
       },
     };
   };
+  /** A file message `messageId` has: this connection's, or another's. */
+  const file = (path: string, own: boolean, messageId = "m1") => ({
+    conversationId: "g1@g.us",
+    messageId,
+    path,
+    own,
+  });
+  /** `held`: where the messages' files are. */
   const resolve = async (
     source: string,
     list: unknown[],
     stored: string[] = [],
+    held: Partial<MessageFiles> = {},
   ) => {
     const home = volume(stored);
+    const lookups: { conversationId: string; messageId: string }[][] = [];
     return {
       ...(await resolveEventFiles(
         { id: WHATSAPP.id, source },
         events(list),
         home.exist,
+        async (messages) => {
+          lookups.push(messages);
+          return {
+            connections: [WHATSAPP.id],
+            inCommon: new Set<string>(),
+            files: [],
+            ...held,
+          };
+        },
       )),
       asked: home.asked,
+      lookups,
     };
   };
   const attachmentsOf = (event: ChannelEvent | undefined) =>
     event?.type === "message.upsert" ? event.message.attachments : undefined;
 
   test("takes the path a grant returned and marks the file as there or still to come", async () => {
-    const jpg = `${DIR}/0.jpg`;
-    const pdf = `${DIR}/report.pdf`;
+    const jpg = `${OWN}/0.jpg`;
+    const pdf = `${OWN}/report.pdf`;
     const batch = [
       message([
         { type: "image/jpeg", path: jpg },
@@ -243,24 +270,29 @@ describe("resolveEventFiles", () => {
       { name: "elsewhere.png", url: "https://files.example/elsewhere.png" },
     ]);
     expect(resolved.files).toMatchObject({ copied: 1, pending: 1 });
-    // One lookup for the whole batch.
+    // One lookup for the whole batch, and none about the shared folder.
     expect(resolved.asked).toEqual([["home", jpg, pdf]]);
+    expect(resolved.lookups).toEqual([]);
   });
 
   test("a path is what a grant for that attachment returns, by name or by position", async () => {
     const named = { name: "a.pdf", type: "application/pdf" };
-    for (const [position, path] of [
-      [0, `${DIR}/a.pdf`],
-      [0, `${DIR}/0.pdf`],
-      [1, `${DIR}/a.pdf`],
-      [1, `${DIR}/1.pdf`],
+    for (const [position, name] of [
+      [0, "a.pdf"],
+      [0, "0.pdf"],
+      [1, "a.pdf"],
+      [1, "1.pdf"],
       // Two files of one name, as `mediaFileNames` keeps them apart.
-      [1, `${DIR}/1-a.pdf`],
+      [1, "1-a.pdf"],
     ] as const) {
-      const attachments = [named, named].map((a, i) =>
-        i === position ? { ...a, path } : a,
-      );
-      expect((await resolve("whatsapp", [message(attachments)])).ok).toBe(true);
+      for (const dir of [OWN, DIR]) {
+        const attachments = [named, named].map((a, i) =>
+          i === position ? { ...a, path: `${dir}/${name}` } : a,
+        );
+        expect((await resolve("whatsapp", [message(attachments)])).ok).toBe(
+          true,
+        );
+      }
     }
   });
 
@@ -289,29 +321,123 @@ describe("resolveEventFiles", () => {
         ok: false,
         issues: [{ path: ["events", 1, "message", "attachments", 0, "path"] }],
       });
-      // Refused before the org's files are asked anything.
+      // Refused before anything is looked up.
       expect(resolved.asked).toEqual([]);
+      expect(resolved.lookups).toEqual([]);
     }
   });
 
-  test("takes a file in the connection's own folder as one in the channel's", async () => {
-    const path = `${OWN}/0.jpg`;
-    const list = [message([{ type: "image/jpeg", path }])];
-    const early = await resolve("whatsapp", list);
-    const there = await resolve("whatsapp", list, [path]);
-    for (const [resolved, status] of [
-      [early, "pending"],
-      [there, "copied"],
-    ] as const) {
+  test("takes a path in the folder the channel shared, unless only another connection's message has it", async () => {
+    const path = `${DIR}/0.jpg`;
+    const list = [
+      { type: "person.upsert", person: { id: "p1" } },
+      message([{ type: "image/jpeg", path }]),
+    ];
+    // Stored on this connection's message, on both, or on none yet (granted
+    // by the previous release, still on its way).
+    for (const files of [
+      [file(path, true)],
+      [file(path, false), file(path, true)],
+      [],
+    ]) {
+      const resolved = await resolve("whatsapp", list, [path], { files });
       if (!resolved.ok) throw new Error("expected the batch to pass");
-      expect(attachmentsOf(resolved.files.events[0])).toEqual([
+      expect(attachmentsOf(resolved.files.events[1])).toEqual([
         {
           type: "image/jpeg",
           path,
-          media: { status, conversation_id: "g1@g.us", message_id: "m1" },
+          media: {
+            status: "copied",
+            conversation_id: "g1@g.us",
+            message_id: "m1",
+          },
         },
       ]);
+      expect(resolved.lookups).toEqual([
+        [{ conversationId: "g1@g.us", messageId: "m1" }],
+      ]);
     }
+    const foreign = await resolve("whatsapp", list, [path], {
+      files: [file(path, false)],
+    });
+    expect(foreign).toMatchObject({
+      ok: false,
+      issues: [{ path: ["events", 1, "message", "attachments", 0, "path"] }],
+    });
+    expect(foreign.asked).toEqual([]);
+  });
+
+  test("a deleted message leaves the shared folder when another connection's has a file there", async () => {
+    const list = ["m1", "m2"].map((id) => ({
+      type: "message.delete",
+      message: { id, conversation_id: "g1@g.us" },
+    }));
+    const resolved = await resolve("whatsapp", list, [], {
+      connections: [WHATSAPP.id, "chan_Bb2"],
+      files: [
+        file(`${DIR}/0.jpg`, true),
+        file("channels/media/whatsapp/g1~40g.us/m2/0.jpg", true, "m2"),
+        file(`${DIR}/1.jpg`, false),
+        file("channels/media/chan_Bb2/g1~40g.us/m2/0.jpg", false, "m2"),
+      ],
+    });
+    if (!resolved.ok) throw new Error("expected the batch to pass");
+    expect(new Set(resolved.files.removed)).toEqual(
+      new Set([
+        OWN,
+        "channels/media/chan_Aa1/g1~40g.us/m2",
+        "channels/media/whatsapp/g1~40g.us/m2",
+      ]),
+    );
+    expect(resolved.lookups).toEqual([
+      [
+        { conversationId: "g1@g.us", messageId: "m1" },
+        { conversationId: "g1@g.us", messageId: "m2" },
+      ],
+    ]);
+  });
+
+  test("a message the connections hold in common keeps no file in any one's folder, nor in one of a connection deleted since", async () => {
+    const dir = (connection: string, id: string) =>
+      `channels/media/${connection}/g1~40g.us/${id}`;
+    const resolved = await resolve(
+      "whatsapp",
+      [
+        {
+          type: "message.delete",
+          message: { id: "m1", conversation_id: "g1@g.us" },
+        },
+        message([], { id: "m2", raw: { withheld: true } }),
+        {
+          type: "message.delete",
+          message: { id: "m1", conversation_id: "p1@s.whatsapp.net" },
+        },
+      ],
+      [],
+      {
+        connections: [WHATSAPP.id, "chan_Bb2"],
+        inCommon: new Set(["g1@g.us"]),
+        files: [
+          file(`${dir("chan_Bb2", "m1")}/0.jpg`, true),
+          file(`${dir("chan_Cc3", "m2")}/0.jpg`, true, "m2"),
+        ],
+      },
+    );
+    if (!resolved.ok) throw new Error("expected the batch to pass");
+    expect(new Set(resolved.files.removed)).toEqual(
+      new Set([
+        OWN,
+        DIR,
+        dir("chan_Bb2", "m1"),
+        dir(WHATSAPP.id, "m2"),
+        dir("whatsapp", "m2"),
+        dir("chan_Bb2", "m2"),
+        dir("chan_Cc3", "m2"),
+        // Its own chat with that person is no one else's.
+        `channels/media/${WHATSAPP.id}/p1~40s.whatsapp.net/m1`,
+        "channels/media/whatsapp/p1~40s.whatsapp.net/m1",
+      ]),
+    );
   });
 
   test("the schema already refuses a path outside the media folder", () => {
@@ -393,12 +519,14 @@ describe("resolveEventFiles", () => {
       [path],
     );
     if (!resolved.ok) throw new Error("expected the batch to pass");
-    expect(resolved.files.removed).toEqual([
-      OWN,
-      DIR,
-      "channels/media/chan_Aa1/g1~40g.us/m2",
-      "channels/media/whatsapp/g1~40g.us/m2",
-    ]);
+    expect(new Set(resolved.files.removed)).toEqual(
+      new Set([
+        OWN,
+        DIR,
+        "channels/media/chan_Aa1/g1~40g.us/m2",
+        "channels/media/whatsapp/g1~40g.us/m2",
+      ]),
+    );
     expect(attachmentsOf(resolved.files.events[0])).toEqual([
       { type: "image/jpeg" },
     ]);

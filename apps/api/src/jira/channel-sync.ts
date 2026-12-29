@@ -73,6 +73,7 @@ export interface JiraSyncDeps extends JiraChannelDeps {
     ChannelsStorage,
     | "ingest"
     | "recordAvatarPaths"
+    | "messageFiles"
     | "listConversationRaws"
     | "findMessages"
     | "messageWrittenAt"

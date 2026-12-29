@@ -51,6 +51,7 @@ export interface JiraChannelDeps {
     ChannelsStorage,
     | "ingest"
     | "recordAvatarPaths"
+    | "messageFiles"
     | "listConversationRaws"
     | "findMessages"
     | "connectionAccounts"

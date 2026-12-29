@@ -560,7 +560,9 @@ describe("Jira channel bulk reads (real Postgres)", () => {
       const path = String(png?.path);
       expect(png).toMatchObject({
         name: "screen.png",
-        path: expect.stringMatching(/^channels\/media\/jira\/.+\/screen\.png$/),
+        path: expect.stringMatching(
+          new RegExp(`^channels/media/${connectionId}/.+/screen\\.png$`),
+        ),
         media: {
           status: "copied",
           conversation_id: "board:42",

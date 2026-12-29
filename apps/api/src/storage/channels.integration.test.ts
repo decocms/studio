@@ -568,19 +568,19 @@ describe("ChannelsStorage", () => {
       }
     });
 
-    test("an attachment that names its own path or state replaces the stored one", async () => {
+    test("an attachment that names its own path or state replaces the stored one, unless its file is still to come and the stored one's is there", async () => {
       const moved = "channels/media/whatsapp/chat-1/m-1/a.png";
       const pending = { ...media, status: "pending" };
       const atSource = { ...media, status: "at_source" };
-      expect(
-        await after(stored, {
-          attachments: [
-            { name: "a.png", type: "image/png", path: moved, media: pending },
-          ],
-        }),
-      ).toEqual([
-        { name: "a.png", type: "image/png", path: moved, media: pending },
+      const file = { name: "a.png", type: "image/png" };
+      const coming = [{ ...file, path: moved, media: pending }];
+      expect(await after(stored, { attachments: coming })).toEqual([
+        { ...file, path, media },
       ]);
+      expect(await after(coming, { attachments: coming })).toEqual(coming);
+      const there = [{ ...file, path: moved, media }];
+      expect(await after(stored, { attachments: there })).toEqual(there);
+      expect(await after(coming, { attachments: there })).toEqual(there);
       expect(
         await after(stored, {
           attachments: [{ name: "a.png", type: "image/png", media: atSource }],
@@ -625,6 +625,93 @@ describe("ChannelsStorage", () => {
       expect(rows[0]?.attachments).toEqual([
         { name: "a.png", type: "image/png" },
       ]);
+    });
+  });
+
+  test("messageFiles tells whose each file is; a group's is every connection's", async () => {
+    // Organizations of its own: other tests' connections would be there too.
+    const org = "org_channels_files";
+    const elsewhere = "org_channels_files_other";
+    for (const id of [org, elsewhere]) {
+      await sql`
+        INSERT INTO "organization" (id, name, slug, "createdAt")
+        VALUES (${id}, ${id}, ${id}, ${new Date().toISOString()})
+      `.execute(database.db);
+    }
+    const connected = async (organizationId: string) => ({
+      id: (await connect(organizationId)).connection.id,
+      source: "whatsapp",
+      organizationId,
+    });
+    const mine = await connected(org);
+    const sibling = await connected(org);
+    const foreign = await connected(elsewhere);
+    const at = (owner: string, id: string, name: string) =>
+      `channels/media/${owner}/chat-1/${id}/${name}`;
+    const store = (
+      connection: { id: string; organizationId: string },
+      id: string,
+      paths: string[],
+      chat = "chat-1",
+    ) =>
+      channels.ingest(connection.organizationId, connection.id, [
+        message(chat, id, "2026-01-01T10:00:00.000Z", {
+          attachments: [
+            { type: "audio/ogg" },
+            ...paths.map((path) => ({ path })),
+          ],
+        }),
+      ]);
+    const remove = (connection: { id: string; organizationId: string }) =>
+      channels.ingest(connection.organizationId, connection.id, [
+        {
+          type: "message.delete",
+          message: { id: "m-1", conversation_id: "chat-1" },
+        },
+      ]);
+    await store(mine, "m-1", [
+      at("whatsapp", "m-1", "0.png"),
+      at(mine.id, "m-1", "1.png"),
+    ]);
+    await store(sibling, "m-1", [at("whatsapp", "m-1", "0.png")]);
+    await store(sibling, "m-2", [at("whatsapp", "m-2", "0.png")]);
+    await store(foreign, "m-1", [at("whatsapp", "m-1", "9.png")]);
+    const heldOf = async (chat: string, ...ids: string[]) => {
+      const { connections, inCommon, files } = await channels.messageFiles(
+        mine,
+        ids.map((messageId) => ({ conversationId: chat, messageId })),
+      );
+      expect(connections.sort()).toEqual([mine.id, sibling.id].sort());
+      return {
+        inCommon: [...inCommon],
+        files: files
+          .map((f) => [f.messageId, f.path, f.own ? "own" : "other"].join(" "))
+          .sort(),
+      };
+    };
+    expect(await heldOf("chat-1", "m-1", "m-3")).toEqual({
+      inCommon: [],
+      files: [
+        `m-1 ${at("whatsapp", "m-1", "0.png")} other`,
+        `m-1 ${at("whatsapp", "m-1", "0.png")} own`,
+        `m-1 ${at(mine.id, "m-1", "1.png")} own`,
+      ].sort(),
+    });
+    // A deleted message has no file.
+    await remove(sibling);
+    expect((await heldOf("chat-1", "m-1")).files).toHaveLength(2);
+
+    const path = `channels/media/${sibling.id}/group-1/m-1/0.png`;
+    await channels.ingest(org, sibling.id, [
+      {
+        type: "conversation.upsert",
+        conversation: { id: "group-1", kind: "group" },
+      },
+    ]);
+    await store(sibling, "m-1", [path], "group-1");
+    expect(await heldOf("group-1", "m-1")).toEqual({
+      inCommon: ["group-1"],
+      files: [`m-1 ${path} own`],
     });
   });
 

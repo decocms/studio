@@ -38,6 +38,7 @@ import {
   resolveEventFiles,
 } from "./channel-uploads";
 import { AVATAR_RECHECK_MS } from "./hub-avatars";
+import { MEDIA_VOLUME } from "./hub-media";
 import { removeSharedMedia } from "./shared-media";
 
 /** `restore` is for Studio's own sources only: a worker's copies of a
@@ -75,9 +76,12 @@ const STORE_CHUNK = 500;
 
 export interface ChannelIngestDeps {
   db: Kysely<Database>;
-  channels: Pick<ChannelsStorage, "ingest" | "recordAvatarPaths">;
+  channels: Pick<
+    ChannelsStorage,
+    "ingest" | "recordAvatarPaths" | "messageFiles"
+  >;
   /** The org's files; null without object storage: none is found or removed. */
-  orgFs: Pick<OrgFs, "filesExist" | "delete"> | null;
+  orgFs: Pick<OrgFs, "filesExist" | "entryKinds" | "delete"> | null;
 }
 
 export type ChannelIngestResult =
@@ -155,6 +159,7 @@ export async function storeChannelEvents(
     events,
     async (volume, paths) =>
       orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),
+    (messages) => deps.channels.messageFiles(connection, messages),
   );
   if (!resolved.ok) {
     return { ok: false, blocked: false, issues: resolved.issues };
@@ -194,7 +199,14 @@ export async function tidyChannelFiles(
     new Date(Date.now() + AVATAR_RECHECK_MS),
   );
   await removeSharedMedia(deps.db, connectionId, files.removed);
-  if (deps.orgFs) await removeMediaDirs(deps.orgFs, files.removed);
+  if (!deps.orgFs) return;
+  // Only the ones there: most messages have no file, and none has one in
+  // every folder it could.
+  const there = await deps.orgFs.entryKinds(MEDIA_VOLUME, files.removed);
+  await removeMediaDirs(
+    deps.orgFs,
+    files.removed.filter((dir) => there.has(dir)),
+  );
 }
 
 /** Store a batch, offer what it stored first and tidy its files, all in

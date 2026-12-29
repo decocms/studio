@@ -1,6 +1,6 @@
 /**
  * The files of the Jira channel's attachment messages, into the org's `home`
- * volume at `channels/media/jira/<conversation>/<message>/<file>` (the path
+ * volume at `channels/media/<chan>/<conversation>/<message>/<file>` (the path
  * `hub-media.ts` builds for every channel). The mapper sends each attachment
  * `pending`; this downloads it from Jira and marks it `copied` with its
  * `path`, or `at_source` (its Jira `url` stays) when it is over
@@ -11,7 +11,7 @@ import type { ChannelAttachment, ChannelsStorage } from "@/storage/channels";
 import { detectContentType } from "@/object-storage/key-utils";
 import {
   activeContent,
-  channelMediaDir,
+  connectionMediaDir,
   MEDIA_MAX_BYTES,
   mediaFileNames,
 } from "@/tools/channels/hub-media";
@@ -110,7 +110,11 @@ export async function copyJiraMedia(
       message_id: message.id,
     });
     const names = mediaFileNames(message.attachments);
-    const dir = channelMediaDir("jira", conversationId, message.id);
+    const dir = connectionMediaDir(
+      target.connectionId,
+      conversationId,
+      message.id,
+    );
     const settled: ChannelAttachment[] = [];
     for (const [position, attachment] of message.attachments.entries()) {
       if (attachment.media?.status !== "pending") {
