@@ -201,4 +201,25 @@ describe("createCodingSessionDraftStore", () => {
     await settle();
     expect(runs).toBe(4);
   });
+
+  test("an editor without trustHost is not retried, and told once per thread", async () => {
+    const store = newStore();
+    const done: string[] = [];
+    let runs = 0;
+    store.subscribe(() => {});
+    const reject = async (): Promise<CodingSessionDraftOutcome> => {
+      runs += 1;
+      return { kind: "unsupported", message: "invalid_arguments" };
+    };
+    store.claim(wiring("https://one.example"), reject, (f) =>
+      done.push(f.kind),
+    );
+    await settle();
+    store.claim(wiring("https://two.example"), reject, (f) =>
+      done.push(f.kind),
+    );
+    await settle();
+    expect(runs).toBe(1);
+    expect(done).toEqual(["unsupported"]);
+  });
 });

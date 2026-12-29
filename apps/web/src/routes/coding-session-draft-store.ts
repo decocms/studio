@@ -28,12 +28,14 @@ function cap<K, V>(map: Map<K, V> | Set<K>, max: number): void {
  * session.
  *
  * - A wiring (session × origin) runs once. A failure other than `forbidden`
- *   is retried a few times with the shared backoff, unless `permanent`.
+ *   or `unsupported` is retried a few times with the shared backoff, unless
+ *   `permanent`.
  * - Once any wiring of a session succeeds, the session's draft stays wired
  *   whatever the sandbox does next (a restart, a reconnect), until
  *   {@link release} or another session.
- * - `forbidden` is remembered per thread: a person who may not point a
- *   draft's preview is told once per thread, not once per sandbox handle.
+ * - A refusal (`forbidden`, or `unsupported`: an editor that rejects
+ *   `trustHost`) is remembered per thread and never retried: the person is
+ *   told once per thread, not once per sandbox handle.
  * - Outcomes reach `onDone` only while someone is subscribed (the Site Editor
  *   is open), so nothing is announced after it closed.
  *
@@ -49,7 +51,7 @@ export function createCodingSessionDraftStore({
   const wirings = new Map<string, CodingSessionDraftOutcome | null>();
   const wiredDrafts = new Map<string, string>();
   const released = new Set<string>();
-  const forbiddenThreads = new Set<string>();
+  const refusedThreads = new Set<string>();
   const listeners = new Set<() => void>();
 
   const notify = () => {
@@ -99,7 +101,7 @@ export function createCodingSessionDraftStore({
       run: () => Promise<CodingSessionDraftOutcome>,
       onDone?: (outcome: Failure) => void,
     ): void {
-      if (forbiddenThreads.has(wiring.threadId)) return;
+      if (refusedThreads.has(wiring.threadId)) return;
       if (wirings.has(wiring.key)) return;
       wirings.set(wiring.key, null);
       cap(wirings, maxEntries);
@@ -112,9 +114,12 @@ export function createCodingSessionDraftStore({
             cap(wiredDrafts, maxEntries);
             released.delete(wiring.sessionKey);
           } else {
-            if (outcome.kind === "forbidden") {
-              forbiddenThreads.add(wiring.threadId);
-              cap(forbiddenThreads, maxEntries);
+            if (
+              outcome.kind === "forbidden" ||
+              outcome.kind === "unsupported"
+            ) {
+              refusedThreads.add(wiring.threadId);
+              cap(refusedThreads, maxEntries);
             }
             if (listeners.size > 0) onDone?.(outcome);
           }

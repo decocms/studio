@@ -51,7 +51,11 @@ function editorFixture() {
   return { fixture, server };
 }
 
-const MESSAGES = { forbidden: "forbidden", failed: "failed" };
+const MESSAGES = {
+  forbidden: "forbidden",
+  unsupported: "unsupported",
+  failed: "failed",
+};
 
 const base: CodingSessionDraftInput = {
   editorV8: true,
@@ -129,6 +133,7 @@ describe("useCodingSessionDraftWith", () => {
           site: "store",
           draft: "dev-a",
           previewServerUrl: "https://sandbox-a.example",
+          trustHost: false,
         },
       },
     ]);
@@ -256,5 +261,30 @@ describe("useCodingSessionDraftWith", () => {
     await waitFor(() => expect(updates()).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(toasts).not.toHaveBeenCalled();
+  });
+
+  // An editor deployed before `trustHost` rejects the unknown key (its
+  // arguments are a strict object). Studio must not retry without it: that
+  // call would publish the sandbox's host.
+  test("an editor without trustHost: no call without it, one toast", async () => {
+    editor.fixture.answer = () => ({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: 'Wrong arguments for update_draft: Unrecognized key: "trustHost" (invalid_arguments, HTTP 400)',
+        },
+      ],
+      structuredContent: { status: 400, code: "invalid_arguments" },
+    });
+    const { result } = renderDraft(base);
+    await waitFor(() => expect(toasts).toHaveBeenCalledTimes(1));
+    expect(toasts).toHaveBeenCalledWith("unsupported");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates()).toHaveLength(1);
+    expect(updates().every((call) => call.arguments.trustHost === false)).toBe(
+      true,
+    );
+    expect(result.current).toBeUndefined();
   });
 });

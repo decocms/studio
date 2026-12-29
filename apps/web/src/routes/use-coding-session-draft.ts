@@ -95,7 +95,7 @@ export function useCodingSessionDraftWith({
   client: Client;
   tools: ListedTools;
   input: CodingSessionDraftInput;
-  messages: { forbidden: string; failed: string };
+  messages: { forbidden: string; unsupported: string; failed: string };
 }): string | undefined {
   const session = codingSession(input);
   const draft = useSyncExternalStore(store.subscribe, () =>
@@ -169,6 +169,7 @@ export function useCodingSessionDraft({
     },
     messages: {
       forbidden: t("siteEditor.codingSession.forbidden"),
+      unsupported: t("siteEditor.codingSession.unsupported"),
       failed: t("siteEditor.codingSession.failed"),
     },
   });

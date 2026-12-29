@@ -140,10 +140,16 @@ export function codingSessionStopped(
 
 interface EditorToolCall {
   name: string;
-  arguments: Record<string, string | null>;
+  arguments: Record<string, string | boolean | null>;
 }
 
-/** `create_draft` (idempotent), then `update_draft` with the preview origin. */
+/**
+ * `create_draft` (idempotent), then `update_draft` with the preview origin and
+ * `trustHost: false`: the editor saves the draft's address but never writes
+ * its host into the site's public `previewHosts` (`latest.json`, readable
+ * without auth). A sandbox's address is public, guarded only by its random
+ * name, and its dev server serves the repository's source.
+ */
 export function codingSessionDraftCalls(
   target: CodingSessionDraft,
 ): [create: EditorToolCall, update: EditorToolCall] {
@@ -152,7 +158,11 @@ export function codingSessionDraftCalls(
     { name: CREATE_DRAFT_TOOL, arguments: draft },
     {
       name: UPDATE_DRAFT_TOOL,
-      arguments: { ...draft, previewServerUrl: target.previewServerUrl },
+      arguments: {
+        ...draft,
+        previewServerUrl: target.previewServerUrl,
+        trustHost: false,
+      },
     },
   ];
 }
@@ -192,6 +202,10 @@ export type CodingSessionDraftOutcome =
   | { kind: "wired" }
   /** The person may not point a draft's preview (`editor:settings.write`). */
   | { kind: "forbidden"; message: string }
+  /** The editor refused the arguments: one without `trustHost` (an older
+   *  deployment) rejects the unknown key. Never retried without it, so no
+   *  host is published. */
+  | { kind: "unsupported"; message: string }
   /** `permanent`: retrying cannot help (the editor lacks the tool). */
   | { kind: "failed"; message: string; permanent?: true };
 
@@ -225,6 +239,18 @@ function failure(
   result: CallToolResult,
 ): Exclude<CodingSessionDraftOutcome, { kind: "wired" }> {
   const message = resultText(result) || `${tool} failed`;
+  // Wrong arguments: retrying the same call cannot help.
+  if (
+    resultObject(result)?.code === "invalid_arguments" ||
+    /\binvalid_arguments\b/.test(message)
+  ) {
+    return tool === UPDATE_DRAFT_TOOL
+      ? {
+          kind: "unsupported",
+          message: `${tool} refused its arguments (an editor without trustHost?); nothing was published: ${message}`,
+        }
+      : { kind: "failed", message, permanent: true };
+  }
   return FORBIDDEN.test(message)
     ? { kind: "forbidden", message }
     : { kind: "failed", message };

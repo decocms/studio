@@ -154,6 +154,7 @@ describe("codingSessionDraftCalls", () => {
           site: "store",
           draft: "dev-abc123",
           previewServerUrl: "https://handle-1.sandbox.example",
+          trustHost: false,
         },
       },
     ]);
@@ -249,5 +250,35 @@ describe("readUpdateDraftResult", () => {
 
   test("accepts a success without previewHosts", () => {
     expect(readUpdateDraftResult(text("ok"))).toEqual({ kind: "wired" });
+  });
+});
+
+describe("an editor that rejects trustHost", () => {
+  const rejected: CallToolResult = {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: 'Wrong arguments for update_draft: Unrecognized key: "trustHost" (invalid_arguments, HTTP 400)',
+      },
+    ],
+    structuredContent: { status: 400, code: "invalid_arguments" },
+  };
+
+  test("update_draft's refusal is unsupported, never a retriable failure", () => {
+    expect(readUpdateDraftResult(rejected).kind).toBe("unsupported");
+    expect(
+      readUpdateDraftResult({
+        ...rejected,
+        structuredContent: undefined,
+      }).kind,
+    ).toBe("unsupported");
+  });
+
+  test("create_draft's wrong arguments fail for good", () => {
+    expect(readCreateDraftResult(rejected)).toMatchObject({
+      kind: "failed",
+      permanent: true,
+    });
   });
 });
