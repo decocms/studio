@@ -440,6 +440,9 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_CREATE",
   "CHANNELS_LABEL_DELETE",
   "CHANNELS_CONVERSATION_LABEL",
+  "CHANNELS_LABEL_RULE_LIST",
+  "CHANNELS_LABEL_RULE_SAVE",
+  "CHANNELS_LABEL_RULE_DELETE",
   "CHANNELS_CONVERSATION_DISPATCHER_SET",
   "CHANNELS_CONNECTION_POLICY_GET",
   "CHANNELS_CONNECTION_POLICY_SET",
@@ -2048,6 +2051,24 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_LABEL_RULE_LIST",
+    description: "List a channel connection's label rules",
+    category: "Connections",
+  },
+  {
+    name: "CHANNELS_LABEL_RULE_SAVE",
+    description:
+      "Create or change a rule that labels and shares a channel's conversations by participant email",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
+    name: "CHANNELS_LABEL_RULE_DELETE",
+    description: "Delete a channel connection's label rule",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
     description: "Turn a channel conversation's dispatcher on or off",
     category: "Connections",
@@ -2717,10 +2738,13 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
     id: "channels:share",
     label: "Share channels",
     description:
-      "Label conversations, set their visibility, and create keys another organization uses to read the external, labeled ones and, when you choose, post to them",
+      "Label conversations, by hand or by rule, set their visibility, and create keys another organization uses to read the external, labeled ones and, when you choose, post to them",
     section: "Connections & Agents",
     tools: [
       "CHANNELS_CONVERSATION_LABEL",
+      "CHANNELS_LABEL_RULE_LIST",
+      "CHANNELS_LABEL_RULE_SAVE",
+      "CHANNELS_LABEL_RULE_DELETE",
       "CHANNELS_SHARE_KEY_CREATE",
       "CHANNELS_SHARE_KEY_LIST",
       "CHANNELS_SHARE_KEY_REVOKE",

@@ -763,6 +763,9 @@ export const KEYS = {
     ["channels", orgId, "connections"] as const,
   channelsConnection: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId] as const,
+  // Under its connection's key.
+  channelsLabelRules: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "label-rules"] as const,
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,

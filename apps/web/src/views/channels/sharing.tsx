@@ -148,7 +148,7 @@ export function ExternalMark({ className }: { className?: string }) {
 }
 
 /**
- * A label as `key: value`. `locked` is one the channel's source keeps: it
+ * A label as `key: value`. `locked` is one the channel's source or a rule keeps: it
  * can't be removed here, and says why. `onRemove` makes it removable.
  */
 export function LabelChip({
@@ -226,7 +226,7 @@ export function LabelChecklist({
   keys: LabelKey[];
   stateOf: (valueId: string) => boolean | "indeterminate";
   onToggle: (valueId: string) => void;
-  /** Values the channel's source keeps on what is being edited. */
+  /** Values the channel's source or a rule keeps on what is being edited. */
   lockedIds?: Set<string>;
   disabled?: boolean;
   className?: string;
