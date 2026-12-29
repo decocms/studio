@@ -75,14 +75,27 @@ export const API_KEY_UPDATE = defineTool({
     // channels share key's scope: dropping it would widen the key to the
     // whole org (see CHANNELS_SHARE_KEY_CREATE).
     const stored = targetKey.metadata as Record<string, unknown> | undefined;
+    // What binds a run's key to its run (see `mcpKeyMetadata`) is set when the
+    // key is minted: kept as stored, never taken from the caller.
+    const {
+      threadGrant: _threadGrant,
+      runMetadata: _runMetadata,
+      ...callerMetadata
+    } = input.metadata ?? {};
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
-        ...input.metadata,
+        ...callerMetadata,
         ...(stored?.channelsScope !== undefined
           ? { channelsScope: stored.channelsScope }
+          : {}),
+        ...(stored?.threadGrant !== undefined
+          ? { threadGrant: stored.threadGrant }
+          : {}),
+        ...(stored?.runMetadata !== undefined
+          ? { runMetadata: stored.runMetadata }
           : {}),
         organization: ctx.organization, // Preserve org context
       },
