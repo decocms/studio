@@ -1005,6 +1005,78 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     expect(provisions).toBe(1);
   });
 
+  it("a founder whose chat couldn't be shared with their org gets it on the next try", async () => {
+    const { inserted } = await channels.ingest(SOURCE_ORG, source, [
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-1",
+          conversation_id: DM,
+          ts: new Date(),
+          text: "oi",
+          addressed: true,
+        },
+      },
+    ]);
+    const founders = dmFoundersOf("whatsapp", inserted, Date.now());
+    let keys = false;
+    let provisions = 0;
+    const deps = {
+      db: database.db,
+      provision: (input: ProvisionChannelAccountInput) => {
+        provisions++;
+        return provisionChannelAccount(
+          {
+            db: database.db,
+            authApi: authOrganizationApi,
+            dm: {
+              vault: new CredentialVault(getSettings().encryptionKey),
+              issuer: {
+                createApiKey: (body) =>
+                  keys
+                    ? auth.api.createApiKey(body)
+                    : Promise.reject(new Error("no keys now")),
+              },
+            },
+          },
+          input,
+        );
+      },
+    };
+    await expect(provisionDmFounders(deps, founders)).rejects.toThrow(
+      "was not shared",
+    );
+    const { organization_id: org } = await database.db
+      .selectFrom("channel_accounts")
+      .select("organization_id")
+      .executeTakeFirstOrThrow();
+    founderOrgs.push(org);
+    expect(await virtualConnections(org)).toEqual([]);
+
+    keys = true;
+    await provisionDmFounders(deps, founders);
+    const [channel, ...others] = await virtualConnections(org);
+    expect(others).toEqual([]);
+    expect(channel?.virtual_origin_id).toBe(source);
+    expect(
+      (await automations(org)).filter((a) => a.connection_id === channel?.id),
+    ).toHaveLength(1);
+
+    // Nothing more to do; nor when a person, signed in, took the chat out.
+    await provisionDmFounders(deps, founders);
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO account (id, "accountId", "providerId", "userId", "createdAt", "updatedAt")
+      SELECT 'acc_ana', user_id, 'google', user_id, ${now}, ${now} FROM channel_accounts
+    `.execute(database.db);
+    await database.db
+      .deleteFrom("channels.connections")
+      .where("organization_id", "=", org)
+      .execute();
+    await provisionDmFounders(deps, founders);
+    expect(provisions).toBe(2);
+  });
+
   it("gives an org provisioned before it was configured the channel on its next call", async () => {
     delete process.env[DM_SOURCE_CONNECTION_ENV];
     const first = await provision();

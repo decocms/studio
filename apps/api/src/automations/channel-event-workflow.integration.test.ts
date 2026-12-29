@@ -12,7 +12,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { Hono } from "hono";
 import { sql } from "kysely";
 import { createChannelEventsRoutes } from "@/api/routes/channels-events";
-import { authOrganizationApi } from "@/auth";
+import { auth, authOrganizationApi } from "@/auth";
 import type { StudioContext } from "@/core/studio-context";
 import type { StudioDatabase } from "@/database";
 import {
@@ -26,6 +26,7 @@ import {
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
 } from "@/dispatch-queue/queue-names";
+import { CredentialVault } from "@/encryption/credential-vault";
 import {
   type AutomationsStorage,
   createAutomationsStorage,
@@ -1132,6 +1133,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     const { connection, post } = await setup();
     const other = await setup();
     process.env[DM_SOURCE_CONNECTION_ENV] = connection.id;
+    await channels.setSourceLink(ORG, connection.id, "user_1");
     const phone = "15550000001";
     const provisioned: ProvisionChannelAccountInput[] = [];
     /** What each next call throws, in order; past it, it provisions. */
@@ -1143,7 +1145,14 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         const failure = failures.shift();
         if (failure) throw failure;
         return provisionChannelAccount(
-          { db: database.db, authApi: authOrganizationApi },
+          {
+            db: database.db,
+            authApi: authOrganizationApi,
+            dm: {
+              vault: new CredentialVault("test"),
+              issuer: { createApiKey: (key) => auth.api.createApiKey(key) },
+            },
+          },
           input,
         );
       },
@@ -1184,6 +1193,10 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       await sql`
         INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
         VALUES ('user_dex', 'dex@deco.bot', true, 'Dex', ${now}, ${now})
+      `.execute(database.db);
+      await sql`
+        INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+        VALUES ('mem_dex', 'user_dex', ${ORG}, 'bot', ${now})
       `.execute(database.db);
       failures.push(new Error("connection reset"));
       await ingest(connection.id, post, body(ana, message("m-2")));

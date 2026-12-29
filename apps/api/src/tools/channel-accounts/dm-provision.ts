@@ -7,6 +7,7 @@
  */
 
 import { type Kysely, sql } from "kysely";
+import { isProvisionalUser } from "@/storage/channel-account-takeover";
 import {
   type ChannelAccountRef,
   ChannelAccountStorage,
@@ -100,8 +101,11 @@ export function provisionNeverPasses(err: unknown): boolean {
  * number's connection knows them (`channels.people`, else the message's
  * author name; else `provisionChannelAccount`'s default). A new org's DM
  * trigger is moved back to the founder's first message here, which it
- * would otherwise start too late for. Throws on the first failure: the step
- * tries again, and what was provisioned is found mapped.
+ * would otherwise start too late for. An org made for the phone without its
+ * chat (`provisionChannelAccount` only logs what stopped that) is given it
+ * here: nothing else would, and nobody would answer there. Throws on the
+ * first failure, a chat still missing included: the step tries again, and
+ * what was provisioned is found mapped.
  */
 export async function provisionDmFounders(
   deps: {
@@ -113,8 +117,12 @@ export async function provisionDmFounders(
   founders: readonly DmFounder[],
 ): Promise<void> {
   const accounts = new ChannelAccountStorage(deps.db);
+  const settled = async (founder: DmFounder) => {
+    const account = await accounts.get(founder.account);
+    return account !== null && (await hasItsChat(deps.db, account, founder));
+  };
   for (const founder of founders) {
-    if (await accounts.get(founder.account)) continue;
+    if (await settled(founder)) continue;
     const made = await deps.provision({
       ...founder.account,
       accountName: (await nameOf(deps.db, founder)).slice(0, MAX_NAME),
@@ -122,7 +130,29 @@ export async function provisionDmFounders(
     if (made.created) {
       await startDmTriggersAt(deps.db, made.organizationId, founder);
     }
+    if (!(await settled(founder))) {
+      throw new Error("A founder's chat was not shared with their org.");
+    }
   }
+}
+
+/** Whether the phone's org shares its chat with the number. A person's org
+ *  (one with a login) is never given it, so nothing is missing there. */
+async function hasItsChat(
+  db: Kysely<Database>,
+  account: { userId: string; organizationId: string },
+  founder: DmFounder,
+): Promise<boolean> {
+  if (!(await isProvisionalUser(db, account.userId, founder.account))) {
+    return true;
+  }
+  const chat = await db
+    .selectFrom("channels.connections")
+    .select("id")
+    .where("organization_id", "=", account.organizationId)
+    .where("virtual_origin_id", "=", founder.connectionId)
+    .executeTakeFirst();
+  return chat !== undefined;
 }
 
 async function nameOf(
