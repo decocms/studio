@@ -41,14 +41,24 @@
  * while the slug is reserved. So look at the dry run first, and hand those over
  * right after.
  *
- * To hand a reserved slug to its owner, run HAND_OVER_SQL below with the slug
- * and the owner's project. It is final: from then on the slug can't move to
- * another organization. It changes one row, or none if the slug isn't reserved
- * or the project has another slug. The SQL doesn't create the site's asset
- * storage (the `managed` file config), which Studio adds when it claims or
- * links a slug. To get it, save the slug on the project if it has none there,
- * or run the deployment admin's `hosted/site-claims/backfill` (Blocks v8
- * projects only).
+ * To hand a reserved slug to its owner, run HAND_OVER_SQL below, after
+ * `--apply`, with the slug and the owner's project. For each slug still without
+ * an owner, the script prints the projects that name it: id, title and
+ * organization. The hand-over is final: from then on the slug can't move to
+ * another organization. It returns the row it changed. No row means that the
+ * slug isn't reserved, or that the project doesn't name it or already has one.
+ *
+ * The SQL doesn't create the site's asset storage (the `managed` file config),
+ * which Studio adds when it claims or links a slug. If only the project's title
+ * names the slug, saving it as the project's site slug adds it. If the site
+ * slug is already saved, saving it again does nothing: a Blocks v8 project gets
+ * it from the deployment admin's `hosted/site-claims/backfill`, any other only
+ * by importing the site from deco.cx again.
+ *
+ * To undo a reservation (the name is then free for anybody to claim):
+ *
+ *   DELETE FROM org_sites
+ *   WHERE slug = '<slug>' AND source = 'reserved' AND organization_id IS NULL;
  *
  * It also lists every slug in Studio with a refused name (what to do about
  * one: migrations/333-guard-used-site-slugs.ts). The output names customers:
@@ -78,7 +88,10 @@ export function slugsOfMap(csv: string): string[] {
 
 const RESERVED_BY = "system:reserve-analytics-slugs";
 
-/** The organization is the project's own, so the two can't disagree. */
+/**
+ * The organization is the project's own, so the two can't disagree. The project
+ * must name the slug, by the rule of `resolveAgentSiteSlug`.
+ */
 export const HAND_OVER_SQL = `
 UPDATE org_sites s
    SET organization_id = c.organization_id, project_id = c.id,
@@ -86,7 +99,11 @@ UPDATE org_sites s
   FROM connections c
  WHERE s.slug = '<slug>' AND s.source = 'reserved' AND s.organization_id IS NULL
    AND c.id = '<project>' AND c.connection_type = 'VIRTUAL'
-   AND NOT EXISTS (SELECT 1 FROM org_sites o WHERE o.project_id = c.id);`;
+   AND s.slug = coalesce(
+         nullif(lower(trim(c.metadata::jsonb->>'siteSlug')), ''),
+         lower(trim(c.title)))
+   AND NOT EXISTS (SELECT 1 FROM org_sites o WHERE o.project_id = c.id)
+RETURNING s.slug, s.organization_id, s.project_id;`;
 
 interface Row {
   slug: string;
@@ -117,27 +134,35 @@ function toCheck(row: Row): string {
 export const blocks = (owner: { check: string }) =>
   BLOCKING.some((flag) => owner.check.includes(flag));
 
-/** Which organizations have a project that names each slug, linked or not. */
+interface NamingProject {
+  id: string;
+  title: string;
+  organization_id: string;
+  organization: string | null;
+}
+
+/** The projects that name each slug, linked or not. */
 async function namesInProjects(client: pg.ClientBase) {
-  const { rows } = await client.query<{
-    organization_id: string;
-    title: string;
-    metadata: string | null;
-  }>(
-    `SELECT organization_id, title, metadata::text AS metadata
-       FROM connections WHERE connection_type = 'VIRTUAL'`,
+  const { rows } = await client.query<
+    NamingProject & { metadata: string | null }
+  >(
+    `SELECT c.id, c.title, c.organization_id, o.name AS organization,
+            c.metadata::text AS metadata
+       FROM connections c LEFT JOIN organization o ON o.id = c.organization_id
+      WHERE c.connection_type = 'VIRTUAL'
+      ORDER BY c.organization_id, c.id`,
   );
-  const names = new Map<string, Set<string>>();
-  for (const row of rows) {
+  const names = new Map<string, NamingProject[]>();
+  for (const { metadata: text, ...project } of rows) {
     let metadata: { siteSlug?: string | null } | null = null;
     try {
-      metadata = JSON.parse(row.metadata ?? "null");
+      metadata = JSON.parse(text ?? "null");
     } catch {
       // Unreadable metadata names nothing; the title still may.
     }
-    const slug = resolveAgentSiteSlug({ title: row.title, metadata });
+    const slug = resolveAgentSiteSlug({ title: project.title, metadata });
     if (!slug) continue;
-    names.set(slug, (names.get(slug) ?? new Set()).add(row.organization_id));
+    names.set(slug, [...(names.get(slug) ?? []), project]);
   }
   return names;
 }
@@ -164,8 +189,20 @@ export async function readSlugOwners(client: pg.ClientBase, slugs: string[]) {
       owners: rows.map((row) => ({
         check: toCheck(row),
         ...row,
-        named_by: [...(names.get(row.slug) ?? [])].sort().join(" "),
+        named_by: [
+          ...new Set(names.get(row.slug)?.map((p) => p.organization_id)),
+        ].join(" "),
       })),
+      candidates: rows
+        .filter((row) => row.source === null || row.source === "reserved")
+        .filter((row) => !row.organization_id)
+        .flatMap((row) =>
+          (names.get(row.slug) ?? []).map((project) => ({
+            slug: row.slug,
+            reserved: row.source !== null,
+            ...project,
+          })),
+        ),
       refusedNames: all.rows.map((r) => r.slug).filter(looksLikeOldId),
     };
   } finally {
@@ -223,22 +260,35 @@ async function main() {
   await client.connect();
   try {
     if (reserve) {
-      const { reserved, named } = await reserveSlugs(client, slugs, apply);
+      const { reserved } = await reserveSlugs(client, slugs, apply);
       for (const slug of reserved) {
         console.log(`${apply ? "reserved" : "would reserve"}  ${slug}`);
       }
-      for (const slug of named) {
-        console.log(
-          `a project names it (named_by): hand it over if that is the owner  ${slug}`,
-        );
-      }
-      if (named.length > 0) console.log(HAND_OVER_SQL);
       console.log(
         `${reserved.length} slug(s) ${apply ? "reserved" : "to reserve. Dry run, nothing was written; add --apply"}.\n`,
       );
     }
-    const { owners, refusedNames } = await readSlugOwners(client, slugs);
+    const { owners, candidates, refusedNames } = await readSlugOwners(
+      client,
+      slugs,
+    );
     console.table(owners);
+    if (candidates.length > 0) {
+      console.log(
+        "Projects that name a slug with no owner. That proves nothing: confirm the owner first.",
+      );
+      // Quoted: members write these names, line breaks included.
+      for (const c of candidates) {
+        console.log(
+          `  ${c.slug}  project ${c.id} ${JSON.stringify(c.title)}  organization ${c.organization_id} ${JSON.stringify(c.organization)}`,
+        );
+      }
+      console.log(
+        candidates.some((c) => c.reserved)
+          ? `To hand a reserved one to its owner, for good:${HAND_OVER_SQL}\n`
+          : "They can be handed over once reserved (--reserve --apply).",
+      );
+    }
     console.log(
       `${refusedNames.length} slug(s) in Studio have a refused name${refusedNames.length ? `: ${refusedNames.join(", ")}` : "."}`,
     );

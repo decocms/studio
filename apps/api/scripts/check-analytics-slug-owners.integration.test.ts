@@ -49,7 +49,9 @@ describe("check-analytics-slug-owners", () => {
 
   it("reads the map's file and refuses a line it can't read", () => {
     expect(
-      slugsOfMap("# older sites\nshop,s1\n-,s2 # nobody's\n\n toys , d-t \r\n"),
+      slugsOfMap(
+        "# older sites\nshop,s1\n-,s2 # nobody's\n\n toys , d-t \r\nshop,s3\n",
+      ),
     ).toEqual(["shop", "toys"]);
     expect(() => slugsOfMap("shop,s1\nshop")).toThrow("line 2");
   });
@@ -126,8 +128,12 @@ describe("check-analytics-slug-owners", () => {
   });
 
   describe("--reserve", () => {
-    const project = (title: string, metadata: Record<string, unknown> | null) =>
-      new VirtualMCPStorage(database.db).create("org_1", "user_1", {
+    const project = (
+      title: string,
+      metadata: Record<string, unknown> | null,
+      organizationId = "org_1",
+    ) =>
+      new VirtualMCPStorage(database.db).create(organizationId, "user_1", {
         title,
         metadata,
         connections: [],
@@ -203,7 +209,44 @@ describe("check-analytics-slug-owners", () => {
       expect(await slugsInStudio()).toEqual(["shop"]);
     });
 
-    it("hands a reserved slug to its owner's project, once and for good", async () => {
+    it("lists the projects that name a slug with no owner", async () => {
+      const byTitle = (await project("Shop", null)).id!;
+      const bySlug = (await project("Store", { siteSlug: "shop" }, "org_456"))
+        .id!;
+      // Its site slug decides, not its title.
+      await project("shop", { siteSlug: "other" });
+      await project("Taken", null);
+      await new OrgSiteStorage(database.db).claimSite({
+        slug: "taken",
+        organizationId: "org_1",
+        by: "user_1",
+      });
+      const candidates = async () =>
+        (await readSlugOwners(client, ["shop", "taken", "free"])).candidates;
+      const listed = (reserved: boolean) => [
+        {
+          slug: "shop",
+          reserved,
+          id: byTitle,
+          title: "Shop",
+          organization_id: "org_1",
+          organization: "org_1",
+        },
+        {
+          slug: "shop",
+          reserved,
+          id: bySlug,
+          title: "Store",
+          organization_id: "org_456",
+          organization: "org_456",
+        },
+      ];
+      expect(await candidates()).toEqual(listed(false));
+      await reserveSlugs(client, ["shop", "free"], true);
+      expect(await candidates()).toEqual(listed(true));
+    });
+
+    it("hands a reserved slug to the project that names it, once and for good", async () => {
       const sites = new OrgSiteStorage(database.db);
       const handOver = async (slug: string, projectId: string) =>
         (
@@ -213,19 +256,35 @@ describe("check-analytics-slug-owners", () => {
               projectId,
             ),
           )
-        ).rowCount;
-      const owner = (await project("Owner", null)).id!;
-      const other = (await project("Other", null)).id!;
+        ).rows;
+      const owner = (await project("My store", { siteSlug: " Shop " })).id!;
+      const twin = (await project("Shop", null)).id!;
+      const byTitle = (await project("Toys", null)).id!;
       await sites.claimSite({
         slug: "taken",
         organizationId: "org_456",
         by: "user_1",
       });
-      await reserveSlugs(client, ["shop", "toys"], true);
+      await reserveSlugs(client, ["shop", "toys", "books"], true);
 
-      expect(await handOver("shop", "no-such-project")).toBe(0);
-      expect(await handOver("taken", owner)).toBe(0);
-      expect(await handOver("shop", owner)).toBe(1);
+      // A project that names another slug, or none of them, changes nothing.
+      const wrong = [
+        ["shop", byTitle],
+        ["toys", owner],
+        ["shop", (await project("Owner", null)).id!],
+        ["shop", (await project("shop", { siteSlug: "other" })).id!],
+        ["shop", "no-such-project"],
+        ["taken", (await project("Taken", null)).id!],
+      ] as const;
+      for (const [slug, id] of wrong) {
+        expect(await handOver(slug, id)).toEqual([]);
+      }
+      expect((await sites.getBySlug("shop"))?.organizationId).toBeNull();
+
+      expect(await handOver("shop", owner)).toEqual([
+        { slug: "shop", organization_id: "org_1", project_id: owner },
+      ]);
+      expect(await handOver("toys", byTitle)).toHaveLength(1);
       expect(await sites.getBySlug("shop")).toMatchObject({
         organizationId: "org_1",
         projectId: owner,
@@ -244,14 +303,28 @@ describe("check-analytics-slug-owners", () => {
         id: "shop",
       });
 
-      // Neither again, nor a second slug for the same project.
-      expect(await handOver("shop", other)).toBe(0);
-      expect(await handOver("toys", owner)).toBe(0);
+      // Not again, even to another project that names it.
+      expect(await handOver("shop", twin)).toEqual([]);
       await expect(
         client.query(
           "UPDATE org_sites SET organization_id = 'org_456' WHERE slug = 'shop'",
         ),
       ).rejects.toThrow(/was used by a project/);
+
+      // Nor a second slug to a project that has one.
+      const linked = (await project("Books", null)).id!;
+      await sites.claimSite({
+        slug: "first",
+        organizationId: "org_1",
+        by: "user_1",
+      });
+      await sites.link({
+        slug: "first",
+        organizationId: "org_1",
+        projectId: linked,
+        by: "user_1",
+      });
+      expect(await handOver("books", linked)).toEqual([]);
     });
 
     it("applies only when both flags are given", () => {
