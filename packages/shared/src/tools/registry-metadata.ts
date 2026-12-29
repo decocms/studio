@@ -443,6 +443,7 @@ const ALL_TOOL_NAMES = [
   "CHANNELS_LABEL_RULE_LIST",
   "CHANNELS_LABEL_RULE_SAVE",
   "CHANNELS_LABEL_RULE_DELETE",
+  "CHANNELS_LABEL_RULE_TRUST_SET",
   "CHANNELS_CONVERSATION_DISPATCHER_SET",
   "CHANNELS_CONNECTION_POLICY_GET",
   "CHANNELS_CONNECTION_POLICY_SET",
@@ -2069,6 +2070,13 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
     dangerous: true,
   },
   {
+    name: "CHANNELS_LABEL_RULE_TRUST_SET",
+    description:
+      "Let a channel's label rules act on the participants its source reports, or stop them",
+    category: "Connections",
+    dangerous: true,
+  },
+  {
     name: "CHANNELS_CONVERSATION_DISPATCHER_SET",
     description: "Turn a channel conversation's dispatcher on or off",
     category: "Connections",
@@ -2745,6 +2753,7 @@ const PERMISSION_CAPABILITIES: PermissionCapability[] = [
       "CHANNELS_LABEL_RULE_LIST",
       "CHANNELS_LABEL_RULE_SAVE",
       "CHANNELS_LABEL_RULE_DELETE",
+      "CHANNELS_LABEL_RULE_TRUST_SET",
       "CHANNELS_SHARE_KEY_CREATE",
       "CHANNELS_SHARE_KEY_LIST",
       "CHANNELS_SHARE_KEY_REVOKE",

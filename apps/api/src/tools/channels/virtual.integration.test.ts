@@ -51,6 +51,7 @@ import {
   CHANNELS_LABEL_RULE_DELETE,
   CHANNELS_LABEL_RULE_LIST,
   CHANNELS_LABEL_RULE_SAVE,
+  CHANNELS_LABEL_RULE_TRUST_SET,
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
@@ -1804,22 +1805,32 @@ describe("a channel added with a share key", () => {
     expect(before).not.toContain(meeting);
     expect(await messageIds(whatsapp, meeting)).toEqual([]);
 
-    const save = (confirm_sharing?: number) =>
-      CHANNELS_LABEL_RULE_SAVE.handler(
-        {
-          connection_id: whatsappOrigin,
-          kind: "email_domain",
-          value: "@ACME.example",
-          label_value_id: acmeValueId,
-          confirm_sharing,
-        },
-        makeCtx(OWNER, "CHANNELS_LABEL_RULE_SAVE"),
-      );
-    // Until the person agrees to the number, nothing is shared.
-    expect(await save()).toEqual({ id: null, to_share: 1 });
-    expect(await conversationIds(whatsapp)).toEqual(before);
-    const { id } = await save(1);
+    const { id } = await CHANNELS_LABEL_RULE_SAVE.handler(
+      {
+        connection_id: whatsappOrigin,
+        kind: "email_domain",
+        value: "@ACME.example",
+        label_value_id: acmeValueId,
+      },
+      makeCtx(OWNER, "CHANNELS_LABEL_RULE_SAVE"),
+    );
     if (!id) throw new Error("rule not saved");
+    const trust = (confirm_sharing?: string) =>
+      CHANNELS_LABEL_RULE_TRUST_SET.handler(
+        { connection_id: whatsappOrigin, trusted: true, confirm_sharing },
+        makeCtx(OWNER, "CHANNELS_LABEL_RULE_TRUST_SET"),
+      );
+    // Until the person agrees to that conversation, nothing is shared.
+    const asked = await trust();
+    expect(asked.trusted).toBe(false);
+    expect(asked.to_share?.conversations).toEqual([
+      { id: meeting, title: "Weekly" },
+    ]);
+    expect(await conversationIds(whatsapp)).toEqual(before);
+    expect(await trust(asked.to_share?.confirm)).toEqual({
+      trusted: true,
+      to_share: null,
+    });
     expect((await conversationIds(whatsapp)).sort()).toEqual(
       [...before, meeting].sort(),
     );
@@ -1834,10 +1845,16 @@ describe("a channel added with a share key", () => {
         label_value_id: acmeValueId,
       }),
     ).rejects.toThrow("has no label rules");
+    await expect(
+      receive(CHANNELS_LABEL_RULE_TRUST_SET, {
+        connection_id: whatsapp,
+        trusted: true,
+      }),
+    ).rejects.toThrow("has no label rules");
     for (const connection_id of [whatsapp, whatsappOrigin]) {
       expect(
         await receive(CHANNELS_LABEL_RULE_LIST, { connection_id }),
-      ).toEqual({ rules: [] });
+      ).toEqual({ rules: [], trusted_at: null, shares: [] });
       expect(
         await receive(CHANNELS_LABEL_RULE_DELETE, { connection_id, id }),
       ).toEqual({ deleted: false });

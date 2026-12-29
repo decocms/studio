@@ -510,6 +510,9 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
+  /** Migration 337: since when label rules act on the participants its source reports; null: they don't. */
+  participants_trusted_at: ChannelsOptionalStamp;
+  participants_trusted_by: ChannelsOptional<string>;
 }
 
 export interface ChannelsConversationTable {
@@ -583,6 +586,19 @@ export interface ChannelsLabelRuleTable {
   label_value_id: string;
   created_at: ChannelsStamp;
   updated_at: ChannelsStamp;
+}
+
+/** Migration 337: one time a rule opened a conversation to a label's readers. */
+export interface ChannelsLabelRuleShareTable {
+  id: ColumnType<string, never, never>;
+  organization_id: string;
+  connection_id: string;
+  conversation_id: string;
+  rule_id: string;
+  rule_value: string;
+  label_value_id: string;
+  label: string;
+  shared_at: ChannelsStamp;
 }
 
 /** Migration 337: who the source last said takes part in a conversation. */
@@ -3520,6 +3536,7 @@ export interface Database {
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
   "channels.label_rules": ChannelsLabelRuleTable;
+  "channels.label_rule_shares": ChannelsLabelRuleShareTable;
   "channels.conversation_participants": ChannelsConversationParticipantTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
   "channels.credential_links": ChannelsCredentialLinkTable;

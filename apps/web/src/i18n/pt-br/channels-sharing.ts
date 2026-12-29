@@ -101,9 +101,22 @@ export const channelsSharing = {
   "channelsSharing.rules.pickLabel": "Escolha um rótulo",
   "channelsSharing.rules.save": "Salvar regra",
   "channelsSharing.rules.confirmOne":
-    "Isso compartilha 1 conversa que já está aqui com quem tem uma chave de compartilhamento do rótulo. Confira antes se ela deveria continuar interna.",
+    "Isso compartilha 1 conversa que já está aqui com quem tem uma chave de compartilhamento do rótulo:",
   "channelsSharing.rules.confirm":
-    "Isso compartilha {count} conversas que já estão aqui com quem tem uma chave de compartilhamento do rótulo. Confira antes se alguma deveria continuar interna.",
+    "Isso compartilha {count} conversas que já estão aqui com quem tem uma chave de compartilhamento do rótulo:",
+  "channelsSharing.rules.more": "e mais {count}",
+  "channelsSharing.rules.trust":
+    "Confiar nos participantes que este canal informa",
+  "channelsSharing.rules.trustHint":
+    "As regras só funcionam com isto ligado. O Studio não confere quem participa: vale quem o canal informar, e em alguns canais qualquer um pode adicionar uma pessoa. Ligue só se a origem verifica os participantes. Uma conversa que o canal informar depois é compartilhada sem perguntar.",
+  "channelsSharing.rules.untrusted":
+    "Estas regras não compartilham nada enquanto isto estiver desligado.",
+  "channelsSharing.rules.trustTitle": "Compartilhar estas conversas?",
+  "channelsSharing.rules.trustAndShare": "Compartilhar e ligar",
+  "channelsSharing.rules.shares": "Últimas conversas compartilhadas por regras",
+  "channelsSharing.rules.share": "{label}, pela regra de {rule}, {when}",
+  "channelsSharing.rules.emailHint":
+    "Exatamente este endereço: ana+trabalho@example.com é outro.",
   "channelsSharing.rules.saveAndShare": "Compartilhar e salvar",
   "channelsSharing.rules.saving": "Salvando…",
   "channelsSharing.rules.saved": "Regra salva",

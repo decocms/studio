@@ -17,6 +17,7 @@ import {
   isNativeSource,
   LabelKeySchema,
   LabelValueSchema,
+  MAX_LABEL_RULES,
 } from "@/storage/channels";
 import {
   countWithinBytes,
@@ -78,7 +79,10 @@ import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
-import { labelRuleValue } from "@/storage/channel-label-rules";
+import {
+  isSharedMailDomain,
+  labelRuleValue,
+} from "@/storage/channel-label-rules";
 import { ChannelPolicySchema, tidyPolicy } from "./policy";
 import { effectivePolicy } from "./policy-gate";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
@@ -2629,7 +2633,7 @@ export const CHANNELS_LABEL_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LABEL = defineTool({
   name: "CHANNELS_CONVERSATION_LABEL",
   description:
-    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Visibility is Studio's: no channel source changes it once the conversation is stored. Labels are Studio's too: the channels hub sets none. Only a worker that sends labels through the ingest route keeps its own (`source: ingest`), and those come back with its next event. A label a rule gives (CHANNELS_LABEL_RULE_SAVE, `source: rule`) comes back at once: change the rule, or set the visibility to `internal`. Once visibility is set here no rule changes it. While `external_by_rule` is true, only the rules' labels (`by_rule`) share the conversation; set `external` to share it through every label it carries.",
+    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). A channel source can't set the visibility of a stored conversation, but where a person trusts the participants it reports (CHANNELS_LABEL_RULE_TRUST_SET), reporting one that a label rule matches makes the conversation external. Labels are Studio's too: the channels hub sets none. Only a worker that sends labels through the ingest route keeps its own (`source: ingest`), and those come back with its next event. A label a rule gives (CHANNELS_LABEL_RULE_SAVE, `source: rule`) comes back at once: change the rule, or set the visibility to `internal`. Once visibility is set here no rule changes it. While `external_by_rule` is true, only the rules' labels (`by_rule`) share the conversation; set `external` to share it through every label it carries.",
   annotations: {
     title: "Label Channel Conversation",
     readOnlyHint: false,
@@ -2685,10 +2689,28 @@ const LabelRuleSchema = z.object({
   label: LabelSchema,
 });
 
+/** Stored conversations a change would open: nothing changed yet. */
+const SharingPreviewSchema = z.object({
+  count: z.number(),
+  /** The first 50. */
+  conversations: z.array(
+    z.object({ id: z.string(), title: z.string().nullable() }),
+  ),
+  /** Stands for exactly these: pass it back as `confirm_sharing`. */
+  confirm: z.string(),
+});
+const ConfirmSharingSchema = z
+  .string()
+  .max(64)
+  .optional()
+  .describe(
+    "The `confirm` of the `to_share` the person was shown and agreed to. If the conversations changed since, nothing changes and the new list comes back.",
+  );
+
 export const CHANNELS_LABEL_RULE_LIST = defineTool({
   name: "CHANNELS_LABEL_RULE_LIST",
   description:
-    "List a channel connection's label rules: which participants' emails or email domains give its conversations which label.",
+    "List a channel connection's label rules: which participants' emails or email domains give its conversations which label. `trusted_at` is since when they act on the participants the source reports; null: they share nothing (CHANNELS_LABEL_RULE_TRUST_SET). `shares` are the latest 50 times a rule opened a conversation to a label's readers: which rule, which label, when. A rule that matched a conversation already shared through the same label isn't listed.",
   annotations: {
     title: "List Channel Label Rules",
     readOnlyHint: true,
@@ -2697,22 +2719,36 @@ export const CHANNELS_LABEL_RULE_LIST = defineTool({
     openWorldHint: false,
   },
   inputSchema: z.object({ connection_id: z.string().min(1).max(100) }),
-  outputSchema: z.object({ rules: z.array(LabelRuleSchema) }),
+  outputSchema: z.object({
+    rules: z.array(LabelRuleSchema),
+    trusted_at: z.string().nullable(),
+    shares: z.array(
+      z.object({
+        conversation_id: z.string(),
+        title: z.string().nullable(),
+        rule_id: z.string(),
+        value: z.string(),
+        label: z.string(),
+        shared_at: z.string(),
+      }),
+    ),
+  }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    return {
-      rules: await ctx.storage.channels.listLabelRules(
-        org.id,
-        input.connection_id,
-      ),
-    };
+    const { channels } = ctx.storage;
+    const [rules, trusted_at, shares] = await Promise.all([
+      channels.listLabelRules(org.id, input.connection_id),
+      channels.participantsTrustedAt(org.id, input.connection_id),
+      channels.listLabelRuleShares(org.id, input.connection_id),
+    ]);
+    return { rules, trusted_at, shares };
   },
 });
 
 export const CHANNELS_LABEL_RULE_SAVE = defineTool({
   name: "CHANNELS_LABEL_RULE_SAVE",
   description:
-    "Create a channel connection's label rule, or change the one `id` names. A conversation where someone taking part has the email `value` (`kind: email`), or an email at the domain `value` (`kind: email_domain`; exact, a subdomain needs its own rule), gets the label and becomes external: every share key for that label reads it, whole. It applies to conversations already stored and to new ones. When it would share conversations already stored, nothing is saved: `id` is null and `to_share` says how many. Tell the person the number, and only if they agree call again with it as `confirm_sharing`. A stored conversation whose participants the source reports later is shared then, without being counted here. Participants are the ones the channel's source reports, not whoever wrote: with a source that doesn't report them, no conversation matches. A conversation matching several rules gets all their labels. Labels and visibility a person set stay as they are (`visibility_by_person`); a conversation made internal before label rules existed may not be known as such. Changing or deleting the rule takes back what only it gave. `label_value_id` comes from CHANNELS_LABEL_LIST.",
+    "Create a channel connection's label rule, or change the one `id` names. A conversation where someone taking part has the email `value` (`kind: email`), or an email at the domain `value` (`kind: email_domain`; exact, a subdomain needs its own rule), gets the label and becomes external: every share key for that label reads it, whole. It applies to conversations already stored and to new ones. Rules act only while the connection's participants are trusted (CHANNELS_LABEL_RULE_TRUST_SET), and never on a conversation that came from another connection. When it would open conversations already stored, nothing is saved: `id` is null and `to_share` lists them. Show them to the person, and only if they agree call again with its `confirm` as `confirm_sharing`. A conversation whose participants are reported later is shared then, without asking; CHANNELS_LABEL_RULE_LIST shows it. A domain anyone can have an address at (gmail.com) is refused: use `kind: email`. An email matches as written, `+tags` included. Participants are the ones the channel's source reports, not whoever wrote: with a source that doesn't report them, no conversation matches. A conversation matching several rules gets all their labels. Labels and visibility a person set stay as they are (`visibility_by_person`); a conversation made internal before label rules existed may not be known as such. Changing or deleting the rule takes back what only it gave. `label_value_id` comes from CHANNELS_LABEL_LIST.",
   annotations: {
     title: "Save Channel Label Rule",
     readOnlyHint: false,
@@ -2726,10 +2762,12 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
     kind: LabelRuleSchema.shape.kind,
     value: z.string().min(1).max(254),
     label_value_id: z.string().min(1).max(100),
-    /** How many stored conversations the person agreed to share. */
-    confirm_sharing: z.number().int().min(0).optional(),
+    confirm_sharing: ConfirmSharingSchema,
   }),
-  outputSchema: z.object({ id: z.string().nullable(), to_share: z.number() }),
+  outputSchema: z.object({
+    id: z.string().nullable(),
+    to_share: SharingPreviewSchema.nullable(),
+  }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
     await refuseVirtual(ctx, org.id, input.connection_id, VIRTUAL_RULES);
@@ -2739,6 +2777,11 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
         input.kind === "email"
           ? "Not an email: write ana@example.com"
           : "Not a domain: write example.com",
+      );
+    }
+    if (input.kind === "email_domain" && isSharedMailDomain(value)) {
+      throw new Error(
+        `Anyone can have an address at ${value}, so a rule for it would share other people's conversations. Make a rule for the person's exact email instead.`,
       );
     }
     const saved = await ctx.storage.channels.saveLabelRule(
@@ -2755,10 +2798,53 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
     if (saved === "duplicate") {
       throw new Error("This channel already has that rule.");
     }
+    if (saved === "full") {
+      throw new Error(`A channel has at most ${MAX_LABEL_RULES} label rules.`);
+    }
     if (!saved) {
       throw new Error("Channel connection, label value or rule not found.");
     }
-    return { id: saved.id, to_share: saved.toShare };
+    return "toShare" in saved
+      ? { id: null, to_share: saved.toShare }
+      : { id: saved.id, to_share: null };
+  },
+});
+
+export const CHANNELS_LABEL_RULE_TRUST_SET = defineTool({
+  name: "CHANNELS_LABEL_RULE_TRUST_SET",
+  description:
+    "Turn on or off whether a channel connection's label rules act on the participants its source reports. Off until someone turns it on. Studio doesn't verify participants: once on, whoever holds the connection's ingestion token, and on some channels anyone who can add a person to a conversation, can open a conversation to another organization by naming a participant a rule matches. Turn it on only for a source that checks who takes part. When that would open conversations already stored, nothing changes: `to_share` lists them. Show them to the person, and only if they agree call again with its `confirm` as `confirm_sharing`. Turned off, what only a rule shared goes back to internal.",
+  annotations: {
+    title: "Trust Channel Participants",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    trusted: z.boolean(),
+    confirm_sharing: ConfirmSharingSchema,
+  }),
+  outputSchema: z.object({
+    trusted: z.boolean(),
+    to_share: SharingPreviewSchema.nullable(),
+  }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.connection_id, VIRTUAL_RULES);
+    const set = await ctx.storage.channels.trustParticipants(
+      org.id,
+      input.connection_id,
+      {
+        trusted: input.trusted,
+        userId: getUserId(ctx) ?? null,
+        confirmed: input.confirm_sharing,
+      },
+    );
+    if ("toShare" in set) return { trusted: false, to_share: set.toShare };
+    if (!set.done) throw new Error(NOT_FOUND);
+    return { trusted: input.trusted, to_share: null };
   },
 });
 

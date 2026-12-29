@@ -99,9 +99,21 @@ export const channelsSharing = {
   "channelsSharing.rules.pickLabel": "Pick a label",
   "channelsSharing.rules.save": "Save rule",
   "channelsSharing.rules.confirmOne":
-    "This shares 1 conversation already here with whoever has a share key for the label. Check it first if it was meant to stay internal.",
+    "This shares 1 conversation already here with whoever has a share key for the label:",
   "channelsSharing.rules.confirm":
-    "This shares {count} conversations already here with whoever has a share key for the label. Check them first if any was meant to stay internal.",
+    "This shares {count} conversations already here with whoever has a share key for the label:",
+  "channelsSharing.rules.more": "and {count} more",
+  "channelsSharing.rules.trust": "Trust the participants this channel reports",
+  "channelsSharing.rules.trustHint":
+    "Rules only work with this on. Studio doesn't check who takes part: anyone the channel reports counts, and on some channels anyone can add a person. Turn it on only if the source verifies them. A conversation the channel reports later is shared without asking.",
+  "channelsSharing.rules.untrusted":
+    "These rules don't share anything until this is on.",
+  "channelsSharing.rules.trustTitle": "Share these conversations?",
+  "channelsSharing.rules.trustAndShare": "Share and turn on",
+  "channelsSharing.rules.shares": "Latest conversations shared by rules",
+  "channelsSharing.rules.share": "{label}, by the rule for {rule}, {when}",
+  "channelsSharing.rules.emailHint":
+    "Exactly this address: ana+work@example.com is another one.",
   "channelsSharing.rules.saveAndShare": "Share and save",
   "channelsSharing.rules.saving": "Saving…",
   "channelsSharing.rules.saved": "Rule saved",

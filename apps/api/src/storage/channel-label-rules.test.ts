@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { labelRuleValue } from "./channel-label-rules";
+import { isSharedMailDomain, labelRuleValue } from "./channel-label-rules";
 
 describe("labelRuleValue", () => {
   it("stores a domain in one form", () => {
@@ -25,6 +25,33 @@ describe("labelRuleValue", () => {
     ]) {
       expect(labelRuleValue("email_domain", typed), typed).toBeNull();
     }
+  });
+
+  it("writes an accented domain the way mail does", () => {
+    expect(labelRuleValue("email_domain", "Café.example")).toBe(
+      "xn--caf-dma.example",
+    );
+    expect(labelRuleValue("email", "ana@café.example")).toBe(
+      "ana@xn--caf-dma.example",
+    );
+    // A look-alike letter is another domain.
+    expect(labelRuleValue("email_domain", "\u0430cme.com")).not.toBe(
+      "acme.com",
+    );
+  });
+
+  it("knows the domains anyone can have an address at", () => {
+    for (const typed of ["Gmail.com", "@outlook.com", "yahoo.com.br"]) {
+      const value = labelRuleValue("email_domain", typed) ?? "";
+      expect(isSharedMailDomain(value), typed).toBe(true);
+    }
+    expect(isSharedMailDomain("acme.com")).toBe(false);
+  });
+
+  it("keeps a +tag: it is another address", () => {
+    expect(labelRuleValue("email", "ana+work@acme.com")).toBe(
+      "ana+work@acme.com",
+    );
   });
 
   it("stores an email in one form and refuses anything ambiguous", () => {

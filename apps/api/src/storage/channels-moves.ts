@@ -322,7 +322,7 @@ const laterCursor = sql`(conversations.dispatched_through_ts IS NULL
  * - visibility: `external` only if both copies are, and neither only by a
  *   label rule. Whoever reads through a share key must not gain messages
  *   because two copies became one. A person's `internal` on either stays
- *   theirs. The caller then applies the rules of `to` (`applyLabelRules`);
+ *   theirs. No label rule acts on it from then on (`applyLabelRules`);
  * - participants: the staying copy's, or the other's when it has none;
  * - labels: the ones a person set on either copy, and the ingestion labels
  *   of the copy that stays (the other's may be stale; the source sends them

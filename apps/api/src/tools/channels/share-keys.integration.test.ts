@@ -38,6 +38,7 @@ import {
   CHANNELS_LABEL_RULE_DELETE,
   CHANNELS_LABEL_RULE_LIST,
   CHANNELS_LABEL_RULE_SAVE,
+  CHANNELS_LABEL_RULE_TRUST_SET,
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
@@ -243,7 +244,6 @@ describe("channels share keys", () => {
           kind: "email_domain",
           value,
           label_value_id: acmeValueId,
-          confirm_sharing: 100,
         },
         makeCtx("CHANNELS_LABEL_RULE_SAVE", principal),
       );
@@ -257,10 +257,16 @@ describe("channels share keys", () => {
         { connection_id: connectionId, id },
         makeCtx("CHANNELS_LABEL_RULE_DELETE", principal),
       );
+    const trust = (principal: Principal) =>
+      CHANNELS_LABEL_RULE_TRUST_SET.handler(
+        { connection_id: connectionId, trusted: true },
+        makeCtx("CHANNELS_LABEL_RULE_TRUST_SET", principal),
+      );
     const { id } = await save(owner);
     if (!id) throw new Error("rule not saved");
     await expect(save(owner)).rejects.toThrow("already has that rule");
     await expect(save(owner, "*.acme.example")).rejects.toThrow("Not a domain");
+    await expect(save(owner, "Gmail.com")).rejects.toThrow("exact email");
     const user: Principal = { kind: "member", role: "user" };
     for (const [principal, refusal] of [
       [user, "Access denied"],
@@ -269,8 +275,13 @@ describe("channels share keys", () => {
       await expect(save(principal, "b.example")).rejects.toThrow(refusal);
       await expect(list(principal)).rejects.toThrow(refusal);
       await expect(remove(principal, id)).rejects.toThrow(refusal);
+      await expect(trust(principal)).rejects.toThrow(refusal);
     }
-    expect((await list(owner)).rules.map((r) => r.id)).toEqual([id]);
+    const listed = await list(owner);
+    expect(listed.rules.map((r) => r.id)).toEqual([id]);
+    expect(listed.trusted_at).toBeNull();
+    expect(await trust(owner)).toEqual({ trusted: true, to_share: null });
+    expect((await list(owner)).trusted_at).toEqual(expect.any(String));
     expect(await remove(owner, id)).toEqual({ deleted: true });
   });
 

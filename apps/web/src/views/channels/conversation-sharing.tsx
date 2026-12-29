@@ -97,7 +97,7 @@ export function ConversationSharing({
   const carried = new Set(conversation.labels.map((l) => l.value_id));
   const kept = new Set(
     conversation.labels
-      .filter((l) => l.source !== "manual")
+      .filter((l) => l.source !== "manual" || l.by_rule)
       .map((l) => l.value_id),
   );
   const external = conversation.visibility === "external";
@@ -212,7 +212,7 @@ export function ConversationSharing({
               <li key={l.value_id} className="max-w-full min-w-0">
                 <LabelChip
                   label={l}
-                  locked={l.source !== "manual"}
+                  locked={kept.has(l.value_id)}
                   disabled={change.isPending}
                   onRemove={
                     canShare ? () => save({ remove: [l.value_id] }) : undefined

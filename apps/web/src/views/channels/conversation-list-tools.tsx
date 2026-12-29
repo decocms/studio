@@ -318,7 +318,7 @@ export function BulkBar({
         const has = c.labels.find((l) => l.value_id === id);
         if (want && !has) add.push(id);
         if (!want && has) {
-          if (has.source !== "manual") kept += 1;
+          if (has.source !== "manual" || has.by_rule) kept += 1;
           else remove.push(id);
         }
       }

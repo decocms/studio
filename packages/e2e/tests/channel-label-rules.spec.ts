@@ -102,11 +102,19 @@ test("a label rule shares a client's conversations with it, and takes them back"
     .click();
   await page.getByRole("option", { name: "client: acme" }).click();
   await page.getByRole("button", { name: "Save rule" }).click();
-  // It names how many stored conversations it shares before it does.
-  await expect(page.getByText("This shares 1 conversation")).toBeVisible();
-  expect(await clientReads()).toEqual([]);
-  await page.getByRole("button", { name: "Share and save" }).click();
   await expect(page.getByText("@acme.example")).toBeVisible();
+  // The rule does nothing until the channel's participants are trusted, and
+  // that names the stored conversations it shares before it does.
+  expect(await clientReads()).toEqual([]);
+  const trust = page.getByRole("switch", { name: "Trust the participants" });
+  await expect(trust).not.toBeChecked();
+  await trust.click();
+  const asking = page.getByRole("alertdialog");
+  await expect(asking.getByText("This shares 1 conversation")).toBeVisible();
+  await expect(asking.getByText("acme-weekly")).toBeVisible();
+  expect(await clientReads()).toEqual([]);
+  await asking.getByRole("button", { name: "Share and turn on" }).click();
+  await expect(trust).toBeChecked();
   // A key is only added once it has something to show.
   await callSelfMcpTool(client, clientSlug, "CHANNELS_CONNECTION_ADD", { key });
   await expect.poll(clientReads).toEqual(["acme-weekly"]);
@@ -118,8 +126,10 @@ test("a label rule shares a client's conversations with it, and takes them back"
     .getByRole("textbox", { name: "An email at the domain" })
     .fill("globex.example");
   await page.getByRole("button", { name: "Save rule" }).click();
-  // It names how many stored conversations it shares before it does.
   await expect(page.getByText("This shares 1 conversation")).toBeVisible();
+  await expect(
+    page.getByRole("dialog").getByText("globex-weekly"),
+  ).toBeVisible();
   expect(await clientReads()).toEqual(["acme-weekly"]);
   await page.getByRole("button", { name: "Share and save" }).click();
   await expect(page.getByText("@globex.example")).toBeVisible();

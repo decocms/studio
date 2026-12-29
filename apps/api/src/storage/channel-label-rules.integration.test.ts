@@ -7,7 +7,11 @@ import {
   resetTestPgDatabase,
   seedCommonTestPgFixtures,
 } from "../database/test-db-pg";
-import { type ChannelEvent, ChannelsStorage } from "./channels";
+import {
+  type ChannelEvent,
+  ChannelsStorage,
+  MAX_LABEL_RULES,
+} from "./channels";
 
 /**
  * Label rules: which conversations a rule labels and shares, on ingestion and
@@ -24,14 +28,31 @@ describe("channel label rules", () => {
   let acme: string;
   let globex: string;
 
+  /** Believe who a connection says takes part, whatever that opens. */
+  const trust = async (connectionId: string, org = ORG) => {
+    const set = (confirmed?: string) =>
+      channels.trustParticipants(org, connectionId, {
+        trusted: true,
+        userId: "user_1",
+        confirmed,
+      });
+    const asked = await set();
+    if ("toShare" in asked) await set(asked.toShare.confirm);
+  };
+
   // A source of its own: a conversation id never moves between tests.
-  const connect = async (org = ORG, source = `source-${++n}`) => {
+  const connect = async (
+    org = ORG,
+    source = `source-${++n}`,
+    trusted = true,
+  ) => {
     const created = await channels.createConnection({
       organizationId: org,
       source,
       externalId: `+5500000300${++n}`,
     });
     if (!created) throw new Error("connection not created");
+    if (trusted) await trust(created.connection.id, org);
     return created.connection.id;
   };
 
@@ -75,15 +96,19 @@ describe("channel label rules", () => {
     kind: "email_domain" | "email" = "email_domain",
     id?: string,
   ) => {
-    const saved = await channels.saveLabelRule(
-      ORG,
-      connectionId,
-      { id, kind, value, labelValueId },
-      1000,
-    );
-    if (!saved || saved === "duplicate" || !saved.id)
-      throw new Error(`rule: ${saved}`);
-    return saved.id;
+    // Agrees to whatever it opens, again when that changes meanwhile.
+    for (let confirmed: string | undefined; ; ) {
+      const saved = await channels.saveLabelRule(
+        ORG,
+        connectionId,
+        { id, kind, value, labelValueId },
+        confirmed,
+      );
+      if (!saved || typeof saved === "string")
+        throw new Error(`rule: ${saved}`);
+      if ("id" in saved) return saved.id;
+      confirmed = saved.toShare.confirm;
+    }
   };
 
   /** What a share key for this label value reads of a connection. */
@@ -360,7 +385,7 @@ describe("channel label rules", () => {
     expect(await stateOf(at, "c")).toEqual(["internal", false]);
   });
 
-  it("a conversation that moves answers to its new connection's rules", async () => {
+  it("a conversation that moves leaves its rules, and none reaches it there", async () => {
     const from = await connect(ORG, "whatsapp");
     const to = await connect(ORG, "whatsapp");
     await rule(from, "acme.com", acme);
@@ -371,9 +396,8 @@ describe("channel label rules", () => {
     await channels.ingest(ORG, to, [meeting("moving")]);
     expect(await stateOf(from, "moving")).toBeNull();
     expect(await stateOf(to, "moving")).toEqual(["internal", false]);
-    // Its participants came along.
     await rule(to, "globex.com", globex);
-    expect(await readBy(globex, to)).toEqual(["moving"]);
+    expect(await readBy(globex, to)).toEqual([]);
   });
 
   it("folding two copies keeps a person's internal and grants nothing new", async () => {
@@ -408,8 +432,8 @@ describe("channel label rules", () => {
       WHERE external_id IN ('fold', 'fold-hidden')`.execute(database.db);
     await channels.ingest(ORG, to, [message("fold"), message("fold-hidden")]);
     expect(await stateOf(from, "fold")).toBeNull();
-    // The other copy was shared by a rule alone: only that carries over.
-    expect(await readBy(acme, to)).toEqual(["fold"]);
+    // The other copy was shared by a rule alone: that doesn't carry over.
+    expect(await readBy(acme, to)).toEqual([]);
     expect(await readBy(globex, to)).toEqual([]);
     expect((await stateOf(to, "fold-hidden"))?.[0]).toBe("internal");
   });
@@ -469,11 +493,11 @@ describe("channel label rules", () => {
     ]);
   });
 
-  it("shares stored conversations only once their number is confirmed", async () => {
+  it("shares stored conversations only once exactly those are confirmed", async () => {
     const at = await connect();
     const other = await labelValue("initech");
     await channels.ingest(ORG, at, [
-      meeting("a", ["ana@acme.com", "bob@acme.com"]),
+      meeting("a", ["ana@acme.com", "bob@acme.com"], { title: "Weekly" }),
       meeting("b", ["ana@acme.com"]),
       meeting("labelled", ["ana@acme.com"], { visibility: "external" }),
       meeting("kept", ["ana@acme.com"]),
@@ -494,35 +518,194 @@ describe("channel label rules", () => {
       remove: [],
       visibility: "internal",
     });
-    expect(kept).toMatchObject({
-      visibility: "internal",
-      visibility_by_person: true,
-    });
-    const save = (labelValueId: string, confirmed?: number, id?: string) =>
+    expect(kept?.visibility).toBe("internal");
+    expect(kept?.visibility_by_person).toBe(true);
+    const save = (labelValueId: string, confirmed?: string, id?: string) =>
       channels.saveLabelRule(
         ORG,
         at,
         { id, kind: "email_domain", value: "acme.com", labelValueId },
         confirmed,
       );
+    const previewOf = (saved: Awaited<ReturnType<typeof save>>) => {
+      if (!saved || typeof saved === "string" || !("toShare" in saved)) {
+        throw new Error("saved without asking");
+      }
+      return saved.toShare;
+    };
 
-    expect(await save(acme)).toEqual({ id: null, toShare: 2 });
-    expect(await save(acme, 1)).toEqual({ id: null, toShare: 2 });
+    const first = previewOf(await save(acme));
+    expect(first.count).toBe(2);
+    expect(first.conversations).toEqual([
+      { id: "a", title: "Weekly" },
+      { id: "b", title: null },
+    ]);
     expect(await channels.listLabelRules(ORG, at)).toEqual([]);
+    expect(await channels.listLabelRuleShares(ORG, at)).toEqual([]);
     expect(await readBy(acme, at)).toEqual(["labelled"]);
 
-    const saved = await save(acme, 2);
-    if (!saved || saved === "duplicate" || !saved.id) throw new Error("rule");
-    const { id } = saved;
-    expect(saved.toShare).toBe(2);
-    expect(await readBy(acme, at)).toEqual(["a", "b", "labelled"]);
+    // As many as before, but not the same ones: asked again.
+    await channels.ingest(ORG, at, [
+      meeting("b", []),
+      meeting("swapped-in", ["ana@acme.com"]),
+    ]);
+    const second = previewOf(await save(acme, first.confirm));
+    expect(second.count).toBe(2);
+    expect(second.conversations.map((c) => c.id)).toEqual(["a", "swapped-in"]);
+    expect(await readBy(acme, at)).toEqual(["labelled"]);
 
-    // Another label opens them, and the external one, to other readers.
-    expect(await save(other, undefined, id)).toEqual({ id: null, toShare: 3 });
+    const saved = await save(acme, second.confirm);
+    if (!saved || typeof saved === "string" || !("id" in saved)) {
+      throw new Error("not saved");
+    }
+    expect(await readBy(acme, at)).toEqual(["a", "labelled", "swapped-in"]);
+
+    // Another label opens them, and the external one, to other readers. What
+    // was agreed for the first label doesn't stand for it.
+    const third = previewOf(await save(other, second.confirm, saved.id));
+    expect(third.count).toBe(3);
     expect(await readBy(other, at)).toEqual([]);
-    expect(await save(other, 3, id)).toEqual({ id, toShare: 3 });
-    expect(await readBy(other, at)).toEqual(["a", "b", "labelled"]);
+    expect(await save(other, third.confirm, saved.id)).toEqual({
+      id: saved.id,
+    });
+    expect(await readBy(other, at)).toEqual(["a", "labelled", "swapped-in"]);
     expect(await readBy(acme, at)).toEqual(["labelled"]);
+  });
+
+  it("acts on reported participants only where a person trusts them", async () => {
+    const at = await connect(ORG, `source-${++n}`, false);
+    await channels.ingest(ORG, at, [meeting("private"), message("private")]);
+    await rule(at, "acme.com", acme);
+    // Whoever holds the token names the client in a stored conversation.
+    const forged = meeting("private", ["anyone@acme.com"]);
+    await channels.ingest(ORG, at, [forged]);
+    expect(await stateOf(at, "private")).toEqual(["internal", false]);
+    expect(await channels.listLabelRuleShares(ORG, at)).toEqual([]);
+
+    // Trusting them asks about that conversation like any other change.
+    const asked = await channels.trustParticipants(ORG, at, {
+      trusted: true,
+      userId: "user_1",
+    });
+    if (!("toShare" in asked)) throw new Error("trusted without asking");
+    expect(asked.toShare.conversations.map((c) => c.id)).toEqual(["private"]);
+    expect(await channels.participantsTrustedAt(ORG, at)).toBeNull();
+    expect(await readBy(acme, at)).toEqual([]);
+    await trust(at);
+    expect(await readBy(acme, at)).toEqual(["private"]);
+
+    await channels.trustParticipants(ORG, at, { trusted: false, userId: null });
+    expect(await stateOf(at, "private")).toEqual(["internal", false]);
+    // Nobody trusts them for another organization.
+    expect(
+      await channels.trustParticipants(OTHER_ORG, at, {
+        trusted: true,
+        userId: null,
+      }),
+    ).toEqual({ done: false });
+    expect(await channels.participantsTrustedAt(ORG, at)).toBeNull();
+  });
+
+  it("a batch never opens a conversation another connection holds or held", async () => {
+    const holder = await connect(ORG, "whatsapp");
+    const sender = await connect(ORG, "whatsapp");
+    await rule(holder, "acme.com", acme);
+    await rule(sender, "acme.com", acme);
+    await channels.ingest(ORG, holder, [
+      meeting("stays", ["bob@globex.com"]),
+      message("stays"),
+      meeting("taken", ["bob@globex.com"]),
+      message("taken"),
+    ]);
+    // Moved a moment ago: it stays, and the batch is applied to it there.
+    await sql`UPDATE channels.conversations SET moved_at = now()
+      WHERE connection_id = ${holder} AND external_id = 'stays'`.execute(
+      database.db,
+    );
+    await channels.ingest(ORG, sender, [
+      meeting("stays", ["ana@acme.com"]),
+      meeting("taken", ["ana@acme.com"]),
+      meeting("own", ["ana@acme.com"]),
+    ]);
+    expect(await stateOf(holder, "stays")).toEqual(["internal", false]);
+    // Pulled over with its history, and said again once it is there.
+    await channels.ingest(ORG, sender, [meeting("taken", ["ana@acme.com"])]);
+    expect(await stateOf(sender, "taken")).toEqual(["internal", false]);
+    expect(await readBy(acme, holder)).toEqual([]);
+    expect(await readBy(acme, sender)).toEqual(["own"]);
+  });
+
+  it("records each time a rule opens a conversation, and only then", async () => {
+    const at = await connect();
+    const id = await rule(at, "acme.com", acme);
+    const log = async () =>
+      (await channels.listLabelRuleShares(ORG, at)).map((s) => [
+        s.conversation_id,
+        s.title,
+        s.rule_id,
+        s.value,
+        s.label,
+      ]);
+    const labels = [{ key: "client", value: "acme" }];
+    const said = meeting("c", ["ana@acme.com"], { title: "Weekly" });
+    await channels.ingest(ORG, at, [said]);
+    const once = [["c", "Weekly", id, "acme.com", "client: acme"]];
+    expect(await log()).toEqual(once);
+    // It stays open through all of these.
+    await channels.ingest(ORG, at, [said, message("c")]);
+    await channels.ingest(ORG, at, [meeting("c", undefined, { labels })]);
+    await channels.ingest(ORG, at, [meeting("c", undefined, { labels: [] })]);
+    for (const [add, remove] of [
+      [[acme], []],
+      [[], [acme]],
+    ] as const) {
+      await channels.labelConversation(ORG, {
+        connectionId: at,
+        conversationId: "c",
+        add: [...add],
+        remove: [...remove],
+      });
+    }
+    expect(await stateOf(at, "c")).toEqual(["external", true, "acme (rule)"]);
+    expect(await log()).toEqual(once);
+    // Closed and opened again, and kept when the rule is gone.
+    await channels.ingest(ORG, at, [meeting("c", [])]);
+    await channels.ingest(ORG, at, [said]);
+    await channels.deleteLabelRule(ORG, at, id);
+    expect(await log()).toEqual([...once, ...once]);
+    expect(await channels.listLabelRuleShares(OTHER_ORG, at)).toEqual([]);
+  });
+
+  it("a share key isn't told that a rule shares", async () => {
+    const at = await connect();
+    await rule(at, "acme.com", acme);
+    await channels.ingest(ORG, at, [meeting("c", ["ana@acme.com"])]);
+    const { conversations } = await channels.listConversations(
+      ORG,
+      { connectionId: at, limit: 10 },
+      { labelValueIds: [acme] },
+    );
+    expect(conversations[0]?.external_by_rule).toBe(false);
+    expect(conversations[0]?.labels.map((l) => [l.source, l.by_rule])).toEqual([
+      ["ingest", false],
+    ]);
+  });
+
+  it("stops at the most rules a connection may have", async () => {
+    const at = await connect();
+    await sql`INSERT INTO channels.label_rules
+      (id, organization_id, connection_id, kind, value, label_value_id)
+      SELECT 'full-' || g, ${ORG}, ${at}, 'email_domain', 'd' || g || '.com', ${acme}
+      FROM generate_series(1, ${MAX_LABEL_RULES}::int) g`.execute(database.db);
+    const save = (id?: string) =>
+      channels.saveLabelRule(ORG, at, {
+        id,
+        kind: "email_domain",
+        value: "acme.com",
+        labelValueId: acme,
+      });
+    expect(await save()).toBe("full");
+    expect(await save("full-1")).toEqual({ id: "full-1" });
   });
 
   it("rules changed while conversations arrive leave nothing out of step", async () => {

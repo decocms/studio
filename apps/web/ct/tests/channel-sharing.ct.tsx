@@ -15,6 +15,7 @@ type Label = {
   value_id: string;
   value: string;
   source: "manual" | "ingest";
+  by_rule?: boolean;
 };
 
 interface World {
@@ -211,6 +212,26 @@ for (const [where, press] of [
     expect(labelCalls(w).map((c) => c.input.visibility)).toEqual(["internal"]);
   });
 }
+
+test("a label a person set that a rule gives too can't be taken off", async ({
+  mount,
+  page,
+}) => {
+  const w = world({ labels: [HUB_LABEL, { ...OWN_LABEL, by_rule: true }] });
+  await serve(page, w);
+  await mount(<ChannelSharingHarness />);
+
+  await expect(page.getByText("tier: trial")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove tier: trial" }),
+  ).toHaveCount(0);
+  // For a selection it counts as kept, not as removed.
+  await page.getByRole("button", { name: "Labels", exact: true }).click();
+  await page.getByRole("option", { name: "trial" }).click();
+  await page.getByRole("button", { name: /Apply/ }).click();
+  await expect(page.getByText(/kept/i)).toBeVisible();
+  expect(labelCalls(w)).toEqual([]);
+});
 
 test("without the permission the control is read-only", async ({
   mount,

@@ -147,6 +147,7 @@ describe("channels permissions", () => {
     expect(USER_ROLE_TOOLS.has("CHANNELS_CONVERSATION_LABEL")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_RULE_SAVE")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_RULE_DELETE")).toBe(false);
+    expect(USER_ROLE_TOOLS.has("CHANNELS_LABEL_RULE_TRUST_SET")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(BASIC_USAGE_TOOLS.has("CHANNELS_SHARE_KEY_CREATE")).toBe(false);
     expect(USER_ROLE_TOOLS.has("CHANNELS_SHARE_KEY_LIST")).toBe(false);

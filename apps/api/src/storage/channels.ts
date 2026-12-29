@@ -23,10 +23,12 @@ import {
 import {
   applyLabelRules,
   changeLabelRules,
-  countToShare,
   hasCode,
   isDeadlock,
+  isQueryCanceled,
   replaceParticipants,
+  sharingDigest,
+  UnconfirmedSharing,
 } from "./channel-label-rules";
 import { inTransaction, unlinkCredentials } from "./credentials";
 import type {
@@ -147,6 +149,13 @@ export const ChannelEventSchema = z.discriminatedUnion("type", [
        * connection's label rules match. When given, they replace the ones
        * stored, so someone left out no longer counts. Omitted keeps them. One
        * without a usable email matches no rule and isn't kept.
+       *
+       * Studio believes them as they come: with a rule for `acme.com`, an
+       * event naming anyone at acme.com opens that whole conversation, stored
+       * messages included, to other organizations. So they only count once a
+       * person trusts this connection's source (CHANNELS_LABEL_RULE_TRUST_SET),
+       * and never for a conversation another connection holds or handed over.
+       * Send only addresses the source itself verified as taking part.
        */
       participants: z
         .array(z.object({ email: label.nullish() }))
@@ -388,6 +397,32 @@ export interface ChannelLabelRule {
   kind: ChannelLabelRuleKind;
   value: string;
   label: ChannelLabel;
+}
+
+/** Rules one connection may have: each is matched on every batch it sends. */
+export const MAX_LABEL_RULES = 100;
+
+/** Conversations named in a preview or in the latest shares. */
+const LISTED_SHARES = 50;
+
+/** One time a label rule opened a conversation, as it was then. */
+export interface ChannelLabelRuleShare {
+  conversation_id: string;
+  /** Null when the conversation is no longer under this connection. */
+  title: string | null;
+  rule_id: string;
+  value: string;
+  label: string;
+  shared_at: string;
+}
+
+/** The stored conversations a rule change would open, for a person to agree to. */
+export interface ChannelSharingPreview {
+  count: number;
+  /** The first ones; `count` says how many there are. */
+  conversations: { id: string; title: string | null }[];
+  /** Stands for exactly these conversations. */
+  confirm: string;
 }
 
 export interface ChannelLabelKey {
@@ -2564,9 +2599,10 @@ export class ChannelsStorage {
           .execute();
 
         // `visibility` is left out of the update above on purpose: a
-        // source names it for a new conversation, and from then on only
-        // Studio changes it: a person (CHANNELS_CONVERSATION_LABEL) or a
-        // label rule (`applyLabelRules`).
+        // source names it for a new conversation, and from then on it can't
+        // set it. What it says of who takes part can still open the
+        // conversation, through a label rule (`applyLabelRules`), once a
+        // person trusts it for that.
         for (const [home, held] of byHome(conversations, (c) => c.id)) {
           const labelled = new Map(
             held.flatMap((c) => (c.labels ? [[c.id, c.labels] as const] : [])),
@@ -2787,8 +2823,6 @@ export class ChannelsStorage {
         });
       }
 
-      // Before the rules: a conversation that moved here answers to this
-      // connection's, whatever the batch says of it.
       const said = new Map(
         events.flatMap((e) =>
           e.type === "conversation.upsert" && e.conversation.participants
@@ -2796,18 +2830,20 @@ export class ChannelsStorage {
             : [],
         ),
       );
-      for (const [home, held] of byHome([...said.keys()], (id) => id)) {
-        await replaceParticipants(
-          trx,
-          home,
-          new Map(
-            held.map((id) => [
+      // Only of the conversations this connection holds: what it says of one
+      // that stayed with another must not reach that one's rules.
+      await replaceParticipants(
+        trx,
+        connectionId,
+        new Map(
+          [...said]
+            .filter(([id]) => settled.homeOf(id) === connectionId)
+            .map(([id, people]) => [
               id,
-              (said.get(id) ?? []).flatMap((p) => (p.email ? [p.email] : [])),
+              people.flatMap((p) => (p.email ? [p.email] : [])),
             ]),
-          ),
-        );
-      }
+        ),
+      );
       for (const [home, held] of byHome(referenced, (id) => id)) {
         await applyLabelRules(trx, organizationId, home, held);
       }
@@ -3132,8 +3168,9 @@ export class ChannelsStorage {
         key: r.key,
         value_id: r.value_id,
         value: r.value,
-        source: r.rule_state === "made" ? "rule" : r.source,
-        by_rule: r.rule_state !== null,
+        // How the owner shares is theirs to know, not a share key's.
+        source: r.rule_state === "made" && !scope ? "rule" : r.source,
+        by_rule: !scope && r.rule_state !== null,
       });
       byConversation.set(key, list);
     }
@@ -3584,15 +3621,132 @@ export class ChannelsStorage {
     }));
   }
 
+  /** The latest times this connection's rules opened a conversation. */
+  async listLabelRuleShares(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<ChannelLabelRuleShare[]> {
+    const rows = await this.db
+      .selectFrom("channels.label_rule_shares as s")
+      .leftJoin("channels.conversations as c", (join) =>
+        join
+          .onRef("c.connection_id", "=", "s.connection_id")
+          .onRef("c.external_id", "=", "s.conversation_id"),
+      )
+      .select([
+        "s.conversation_id",
+        "c.title",
+        "s.rule_id",
+        "s.rule_value as value",
+        "s.label",
+        "s.shared_at",
+      ])
+      .where("s.organization_id", "=", organizationId)
+      .where("s.connection_id", "=", connectionId)
+      .orderBy("s.id", "desc")
+      .limit(LISTED_SHARES)
+      .execute();
+    return rows.map((r) => ({ ...r, shared_at: iso(r.shared_at) }));
+  }
+
+  /** Since when rules act on the participants a connection reports; null: they don't. */
+  async participantsTrustedAt(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("channels.connections")
+      .select("participants_trusted_at")
+      .where("organization_id", "=", organizationId)
+      .where("id", "=", connectionId)
+      .executeTakeFirst();
+    return isoOrNull(row?.participants_trusted_at ?? null);
+  }
+
+  /**
+   * Run a rule change; when it would open stored conversations `confirmed`
+   * doesn't stand for, nothing is changed and they are returned.
+   */
+  private async confirmedChange<T>(
+    organizationId: string,
+    connectionId: string,
+    change: (trx: Transaction<Database>) => Promise<T>,
+    confirmed: string | undefined,
+  ): Promise<{ done: T } | { toShare: ChannelSharingPreview }> {
+    try {
+      return {
+        done: await changeLabelRules(
+          this.db,
+          organizationId,
+          [connectionId],
+          change,
+          confirmed,
+        ),
+      };
+    } catch (err) {
+      if (!(err instanceof UnconfirmedSharing)) throw err;
+      const ids = [...new Set(err.opened.map((o) => o.conversation_id))].sort();
+      const conversations = await this.db
+        .selectFrom("channels.conversations")
+        .select(["external_id as id", "title"])
+        .where("organization_id", "=", organizationId)
+        .where("connection_id", "=", connectionId)
+        .where("external_id", "in", ids.slice(0, LISTED_SHARES))
+        .orderBy("external_id")
+        .execute();
+      return {
+        toShare: {
+          count: ids.length,
+          conversations,
+          confirm: sharingDigest(err.opened),
+        },
+      };
+    }
+  }
+
+  /**
+   * Whether rules act on the participants this connection's source reports.
+   * Turned off, everything only a rule shared goes back. Null when the
+   * organization has no such connection of its own.
+   */
+  async trustParticipants(
+    organizationId: string,
+    connectionId: string,
+    input: { trusted: boolean; userId: string | null; confirmed?: string },
+  ): Promise<{ done: boolean } | { toShare: ChannelSharingPreview }> {
+    return this.confirmedChange(
+      organizationId,
+      connectionId,
+      async (trx) => {
+        const res = await trx
+          .updateTable("channels.connections")
+          .set({
+            // Trusting again keeps who first did.
+            participants_trusted_at: input.trusted
+              ? sql`coalesce(participants_trusted_at, now())`
+              : null,
+            participants_trusted_by: input.trusted
+              ? sql`CASE WHEN participants_trusted_at IS NULL
+                  THEN ${input.userId} ELSE participants_trusted_by END`
+              : null,
+          })
+          .where("organization_id", "=", organizationId)
+          .where("id", "=", connectionId)
+          .where("virtual_origin_id", "is", null)
+          .executeTakeFirst();
+        return Number(res.numUpdatedRows) > 0;
+      },
+      input.confirmed,
+    );
+  }
+
   /**
    * Create a label rule, or change the one `id` names, and apply it to every
    * stored conversation; `value` is stored as given (`labelRuleValue`
-   * normalizes it). When it would share more stored conversations than
-   * `confirmed`, nothing is saved: `id` is null and `toShare` says how many.
-   * They are counted under the lock the change is made with, so none is shared
-   * uncounted. Null when the connection (or a virtual one), the label
-   * value or the rule isn't the org's; `duplicate` when another rule already
-   * says the same.
+   * normalizes it). `toShare` when it would open conversations `confirmed`
+   * doesn't stand for: nothing is saved. Null when the connection (or a
+   * virtual one), the label value or the rule isn't the org's; `duplicate`
+   * when another rule already says the same, `full` past MAX_LABEL_RULES.
    */
   async saveLabelRule(
     organizationId: string,
@@ -3603,18 +3757,23 @@ export class ChannelsStorage {
       value: string;
       labelValueId: string;
     },
-    confirmed = 0,
-  ): Promise<{ id: string | null; toShare: number } | "duplicate" | null> {
+    confirmed?: string,
+  ): Promise<
+    | { id: string }
+    | { toShare: ChannelSharingPreview }
+    | "duplicate"
+    | "full"
+    | null
+  > {
     const fields = {
       kind: rule.kind,
       value: rule.value,
       label_value_id: rule.labelValueId,
     };
     try {
-      return await changeLabelRules(
-        this.db,
+      const saved = await this.confirmedChange(
         organizationId,
-        [connectionId],
+        connectionId,
         async (trx) => {
           const known = await trx
             .selectFrom("channels.connections as c")
@@ -3630,35 +3789,37 @@ export class ChannelsStorage {
             .where("v.id", "=", rule.labelValueId)
             .executeTakeFirst();
           if (!known) return null;
-          const toShare = await countToShare(
-            trx,
-            organizationId,
-            connectionId,
-            rule,
-          );
-          if (toShare > confirmed) return { id: null, toShare };
-          const saved = rule.id
-            ? await trx
-                .updateTable("channels.label_rules")
-                .set({ ...fields, updated_at: sql`now()` })
-                .where("organization_id", "=", organizationId)
-                .where("connection_id", "=", connectionId)
-                .where("id", "=", rule.id)
-                .returning("id")
-                .executeTakeFirst()
-            : await trx
-                .insertInto("channels.label_rules")
-                .values({
-                  id: generatePrefixedId("chlr"),
-                  organization_id: organizationId,
-                  connection_id: connectionId,
-                  ...fields,
-                })
-                .returning("id")
-                .executeTakeFirst();
-          return saved ? { id: saved.id, toShare } : null;
+          if (rule.id) {
+            const changed = await trx
+              .updateTable("channels.label_rules")
+              .set({ ...fields, updated_at: sql`now()` })
+              .where("organization_id", "=", organizationId)
+              .where("connection_id", "=", connectionId)
+              .where("id", "=", rule.id)
+              .returning("id")
+              .executeTakeFirst();
+            return changed ?? null;
+          }
+          const { n } = await trx
+            .selectFrom("channels.label_rules")
+            .select(sql<number>`count(*)::int`.as("n"))
+            .where("connection_id", "=", connectionId)
+            .executeTakeFirstOrThrow();
+          if (n >= MAX_LABEL_RULES) return "full" as const;
+          return trx
+            .insertInto("channels.label_rules")
+            .values({
+              id: generatePrefixedId("chlr"),
+              organization_id: organizationId,
+              connection_id: connectionId,
+              ...fields,
+            })
+            .returning("id")
+            .executeTakeFirstOrThrow();
         },
+        confirmed,
       );
+      return "toShare" in saved ? saved : saved.done;
     } catch (err) {
       if (isUniqueViolation(err)) return "duplicate";
       // The connection or the label went away since the check.
@@ -3808,11 +3969,21 @@ export class ChannelsStorage {
       ]);
       if (!held.has(input.conversationId)) return false;
       if (input.remove.length) {
+        // One a rule gives too stays, now by the rule alone.
+        await trx
+          .updateTable("channels.conversation_labels")
+          .set({ source: "ingest", rule_state: "made" })
+          .where("connection_id", "=", input.connectionId)
+          .where("conversation_id", "=", input.conversationId)
+          .where("label_value_id", "in", input.remove)
+          .where("rule_state", "=", "matched")
+          .execute();
         await trx
           .deleteFrom("channels.conversation_labels")
           .where("connection_id", "=", input.connectionId)
           .where("conversation_id", "=", input.conversationId)
           .where("label_value_id", "in", input.remove)
+          .where("rule_state", "is", null)
           .execute();
       }
       if (input.add.length) {
@@ -3833,7 +4004,7 @@ export class ChannelsStorage {
           .onConflict((oc) =>
             oc
               .columns(["connection_id", "conversation_id", "label_value_id"])
-              .doUpdateSet({ source: "manual", rule_state: null })
+              .doUpdateSet({ source: "manual", rule_state: "matched" })
               .where(sql<boolean>`conversation_labels.rule_state = 'made'`),
           )
           .execute();
@@ -3843,7 +4014,6 @@ export class ChannelsStorage {
           { id: input.conversationId, visibility: input.visibility },
         ]);
       }
-      // Whatever a rule still says of it comes back at once, not later.
       await applyLabelRules(trx, organizationId, input.connectionId, [
         input.conversationId,
       ]);
@@ -4085,8 +4255,6 @@ type Db = Kysely<Database> | Transaction<Database>;
 const INGEST_ATTEMPTS = 3;
 
 const isForeignKeyViolation = (err: unknown) => hasCode(err, "23503");
-/** A statement past its timeout. */
-const isQueryCanceled = (err: unknown) => hasCode(err, "57014");
 const isUniqueViolation = (err: unknown) => hasCode(err, "23505");
 
 /**
@@ -4179,8 +4347,8 @@ async function ensureLabels(
 /**
  * Replace the labels ingestion set on these conversations (all stored, in
  * the same transaction). Labels a person set are never touched; one that the
- * source also sends stays the person's. The ones a label rule made go too: the
- * caller puts them back (`applyLabelRules`).
+ * source also sends stays the person's, and one a label rule gives stays the
+ * rule's.
  */
 async function replaceIngestLabels(
   db: Db,
@@ -4195,9 +4363,18 @@ async function replaceIngestLabels(
     [...labelled.values()].flat(),
   );
   await db
+    .updateTable("channels.conversation_labels")
+    .set({ rule_state: "made" })
+    .where("connection_id", "=", connectionId)
+    .where("source", "=", "ingest")
+    .where("rule_state", "=", "matched")
+    .where("conversation_id", "in", [...labelled.keys()])
+    .execute();
+  await db
     .deleteFrom("channels.conversation_labels")
     .where("connection_id", "=", connectionId)
     .where("source", "=", "ingest")
+    .where("rule_state", "is", null)
     .where("conversation_id", "in", [...labelled.keys()])
     .execute();
   const rows = [...labelled].flatMap(([conversationId, labels]) =>
@@ -4223,7 +4400,8 @@ async function replaceIngestLabels(
     .onConflict((oc) =>
       oc
         .columns(["connection_id", "conversation_id", "label_value_id"])
-        .doNothing(),
+        .doUpdateSet({ rule_state: "matched" })
+        .where(sql<boolean>`conversation_labels.rule_state = 'made'`),
     )
     .execute();
 }

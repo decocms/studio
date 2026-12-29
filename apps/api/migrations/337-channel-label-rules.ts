@@ -7,6 +7,12 @@ import { type Kysely, sql } from "kysely";
  * - `label_rules`: a participant with this email (`email`) or at exactly this
  *   domain (`email_domain`) gives the conversation this label value, and
  *   shares it through that label. Values are stored normalized.
+ * - `connections.participants_trusted_at` / `_by`: who decided to believe the
+ *   participants this connection's source reports, and when. Null: they are
+ *   stored, but no rule acts on them.
+ * - `label_rule_shares`: one row each time a rule opened a conversation to a
+ *   label's readers. The rule's value and the label's text are copied, and
+ *   nothing but the connection is referenced, so it outlives them.
  * - `conversation_participants`: the emails the source last said take part in
  *   a conversation, normalized, so a rule can be checked again later.
  * - `conversation_labels.rule_state`: `made`, the label is there only because
@@ -36,33 +42,10 @@ const RULE_TOOLS = [
   "CHANNELS_LABEL_RULE_LIST",
   "CHANNELS_LABEL_RULE_SAVE",
   "CHANNELS_LABEL_RULE_DELETE",
+  "CHANNELS_LABEL_RULE_TRUST_SET",
 ];
 
 export async function up(db: Kysely<unknown>): Promise<void> {
-  // Fail fast instead of queueing every writer behind a blocked ALTER.
-  await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
-  await sql`
-    ALTER TABLE channels.conversations
-      ADD COLUMN IF NOT EXISTS visibility_source text
-        CHECK (visibility_source IN ('manual', 'rule'))
-  `.execute(db);
-  await sql`
-    ALTER TABLE channels.conversation_labels
-      ADD COLUMN IF NOT EXISTS rule_state text
-        CHECK (rule_state IN ('made', 'matched'))
-  `.execute(db);
-  await sql`SET LOCAL lock_timeout = DEFAULT`.execute(db);
-
-  await sql`
-    UPDATE channels.conversations c SET visibility_source = 'manual'
-    WHERE c.visibility = 'internal' AND c.visibility_source IS NULL
-      AND EXISTS (
-        SELECT 1 FROM channels.conversation_labels l
-        WHERE l.connection_id = c.connection_id
-          AND l.conversation_id = c.external_id
-          AND l.source = 'manual')
-  `.execute(db);
-
   const ch = db.schema.withSchema("channels");
   await ch
     .createTable("label_rules")
@@ -121,6 +104,34 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     )
     .execute();
 
+  await ch
+    .createTable("label_rule_shares")
+    .ifNotExists()
+    .addColumn("id", "bigint", (col) =>
+      col.primaryKey().generatedAlwaysAsIdentity(),
+    )
+    .addColumn("organization_id", "text", (col) =>
+      col.notNull().references("public.organization.id").onDelete("cascade"),
+    )
+    .addColumn("connection_id", "text", (col) =>
+      col.notNull().references("channels.connections.id").onDelete("cascade"),
+    )
+    .addColumn("conversation_id", "text", (col) => col.notNull())
+    .addColumn("rule_id", "text", (col) => col.notNull())
+    .addColumn("rule_value", "text", (col) => col.notNull())
+    .addColumn("label_value_id", "text", (col) => col.notNull())
+    .addColumn("label", "text", (col) => col.notNull())
+    .addColumn("shared_at", "timestamptz", (col) =>
+      col.notNull().defaultTo(sql`now()`),
+    )
+    .execute();
+  await ch
+    .createIndex("label_rule_shares_connection")
+    .ifNotExists()
+    .on("label_rule_shares")
+    .columns(["connection_id", "id"])
+    .execute();
+
   const { rows } = await sql<{ id: string; permission: string | null }>`
     SELECT id, permission FROM "organizationRole"
     WHERE permission LIKE '%CHANNELS_CONVERSATION_LABEL%'
@@ -143,6 +154,40 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       WHERE id = ${row.id}
     `.execute(db);
   }
+
+  // Last, because the locks are held until the migrator commits. The checks
+  // are NOT VALID so no existing row is scanned under them: the columns are
+  // new, so there is nothing to validate, and every write is still checked.
+  // Fail fast instead of queueing every writer behind a blocked ALTER.
+  await sql`SET LOCAL lock_timeout = '5s'`.execute(db);
+  await sql`
+    ALTER TABLE channels.connections
+      ADD COLUMN IF NOT EXISTS participants_trusted_at timestamptz,
+      ADD COLUMN IF NOT EXISTS participants_trusted_by text
+  `.execute(db);
+  await sql`
+    ALTER TABLE channels.conversation_labels
+      ADD COLUMN IF NOT EXISTS rule_state text,
+      DROP CONSTRAINT IF EXISTS conversation_labels_rule_state_check,
+      ADD CONSTRAINT conversation_labels_rule_state_check
+        CHECK (rule_state IN ('made', 'matched')) NOT VALID
+  `.execute(db);
+  await sql`
+    ALTER TABLE channels.conversations
+      ADD COLUMN IF NOT EXISTS visibility_source text,
+      DROP CONSTRAINT IF EXISTS conversations_visibility_source_check,
+      ADD CONSTRAINT conversations_visibility_source_check
+        CHECK (visibility_source IN ('manual', 'rule')) NOT VALID
+  `.execute(db);
+  await sql`SET LOCAL lock_timeout = DEFAULT`.execute(db);
+  await sql`
+    UPDATE channels.conversations c SET visibility_source = 'manual'
+    FROM (SELECT DISTINCT connection_id, conversation_id
+      FROM channels.conversation_labels WHERE source = 'manual') l
+    WHERE c.connection_id = l.connection_id
+      AND c.external_id = l.conversation_id
+      AND c.visibility = 'internal' AND c.visibility_source IS NULL
+  `.execute(db);
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
@@ -158,6 +203,12 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   const ch = db.schema.withSchema("channels");
   await ch.dropTable("conversation_participants").ifExists().execute();
   await ch.dropTable("label_rules").ifExists().execute();
+  await ch.dropTable("label_rule_shares").ifExists().execute();
+  await ch
+    .alterTable("connections")
+    .dropColumn("participants_trusted_at")
+    .dropColumn("participants_trusted_by")
+    .execute();
   await ch.alterTable("conversation_labels").dropColumn("rule_state").execute();
   await ch
     .alterTable("conversations")

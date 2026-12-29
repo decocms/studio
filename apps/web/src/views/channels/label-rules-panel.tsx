@@ -34,10 +34,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@decocms/ui/components/select.tsx";
+import { Switch } from "@decocms/ui/components/switch.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
 import type { StudioToolIO } from "@decocms/shared/tools/tool-io";
+import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { formatRelativeTime } from "@/lib/format-time";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -49,6 +52,36 @@ import {
 } from "./sharing.tsx";
 
 type Rule = StudioToolIO["CHANNELS_LABEL_RULE_LIST"]["output"]["rules"][number];
+type Preview = NonNullable<
+  StudioToolIO["CHANNELS_LABEL_RULE_SAVE"]["output"]["to_share"]
+>;
+
+/** The stored conversations a change would share, by name, to agree to. */
+function SharingPreview({ preview }: { preview: Preview }) {
+  const t = useT();
+  const more = preview.count - preview.conversations.length;
+  return (
+    <div role="alert" className="flex flex-col gap-2 text-sm">
+      <p className="text-warning">
+        {preview.count === 1
+          ? t("channelsSharing.rules.confirmOne")
+          : t("channelsSharing.rules.confirm", { count: preview.count })}
+      </p>
+      <ul className="max-h-40 overflow-y-auto rounded-xl border px-3 py-2 text-foreground">
+        {preview.conversations.map((c) => (
+          <li key={c.id} className="truncate">
+            {c.title ?? c.id}
+          </li>
+        ))}
+        {more > 0 && (
+          <li className="text-muted-foreground">
+            {t("channelsSharing.rules.more", { count: more })}
+          </li>
+        )}
+      </ul>
+    </div>
+  );
+}
 
 export function LabelRulesPanel({
   connectionId,
@@ -61,6 +94,9 @@ export function LabelRulesPanel({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
+  const [{ language }] = usePreferences();
+  /** What trusting the participants would share, waiting for a yes. */
+  const [opening, setOpening] = useState<Preview | null>(null);
   /** The rule being edited, or `new`; each opens a form of its own. */
   const [editing, setEditing] = useState<Rule | "new" | null>(null);
   // The question stays filled while its dialog closes.
@@ -71,6 +107,20 @@ export function LabelRulesPanel({
     queryKey: KEYS.channelsLabelRules(org.id, connectionId),
     queryFn: () =>
       studio.call("CHANNELS_LABEL_RULE_LIST", { connection_id: connectionId }),
+  });
+  const trust = useMutation({
+    mutationFn: (input: { trusted: boolean; confirm?: string }) =>
+      studio.call("CHANNELS_LABEL_RULE_TRUST_SET", {
+        connection_id: connectionId,
+        trusted: input.trusted,
+        confirm_sharing: input.confirm,
+      }),
+    onSuccess: (result) => {
+      setOpening(result.to_share);
+      if (result.to_share) return;
+      return queryClient.invalidateQueries({ queryKey: KEYS.channels(org.id) });
+    },
+    onError: (error: Error) => toast.error(error.message),
   });
   const remove = useMutation({
     mutationFn: (id: string) =>
@@ -107,6 +157,30 @@ export function LabelRulesPanel({
           {t("channelsSharing.rules.new")}
         </Button>
       </div>
+      {rules.data && (
+        <div className="flex items-start gap-3 rounded-xl border px-3 py-2.5">
+          <Switch
+            id="label-rules-trust"
+            className="mt-0.5"
+            checked={rules.data.trusted_at !== null}
+            disabled={trust.isPending}
+            onCheckedChange={(trusted) => trust.mutate({ trusted })}
+          />
+          <div className="flex min-w-0 flex-col gap-1">
+            <Label htmlFor="label-rules-trust">
+              {t("channelsSharing.rules.trust")}
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              {t("channelsSharing.rules.trustHint")}
+            </p>
+            {!rules.data.trusted_at && rules.data.rules.length > 0 && (
+              <p className="text-xs text-warning">
+                {t("channelsSharing.rules.untrusted")}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
       {rules.isPending ? (
         <Skeleton className="h-16 w-full rounded-xl" />
       ) : rules.isError ? (
@@ -152,6 +226,61 @@ export function LabelRulesPanel({
           ))}
         </ul>
       )}
+
+      {rules.data && rules.data.shares.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">
+            {t("channelsSharing.rules.shares")}
+          </summary>
+          <ul className="mt-2 max-h-60 divide-y overflow-y-auto rounded-xl border">
+            {rules.data.shares.map((s) => (
+              <li
+                key={`${s.shared_at} ${s.rule_id} ${s.conversation_id} ${s.label}`}
+                className="flex flex-col px-3 py-2"
+              >
+                <span className="truncate text-foreground">
+                  {s.title ?? s.conversation_id}
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {t("channelsSharing.rules.share", {
+                    rule: s.value,
+                    label: s.label,
+                    when: formatRelativeTime(new Date(s.shared_at), language),
+                  })}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      <AlertDialog
+        open={opening !== null}
+        onOpenChange={(open) => !open && setOpening(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("channelsSharing.rules.trustTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("channelsSharing.rules.trustHint")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {opening && <SharingPreview preview={opening} />}
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("channelsSharing.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                opening &&
+                trust.mutate({ trusted: true, confirm: opening.confirm })
+              }
+            >
+              {t("channelsSharing.rules.trustAndShare")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {editing && (
         <RuleDialog
@@ -212,7 +341,7 @@ function RuleDialog({
   const [value, setValue] = useState(rule?.value ?? "");
   const [labelValueId, setLabelValueId] = useState(rule?.label.value_id ?? "");
   /** Stored conversations it would share, to agree to; any edit asks again. */
-  const [toShare, setToShare] = useState(0);
+  const [toShare, setToShare] = useState<Preview | null>(null);
 
   const save = useMutation({
     mutationFn: () =>
@@ -222,7 +351,7 @@ function RuleDialog({
         kind,
         value: value.trim(),
         label_value_id: labelValueId,
-        confirm_sharing: toShare,
+        confirm_sharing: toShare?.confirm,
       }),
     // Stored conversations change with it.
     onSuccess: async (saved) => {
@@ -265,7 +394,7 @@ function RuleDialog({
               value={kind}
               onValueChange={(next) => {
                 setKind(next === "email" ? "email" : "email_domain");
-                setToShare(0);
+                setToShare(null);
               }}
             >
               <SelectTrigger id="label-rule-kind" className="w-full">
@@ -294,14 +423,14 @@ function RuleDialog({
               value={value}
               onChange={(e) => {
                 setValue(e.target.value);
-                setToShare(0);
+                setToShare(null);
               }}
             />
-            {kind === "email_domain" && (
-              <p className="text-xs text-muted-foreground">
-                {t("channelsSharing.rules.domainHint")}
-              </p>
-            )}
+            <p className="text-xs text-muted-foreground">
+              {kind === "email"
+                ? t("channelsSharing.rules.emailHint")
+                : t("channelsSharing.rules.domainHint")}
+            </p>
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="label-rule-label">
@@ -316,7 +445,7 @@ function RuleDialog({
                 value={labelValueId}
                 onValueChange={(next) => {
                   setLabelValueId(next);
-                  setToShare(0);
+                  setToShare(null);
                 }}
               >
                 <SelectTrigger id="label-rule-label" className="w-full">
@@ -334,13 +463,7 @@ function RuleDialog({
               </Select>
             )}
           </div>
-          {toShare > 0 && (
-            <p role="alert" className="text-sm text-warning">
-              {toShare === 1
-                ? t("channelsSharing.rules.confirmOne")
-                : t("channelsSharing.rules.confirm", { count: toShare })}
-            </p>
-          )}
+          {toShare && <SharingPreview preview={toShare} />}
           {save.isError && (
             <p role="alert" className="text-sm text-destructive">
               {save.error.message}
@@ -357,7 +480,7 @@ function RuleDialog({
             >
               {save.isPending
                 ? t("channelsSharing.rules.saving")
-                : toShare > 0
+                : toShare
                   ? t("channelsSharing.rules.saveAndShare")
                   : t("channelsSharing.rules.save")}
             </Button>
