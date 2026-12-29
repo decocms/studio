@@ -13,6 +13,7 @@ import {
   stampableEntries,
   stampFor,
   taskMatchesProjectFilter,
+  taskMatchesProjects,
   tasksForProject,
   type AttributableTask,
 } from "./project-index";
@@ -576,23 +577,49 @@ describe("projectFilterNarrows", () => {
   });
 });
 
+describe("taskMatchesProjects", () => {
+  const index = buildProjectIndex([ALPHA, MONO_1, MONO_2]);
+  const alpha = task({ repo: "acme/alpha" });
+  const first = task({ repo: "acme/mono", virtualMcpId: "vir_m1" });
+  const second = task({ repo: "acme/mono", virtualMcpId: "vir_m2" });
+
+  test("a card in any of the picked projects matches", () => {
+    const picked = ["acme/alpha", "vir_m1"];
+    expect(taskMatchesProjects(alpha, picked, index)).toBe(true);
+    expect(taskMatchesProjects(first, picked, index)).toBe(true);
+    expect(taskMatchesProjects(second, picked, index)).toBe(false);
+  });
+
+  /** Alone, a deleted project's id lets every card through; beside a live
+   *  project it must not. */
+  test("an id nothing resolves is left out", () => {
+    expect(taskMatchesProjects(second, ["vir_gone"], index)).toBe(true);
+    expect(taskMatchesProjects(second, ["vir_gone", "vir_m1"], index)).toBe(
+      false,
+    );
+    expect(taskMatchesProjects(first, ["vir_gone", "vir_m1"], index)).toBe(
+      true,
+    );
+  });
+});
+
 describe("filterAfterCreate", () => {
   const index = buildProjectIndex([ALPHA]);
 
   test("keeps a filter the new card survives", () => {
     expect(
-      filterAfterCreate(task({ repo: "acme/alpha" }), "acme/alpha", index),
-    ).toBe("acme/alpha");
+      filterAfterCreate(task({ repo: "acme/alpha" }), ["acme/alpha"], index),
+    ).toEqual(["acme/alpha"]);
   });
 
   /** A card you just typed must never be invisible on the board that made it.
    *  Widening is visible; an empty lane is not. */
   test("clears a filter the new card would fall outside", () => {
-    expect(filterAfterCreate(task(), "acme/alpha", index)).toBeNull();
+    expect(filterAfterCreate(task(), ["acme/alpha"], index)).toEqual([]);
   });
 
   test("leaves an unfiltered board unfiltered", () => {
-    expect(filterAfterCreate(task(), null, index)).toBeNull();
+    expect(filterAfterCreate(task(), [], index)).toEqual([]);
   });
 });
 

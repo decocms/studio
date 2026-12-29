@@ -439,6 +439,16 @@ export interface Settings {
   /** Ed25519 private key (base64 PKCS8) that signs site tokens. */
   siteTokenSigningKey: string | undefined;
   /**
+   * Whether Studio signs a site's slug as its analytics id: in
+   * `POST /api/cms/:site/key-pairs` and the `analytics` app's token. While
+   * off, both answer 503 `key_pairs_disabled`, except the token of a site
+   * registered by its domain, which carries that older id. Off until the OTel collector refuses browser keys (they share the
+   * site tokens' signing key), and Deco Analytics has its map from slug to
+   * older id loaded and complete, with each owner checked
+   * and each unclaimed slug reserved (scripts/check-analytics-slug-owners.ts).
+   */
+  analyticsKeyPairsEnabled: boolean;
+  /**
    * The Cloudflare zone serving the delivery bucket and a token with Zone →
    * Cache Purge on it: latest.json is purged after every write. Unset = the
    * purge is skipped with a warning (local/dev/tests).

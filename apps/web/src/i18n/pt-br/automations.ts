@@ -215,7 +215,7 @@ export const automations = {
   "automations.builtin.dexAlertsDescription":
     "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e posta nos grupos de WhatsApp da organização (ou onde a skill de alertas dela disser). Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
   "automations.builtin.dexDescription":
-    "O Dex responde o que é dito a ele nos canais desta organização: uma mensagem direta, uma menção ou uma resposta, um chat por conversa. Roda como o Dex, com o papel dele nesta organização. Por padrão responde no deco.chat e no Jira, canais compartilhados incluídos, e ainda não no WhatsApp nem no Slack, cujos bots ainda respondem sozinhos; outra automação no mesmo canal responde junto com ele; o chat direto de um founder com o número de WhatsApp do Dex também é um dos acionadores dela. Desligada, o Dex não responde nenhum deles.",
+    "Cada conversa é um chat. Roda como o Dex, com o papel dele nesta organização, também nos canais compartilhados. Quando outra automação ouve o mesmo canal, as duas respondem. O chat direto de um founder com o número de WhatsApp do Dex também aciona esta automação.",
   "automations.builtin.description":
     "O Studio roda esta automação para o board. Ela segue as instruções e skills das colunas do board; mude lá.",
   "automations.columnTransitionDialog.title":
@@ -339,11 +339,15 @@ export const automations = {
   "automations.triggerCard.channelRunPerEvent": "Uma execução por evento",
   "automations.triggerCard.channelEntersStatus": "Para {status}",
   "automations.triggerCard.channelAnyStatus": "Para qualquer status",
-  "automations.triggerCard.channelEveryConnection": "Todos os canais",
-  "automations.triggerCard.dexEventsOn": "Responde em {list}",
-  "automations.triggerCard.dexEventsOff": "Desligado em {list}",
-  "automations.triggerCard.dexEventsNone": "Não responde em nenhum canal",
-  "automations.triggerCard.dexOff": "Desligado: não responde em nenhum canal",
-  "automations.triggerCard.dexEventOverridden":
-    "{name} (definido nesta organização)",
+  "automations.dexChannels.title": "Onde o Dex responde",
+  "automations.dexChannels.help":
+    "Ele responde quando alguém menciona a conta conectada, responde a ela ou manda uma mensagem direta.",
+  "automations.dexChannels.off": "Desligado: não responde em nenhum canal.",
+  "automations.dexChannels.unused": "Nada conectado ainda",
+  "automations.dexChannels.answersTwice":
+    "Canais com bot próprio, como WhatsApp e Slack, recebem duas respostas: a do Dex e a desse bot.",
+  "automations.dexChannels.failedToLoad":
+    "Não deu para carregar onde o Dex responde.",
+  "automations.dexChannels.failedToSave":
+    "Não deu para salvar onde o Dex responde",
 } satisfies Record<keyof typeof automationsEn, string>;

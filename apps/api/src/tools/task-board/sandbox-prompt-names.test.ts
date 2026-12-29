@@ -3,6 +3,7 @@ import { agentMentionContext } from "@decocms/shared/agent-mention";
 import { SANDBOX_STALE_NAMES } from "@decocms/shared/harness/sandbox-stale-names";
 import { REVIEWER_KINDS } from "@decocms/shared/task-board";
 import { sandboxStateInstruction } from "@/harnesses/sandbox-dispatch-client";
+import { siteEditorSessionInstructions } from "@/harnesses/lib/site-editor-session";
 import { voiceRequestContext } from "@decocms/shared/voice";
 import {
   modeInstruction,
@@ -167,6 +168,7 @@ const prompts: Record<string, string> = {
     cwd: "/repo",
     branch: "sandbox/thread-t",
   }),
+  "editor v8 coding session": siteEditorSessionInstructions("dev-abc123") ?? "",
 };
 
 describe("prompts a sandbox run receives", () => {

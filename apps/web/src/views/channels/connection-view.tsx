@@ -72,6 +72,7 @@ import {
 import { IngestPanel } from "./ingest-panel.tsx";
 import { PICKER_SOURCES } from "./ingest-picker.ts";
 import { JiraPanel } from "./jira-panel.tsx";
+import { LabelRulesPanel } from "./label-rules-panel.tsx";
 import { ThreadPanel } from "./thread-panel.tsx";
 import { threadedChat } from "./threads.ts";
 import { homeFileUrl, toChat } from "./to-chat.ts";
@@ -400,7 +401,7 @@ export function ConnectionView({
               onManageLabels={onManageLabels}
             />
           ) : (
-            <Overview connection={connection} />
+            <Overview connection={connection} onManageLabels={onManageLabels} />
           )}
         </section>
       </div>
@@ -408,12 +409,19 @@ export function ConnectionView({
   );
 }
 
-function Overview({ connection }: { connection: Connection }) {
+function Overview({
+  connection,
+  onManageLabels,
+}: {
+  connection: Connection;
+  onManageLabels: () => void;
+}) {
   const t = useT();
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const [{ language }] = usePreferences();
   const canManage = useCapability("channels:manage").granted;
+  const { canShare } = useSharingAccess();
   const detail = useQuery({
     queryKey: KEYS.channelsConnection(org.id, connection.id),
     queryFn: () =>
@@ -559,6 +567,13 @@ function Overview({ connection }: { connection: Connection }) {
 
       {connection.source === "chat" && !connection.virtual && canManage && (
         <ChatPanel connection={connection} />
+      )}
+
+      {!connection.virtual && canShare && (
+        <LabelRulesPanel
+          connectionId={connection.id}
+          onManageLabels={onManageLabels}
+        />
       )}
 
       {/* Where a worker posts with the connection's token; a source read

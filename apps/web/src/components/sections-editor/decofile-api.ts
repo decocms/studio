@@ -16,6 +16,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { KEYS } from "@/lib/query-keys";
 import { throwContentResponseError } from "./content-response-error";
+import { fetchUnlessStalled } from "./fetch-unless-stalled";
 import type {
   DecofilePatchBody,
   DecofileScopeParams,
@@ -138,16 +139,23 @@ export function useDecofileDraft(
 /**
  * GET the merged decofile; stashes the draft pointer as a side effect. The
  * browser keeps the document and asks whether it changed, so opening a draft
- * again downloads nothing when it didn't.
+ * again downloads nothing when it didn't. Fails when nothing arrives for
+ * `stallMs`, so the caller's query tries again.
  */
 export async function fetchDecofile(
   queryClient: QueryClient,
   params: DecofileScopeParams,
+  stallMs: number,
 ): Promise<Record<string, unknown>> {
   const read = async (cache: RequestCache) => {
-    const res = await fetch(decofileApiUrl(params), { cache });
+    const res = await fetchUnlessStalled(
+      decofileApiUrl(params),
+      { cache },
+      stallMs,
+    );
     if (!res.ok) return throwContentResponseError(res, "Read decofile");
-    const body = (await res.json()) as {
+    // Not `res.json()`: Safari's fails with a DOMException, not a SyntaxError.
+    const body = JSON.parse(await res.text()) as {
       version: string;
       token?: string;
       apiHost?: string;

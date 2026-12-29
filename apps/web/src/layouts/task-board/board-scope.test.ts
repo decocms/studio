@@ -170,37 +170,53 @@ describe("the Project filter on a project's board", () => {
 
   test("clearing it widens to the org's board and keeps the rest", () => {
     expect(
-      scopedFilterTarget({ ...withSearch, project: null }, "vir_b", solo),
-    ).toEqual({ kind: "org", filters: { ...withSearch, project: null } });
+      scopedFilterTarget({ ...withSearch, projects: [] }, "vir_b", solo),
+    ).toEqual({ kind: "org", filters: { ...withSearch, projects: [] } });
   });
 
   test("keeping it stays, without a ?repo= on the project's board", () => {
     for (const value of ["acme/bravo", "vir_b"]) {
       expect(
-        scopedFilterTarget({ ...withSearch, project: value }, "vir_b", solo),
+        scopedFilterTarget({ ...withSearch, projects: [value] }, "vir_b", solo),
       ).toEqual({
         kind: "project",
         projectId: "vir_b",
-        filters: { ...withSearch, project: null },
+        filters: { ...withSearch, projects: [] },
       });
     }
   });
 
   test("another project moves to that project's board", () => {
     expect(
-      scopedFilterTarget({ ...withSearch, project: "vir_bare" }, "vir_b", solo),
+      scopedFilterTarget(
+        { ...withSearch, projects: ["vir_bare"] },
+        "vir_b",
+        solo,
+      ),
     ).toEqual({
       kind: "project",
       projectId: "vir_bare",
-      filters: { ...withSearch, project: null },
+      filters: { ...withSearch, projects: [] },
+    });
+  });
+
+  test("a second project beside this one opens the org's board on both", () => {
+    const filters = { ...withSearch, projects: ["vir_a", "vir_a2"] };
+    expect(scopedFilterTarget(filters, "vir_a", shared)).toEqual({
+      kind: "org",
+      filters,
     });
   });
 
   test("a bucket of several projects, or none, filters the org's board", () => {
     for (const value of ["acme/alpha", NO_PROJECT_FILTER]) {
       expect(
-        scopedFilterTarget({ ...withSearch, project: value }, "vir_a", shared),
-      ).toEqual({ kind: "org", filters: { ...withSearch, project: value } });
+        scopedFilterTarget(
+          { ...withSearch, projects: [value] },
+          "vir_a",
+          shared,
+        ),
+      ).toEqual({ kind: "org", filters: { ...withSearch, projects: [value] } });
     }
   });
 });

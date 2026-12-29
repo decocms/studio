@@ -15,6 +15,7 @@
  *   PUT    /api/cms/:site/schema                      `deco schema push`
  *   GET    /api/cms/:site/site-tokens                 list
  *   POST   /api/cms/:site/site-tokens                 issue (shown once)
+ *   POST   /api/cms/:site/key-pairs                   private + browser key (private shown once)
  *
  * The path names no organization: `org_sites` (slug is its key) resolves
  * the site's. Every route runs, in order (§4.1): an authenticated caller
@@ -23,7 +24,9 @@
  * so existence doesn't leak); the caller's project scope over the site's
  * project (403 `project_not_allowed`, `isProjectAllowed`); the route's
  * `CMS_READ` / `CMS_WRITE` / `CMS_PUBLISH` (publish and rollback) /
- * `CMS_SITE_TOKEN_ISSUE` permission (403
+ * `CMS_SITE_TOKEN_ISSUE` / `analytics:settings.write` (key pairs only: owners,
+ * admins and roles that list it; a private key alone is a site token, which
+ * every member may issue) permission (403
  * `forbidden`, `ctx.access.check`); the `cms` plan
  * gate on that organization (403, failing open); a blocked organization's
  * writes (403 `org_blocked`); then a configured delivery bucket (503). No
@@ -33,6 +36,7 @@
  * `encodeURIComponent`-encoded (`/` as `%2F`).
  */
 
+import { ANALYTICS_PERMISSIONS } from "@decocms/shared/app-catalog";
 import { createContentHandler } from "@decocms/blocks/protocol/server";
 import { StorageUnavailableError } from "@decocms/blocks/protocol";
 import {
@@ -44,6 +48,7 @@ import { resolvePreviewServerUrl } from "@decocms/shared/deco-site-production-ur
 import { type Context, Hono } from "hono";
 import { createMiddleware } from "hono/factory";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
+import { provenAnalyticsSiteId } from "@/analytics/site-id";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import { resolveCallerProjectScope } from "@/core/project-scope";
 import { isProjectAllowed } from "@decocms/shared/auth/project-scope";
@@ -93,7 +98,11 @@ import {
 } from "@/hosted/preview-hosts";
 import { isRevisionId } from "@/hosted/revision-id";
 import { refuseUnguardedSave, saveRequestBody } from "@/hosted/save-guards";
-import { createSiteTokens, importSigningKey } from "@/hosted/site-token";
+import {
+  createSiteTokens,
+  importSigningKey,
+  type SiteTokenIssuer,
+} from "@/hosted/site-token";
 import { viaOf } from "@/hosted/via";
 import { getSettings } from "@/settings";
 import type { DraftStoragePort } from "@/storage/ports";
@@ -256,7 +265,10 @@ const SITE_TOKENS_ROUTE = "/:site/site-tokens";
  * `/api/:org/*` middleware) also match these paths, so the last matched
  * pattern is not the CMS handler's.
  */
-function gates(options: CmsRoutesOptions, permission: CmsPermission) {
+function gates(
+  options: CmsRoutesOptions,
+  permission: CmsPermission | typeof ANALYTICS_PERMISSIONS.settingsWrite,
+) {
   return createMiddleware<CmsEnv>(async (c, next) => {
     const ctx = c.var.studioContext;
     const userId = ctx.auth?.user?.id;
@@ -427,6 +439,39 @@ function siteTokens(c: Context<CmsEnv>) {
   });
 }
 
+/** Who is issuing, from the credential and never from the request. */
+function issuerOf(c: Context<CmsEnv>): SiteTokenIssuer {
+  const { auth } = c.var.studioContext;
+  return {
+    userId: c.get("cmsSite").userId,
+    method: auth.method ?? "unknown",
+    ...(auth.apiKey ? { apiKeyId: auth.apiKey.id } : {}),
+    ...(auth.impersonatedBy ? { impersonatedBy: auth.impersonatedBy } : {}),
+  };
+}
+
+/** The audit line of an issued credential: its `kid`, never the credential. */
+function auditIssued(
+  c: Context<CmsEnv>,
+  event: "site_token_issued" | "site_key_pair_issued",
+  kid: string,
+  issuer: SiteTokenIssuer,
+) {
+  const site = c.get("cmsSite");
+  console.info(
+    JSON.stringify({
+      audit: event,
+      kid,
+      organization_id: site.organizationId,
+      site: site.site,
+      actor_user_id: issuer.userId,
+      auth_method: issuer.method,
+      api_key_id: issuer.apiKeyId ?? null,
+      impersonated_by: issuer.impersonatedBy ?? null,
+    }),
+  );
+}
+
 /** The request without `Accept-Encoding`: the route reads the handler's answers. */
 function uncompressed(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -447,6 +492,7 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
   const write = gates(options, CMS_PERMISSIONS.write);
   const publish = gates(options, CMS_PERMISSIONS.publish);
   const issueSiteToken = gates(options, CMS_PERMISSIONS.issueSiteToken);
+  const issueKeyPair = gates(options, ANALYTICS_PERMISSIONS.settingsWrite);
 
   app.get("/:site/drafts", read, async (c) => {
     try {
@@ -710,7 +756,52 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
       );
     }
     try {
-      return c.json(await tokens.issue(site.organizationId, site.site));
+      const issuer = issuerOf(c);
+      const issued = await tokens.issue(site.organizationId, site.site, issuer);
+      auditIssued(c, "site_token_issued", issued.record.kid, issuer);
+      return c.json(issued);
+    } catch (err) {
+      return cmsError(c, err);
+    }
+  });
+
+  app.post("/:site/key-pairs", issueKeyPair, async (c) => {
+    if (!getSettings().analyticsKeyPairsEnabled) {
+      return fail(
+        c,
+        503,
+        "key_pairs_disabled",
+        "Key pairs are not enabled on this Studio",
+      );
+    }
+    const site = c.get("cmsSite");
+    const tokens = siteTokens(c);
+    if (!tokens) {
+      return fail(
+        c,
+        503,
+        "hosted_delivery_unconfigured",
+        "site tokens not configured",
+      );
+    }
+    try {
+      const proven = await provenAnalyticsSiteId(
+        c.var.studioContext,
+        site.organizationId,
+        site.site,
+      );
+      if (!("id" in proven)) {
+        return fail(c, proven.status, proven.code, proven.error);
+      }
+      const issuer = issuerOf(c);
+      const pair = await tokens.issuePair(
+        site.organizationId,
+        site.site,
+        proven.id,
+        issuer,
+      );
+      auditIssued(c, "site_key_pair_issued", pair.record.kid, issuer);
+      return c.json(pair, 200, { "Cache-Control": "no-store" });
     } catch (err) {
       return cmsError(c, err);
     }

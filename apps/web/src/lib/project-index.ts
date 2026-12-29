@@ -415,7 +415,33 @@ export function projectFilterNarrows(
 }
 
 /**
- * The filter to keep after creating a card, or null to widen back to all.
+ * The picked projects that narrow the board. An id the index cannot resolve
+ * says nothing, so it is left out: beside a project that does resolve, it
+ * would otherwise let every card through.
+ */
+export function narrowingProjects(
+  filterIds: readonly string[],
+  index: ProjectIndex,
+): string[] {
+  return filterIds.filter((id) => projectFilterNarrows(id, index));
+}
+
+/** Whether a card is in at least one of the picked projects. With none
+ *  picked, or none that narrows, every card is. */
+export function taskMatchesProjects(
+  task: AttributableTask,
+  filterIds: readonly string[],
+  index: ProjectIndex,
+): boolean {
+  const picked = narrowingProjects(filterIds, index);
+  return (
+    picked.length === 0 ||
+    picked.some((id) => taskMatchesProjectFilter(task, id, index))
+  );
+}
+
+/**
+ * The filter to keep after creating a card, or none, to widen back to all.
  *
  * A person who types a task while the board is narrowed must see it appear.
  * The board would rather drop its own filter than swallow the thing you just
@@ -423,11 +449,10 @@ export function projectFilterNarrows(
  */
 export function filterAfterCreate(
   created: AttributableTask,
-  filterId: string | null,
+  filterIds: string[],
   index: ProjectIndex,
-): string | null {
-  if (filterId === null) return null;
-  return taskMatchesProjectFilter(created, filterId, index) ? filterId : null;
+): string[] {
+  return taskMatchesProjects(created, filterIds, index) ? filterIds : [];
 }
 
 /**

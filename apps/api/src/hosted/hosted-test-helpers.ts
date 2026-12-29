@@ -137,6 +137,14 @@ export function memoryKv(): KVStorage {
     set: async (org, key, value) => {
       data.set(`${org}\0${key}`, structuredClone(value));
     },
+    append: async (org, key, field, item) => {
+      const value = data.get(`${org}\0${key}`) ?? {};
+      const items = (value[field] as unknown[] | undefined) ?? [];
+      data.set(`${org}\0${key}`, {
+        ...value,
+        [field]: [...items, structuredClone(item)],
+      });
+    },
     delete: async (org, key) => {
       data.delete(`${org}\0${key}`);
     },

@@ -22,7 +22,8 @@ import type { OrgSiteStoragePort } from "./ports";
  * Once its project is deleted, the same org may link it to another of its
  * projects; another org never can (operators handle that by hand in the DB).
  * A row whose org was deleted (`organization_id` NULL) is a tombstone nobody
- * can claim or link.
+ * can claim or link. So is one an operator reserved with no org
+ * (scripts/check-analytics-slug-owners.ts).
  */
 const SITE_ID_IMMUTABLE_MESSAGE =
   "The site id can't change: CDN paths, tokens and asset URLs use it.";
@@ -39,7 +40,7 @@ export class SiteSlugImmutableError extends Error {
 export type OrgSiteLinkErrorCode =
   /** No `org_sites` row for the slug. */
   | "not_found"
-  /** Tombstone: its org was deleted; the slug is reserved forever. */
+  /** No org has it and none can: its org was deleted, or it was reserved. */
   | "reserved"
   /** Another org owns the slug. */
   | "not_owned"
@@ -54,8 +55,7 @@ export type OrgSiteLinkErrorCode =
 
 const LINK_ERROR_MESSAGES: Record<OrgSiteLinkErrorCode, string> = {
   not_found: "This site id isn't registered for the organization.",
-  reserved:
-    "This site id belonged to a deleted organization and stays reserved.",
+  reserved: "This site id is reserved: no organization can claim it.",
   not_owned: "This site id belongs to another organization.",
   linked_elsewhere: "This site id is already the site of another project.",
   project_has_other_slug: `This project already has a site id. ${SITE_ID_IMMUTABLE_MESSAGE}`,

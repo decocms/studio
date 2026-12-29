@@ -16,7 +16,7 @@ import { formatPinnedViewTabId } from "@/layouts/main-panel-tabs/tab-id";
 import type { TranslationKey } from "@/i18n/use-t.ts";
 
 /** The Editor's app tool: it opens the project's v8 site. */
-const EDITOR_APP_TOOL = "open_site_editor";
+export const EDITOR_APP_TOOL = "open_site_editor";
 
 /**
  * Sidebar row → Editor section (`SECTIONS` in the editor's `web/editor.tsx`),
