@@ -103,6 +103,10 @@ export function buildCodingWorkspacePrompt(
       ? "\n\nIf the workspace has no linked repository, do not assume authenticated remote operations are available."
       : "";
 
+  const siteEditor = input?.editorV8
+    ? siteEditorSessionInstructions(input.branch)
+    : null;
+
   return `<coding-workspace>
 You are running in a coding workspace for this conversation.
 
@@ -122,6 +126,6 @@ Use the tools for the checkout's actual git provider for pull or merge requests,
       : input?.isDecoSite
         ? `\n\n${DECO_CMS_CONTENT_RULES}`
         : ""
-  }${input?.editorV8 ? `\n\n${siteEditorSessionInstructions(input.branch)}` : ""}
+  }${siteEditor ? `\n\n${siteEditor}` : ""}
 </coding-workspace>`;
 }

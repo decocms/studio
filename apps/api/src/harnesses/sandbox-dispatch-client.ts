@@ -897,7 +897,12 @@ export class SandboxDispatchClient {
     // continuation lands on a replacement pod, which may be the other kind.
     let warmPoolAdopted = false;
     let detached = false;
-    const projectMetadata = (await agent)?.metadata;
+    // Only this org's project: the same check `blocksV8Editor` makes.
+    const ownAgent = await agent;
+    const projectMetadata =
+      ownAgent?.organization_id === access.host.id
+        ? ownAgent.metadata
+        : undefined;
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
@@ -1331,7 +1336,8 @@ export function sandboxStateInstruction(
  * {@link siteEditorSessionInstructions} instead of {@link sandboxStateInstruction}:
  * its pod is provisioned with the dev server running, which the Site Editor
  * previews, so the cold "bare CHECKOUT ... start the server" text would send it
- * to start a second one. Exported for the unit test.
+ * to start a second one. A thread-bound sandbox (`thread:` key) names no draft
+ * (`siteEditorDraftName`) and keeps the state text. Exported for the unit test.
  */
 export function sandboxContextInstruction(args: {
   warmPoolAdopted: boolean;
@@ -1340,16 +1346,14 @@ export function sandboxContextInstruction(args: {
   projectMetadata: object | null | undefined;
 }): string {
   const { workspace } = args;
-  if (
+  const siteEditor =
     args.interactive &&
     isEditorV8Project(args.projectMetadata) &&
     workspace.cwd !== null &&
-    workspace.repo &&
-    workspace.branch
-  ) {
-    return siteEditorSessionInstructions(workspace.branch);
-  }
-  return sandboxStateInstruction(args.warmPoolAdopted, workspace);
+    workspace.repo
+      ? siteEditorSessionInstructions(workspace.branch)
+      : null;
+  return siteEditor ?? sandboxStateInstruction(args.warmPoolAdopted, workspace);
 }
 
 /**

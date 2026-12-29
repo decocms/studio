@@ -168,7 +168,7 @@ const prompts: Record<string, string> = {
     cwd: "/repo",
     branch: "sandbox/thread-t",
   }),
-  "editor v8 coding session": siteEditorSessionInstructions("dev-abc123"),
+  "editor v8 coding session": siteEditorSessionInstructions("dev-abc123") ?? "",
 };
 
 describe("prompts a sandbox run receives", () => {

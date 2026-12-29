@@ -7,8 +7,10 @@
  * points a draft named after that branch at the sandbox's dev server
  * (`create_draft`, then `update_draft { previewServerUrl }`) and, once that
  * succeeded, names the draft in the app's host context (`project.draft`), so
- * the open editor switches to it. Everything here is pure; the calls are made
- * by `useCodingSessionDraft`.
+ * the open editor switches to it. The draft stays named while the sandbox
+ * restarts, and its preview is cleared (`previewServerUrl: null`) when the
+ * person stops the sandbox. Everything here is pure; the calls are made by
+ * `useCodingSessionDraft`.
  */
 
 import {
@@ -16,6 +18,7 @@ import {
   stripToolNamespace,
 } from "@decocms/mcp-utils/aggregate";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { siteEditorDraftName } from "@decocms/shared/site-editor-draft";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import { EDITOR_APP_TOOL } from "@/components/sidebar/editor-app-routes";
 
@@ -30,22 +33,36 @@ export interface CodingSessionDraftInput {
   /** The session's runtime, or null until it is known. */
   runtime: ThreadRuntime | null;
   threadId: string | null;
+  /** The active thread's branch. */
   branch: string | null;
+  /** The branch the sandbox lifecycle answers for. Right after a thread
+   *  switch it is still the previous thread's, and so are its preview URL and
+   *  phase. */
+  lifecycleBranch: string | null;
   /** The sandbox's public dev-server URL (`sandboxMap[user][branch]`). */
   previewUrl: string | null;
   /** The sandbox reported its dev server `running`. */
   devServerRunning: boolean;
+  /** The person stopped the sandbox. */
+  userStopped: boolean;
   org: string;
   site: string | null | undefined;
 }
 
-/** The draft a coding session's preview is wired to. */
-export interface CodingSessionDraft {
-  /** One wiring per (thread, sandbox origin): a new sandbox handle rewires. */
-  key: string;
+/** A coding session the Site Editor can preview: its draft, by thread. */
+export interface CodingSession {
+  /** `thread::draft`: a thread switch or a new branch is a new session. */
+  sessionKey: string;
+  threadId: string;
   org: string;
   site: string;
   draft: string;
+}
+
+/** One wiring of a session's draft to a sandbox origin. */
+export interface CodingSessionDraft extends CodingSession {
+  /** `sessionKey::origin`: a new sandbox handle rewires. */
+  key: string;
   previewServerUrl: string;
 }
 
@@ -64,31 +81,66 @@ function httpOrigin(url: string | null | undefined): string | null {
 }
 
 /**
- * The draft to wire, or null when the open app is not the Editor v8 Site
- * Editor, the session is not a coding session, or its sandbox is not serving
- * yet. Null keeps the editor on whatever draft it opens by itself.
+ * The session whose draft the Site Editor shows, or null when the open app is
+ * not the Editor v8 Site Editor, the thread is known not to be a coding
+ * session, or its branch names no draft (`siteEditorDraftName`: a
+ * thread-bound `thread:` sandbox). A runtime not known yet (null) keeps the
+ * session, so a draft already wired does not flap while it loads.
  */
-export function codingSessionDraft(
+export function codingSession(
+  input: CodingSessionDraftInput,
+): CodingSession | null {
+  if (!input.editorV8 || input.appToolName !== EDITOR_APP_TOOL) return null;
+  if (input.runtime !== null && input.runtime !== "sandbox") return null;
+  const draft = siteEditorDraftName(input.branch);
+  if (!input.threadId || !draft || !input.site) return null;
+  return {
+    sessionKey: `${input.threadId}::${draft}`,
+    threadId: input.threadId,
+    org: input.org,
+    site: input.site,
+    draft,
+  };
+}
+
+/** The sandbox answers for this session's branch, not the previous thread's. */
+function lifecycleIsSessions(input: CodingSessionDraftInput): boolean {
+  return (
+    input.lifecycleBranch !== null && input.lifecycleBranch === input.branch
+  );
+}
+
+/**
+ * The wiring to make now, or null: only for a known coding session whose own
+ * sandbox serves (`running`, not stopped) on an http(s) origin.
+ */
+export function codingSessionWiring(
+  session: CodingSession | null,
   input: CodingSessionDraftInput,
 ): CodingSessionDraft | null {
-  if (!input.editorV8 || input.appToolName !== EDITOR_APP_TOOL) return null;
-  if (input.runtime !== "sandbox") return null;
-  if (!input.threadId || !input.branch || !input.site) return null;
-  if (!input.devServerRunning) return null;
+  if (!session || input.runtime !== "sandbox") return null;
+  if (!lifecycleIsSessions(input)) return null;
+  if (!input.devServerRunning || input.userStopped) return null;
   const previewServerUrl = httpOrigin(input.previewUrl);
   if (!previewServerUrl) return null;
   return {
-    key: `${input.threadId}::${previewServerUrl}`,
-    org: input.org,
-    site: input.site,
-    draft: input.branch,
+    ...session,
+    key: `${session.sessionKey}::${previewServerUrl}`,
     previewServerUrl,
   };
 }
 
+/** The person stopped this session's own sandbox: clear its draft's preview. */
+export function codingSessionStopped(
+  session: CodingSession | null,
+  input: CodingSessionDraftInput,
+): boolean {
+  return !!session && input.userStopped && lifecycleIsSessions(input);
+}
+
 interface EditorToolCall {
   name: string;
-  arguments: Record<string, string>;
+  arguments: Record<string, string | null>;
 }
 
 /** `create_draft` (idempotent), then `update_draft` with the preview origin. */
@@ -103,6 +155,19 @@ export function codingSessionDraftCalls(
       arguments: { ...draft, previewServerUrl: target.previewServerUrl },
     },
   ];
+}
+
+/** `update_draft` clearing the draft's preview, once its sandbox is gone. */
+export function codingSessionClearCall(session: CodingSession): EditorToolCall {
+  return {
+    name: UPDATE_DRAFT_TOOL,
+    arguments: {
+      org: session.org,
+      site: session.site,
+      draft: session.draft,
+      previewServerUrl: null,
+    },
+  };
 }
 
 interface ListedTool {
@@ -127,7 +192,8 @@ export type CodingSessionDraftOutcome =
   | { kind: "wired" }
   /** The person may not point a draft's preview (`editor:settings.write`). */
   | { kind: "forbidden"; message: string }
-  | { kind: "failed"; message: string };
+  /** `permanent`: retrying cannot help (the editor lacks the tool). */
+  | { kind: "failed"; message: string; permanent?: true };
 
 function resultText(result: CallToolResult): string {
   return (result.content ?? [])

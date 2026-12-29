@@ -8,32 +8,46 @@ import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events"
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useT } from "@/i18n/use-t.ts";
 import {
+  type CodingSession,
   type CodingSessionDraft,
+  type CodingSessionDraftInput,
   type CodingSessionDraftOutcome,
-  codingSessionDraft,
+  codingSession,
+  codingSessionClearCall,
   codingSessionDraftCalls,
+  codingSessionStopped,
+  codingSessionWiring,
   listedToolName,
   readCreateDraftResult,
   readUpdateDraftResult,
 } from "./coding-session-draft.ts";
-import { createCodingSessionDraftStore } from "./coding-session-draft-store.ts";
+import {
+  type CodingSessionDraftStore,
+  createCodingSessionDraftStore,
+} from "./coding-session-draft-store.ts";
 
-const store = createCodingSessionDraftStore(50);
+type ListedTools = readonly { name: string; _meta?: Record<string, unknown> }[];
+
+const store = createCodingSessionDraftStore({ maxEntries: 50 });
+
+function missingTool(name: string): CodingSessionDraftOutcome {
+  return {
+    kind: "failed",
+    message: `the editor connection lists no ${name} tool`,
+    permanent: true,
+  };
+}
 
 async function wireCodingSessionDraft(
   client: Client,
-  tools: readonly { name: string; _meta?: Record<string, unknown> }[],
+  tools: ListedTools,
   target: CodingSessionDraft,
 ): Promise<CodingSessionDraftOutcome> {
   const [create, update] = codingSessionDraftCalls(target);
   const createName = listedToolName(tools, create.name);
+  if (!createName) return missingTool(create.name);
   const updateName = listedToolName(tools, update.name);
-  if (!createName || !updateName) {
-    return {
-      kind: "failed",
-      message: `the editor connection lists no ${createName ? update.name : create.name} tool`,
-    };
-  }
+  if (!updateName) return missingTool(update.name);
   const created = readCreateDraftResult(
     (await client.callTool({
       name: createName,
@@ -49,12 +63,72 @@ async function wireCodingSessionDraft(
   );
 }
 
+async function clearCodingSessionDraft(
+  client: Client,
+  tools: ListedTools,
+  session: CodingSession,
+): Promise<void> {
+  const call = codingSessionClearCall(session);
+  const name = listedToolName(tools, call.name);
+  if (!name) return;
+  const result = (await client.callTool({
+    name,
+    arguments: call.arguments,
+  })) as CallToolResult;
+  if (result.isError) throw new Error(`${call.name} refused to clear`);
+}
+
+/**
+ * {@link useCodingSessionDraft} over explicit inputs and store, for tests.
+ * Wires once the session's own sandbox serves; once wired, keeps returning the
+ * draft until the thread, its branch, or its runtime changes; clears the
+ * draft's preview when the person stops the sandbox.
+ */
+export function useCodingSessionDraftWith({
+  store,
+  client,
+  tools,
+  input,
+  messages,
+}: {
+  store: CodingSessionDraftStore;
+  client: Client;
+  tools: ListedTools;
+  input: CodingSessionDraftInput;
+  messages: { forbidden: string; failed: string };
+}): string | undefined {
+  const session = codingSession(input);
+  const draft = useSyncExternalStore(store.subscribe, () =>
+    session ? store.wiredDraft(session.sessionKey) : null,
+  );
+  const wiring = codingSessionWiring(session, input);
+  if (wiring) {
+    store.claim(
+      wiring,
+      () => wireCodingSessionDraft(client, tools, wiring),
+      (failure) => {
+        console.warn(
+          "[coding session] the Site Editor could not preview the sandbox:",
+          failure.message,
+        );
+        toast.warning(messages[failure.kind]);
+      },
+    );
+  }
+  if (session && codingSessionStopped(session, input)) {
+    store.release(session, () =>
+      clearCodingSessionDraft(client, tools, session),
+    );
+  }
+  return draft ?? undefined;
+}
+
 /**
  * Editor v8: points a draft named after a coding session's branch at its
- * sandbox's dev server, once per (thread, sandbox origin), and returns that
- * draft once it is wired, for the app's host context (`project.draft`).
- * Undefined outside a coding session, before the sandbox serves, and when the
- * wiring failed (the person is told why).
+ * sandbox's dev server, once per (thread, branch, sandbox origin), and returns
+ * that draft once it is wired, for the app's host context (`project.draft`).
+ * Undefined outside a coding session, before the first wiring succeeds, and
+ * when it failed (the person is told why).
  */
 export function useCodingSessionDraft({
   client,
@@ -65,7 +139,7 @@ export function useCodingSessionDraft({
   site,
 }: {
   client: Client;
-  tools: readonly { name: string; _meta?: Record<string, unknown> }[];
+  tools: ListedTools;
   appToolName: string;
   editorV8: boolean;
   org: string;
@@ -74,39 +148,28 @@ export function useCodingSessionDraft({
   const t = useT();
   const task = useOptionalChatTask();
   const session = useSessionRuntime(task?.virtualMcpId);
-  const { previewUrl } = useSandboxLifecycle();
+  const lifecycle = useSandboxLifecycle();
   const events = useSandboxEvents();
-  const target = codingSessionDraft({
-    editorV8,
-    appToolName,
-    runtime: session.resolved ? session.runtime : null,
-    threadId: task?.activeTask?.id ?? null,
-    branch: task?.currentBranch ?? null,
-    previewUrl,
-    devServerRunning: events.lifecycle.phase === "running",
-    org,
-    site,
-  });
-  const outcome = useSyncExternalStore(store.subscribe, () =>
-    target ? store.get(target.key) : null,
-  );
-  if (target) {
-    const messages = {
+  return useCodingSessionDraftWith({
+    store,
+    client,
+    tools,
+    input: {
+      editorV8,
+      appToolName,
+      runtime: session.resolved ? session.runtime : null,
+      threadId: task?.activeTask?.id ?? null,
+      branch: task?.currentBranch ?? null,
+      lifecycleBranch: lifecycle.branch,
+      previewUrl: lifecycle.previewUrl,
+      devServerRunning: events.lifecycle.phase === "running",
+      userStopped: lifecycle.userStopped,
+      org,
+      site,
+    },
+    messages: {
       forbidden: t("siteEditor.codingSession.forbidden"),
       failed: t("siteEditor.codingSession.failed"),
-    };
-    store.claim(
-      target.key,
-      () => wireCodingSessionDraft(client, tools, target),
-      (done) => {
-        if (done.kind === "wired") return;
-        console.warn(
-          "[coding session] the Site Editor could not preview the sandbox:",
-          done.message,
-        );
-        toast.warning(messages[done.kind]);
-      },
-    );
-  }
-  return target && outcome?.kind === "wired" ? target.draft : undefined;
+    },
+  });
 }

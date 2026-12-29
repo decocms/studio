@@ -208,9 +208,11 @@ describe("buildCodingWorkspacePrompt", () => {
     });
     expect(prompt).toContain("npx deco schema push --draft dev-abc123");
 
-    expect(
-      buildCodingWorkspacePrompt({ cwd: "/repo", editorV8: true }),
-    ).toContain("npx deco schema push --draft <branch>");
+    for (const branch of [undefined, "sandbox/thread-thrd_1-conn_1"]) {
+      expect(
+        buildCodingWorkspacePrompt({ branch, cwd: "/repo", editorV8: true }),
+      ).not.toContain("deco schema push");
+    }
     expect(
       buildCodingWorkspacePrompt({ branch: "dev-abc123", cwd: "/repo" }),
     ).not.toContain("deco schema push");

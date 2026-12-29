@@ -1,59 +1,152 @@
-import type { CodingSessionDraftOutcome } from "./coding-session-draft.ts";
+import { retry, type RetryOptions } from "@decocms/shared/std";
+import type {
+  CodingSession,
+  CodingSessionDraft,
+  CodingSessionDraftOutcome,
+} from "./coding-session-draft.ts";
+
+type Failure = Exclude<CodingSessionDraftOutcome, { kind: "wired" }>;
+
+/** A failed wiring worth another attempt. */
+class RetriableFailure extends Error {
+  constructor(readonly outcome: Failure) {
+    super(outcome.message);
+  }
+}
+
+/** Drops the oldest entries past `max`. */
+function cap<K, V>(map: Map<K, V> | Set<K>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 /**
- * The outcome of each coding-session draft wiring, by key (thread × sandbox
- * origin). A key is claimed once and its calls run once per page session; a
- * new sandbox handle is a new key. Bounded: the oldest key is dropped past
- * `maxEntries`, and a dropped key may run again if it comes back.
+ * The wirings of coding-session drafts to sandbox origins, for one page
+ * session.
+ *
+ * - A wiring (session × origin) runs once. A failure other than `forbidden`
+ *   is retried a few times with the shared backoff, unless `permanent`.
+ * - Once any wiring of a session succeeds, the session's draft stays wired
+ *   whatever the sandbox does next (a restart, a reconnect), until
+ *   {@link release} or another session.
+ * - `forbidden` is remembered per thread: a person who may not point a
+ *   draft's preview is told once per thread, not once per sandbox handle.
+ * - Outcomes reach `onDone` only while someone is subscribed (the Site Editor
+ *   is open), so nothing is announced after it closed.
+ *
+ * Bounded: each map keeps its newest `maxEntries`.
  */
-export function createCodingSessionDraftStore(maxEntries: number) {
-  const outcomes = new Map<string, CodingSessionDraftOutcome | null>();
+export function createCodingSessionDraftStore({
+  maxEntries,
+  retry: retryOptions,
+}: {
+  maxEntries: number;
+  retry?: RetryOptions;
+}) {
+  const wirings = new Map<string, CodingSessionDraftOutcome | null>();
+  const wiredDrafts = new Map<string, string>();
+  const released = new Set<string>();
+  const forbiddenThreads = new Set<string>();
   const listeners = new Set<() => void>();
 
   const notify = () => {
     for (const listener of listeners) listener();
   };
 
+  async function attempt(
+    run: () => Promise<CodingSessionDraftOutcome>,
+  ): Promise<CodingSessionDraftOutcome> {
+    try {
+      return await retry(
+        async () => {
+          const outcome = await run();
+          if (outcome.kind === "failed" && !outcome.permanent) {
+            throw new RetriableFailure(outcome);
+          }
+          return outcome;
+        },
+        { maxAttempts: 3, minTimeout: 1000, maxTimeout: 8000, ...retryOptions },
+      );
+    } catch (error) {
+      const cause = error instanceof Error && error.cause ? error.cause : error;
+      if (cause instanceof RetriableFailure) return cause.outcome;
+      return {
+        kind: "failed",
+        message: cause instanceof Error ? cause.message : String(cause),
+      };
+    }
+  }
+
   return {
     subscribe(listener: () => void): () => void {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    /** The finished outcome for `key`, or null while unclaimed or running. */
-    get(key: string): CodingSessionDraftOutcome | null {
-      return outcomes.get(key) ?? null;
+    /** The session's draft once one of its wirings succeeded, else null. */
+    wiredDraft(sessionKey: string): string | null {
+      return wiredDrafts.get(sessionKey) ?? null;
     },
     /**
-     * Runs `run` for `key` unless it was already claimed. Safe to call during
-     * render: the run starts on a microtask and listeners hear only its end.
+     * Runs `run` for this wiring unless it already ran, or the thread was
+     * refused. Safe to call during render: the work starts on a microtask and
+     * listeners hear only its end.
      */
     claim(
-      key: string,
+      wiring: CodingSessionDraft,
       run: () => Promise<CodingSessionDraftOutcome>,
-      onDone?: (outcome: CodingSessionDraftOutcome) => void,
+      onDone?: (outcome: Failure) => void,
     ): void {
-      if (outcomes.has(key)) return;
-      outcomes.set(key, null);
-      while (outcomes.size > maxEntries) {
-        const oldest = outcomes.keys().next().value;
-        if (oldest === undefined) break;
-        outcomes.delete(oldest);
+      if (forbiddenThreads.has(wiring.threadId)) return;
+      if (wirings.has(wiring.key)) return;
+      wirings.set(wiring.key, null);
+      cap(wirings, maxEntries);
+      queueMicrotask(() => {
+        void attempt(run).then((outcome) => {
+          if (!wirings.has(wiring.key)) return;
+          wirings.set(wiring.key, outcome);
+          if (outcome.kind === "wired") {
+            wiredDrafts.set(wiring.sessionKey, wiring.draft);
+            cap(wiredDrafts, maxEntries);
+            released.delete(wiring.sessionKey);
+          } else {
+            if (outcome.kind === "forbidden") {
+              forbiddenThreads.add(wiring.threadId);
+              cap(forbiddenThreads, maxEntries);
+            }
+            if (listeners.size > 0) onDone?.(outcome);
+          }
+          notify();
+        });
+      });
+    },
+    /**
+     * The session's sandbox is gone: runs `run` (clearing the draft's preview)
+     * once, if the session was wired. Its wirings are forgotten, so the
+     * sandbox coming back wires again; the draft itself stays the session's.
+     */
+    release(session: CodingSession, run: () => Promise<unknown>): void {
+      const { sessionKey } = session;
+      if (!wiredDrafts.has(sessionKey) || released.has(sessionKey)) return;
+      released.add(sessionKey);
+      cap(released, maxEntries);
+      for (const key of [...wirings.keys()]) {
+        if (key.startsWith(`${sessionKey}::`)) wirings.delete(key);
       }
       queueMicrotask(() => {
-        run()
-          .catch(
-            (error: unknown): CodingSessionDraftOutcome => ({
-              kind: "failed",
-              message: error instanceof Error ? error.message : String(error),
-            }),
-          )
-          .then((outcome) => {
-            if (!outcomes.has(key)) return;
-            outcomes.set(key, outcome);
-            onDone?.(outcome);
-            notify();
-          });
+        void run().catch((error: unknown) => {
+          console.warn(
+            "[coding session] could not clear the draft's preview:",
+            error instanceof Error ? error.message : error,
+          );
+        });
       });
     },
   };
 }
+
+export type CodingSessionDraftStore = ReturnType<
+  typeof createCodingSessionDraftStore
+>;

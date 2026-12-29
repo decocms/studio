@@ -2097,6 +2097,11 @@ describe("sandboxContextInstruction", () => {
         projectMetadata: editorV8,
         workspace: { cwd: null },
       },
+      {
+        interactive: true,
+        projectMetadata: editorV8,
+        workspace: { ...workspace, branch: "sandbox/thread-thrd_1-conn_1" },
+      },
     ];
     for (const args of cases) {
       expect(
