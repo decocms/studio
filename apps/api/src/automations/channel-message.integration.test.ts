@@ -1381,6 +1381,47 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(verified).not.toContain(off.plain);
   });
 
+  it("the source org's Dex built-in leaves what is shared to the sharing org's, unless a trigger picks it", async () => {
+    const { connection, labelValueId } = await source();
+    await share(SHARED_ORG, connection.id, labelValueId, true);
+    const on = { sources: { whatsapp: { message: true } } };
+    await dexCatchAll(SHARED_ORG, on);
+    const catchAll = await dexCatchAll(SOURCE_ORG, on);
+    // Shared, and not.
+    await ingest(connection.id, [
+      ["m-1", "group-1"],
+      ["m-2", "group-2"],
+    ]);
+    const taken = () =>
+      pumps.map((p) => [p.organizationId, p.firstMessageId]).sort();
+    expect(taken()).toEqual([
+      [SOURCE_ORG, "m-2"],
+      [SHARED_ORG, "m-1"],
+    ]);
+
+    const { automation_id } = await database.db
+      .selectFrom("automation_triggers")
+      .select("automation_id")
+      .where("id", "=", catchAll)
+      .executeTakeFirstOrThrow();
+    await automations.addTrigger({
+      automation_id,
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
+      params: JSON.stringify({
+        conversation: true,
+        conversation_ids: ["group-1"],
+      }),
+    });
+    pumps = [];
+    await ingest(connection.id, [["m-3", "group-1"]]);
+    expect(taken()).toEqual([
+      [SOURCE_ORG, "m-3"],
+      [SHARED_ORG, "m-3"],
+    ]);
+  });
+
   it("the source org's own triggers still fire, once each, beside the shared one", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);

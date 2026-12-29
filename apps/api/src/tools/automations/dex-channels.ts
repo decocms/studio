@@ -47,7 +47,7 @@ const NO_DEX =
   "This organization has no Dex built-in: Dex isn't a member here.";
 
 const description = (lead: string) =>
-  `${lead} Dex answers a message on a channel connection of the org (a share key's too, by its origin's source) when its event is on: the connection's entry if it has one, else the source and event's override, else the default in code (deco.chat messages and Jira comments). Each \`sources\` row says what is on, the default, and the org's override (null: follows the default); \`connections\` lists the connections the org set on or off by id. Worker channels (WhatsApp, Slack…) still answer their bot's mentions themselves, so turning one on answers twice; \`warnings\` says where. \`active\` false: Dex answers nowhere (AUTOMATION_UPDATE turns it on).`;
+  `${lead} Dex answers a message on a channel connection of the org (a share key's too, by its origin's source) when its event is on: the connection's entry if it has one, else the source and event's override, else the default in code (deco.chat messages and Jira comments). It leaves a conversation shared with another organization (visibility external) to that organization's own Dex. Each \`sources\` row says what is on, the default, and the org's override (null: follows the default); \`connections\` lists the connections the org set on or off by id. Worker channels (WhatsApp, Slack…) still answer their bot's mentions themselves, so turning one on answers twice; \`warnings\` says where. \`active\` false: Dex answers nowhere (AUTOMATION_UPDATE turns it on).`;
 
 export const AUTOMATION_DEX_CHANNELS_GET = defineTool({
   name: "AUTOMATION_DEX_CHANNELS_GET",

@@ -323,7 +323,7 @@ export const automations = {
   "automations.triggerCard.channelAnyStatus": "Into any status",
   "automations.dexChannels.title": "Where Dex answers",
   "automations.dexChannels.help":
-    "It answers a mention of the connected account, a reply to it, or a direct message.",
+    "It answers a mention of the connected account, a reply to it, or a direct message. Conversations shared with another organization are left to that organization's Dex.",
   "automations.dexChannels.off": "Off: it answers on no channel.",
   "automations.dexChannels.unused": "Nothing connected yet",
   "automations.dexChannels.answersTwice":

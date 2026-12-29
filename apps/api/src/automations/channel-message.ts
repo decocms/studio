@@ -428,6 +428,20 @@ export function catchAllOffered(
   );
 }
 
+/**
+ * Whether it is a trigger of the built-in Dex's that picks no conversations.
+ * It then leaves alone those shared with another organization: people from
+ * outside are in them, and that organization's own Dex answers there,
+ * through the share.
+ */
+const dexPicksNone = (
+  trigger: ChannelTrigger,
+  config: ChannelMessageTriggerConfig,
+) =>
+  trigger.automation.system_key === DEX_SYSTEM_KEY &&
+  !config.conversation_ids?.length &&
+  !config.label_value_ids?.length;
+
 const conversationRef = (connectionId: string, conversationId: string) =>
   `${connectionId}\u0000${conversationId}`;
 
@@ -438,7 +452,9 @@ const conversationRef = (connectionId: string, conversationId: string) =>
  * that added it: only the conversations that key reads, under the virtual
  * connection's id. From the cutover (`afterDmCutover`), an account's direct
  * chat with the number only in the org the account is mapped to, only
- * what is handed over, and only to Dex's DM automation. A message deleted
+ * what is handed over, and only to Dex's DM automation. The org's own
+ * built-in Dex takes a conversation shared with another org only where a
+ * trigger of its picks it (`dexPicksNone`). A message deleted
  * or withheld (`gone`) is offered to none. Returns the turns debounced, one
  * per segment; `taken` gets each handed-over message Dex's DM automation
  * took there (now or before, its turn debounced), and `unsettled` each
@@ -479,6 +495,7 @@ export async function dispatchChannelMessages(
     ).get(conversationRef(connectionId, conversationId)) ?? {
       kind: null,
       labelValueIds: new Set<string>(),
+      external: false,
     };
   // One turn per segment, by segment.
   const turns = new Map<string, SegmentDebounce>();
@@ -608,10 +625,12 @@ export async function dispatchChannelMessages(
       share.organizationId,
       source,
       shared,
-      // Labels are the issuing organization's: none are shown here.
+      // Labels and visibility are the issuing organization's: none are
+      // shown here.
       async (m) => ({
         kind: (await factsOf(share.originId, m.conversationId)).kind,
         labelValueIds: new Set<string>(),
+        external: false,
       }),
       // Claimed by the source's message: an org holding two shares of one
       // conversation takes each message once.
@@ -773,6 +792,7 @@ async function offer(
       ) {
         continue;
       }
+      if (conversation.external && dexPicksNone(trigger, config)) continue;
       const took = handover?.only.get(ref);
       if (took !== undefined && took !== trigger.id) continue;
       const dex =

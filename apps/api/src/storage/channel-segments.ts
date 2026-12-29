@@ -31,7 +31,7 @@ import { threadOf, threadRootId } from "@decocms/shared/channels/threads";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
 import { DEX_SYSTEM_KEY } from "@/automations/builtin";
-import type { Database } from "./types";
+import type { ChannelVisibility, Database } from "./types";
 
 /** Open segments segmentation reads per conversation, newest first. */
 const OPEN_SEGMENTS = 50;
@@ -195,6 +195,8 @@ export interface ReadSource {
 export interface ConversationFacts {
   kind: string | null;
   labelValueIds: Set<string>;
+  /** Shared with other organizations, through its labels. */
+  external: boolean;
 }
 
 /** A hand-over Dex's DM automation took: its trigger, and the turn
@@ -242,8 +244,8 @@ export class ChannelSegmentsStorage {
     return found;
   }
 
-  /** Each conversation's kind and label values, keyed by connection and
-   *  conversation (`<connection>\0<conversation>`). */
+  /** Each conversation's kind, label values and visibility, keyed by
+   *  connection and conversation (`<connection>\0<conversation>`). */
   async conversationFacts(
     organizationId: string,
     conversations: { connectionId: string; conversationId: string }[],
@@ -259,9 +261,10 @@ export class ChannelSegmentsStorage {
       connection_id: string;
       external_id: string;
       kind: string | null;
+      visibility: ChannelVisibility;
       label_value_ids: string[] | null;
     }>`
-      SELECT c.connection_id, c.external_id, c.kind,
+      SELECT c.connection_id, c.external_id, c.kind, c.visibility,
         (SELECT array_agg(l.label_value_id) FROM channels.conversation_labels l
           WHERE l.connection_id = c.connection_id
             AND l.conversation_id = c.external_id) AS label_value_ids
@@ -273,6 +276,7 @@ export class ChannelSegmentsStorage {
       found.set(`${row.connection_id}\u0000${row.external_id}`, {
         kind: row.kind,
         labelValueIds: new Set(row.label_value_ids ?? []),
+        external: row.visibility === "external",
       });
     }
     return found;

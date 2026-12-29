@@ -341,7 +341,7 @@ export const automations = {
   "automations.triggerCard.channelAnyStatus": "Para qualquer status",
   "automations.dexChannels.title": "Onde o Dex responde",
   "automations.dexChannels.help":
-    "Ele responde quando alguém menciona a conta conectada, responde a ela ou manda uma mensagem direta.",
+    "Ele responde quando alguém menciona a conta conectada, responde a ela ou manda uma mensagem direta. Conversas compartilhadas com outra organização ficam para o Dex dela.",
   "automations.dexChannels.off": "Desligado: não responde em nenhum canal.",
   "automations.dexChannels.unused": "Nada conectado ainda",
   "automations.dexChannels.answersTwice":
