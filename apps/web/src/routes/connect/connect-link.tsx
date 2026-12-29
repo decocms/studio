@@ -206,9 +206,7 @@ function ClaimSignInScreen({
             ? t("common.connectLink.signInReplaces", {
                 email: provisionalAccount(email) ?? email,
               })
-            : t("common.connectLink.signInOwnNote", {
-                channel: channelName(info.channel),
-              })
+            : t("common.connectLink.signInOwnNote")
       }
     >
       <p className="text-sm text-muted-foreground">

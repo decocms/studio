@@ -262,7 +262,7 @@ export const common = {
   "common.connectLink.linkToMe": "Link to my account ({email})",
   "common.connectLink.signInOwn": "Sign in with my Studio account",
   "common.connectLink.signInOwnNote":
-    "With your Studio account, a code on {channel} confirms the number is yours, and the organization becomes yours.",
+    "With your Studio account, this number and its organization become yours.",
   "common.connectLink.signedInAs": "You're signed in as {account}.",
   "common.connectLink.unavailableTitle": "Link unavailable",
   "common.connectLink.unavailable":

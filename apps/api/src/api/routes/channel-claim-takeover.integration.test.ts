@@ -230,6 +230,19 @@ describe("a connect link for an org Studio provisioned for a channel account", (
   };
   const unspent = async (orgId: string, claimId: string) =>
     !!(await accounts.getClaim(orgId, claimId));
+  /** What the service gets for a phone in an org: a token as its person. */
+  const tokenStatus = async (orgId: string, accountId = PHONE) =>
+    (
+      await service(`${orgId}/internal/channel-accounts/token`, {
+        channel: "whatsapp",
+        account_id: accountId,
+      })
+    ).status;
+  /** The next message the worker is asked to send: the route doesn't wait. */
+  const nextSent = async () => {
+    for (let i = 0; i < 250 && sent.length === 0; i++) await Bun.sleep(20);
+    return sent.shift();
+  };
 
   /** What a provisional user holds in its org besides Better Auth's seed. */
   async function seedOrgData(p: Provisioned) {
@@ -1411,6 +1424,68 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         .where("virtual_origin_id", "is not", null)
         .execute(),
     ).toEqual(dmChannels);
+
+    // Whoever holds the number hears whose account has it now.
+    const notice = await nextSent();
+    expect(notice).toMatchObject({
+      name: "send_message",
+      arguments: { bot: NUMBER, group_jid: `${PHONE}@s.whatsapp.net` },
+    });
+    expect(notice?.arguments.text).toContain("founder@example.com");
+    expect(sent).toEqual([]);
+  });
+
+  it("lets a number taken over speak for its person in that org only", async () => {
+    await addMember(FOUNDER, "org_example", "owner");
+    const p = await provision();
+    expect((await takeOver(p)).status).toBe(200);
+    expect(await tokenStatus(p.org_id)).toBe(200);
+    // Whoever writes from the number may not be who opened its link.
+    expect(await tokenStatus("org_example")).toBe(404);
+
+    // The team that holds the deployment's number links phones there, and
+    // they stand for their people in every org of theirs.
+    const teammate = "5511777777777";
+    await addMember(STRANGER, SOURCE_ORG, "user");
+    await addMember(STRANGER, "org_example", "user");
+    const claimId = await openClaim(SOURCE_ORG, { account_id: teammate });
+    expect(await accounts.connect(SOURCE_ORG, claimId, STRANGER)).toMatchObject(
+      { tookOver: false },
+    );
+    expect(await tokenStatus(SOURCE_ORG, teammate)).toBe(200);
+    expect(await tokenStatus("org_example", teammate)).toBe(200);
+    expect(await tokenStatus(p.org_id, teammate)).toBe(404);
+  });
+
+  it("goes to one person when two use the link at once", async () => {
+    const p = await provision();
+    const claimId = await openClaim(p.org_id);
+    const results = await Promise.all([
+      accounts.connect(p.org_id, claimId, FOUNDER, { takeOver: true }),
+      accounts.connect(p.org_id, claimId, STRANGER, { takeOver: true }),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const owner = results[0] ? FOUNDER : STRANGER;
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: owner });
+    expect(await membersOf(p.org_id)).toEqual([
+      { userId: DEX_ID, role: BOT_MEMBER_ROLE },
+      { userId: owner, role: "owner" },
+    ]);
+  });
+
+  it("hands nothing over from a link that already signed in, or expired", async () => {
+    const p = await provision();
+    const used = await openClaim(p.org_id);
+    expect((await followLink(used, p.org_slug)).status).toBe(200);
+    signedIn = FOUNDER;
+    expect((await accept(used, p.org_slug)).status).toBe(409);
+    const expired = await openClaim(p.org_id);
+    await sql`
+      UPDATE channel_account_claims SET expires_at = now() - interval '1 second'
+    `.execute(database.db);
+    expect((await accept(expired, p.org_slug)).status).toBe(409);
+    expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: p.user_id });
+    expect(sent).toEqual([]);
   });
 
   it("can't be spent twice, and a later link no longer hands the org over", async () => {

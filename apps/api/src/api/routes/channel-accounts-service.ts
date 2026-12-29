@@ -3,8 +3,15 @@ import { z } from "zod";
 import type { AuthOrganizationApi } from "@/auth/ensure-user-organization";
 import { CHANNELS_TOKEN_AUDIENCE, issueStudioToken } from "@/auth/jwt";
 import type { StudioContext } from "@/core/studio-context";
-import { CHANNEL_CLAIM_TTL_SECONDS } from "@/storage/channel-accounts";
-import type { ShareKeyIssuer } from "@/tools/channel-accounts/dm-channel";
+import {
+  type ChannelAccount,
+  CHANNEL_CLAIM_TTL_SECONDS,
+} from "@/storage/channel-accounts";
+import {
+  dmConversationId,
+  dmSourceConnectionId,
+  type ShareKeyIssuer,
+} from "@/tools/channel-accounts/dm-channel";
 import {
   ChannelAccountEmailTakenError,
   DexUserMissingError,
@@ -105,6 +112,26 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T | null> {
 }
 
 /**
+ * Whether a linked account stands for its person in all their organizations,
+ * not only in the one it was linked in. A phone does when it was linked in
+ * the organization that holds the deployment's number, by that team's own
+ * people. Anywhere else it was linked by whoever opened a link sent to that
+ * phone, who may not be who writes from it: it reaches that organization and
+ * nothing else of theirs.
+ */
+async function standsInOtherOrgs(
+  ctx: StudioContext,
+  linked: ChannelAccount,
+): Promise<boolean> {
+  if (!dmConversationId(linked)) return true;
+  const sourceId = dmSourceConnectionId();
+  const source = sourceId
+    ? await ctx.storage.channels.connectionById(sourceId)
+    : null;
+  return source?.organizationId === linked.organizationId;
+}
+
+/**
  * Service-to-service routes for the channels service (bots in Slack,
  * Discord…). It can open a link for a channel account to be connected (or
  * pass the claim `id` as `?claim=` on a connect-app or connect-repo link), ask
@@ -160,6 +187,12 @@ export const createChannelAccountServiceRoutes = () => {
     // The same answer for "nobody's" and "theirs, but not of this org".
     const notLinked = () => c.json({ error: "not_linked" }, 404);
     if (!linked) return notLinked();
+    if (
+      linked.organizationId !== org.id &&
+      !(await standsInOtherOrgs(ctx, linked))
+    ) {
+      return notLinked();
+    }
     const orgs = await ctx.storage.channelAccounts.organizationsOf(
       linked.userId,
     );

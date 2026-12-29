@@ -85,9 +85,9 @@ export class ChannelAccountEmailTakenError extends Error {
  * their chat with the number may be about any of their orgs.
  *
  * The provisional user is recorded in `channel_account_provisional_users`.
- * When the person signs in through a connect link and types the code Studio
- * sends to the account, spending the claim makes them the org's owner and
- * deletes the provisional user (`takeOverProvisionalUser`).
+ * When the person opens a connect link signed in to their own Studio account
+ * and links the number to it, spending the claim makes them the org's owner
+ * and deletes the provisional user (`takeOverProvisionalUser`).
  *
  * After the transaction, a provisional user's org that is still on no plan is
  * put on the gateway's internal Channel plan (`placeProvisionedOrgPlan`), on

@@ -10,7 +10,8 @@
  * it only to the account's own direct chat (`signsIn`), it works once and for
  * 15 minutes, and it already signs in as the account's user. Opening it moves
  * nothing: the page says what linking does and to which Studio account, and
- * only its button spends the claim.
+ * only its button spends the claim. The account then hears in its chat who has
+ * the org now (`tellTakenOver`), also when the link was forwarded.
  */
 
 import { Hono, type Context } from "hono";
@@ -30,6 +31,7 @@ import {
   ChannelClaimNotProvisionalError,
 } from "@/storage/channel-accounts";
 import { checkClaimant, USED } from "@/tools/channel-accounts";
+import { tellTakenOver } from "@/tools/channel-accounts/takeover-notice";
 
 type Env = { Variables: { studioContext: StudioContext } };
 
@@ -41,6 +43,7 @@ const NOT_HANDED_OVER = new ChannelClaimNotProvisionalError().message;
 interface Prepared {
   ctx: StudioContext;
   userId: string;
+  email: string;
   org: { id: string; slug: string; name: string };
   claim: ChannelAccountClaim;
 }
@@ -90,7 +93,7 @@ async function prepare(
   }
   const found = await linkClaim(ctx, c.req.param("id"), orgSlug);
   if (isRefusal(found)) return found;
-  return { ctx, userId: user.id, ...found };
+  return { ctx, userId: user.id, email: user.email ?? "", ...found };
 }
 
 /** The org a link names, not archived, and its claim that can be spent. */
@@ -281,6 +284,21 @@ export const createChannelClaimRoutes = () => {
         ),
       );
     }
+    console.info(
+      JSON.stringify({
+        event: "channel_takeover_done",
+        channel: p.claim.channel,
+        organizationId: p.org.id,
+        userId: p.userId,
+        cleanSlate,
+      }),
+    );
+    // Not waited for: the person's page doesn't depend on it.
+    void tellTakenOver(p.ctx.db, p.claim, {
+      email: p.email,
+      organizationId: p.org.id,
+      organizationName: p.org.name,
+    });
     return c.json({
       organization: { id: p.org.id, slug: p.org.slug },
       returnUrl,
