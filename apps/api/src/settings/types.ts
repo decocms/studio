@@ -439,8 +439,12 @@ export interface Settings {
   /** Ed25519 private key (base64 PKCS8) that signs site tokens. */
   siteTokenSigningKey: string | undefined;
   /**
-   * Whether `POST /api/cms/:site/key-pairs` issues. Off until the OTel
-   * collector refuses browser keys: they share the site tokens' signing key.
+   * Whether Studio signs analytics ids: `POST /api/cms/:site/key-pairs` and
+   * the `analytics` app's token. Both answer 503 `key_pairs_disabled` while
+   * off. Off until the OTel collector refuses browser keys (they share the
+   * site tokens' signing key), and Deco Analytics has its map from slug to
+   * older id loaded and complete, with each owner checked
+   * (scripts/check-analytics-slug-owners.ts).
    */
   analyticsKeyPairsEnabled: boolean;
   /**

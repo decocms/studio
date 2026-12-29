@@ -5,6 +5,7 @@
  */
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -29,6 +30,7 @@ import { OrganizationNoticeStorage } from "../storage/organization-notices";
 import { KyselyKVStorage } from "../storage/kv";
 import { OrgSiteStorage } from "../storage/org-sites";
 import { VirtualMCPStorage } from "../storage/virtual";
+import { getSettings, setGlobalSettings } from "@/settings";
 import { issueAppToken } from "./app-token";
 import type { AppSigner } from "./app-token-key";
 
@@ -533,6 +535,12 @@ describe("issueAppToken", () => {
   });
 
   describe("the analytics app", () => {
+    const original = getSettings();
+    const enable = (analyticsKeyPairsEnabled: boolean) =>
+      setGlobalSettings({ ...original, analyticsKeyPairsEnabled });
+    beforeEach(() => enable(true));
+    afterEach(() => setGlobalSettings(original));
+
     const issueAnalytics = async (role: string, siteSlug?: string) => {
       await member(ORG, role);
       return issueAppToken(ctx(), ANALYTICS_APP, {
@@ -568,6 +576,27 @@ describe("issueAppToken", () => {
           },
         });
       }
+    });
+
+    it("issues none while the switch is off, and the editor's token still works", async () => {
+      enable(false);
+      await site("acme", ORG, null);
+      expect(await issueAnalytics("owner", "acme")).toEqual({
+        status: 503,
+        error: expect.any(String),
+        code: "key_pairs_disabled",
+      });
+      await sql`DELETE FROM member`.execute(database.db);
+      expect(await issueAnalytics("owner", "other")).toMatchObject({
+        code: "site_not_found",
+      });
+      const editor = await issueAppToken(ctx(), EDITOR_APP, {
+        org: await orgSlug(ORG),
+        site: "acme",
+        signer,
+        cmsPlan,
+      });
+      expect(editor).toHaveProperty("token");
     });
 
     it("refuses without a site, and when the id isn't proven", async () => {

@@ -35,7 +35,8 @@
  *
  * `analyticsSiteId` is only in the tokens of an app that asks for it
  * (`AppManifest.analyticsSiteId`). Such a token names one site, carries no
- * `settings`, and isn't issued when the id can't be proven to be the site's.
+ * `settings`, and isn't issued when the id can't be proven to be the site's,
+ * nor while `analyticsKeyPairsEnabled` is off.
  *
  * Not issued (pending product decisions, see the PR): Studio-signed JWTs
  * (`x-studio-token`, the gateway), on-behalf-of API keys, impersonated
@@ -333,6 +334,13 @@ export async function issueAppToken(
     return { status: 404, error: "site not found", code: "site_not_found" };
   }
   if (app.analyticsSiteId && input.site !== undefined) {
+    if (!getSettings().analyticsKeyPairsEnabled) {
+      return {
+        status: 503,
+        error: "Analytics credentials are not enabled on this Studio yet",
+        code: "key_pairs_disabled",
+      };
+    }
     const proven = await provenAnalyticsSiteId(ctx, org.id, input.site);
     if (!("id" in proven)) return proven;
     sites[input.site]!.analyticsSiteId = proven.id;

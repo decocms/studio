@@ -16,6 +16,19 @@ import { type Kysely, sql } from "kysely";
  * It also sets `linked_at` on any row that gets a project, so no write can
  * link a slug and leave it movable. A row that was never linked can still be
  * released or reassigned.
+ *
+ * A project stuck with a slug that can't have analytics (`s42`, `d-shop`,
+ * `p-shop`: src/analytics/site-id.ts) can get another one without lifting
+ * this guard. The old slug stays with the org, unused. In one transaction:
+ *
+ *   UPDATE org_sites SET project_id = NULL WHERE slug = '<old>';
+ *   INSERT INTO org_sites
+ *     (slug, organization_id, project_id, source, created_by, updated_by)
+ *   VALUES ('<new>', '<org>', '<project>', 'manual', '<user>', '<user>');
+ *
+ * and the same new slug in the project's `metadata.siteSlug`. The slug is also
+ * in the site's tokens and asset URLs, so its code needs the new one and a new
+ * token.
  */
 export async function up(db: Kysely<unknown>): Promise<void> {
   // As in 237: a blocked CREATE TRIGGER fails fast and the deploy retries.

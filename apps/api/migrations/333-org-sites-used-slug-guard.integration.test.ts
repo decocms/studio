@@ -104,6 +104,20 @@ describe("migration 333 — a used slug stays with its org", () => {
     await neverMoves();
   });
 
+  it("lets an operator give a project another slug, keeping the old one", async () => {
+    const projectId = await project();
+    const link = (slug: string) => `
+      INSERT INTO org_sites
+        (slug, organization_id, project_id, source, created_by, updated_by)
+      VALUES ('${slug}', '${ORG}', '${projectId}', 'manual', 'user_1', 'user_1')
+    `;
+    await run(link("acme"));
+    await run("UPDATE org_sites SET project_id = NULL WHERE slug = 'acme'");
+    await run(link("shop"));
+    expect((await sites.getByProject(projectId))?.slug).toBe("shop");
+    await neverMoves();
+  });
+
   it("leaves a slug no project used free to be moved or released", async () => {
     await sites.claimSite({ slug: "free", organizationId: ORG, by: "user_1" });
     await sites.reassignSite({
