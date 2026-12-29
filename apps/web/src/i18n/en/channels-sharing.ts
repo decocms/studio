@@ -6,6 +6,9 @@ export const channelsSharing = {
   "channelsSharing.internalHint": "Only this organization reads it.",
   "channelsSharing.externalHint":
     "Share keys for one of its labels read it too.",
+  "channelsSharing.externalByRuleHint":
+    "A label rule shares it: share keys for the rule's label read it too.",
+  "channelsSharing.shareAllLabels": "Share through its other labels too",
   "channelsSharing.externalNoLabels":
     "External, but without a label no share key reads it.",
   "channelsSharing.internalWithLabels":
@@ -19,7 +22,7 @@ export const channelsSharing = {
   "channelsSharing.noLabelsYet": "This organization has no labels yet.",
   "channelsSharing.manageLabels": "Manage labels",
   "channelsSharing.keptBySource":
-    "Kept by the channel's source. Remove it there: removed here, it comes back.",
+    "Kept by the channel's source or a label rule. Change it there: removed here, it comes back.",
   "channelsSharing.needShare":
     'You need the "Share channels" permission to change this.',
   "channelsSharing.readBy": "Share keys that read it",
@@ -47,7 +50,7 @@ export const channelsSharing = {
   "channelsSharing.bulkFailed":
     "{failed} of {count} could not be updated: {error}",
   "channelsSharing.bulkKept":
-    "{count} labels kept by the source stayed where they were.",
+    "{count} labels kept by the source or a rule stayed where they were.",
   "channelsSharing.moreLabels": "+{count}",
   "channelsSharing.labelsTitle": "Labels",
   "channelsSharing.labelsDescription":
@@ -69,12 +72,36 @@ export const channelsSharing = {
     "Delete the key {key} and its {count} values?",
   "channelsSharing.deleteValueTitle": "Delete the label {label}?",
   "channelsSharing.deleteConsequence":
-    "Every conversation loses it, and share keys stop reading through it. This can't be undone: a label created again with the same name is a new label, and keys made for the old one won't read through it. If the channel's source still sends it, it comes back that way.",
+    "Every conversation loses it, and share keys stop reading through it. This can't be undone: a label created again with the same name is a new label, and keys made for the old one won't read through it. Label rules that give it are deleted. If the channel's source still sends it, it comes back that way.",
   "channelsSharing.deleteAffectsKeys":
     "Share keys that read through it: {names}.",
   "channelsSharing.delete": "Delete",
   "channelsSharing.cancel": "Cancel",
   "channelsSharing.labelDeleted": "Label deleted",
+  "channelsSharing.rules.title": "Label rules",
+  "channelsSharing.rules.description":
+    "Label and share conversations by who takes part in them. Whoever has a share key for the label reads the whole conversation. Works on channels that report their participants.",
+  "channelsSharing.rules.empty": "No rules yet.",
+  "channelsSharing.rules.new": "New rule",
+  "channelsSharing.rules.edit": "Edit the rule for {value}",
+  "channelsSharing.rules.delete": "Delete the rule for {value}",
+  "channelsSharing.rules.editTitle": "Edit rule",
+  "channelsSharing.rules.formDescription":
+    "Applies to new conversations and to the ones already here. Labels and visibility someone set by hand stay as they are.",
+  "channelsSharing.rules.participant": "When someone taking part has",
+  "channelsSharing.rules.domain": "An email at the domain",
+  "channelsSharing.rules.email": "The email",
+  "channelsSharing.rules.domainHint":
+    "Exactly this domain: a subdomain needs its own rule.",
+  "channelsSharing.rules.label": "Give the label and share",
+  "channelsSharing.rules.pickLabel": "Pick a label",
+  "channelsSharing.rules.save": "Save rule",
+  "channelsSharing.rules.saving": "Saving…",
+  "channelsSharing.rules.saved": "Rule saved",
+  "channelsSharing.rules.deleted": "Rule deleted",
+  "channelsSharing.rules.deleteTitle": "Delete the rule for {value}?",
+  "channelsSharing.rules.deleteConsequence":
+    "Conversations that have {label} only because of this rule lose it, and share keys stop reading them. Labels and visibility someone set by hand stay.",
   "channelsSharing.keysTitle": "Share keys",
   "channelsSharing.keysDescription":
     "A share key lets another organization read the external conversations that carry one of its labels, and nothing else. With sending on, it also posts to those conversations.",

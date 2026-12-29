@@ -897,12 +897,14 @@ export interface StudioToolIO {
         last_message_at: string | null;
         not_receiving_since: string | null;
         visibility: "external" | "internal";
+        external_by_rule: boolean;
         labels: {
           key_id: string;
           key: string;
           value_id: string;
           value: string;
-          source: "manual" | "ingest";
+          source: "manual" | "ingest" | "rule";
+          by_rule: boolean;
         }[];
         dispatcher_enabled: boolean;
         display_title: string;
@@ -1160,14 +1162,41 @@ export interface StudioToolIO {
     };
     output: {
       visibility: "external" | "internal";
+      external_by_rule: boolean;
       labels: {
         key_id: string;
         key: string;
         value_id: string;
         value: string;
-        source: "manual" | "ingest";
+        source: "manual" | "ingest" | "rule";
+        by_rule: boolean;
       }[];
     };
+  };
+  CHANNELS_LABEL_RULE_LIST: {
+    input: { connection_id: string };
+    output: {
+      rules: {
+        id: string;
+        kind: "email" | "email_domain";
+        value: string;
+        label: { key_id: string; key: string; value_id: string; value: string };
+      }[];
+    };
+  };
+  CHANNELS_LABEL_RULE_SAVE: {
+    input: {
+      connection_id: string;
+      kind: "email" | "email_domain";
+      value: string;
+      label_value_id: string;
+      id?: string | undefined;
+    };
+    output: { id: string };
+  };
+  CHANNELS_LABEL_RULE_DELETE: {
+    input: { connection_id: string; id: string };
+    output: { deleted: boolean };
   };
   CHANNELS_CONVERSATION_DISPATCHER_SET: {
     input: { connection_id: string; conversation_id: string; enabled: boolean };

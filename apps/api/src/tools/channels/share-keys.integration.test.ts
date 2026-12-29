@@ -35,6 +35,9 @@ import {
   CHANNELS_CONVERSATION_LABEL,
   CHANNELS_CONVERSATION_LIST,
   CHANNELS_LABEL_CREATE,
+  CHANNELS_LABEL_RULE_DELETE,
+  CHANNELS_LABEL_RULE_LIST,
+  CHANNELS_LABEL_RULE_SAVE,
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
@@ -230,6 +233,43 @@ describe("channels share keys", () => {
       makeCtx("CHANNELS_MESSAGE_SEARCH", shareKey([acmeValueId])),
     );
     expect(found.messages).toEqual([]);
+  });
+
+  it("label rules are for whoever may label and share, never a share key", async () => {
+    const save = (principal: Principal, value = "acme.example") =>
+      CHANNELS_LABEL_RULE_SAVE.handler(
+        {
+          connection_id: connectionId,
+          kind: "email_domain",
+          value,
+          label_value_id: acmeValueId,
+        },
+        makeCtx("CHANNELS_LABEL_RULE_SAVE", principal),
+      );
+    const list = (principal: Principal) =>
+      CHANNELS_LABEL_RULE_LIST.handler(
+        { connection_id: connectionId },
+        makeCtx("CHANNELS_LABEL_RULE_LIST", principal),
+      );
+    const remove = (principal: Principal, id: string) =>
+      CHANNELS_LABEL_RULE_DELETE.handler(
+        { connection_id: connectionId, id },
+        makeCtx("CHANNELS_LABEL_RULE_DELETE", principal),
+      );
+    const { id } = await save(owner);
+    await expect(save(owner)).rejects.toThrow("already has that rule");
+    await expect(save(owner, "*.acme.example")).rejects.toThrow("Not a domain");
+    const user: Principal = { kind: "member", role: "user" };
+    for (const [principal, refusal] of [
+      [user, "Access denied"],
+      [shareKey([acmeValueId]), "can only read"],
+    ] as const) {
+      await expect(save(principal, "b.example")).rejects.toThrow(refusal);
+      await expect(list(principal)).rejects.toThrow(refusal);
+      await expect(remove(principal, id)).rejects.toThrow(refusal);
+    }
+    expect((await list(owner)).rules.map((r) => r.id)).toEqual([id]);
+    expect(await remove(owner, id)).toEqual({ deleted: true });
   });
 
   it("an author's picture path goes to the org while the file is there, never to a share key", async () => {

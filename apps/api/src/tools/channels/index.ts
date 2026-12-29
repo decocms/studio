@@ -78,6 +78,7 @@ import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
 import { connectChatChannel } from "./native/chat";
+import { labelRuleValue } from "@/storage/channel-label-rules";
 import { ChannelPolicySchema, tidyPolicy } from "./policy";
 import { effectivePolicy } from "./policy-gate";
 import { connectJiraChannel, JiraCredentialsSchema } from "./native/jira";
@@ -144,10 +145,12 @@ const LabelSchema = z.object({
 
 /**
  * A label on a conversation. `source` says who keeps it there: a person
- * (`manual`) or the channel's source (`ingest`), which puts it back.
+ * (`manual`), or the channel's source (`ingest`) or a label rule (`rule`),
+ * which put it back. `by_rule`: a label rule gives it, whoever else does.
  */
 const ConversationLabelSchema = LabelSchema.extend({
-  source: z.enum(["manual", "ingest"]),
+  source: z.enum(["manual", "ingest", "rule"]),
+  by_rule: z.boolean(),
 });
 
 const VisibilitySchema = z.enum(["internal", "external"]);
@@ -168,6 +171,8 @@ const ConversationSchema = z.object({
   not_receiving_since: z.string().nullable(),
   /** internal: only this org; external: also share keys for one of its labels. */
   visibility: VisibilitySchema,
+  /** Only a label rule made it external: it is shared through its `by_rule` labels alone. */
+  external_by_rule: z.boolean(),
   labels: z.array(ConversationLabelSchema),
   /** Whether its dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET). */
   dispatcher_enabled: z.boolean(),
@@ -2622,7 +2627,7 @@ export const CHANNELS_LABEL_DELETE = defineTool({
 export const CHANNELS_CONVERSATION_LABEL = defineTool({
   name: "CHANNELS_CONVERSATION_LABEL",
   description:
-    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Visibility is Studio's: no channel source changes it once the conversation is stored. Labels are Studio's too: the channels hub sets none. Only a worker that sends labels through the ingest route keeps its own (`source: ingest`), and those come back with its next event.",
+    "Add or remove label values on a channel conversation and set its visibility (external = readable by share keys for one of its labels). Visibility is Studio's: no channel source changes it once the conversation is stored. Labels are Studio's too: the channels hub sets none. Only a worker that sends labels through the ingest route keeps its own (`source: ingest`), and those come back with its next event. A label a rule gives (CHANNELS_LABEL_RULE_SAVE, `source: rule`) comes back at once: change the rule, or set the visibility to `internal`. Once visibility is set here no rule changes it. While `external_by_rule` is true, only the rules' labels (`by_rule`) share the conversation; set `external` to share it through every label it carries.",
   annotations: {
     title: "Label Channel Conversation",
     readOnlyHint: false,
@@ -2637,9 +2642,10 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
     remove: z.array(z.string().min(1).max(100)).max(50).default([]),
     visibility: VisibilitySchema.optional(),
   }),
-  outputSchema: z.object({
-    visibility: VisibilitySchema,
-    labels: z.array(ConversationLabelSchema),
+  outputSchema: ConversationSchema.pick({
+    visibility: true,
+    external_by_rule: true,
+    labels: true,
   }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
@@ -2662,6 +2668,119 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
       );
     }
     return result;
+  },
+});
+
+/** Why a virtual connection has no label rules. */
+const VIRTUAL_RULES =
+  "A channel added with a key has no label rules: the organization that shared it decides who reads it.";
+
+const LabelRuleSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["email_domain", "email"]),
+  value: z.string(),
+  label: LabelSchema,
+});
+
+export const CHANNELS_LABEL_RULE_LIST = defineTool({
+  name: "CHANNELS_LABEL_RULE_LIST",
+  description:
+    "List a channel connection's label rules: which participants' emails or email domains give its conversations which label.",
+  annotations: {
+    title: "List Channel Label Rules",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({ connection_id: z.string().min(1).max(100) }),
+  outputSchema: z.object({ rules: z.array(LabelRuleSchema) }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    return {
+      rules: await ctx.storage.channels.listLabelRules(
+        org.id,
+        input.connection_id,
+      ),
+    };
+  },
+});
+
+export const CHANNELS_LABEL_RULE_SAVE = defineTool({
+  name: "CHANNELS_LABEL_RULE_SAVE",
+  description:
+    "Create a channel connection's label rule, or change the one `id` names. A conversation where someone taking part has the email `value` (`kind: email`), or an email at the domain `value` (`kind: email_domain`; exact, a subdomain needs its own rule), gets the label and becomes external: every share key for that label reads it, whole. It applies to conversations already stored and to new ones. Participants are the ones the channel's source reports, not whoever wrote: with a source that doesn't report them, no conversation matches. A conversation matching several rules gets all their labels. Labels and visibility a person set stay as they are. Changing or deleting the rule takes back what only it gave. `label_value_id` comes from CHANNELS_LABEL_LIST.",
+  annotations: {
+    title: "Save Channel Label Rule",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    id: z.string().min(1).max(100).optional(),
+    kind: LabelRuleSchema.shape.kind,
+    value: z.string().min(1).max(254),
+    label_value_id: z.string().min(1).max(100),
+  }),
+  outputSchema: z.object({ id: z.string() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    await refuseVirtual(ctx, org.id, input.connection_id, VIRTUAL_RULES);
+    const value = labelRuleValue(input.kind, input.value);
+    if (!value) {
+      throw new Error(
+        input.kind === "email"
+          ? "Not an email: write ana@example.com"
+          : "Not a domain: write example.com",
+      );
+    }
+    const saved = await ctx.storage.channels.saveLabelRule(
+      org.id,
+      input.connection_id,
+      {
+        id: input.id,
+        kind: input.kind,
+        value,
+        labelValueId: input.label_value_id,
+      },
+    );
+    if (saved === "duplicate") {
+      throw new Error("This channel already has that rule.");
+    }
+    if (!saved) {
+      throw new Error("Channel connection, label value or rule not found.");
+    }
+    return saved;
+  },
+});
+
+export const CHANNELS_LABEL_RULE_DELETE = defineTool({
+  name: "CHANNELS_LABEL_RULE_DELETE",
+  description:
+    "Delete a channel connection's label rule. Conversations lose the label it alone gave them, and the ones only a rule shared go back to internal. Labels and visibility a person set stay.",
+  annotations: {
+    title: "Delete Channel Label Rule",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({
+    connection_id: z.string().min(1).max(100),
+    id: z.string().min(1).max(100),
+  }),
+  outputSchema: z.object({ deleted: z.boolean() }),
+  handler: async (input, ctx) => {
+    const org = await channelsWrite(ctx);
+    return {
+      deleted: await ctx.storage.channels.deleteLabelRule(
+        org.id,
+        input.connection_id,
+        input.id,
+      ),
+    };
   },
 });
 

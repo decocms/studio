@@ -293,6 +293,10 @@ export async function copyPeople(
   `.execute(db);
 }
 
+/** Only a label rule shares one of the two copies. */
+const byRule = sql`'rule' IN (coalesce(conversations.visibility_source, ''),
+  coalesce(excluded.visibility_source, ''))`;
+
 interface Move {
   id: string;
   from: string;
@@ -315,8 +319,11 @@ const laterCursor = sql`(conversations.dispatched_through_ts IS NULL
  * Carried over as they are: the conversation, its messages, its labels and
  * the people who wrote its messages. When `to` already holds a copy:
  *
- * - visibility: `external` only if both copies are. Whoever reads through a
- *   share key must not gain messages because two copies became one;
+ * - visibility: `external` only if both copies are, and neither only by a
+ *   label rule. Whoever reads through a share key must not gain messages
+ *   because two copies became one. A person's `internal` on either stays
+ *   theirs. The caller then applies the rules of `to` (`applyLabelRules`);
+ * - participants: the staying copy's, or the other's when it has none;
  * - labels: the ones a person set on either copy, and the ingestion labels
  *   of the copy that stays (the other's may be stale; the source sends them
  *   again);
@@ -361,11 +368,11 @@ async function moveConversations(
   await sql`
     INSERT INTO channels.conversations
       (connection_id, organization_id, external_id, kind, title, parent_id, space,
-       started_at, last_message_at, deleted_at, raw, updated_at, visibility,
+       started_at, last_message_at, deleted_at, raw, updated_at, visibility, visibility_source,
        moved_at, moved_from, dispatcher_enabled, dispatched_through_ts,
        dispatched_through_id)
     SELECT ${to}::text, a.organization_id, a.external_id, a.kind, a.title, a.parent_id, a.space,
-      a.started_at, a.last_message_at, a.deleted_at, a.raw, ${now}::timestamptz, a.visibility,
+      a.started_at, a.last_message_at, a.deleted_at, a.raw, ${now}::timestamptz, a.visibility, a.visibility_source,
       ${now}::timestamptz, a.connection_id, a.dispatcher_enabled, a.dispatched_through_ts,
       a.dispatched_through_id
     FROM channels.conversations a
@@ -380,7 +387,14 @@ async function moveConversations(
       last_message_at = greatest(conversations.last_message_at, excluded.last_message_at),
       raw = coalesce(conversations.raw, excluded.raw),
       visibility = CASE WHEN conversations.visibility = 'external'
-        AND excluded.visibility = 'external' THEN 'external' ELSE 'internal' END,
+        AND excluded.visibility = 'external' AND NOT ${byRule}
+        THEN 'external' ELSE 'internal' END,
+      visibility_source = CASE
+        WHEN (conversations.visibility, conversations.visibility_source) = ('internal', 'manual')
+          OR (excluded.visibility, excluded.visibility_source) = ('internal', 'manual') THEN 'manual'
+        WHEN conversations.visibility = 'external' AND excluded.visibility = 'external'
+          AND NOT ${byRule}
+          THEN coalesce(conversations.visibility_source, excluded.visibility_source) END,
       updated_at = excluded.updated_at,
       moved_at = excluded.moved_at,
       moved_from = excluded.moved_from,
@@ -395,7 +409,7 @@ async function moveConversations(
     const merged = values(merges);
     await sql`
       UPDATE channels.conversation_labels AS b
-      SET source = 'manual'
+      SET source = 'manual', rule_state = NULL
       FROM channels.conversation_labels a
       JOIN ${merged} ON a.connection_id = mv.from_id AND a.conversation_id = mv.id
       WHERE b.connection_id = ${to}
@@ -414,6 +428,16 @@ async function moveConversations(
           WHERE b.connection_id = ${to}
             AND b.conversation_id = a.conversation_id
             AND b.label_value_id = a.label_value_id))
+    `.execute(trx);
+
+    await sql`
+      DELETE FROM channels.conversation_participants a
+      USING ${merged}
+      WHERE a.connection_id = mv.from_id
+        AND a.conversation_id = mv.id
+        AND EXISTS (
+          SELECT 1 FROM channels.conversation_participants b
+          WHERE b.connection_id = ${to} AND b.conversation_id = a.conversation_id)
     `.execute(trx);
 
     const withheld = sql`coalesce(a.raw @> ${WITHHELD}, false)`;
@@ -462,6 +486,12 @@ async function moveConversations(
     SET connection_id = ${to}
     FROM ${all}
     WHERE l.connection_id = mv.from_id AND l.conversation_id = mv.id
+  `.execute(trx);
+  await sql`
+    UPDATE channels.conversation_participants AS p
+    SET connection_id = ${to}
+    FROM ${all}
+    WHERE p.connection_id = mv.from_id AND p.conversation_id = mv.id
   `.execute(trx);
   // The costly one: a range of `messages_pk`, every row rewritten once.
   await sql`

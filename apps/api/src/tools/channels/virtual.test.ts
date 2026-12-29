@@ -90,6 +90,7 @@ describe("what a virtual connection shows", () => {
         last_message_at: null,
         not_receiving_since: "2026-11-03T10:00:00.000Z",
         visibility: "external",
+        external_by_rule: true,
         labels: [
           {
             key_id: "chlk_1",
@@ -97,6 +98,7 @@ describe("what a virtual connection shows", () => {
             value_id: "chlv_1",
             value: "x",
             source: "manual",
+            by_rule: false,
           },
         ],
         dispatcher_enabled: true,
@@ -105,6 +107,7 @@ describe("what a virtual connection shows", () => {
       id: "c1",
       not_receiving_since: "2026-11-03T10:00:00.000Z",
       visibility: "internal",
+      external_by_rule: false,
       labels: [],
       dispatcher_enabled: false,
     });

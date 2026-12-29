@@ -8,6 +8,9 @@ export const channelsSharing = {
   "channelsSharing.internalHint": "Só esta organização lê.",
   "channelsSharing.externalHint":
     "Chaves de compartilhamento de um dos rótulos dela também leem.",
+  "channelsSharing.externalByRuleHint":
+    "Uma regra de rótulo compartilha: chaves de compartilhamento do rótulo da regra também leem.",
+  "channelsSharing.shareAllLabels": "Compartilhar pelos outros rótulos também",
   "channelsSharing.externalNoLabels":
     "Externa, mas sem rótulo nenhuma chave de compartilhamento lê.",
   "channelsSharing.internalWithLabels":
@@ -21,7 +24,7 @@ export const channelsSharing = {
   "channelsSharing.noLabelsYet": "Esta organização ainda não tem rótulos.",
   "channelsSharing.manageLabels": "Gerenciar rótulos",
   "channelsSharing.keptBySource":
-    "Mantido pela origem do canal. Remova lá: removido aqui, ele volta.",
+    "Mantido pela origem do canal ou por uma regra de rótulo. Mude lá: removido aqui, ele volta.",
   "channelsSharing.needShare":
     'Você precisa da permissão "Share channels" para alterar isto.',
   "channelsSharing.readBy": "Chaves que leem",
@@ -50,7 +53,7 @@ export const channelsSharing = {
   "channelsSharing.bulkFailed":
     "{failed} de {count} não puderam ser atualizadas: {error}",
   "channelsSharing.bulkKept":
-    "{count} rótulos mantidos pela origem ficaram onde estavam.",
+    "{count} rótulos mantidos pela origem ou por uma regra ficaram onde estavam.",
   "channelsSharing.moreLabels": "+{count}",
   "channelsSharing.labelsTitle": "Rótulos",
   "channelsSharing.labelsDescription":
@@ -72,11 +75,35 @@ export const channelsSharing = {
     "Excluir a chave {key} e seus {count} valores?",
   "channelsSharing.deleteValueTitle": "Excluir o rótulo {label}?",
   "channelsSharing.deleteConsequence":
-    "Todas as conversas perdem o rótulo, e as chaves de compartilhamento deixam de ler por ele. Não dá para desfazer: um rótulo criado de novo com o mesmo nome é um rótulo novo, e as chaves feitas para o antigo não leem por ele. Se a origem do canal ainda enviar o rótulo, ele volta desse jeito.",
+    "Todas as conversas perdem o rótulo, e as chaves de compartilhamento deixam de ler por ele. Não dá para desfazer: um rótulo criado de novo com o mesmo nome é um rótulo novo, e as chaves feitas para o antigo não leem por ele. As regras que dão esse rótulo são excluídas. Se a origem do canal ainda enviar o rótulo, ele volta desse jeito.",
   "channelsSharing.deleteAffectsKeys": "Chaves que leem por ele: {names}.",
   "channelsSharing.delete": "Excluir",
   "channelsSharing.cancel": "Cancelar",
   "channelsSharing.labelDeleted": "Rótulo excluído",
+  "channelsSharing.rules.title": "Regras de rótulo",
+  "channelsSharing.rules.description":
+    "Rotule e compartilhe conversas por quem participa delas. Quem tem uma chave de compartilhamento do rótulo lê a conversa inteira. Funciona nos canais que informam os participantes.",
+  "channelsSharing.rules.empty": "Nenhuma regra ainda.",
+  "channelsSharing.rules.new": "Nova regra",
+  "channelsSharing.rules.edit": "Editar a regra de {value}",
+  "channelsSharing.rules.delete": "Excluir a regra de {value}",
+  "channelsSharing.rules.editTitle": "Editar regra",
+  "channelsSharing.rules.formDescription":
+    "Vale para as conversas novas e para as que já estão aqui. Rótulos e visibilidade definidos à mão ficam como estão.",
+  "channelsSharing.rules.participant": "Quando alguém que participa tem",
+  "channelsSharing.rules.domain": "Um e-mail do domínio",
+  "channelsSharing.rules.email": "O e-mail",
+  "channelsSharing.rules.domainHint":
+    "Exatamente este domínio: um subdomínio precisa da própria regra.",
+  "channelsSharing.rules.label": "Dar o rótulo e compartilhar",
+  "channelsSharing.rules.pickLabel": "Escolha um rótulo",
+  "channelsSharing.rules.save": "Salvar regra",
+  "channelsSharing.rules.saving": "Salvando…",
+  "channelsSharing.rules.saved": "Regra salva",
+  "channelsSharing.rules.deleted": "Regra excluída",
+  "channelsSharing.rules.deleteTitle": "Excluir a regra de {value}?",
+  "channelsSharing.rules.deleteConsequence":
+    "As conversas que têm {label} só por causa desta regra perdem o rótulo, e as chaves de compartilhamento deixam de ler essas conversas. Rótulos e visibilidade definidos à mão ficam.",
   "channelsSharing.keysTitle": "Chaves de compartilhamento",
   "channelsSharing.keysDescription":
     "Uma chave de compartilhamento permite que outra organização leia as conversas externas que têm um dos rótulos dela, e nada mais. Com envio ligado, ela também publica nessas conversas.",

@@ -463,6 +463,7 @@ export const virtualConversation = (
 ): ChannelConversation => ({
   ...conversation,
   visibility: "internal",
+  external_by_rule: false,
   labels: [],
   dispatcher_enabled: false,
 });

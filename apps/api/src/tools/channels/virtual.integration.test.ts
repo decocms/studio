@@ -48,6 +48,9 @@ import {
   CHANNELS_CONVERSATION_LABEL,
   CHANNELS_CONVERSATION_LIST,
   CHANNELS_LABEL_LIST,
+  CHANNELS_LABEL_RULE_DELETE,
+  CHANNELS_LABEL_RULE_LIST,
+  CHANNELS_LABEL_RULE_SAVE,
   CHANNELS_MESSAGE_LIST,
   CHANNELS_MESSAGE_SEARCH,
   CHANNELS_SHARE_KEY_CREATE,
@@ -1771,6 +1774,76 @@ describe("a channel added with a share key", () => {
       ).toBeNull();
       expect(await background(verified, false).apiKey.verify(KEY)).toBeNull();
     });
+  });
+
+  it("reads a conversation a label rule shares, whole, until the rule goes", async () => {
+    const meeting = "meeting@g.us";
+    await channels.ingest(OWNER, whatsappOrigin, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: meeting,
+          title: "Weekly",
+          participants: [
+            { email: "host@studio.example" },
+            { email: "ana@acme.example" },
+          ],
+        },
+      },
+      {
+        type: "message.upsert",
+        message: {
+          id: "m-meeting",
+          conversation_id: meeting,
+          ts: new Date("2026-11-04T10:00:00Z"),
+          text: "transcript",
+        },
+      },
+    ]);
+    const before = await conversationIds(whatsapp);
+    expect(before).not.toContain(meeting);
+    expect(await messageIds(whatsapp, meeting)).toEqual([]);
+
+    const { id } = await CHANNELS_LABEL_RULE_SAVE.handler(
+      {
+        connection_id: whatsappOrigin,
+        kind: "email_domain",
+        value: "@ACME.example",
+        label_value_id: acmeValueId,
+      },
+      makeCtx(OWNER, "CHANNELS_LABEL_RULE_SAVE"),
+    );
+    expect((await conversationIds(whatsapp)).sort()).toEqual(
+      [...before, meeting].sort(),
+    );
+    expect(await messageIds(whatsapp, meeting)).toEqual(["m-meeting"]);
+
+    // The receiving org has no say in it, on its own copy or the origin.
+    await expect(
+      receive(CHANNELS_LABEL_RULE_SAVE, {
+        connection_id: whatsapp,
+        kind: "email_domain",
+        value: "acme.example",
+        label_value_id: acmeValueId,
+      }),
+    ).rejects.toThrow("has no label rules");
+    for (const connection_id of [whatsapp, whatsappOrigin]) {
+      expect(
+        await receive(CHANNELS_LABEL_RULE_LIST, { connection_id }),
+      ).toEqual({ rules: [] });
+      expect(
+        await receive(CHANNELS_LABEL_RULE_DELETE, { connection_id, id }),
+      ).toEqual({ deleted: false });
+    }
+
+    expect(
+      await CHANNELS_LABEL_RULE_DELETE.handler(
+        { connection_id: whatsappOrigin, id },
+        makeCtx(OWNER, "CHANNELS_LABEL_RULE_DELETE"),
+      ),
+    ).toEqual({ deleted: true });
+    expect(await conversationIds(whatsapp)).toEqual(before);
+    expect(await messageIds(whatsapp, meeting)).toEqual([]);
   });
 
   it("told the receiving org nothing that names the other side", () => {
