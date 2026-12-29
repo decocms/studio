@@ -9,6 +9,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { StudioContext } from "@/core/studio-context";
+import { SITE_TOKENS_KEY_PREFIX } from "@/hosted/site-token";
 import type { KVStorage } from "@/storage/kv";
 import { INTERESTS_KEY_PREFIX } from "@/storage/interests";
 
@@ -22,10 +23,10 @@ interface KVRouteDeps {
 
 const MAX_VALUE_SIZE = 1_048_576; // 1MB
 
-/** Key prefixes that hold internal, per-user data and must never be reachable
- *  through the generic kv REST API (other org members could otherwise read or
- *  tamper with them). */
-const RESERVED_KEY_PREFIXES = [INTERESTS_KEY_PREFIX];
+/** Key prefixes that hold internal data (a user's interests, the record of
+ *  issued site keys) and must never be reachable through the generic kv REST
+ *  API (other org members could otherwise read or tamper with them). */
+const RESERVED_KEY_PREFIXES = [INTERESTS_KEY_PREFIX, SITE_TOKENS_KEY_PREFIX];
 
 const isReservedKey = (key: string) =>
   RESERVED_KEY_PREFIXES.some((prefix) => key.startsWith(prefix));

@@ -26,6 +26,11 @@ describe("newRevisionId (contract §1.2 vectors)", () => {
     expect([older, newer].sort()).toEqual([newer, older]);
   });
 
+  it("sorts ids minted on the clock newest first, also in one millisecond", () => {
+    const ids = Array.from({ length: 50 }, () => newRevisionId());
+    expect([...ids].sort()).toEqual([...ids].reverse());
+  });
+
   it("validates ids with the shared regex", () => {
     expect(isRevisionId(newRevisionId())).toBe(true);
     expect(isRevisionId("a".repeat(40))).toBe(false);

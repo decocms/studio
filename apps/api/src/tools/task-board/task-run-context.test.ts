@@ -251,6 +251,7 @@ describe("resolveRunCmsKeys", () => {
         "editor:draft.write",
         "plp:read",
         "product-match:read",
+        "analytics:settings.read",
         "editor:settings.write",
       ]);
       for (const denied of [

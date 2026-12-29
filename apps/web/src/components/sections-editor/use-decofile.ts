@@ -23,6 +23,7 @@ import {
   CONFLICT_DIALOG_POLL_MS,
   useConflictDialogPoll,
 } from "./conflict-dialog-poll";
+import { stallLimitMs } from "./fetch-unless-stalled";
 import { buildDecofileFetchUrl } from "./preview-fetch-url";
 import { readCommittedJson } from "./read-committed-file";
 import { decofileErrorStatus } from "./decofile-read-status";
@@ -188,7 +189,11 @@ export function useDecofile(
         throw err;
       }
       if (fastPreviewActive) {
-        return fetchDecofile(queryClient, params!);
+        return fetchDecofile(
+          queryClient,
+          params!,
+          stallLimitMs(queryClient, queryKey),
+        );
       }
       const readCommitted = () =>
         readCommittedJson<Record<string, unknown>>(
