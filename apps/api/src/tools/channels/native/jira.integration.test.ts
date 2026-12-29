@@ -635,7 +635,7 @@ describe("Jira as a channel connection (real Postgres)", () => {
     });
 
     it("deleting the connection leaves no credential and lets another site connect", async () => {
-      // As before migration 333.
+      // As before migration 334.
       await sql`
         INSERT INTO org_jira_integrations
           (organization_id, site_url, email, api_token, created_by, connection_id)
