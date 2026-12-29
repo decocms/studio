@@ -110,11 +110,11 @@ export async function readCommittedMetaViaGit<T>(
   if (!res.ok) {
     return throwContentResponseError(res, "Read committed meta");
   }
+  // Throws when the download breaks off, which says nothing about the file.
+  const text = await res.text();
   try {
-    return { kind: "data", data: (await res.json()) as T };
-  } catch (err) {
-    // A download that broke off says nothing about the file: read it again.
-    if (!(err instanceof SyntaxError)) throw err;
+    return { kind: "data", data: JSON.parse(text) as T };
+  } catch {
     return { kind: "unavailable" };
   }
 }

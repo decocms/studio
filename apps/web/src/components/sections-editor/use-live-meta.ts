@@ -1,6 +1,10 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
-import { fetchUnlessStalled, stallLimitMs } from "./fetch-unless-stalled";
+import {
+  fetchUnlessStalled,
+  LONG_WAIT_MS,
+  stallLimitMs,
+} from "./fetch-unless-stalled";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
@@ -179,7 +183,7 @@ export async function fetchLiveMeta(
   previous?: LiveMeta,
   /** What this browser has learned about each runtime; see above. */
   support: ConditionalSupport = conditionalSupport,
-  /** How long to wait with nothing arriving. No limit for a dev server: it may be compiling. */
+  /** How long to wait with nothing arriving. Only for Studio's own route: a dev server may be compiling. */
   stallMs?: number,
 ): Promise<LiveMeta | null> {
   const ask = (headers: Record<string, string>) => {
@@ -196,7 +200,9 @@ export async function fetchLiveMeta(
   // Only while it is still unknown. Once a conditional request has worked
   // against this runtime, a failure is the server being unreachable and
   // asking again plainly just doubles the cost of a dev server that is down.
-  const retryPlainly = !first && !!etag && known === undefined;
+  // Studio's own route never refuses the header, so there it only stalled.
+  const retryPlainly =
+    !first && !!etag && known === undefined && stallMs === undefined;
   const res = retryPlainly ? await ask({}) : first;
   if (etag) {
     // The plain request answering where the conditional one could not is the
@@ -345,12 +351,18 @@ export function useLiveMeta(
         // build" every couple of seconds. An etag is also what says the
         // runtime is new enough to accept the conditional request at all.
         const held = queryClient.getQueryData<LiveMeta>(queryKey);
+        // With a source behind it, a pull request's preview is asked only once:
+        // it gets the long wait, or a slow start would hand over an older schema.
+        const stallMs =
+          source === sources.at(-1)
+            ? stallLimitMs(queryClient, queryKey)
+            : LONG_WAIT_MS;
         return fetchLiveMeta(
           metaSourceUrl(source, params!),
           localOverride || held?.etag ? held : undefined,
           undefined,
           // A sandbox's lifecycle asks again; without one only a failure does.
-          fastPreviewActive ? stallLimitMs(queryClient, queryKey) : undefined,
+          fastPreviewActive ? stallMs : undefined,
         );
       };
       // Fast Preview's sites often commit no schema, and that "not found" takes

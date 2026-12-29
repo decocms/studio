@@ -19,9 +19,18 @@ describe("readCommittedMetaViaGit", () => {
           },
         }),
       )) as unknown as typeof fetch;
-    await expect(readCommittedMetaViaGit(PARAMS, 500)).rejects.toThrow(
-      "network error",
-    );
+    const read = readCommittedMetaViaGit(PARAMS, 500);
+    expect(await read.then(() => "", String)).toContain("network error");
+  });
+
+  it("throws when the server never answers", async () => {
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      })) as unknown as typeof fetch;
+    const read = readCommittedMetaViaGit(PARAMS, 20);
+    expect(await read.then(() => "", String)).toContain("Nothing arrived");
   });
 
   it("gives up on a file that isn't JSON", async () => {

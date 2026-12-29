@@ -45,6 +45,16 @@ describe("fetchDecofile", () => {
     expect((await readWith({}))?.token).toBe("in-the-body");
   });
 
+  it("gives up on a server that never answers", async () => {
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      })) as unknown as typeof fetch;
+    const read = fetchDecofile(new QueryClient(), PARAMS, 20);
+    expect(await read.then(() => "", String)).toContain("Nothing arrived");
+  });
+
   it("downloads a document again when the kept one was cut short", async () => {
     const asked: (RequestCache | undefined)[] = [];
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {

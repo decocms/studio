@@ -154,7 +154,8 @@ export async function fetchDecofile(
       stallMs,
     );
     if (!res.ok) return throwContentResponseError(res, "Read decofile");
-    const body = (await res.json()) as {
+    // Not `res.json()`: Safari's fails with a DOMException, not a SyntaxError.
+    const body = JSON.parse(await res.text()) as {
       version: string;
       token?: string;
       apiHost?: string;

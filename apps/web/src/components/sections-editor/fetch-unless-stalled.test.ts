@@ -7,6 +7,9 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
+/** What a promise failed with. (`.rejects` hangs on one that never settles.) */
+const failure = (read: Promise<unknown>) => read.then(() => "", String);
+
 /** Sends `chunks`, `gapMs` apart, then ends; `hangs` leaves the answer open instead. */
 function serve(chunks: string[], opts: { gapMs?: number; hangs?: boolean }) {
   globalThis.fetch = (async (_url: string, init?: RequestInit) => {
@@ -34,7 +37,7 @@ describe("fetchUnlessStalled", () => {
         const signal = init?.signal;
         signal?.addEventListener("abort", () => reject(signal.reason));
       })) as unknown as typeof fetch;
-    await expect(fetchUnlessStalled("/draft", {}, 20)).rejects.toThrow(
+    expect(await failure(fetchUnlessStalled("/draft", {}, 20))).toContain(
       "Nothing arrived",
     );
   });
@@ -42,13 +45,19 @@ describe("fetchUnlessStalled", () => {
   it("fails when the answer stops halfway", async () => {
     serve(['{"a":'], { hangs: true });
     const res = await fetchUnlessStalled("/draft", {}, 20);
-    await expect(res.json()).rejects.toThrow("Nothing arrived");
+    expect(await failure(res.json())).toContain("Nothing arrived");
   });
 
   it("never cuts a download that keeps moving, however long it takes", async () => {
     serve(["[1", ",2", ",3", ",4", ",5", ",6", "]"], { gapMs: 100 });
     const res = await fetchUnlessStalled("/draft", {}, 500);
     expect(await res.json()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("hands over a 304 as it came: browsers give it a body", async () => {
+    const unchanged = new Response(new ReadableStream(), { status: 304 });
+    globalThis.fetch = (async () => unchanged) as unknown as typeof fetch;
+    expect(await fetchUnlessStalled("/draft", {}, 20)).toBe(unchanged);
   });
 
   it("hands over the answer's status and headers", async () => {

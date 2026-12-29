@@ -3,7 +3,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 /** Most reads answer in two seconds: this long without a byte is a hung connection. */
 const FIRST_READ_MS = 15_000;
 /** Longer than the slowest read that still succeeded, so a slow server gets its turn. */
-const RETRY_MS = 30_000;
+export const LONG_WAIT_MS = 30_000;
 
 /** How long this try of a query may go without receiving anything. */
 export function stallLimitMs(
@@ -11,7 +11,7 @@ export function stallLimitMs(
   queryKey: QueryKey,
 ): number {
   const failed = queryClient.getQueryState(queryKey)?.fetchFailureCount ?? 0;
-  return failed === 0 ? FIRST_READ_MS : RETRY_MS;
+  return failed === 0 ? FIRST_READ_MS : LONG_WAIT_MS;
 }
 
 /**
@@ -42,7 +42,8 @@ export async function fetchUnlessStalled(
     done();
     throw err;
   }
-  if (!res.body) {
+  // Browsers give a 304 a body too, and refuse to build a Response with it.
+  if (!res.body || res.status === 304) {
     done();
     return res;
   }

@@ -8,16 +8,21 @@ import type { ReactNode } from "react";
 import * as realBackend from "@/cms/use-content-backend";
 import * as realLocal from "@/hooks/use-local-preview-url";
 import * as realRuntime from "@/hooks/use-session-runtime";
+import * as realFetchUnlessStalled from "./fetch-unless-stalled";
 import type { LiveMeta } from "./resolve-schema";
 import * as realDecofile from "./use-decofile";
 import * as realPackage from "./use-package-path";
 
 let pullRequestDraft: { state: string } | null;
+let runtime: "cms" | "sandbox";
+/** How long each read with a limit may wait. */
+let limits: number[];
 
 const modules = {
   "@/cms/use-content-backend": { ...realBackend },
   "@/hooks/use-local-preview-url": { ...realLocal },
   "@/hooks/use-session-runtime": { ...realRuntime },
+  "./fetch-unless-stalled": { ...realFetchUnlessStalled },
   "./use-decofile": { ...realDecofile },
   "./use-package-path": { ...realPackage },
 };
@@ -41,10 +46,17 @@ mock.module("@/hooks/use-local-preview-url", () => ({
 mock.module("@/hooks/use-session-runtime", () => ({
   ...modules["@/hooks/use-session-runtime"],
   useSessionRuntime: () => ({
-    runtime: "cms",
+    runtime,
     previewServerUrl: "https://site.example.test",
     pullRequestDraft,
   }),
+}));
+mock.module("./fetch-unless-stalled", () => ({
+  ...modules["./fetch-unless-stalled"],
+  fetchUnlessStalled: (url: string, init: RequestInit, limitMs: number) => {
+    limits.push(limitMs);
+    return fetch(url, init);
+  },
 }));
 mock.module("./use-decofile", () => ({
   ...modules["./use-decofile"],
@@ -70,6 +82,7 @@ let branch: PromiseWithResolvers<LiveMeta | null>;
 
 beforeEach(() => {
   pullRequestDraft = null;
+  runtime = "cms";
   localStorage.clear();
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     if (String(input).includes("/site-meta")) {
@@ -90,6 +103,7 @@ beforeEach(() => {
  */
 async function open(committed: LiveMeta | null) {
   asked = [];
+  limits = [];
   branch = Promise.withResolvers();
   const queryClient = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -154,4 +168,18 @@ describe("the schema of a sandbox-less CMS session", () => {
       data: DEPLOYED,
     });
   });
+
+  test("waits longer for a pull request's preview, which has one try", async () => {
+    await open(null);
+    expect(limits).toEqual([15_000, 15_000]);
+    pullRequestDraft = { state: "ready" };
+    await open(COMMITTED);
+    expect(limits).toEqual([30_000]);
+  });
+});
+
+test("a session with a sandbox waits as long as it takes", async () => {
+  runtime = "sandbox";
+  expect((await open(null)).data).toEqual(DEPLOYED);
+  expect(limits).toEqual([]);
 });
