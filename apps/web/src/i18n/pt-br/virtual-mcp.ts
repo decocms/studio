@@ -14,7 +14,7 @@ export const virtualMcp = {
     "Não foi possível carregar as configurações de armazenamento.",
   "virtualMcp.settings.boardAutoPickup.label": "Super Agent pega cards sozinho",
   "virtualMcp.settings.boardAutoPickup.description":
-    "Ligado, ele assume os cards sem responsável que entram em Em Progresso. Desligado, o quadro é só um registro, e o agente só trabalha num card quando alguém atribui o card a ele, clica em Executar ou menciona o agente.",
+    "Ligado, ele assume os cards sem responsável que chegam à coluna Em Progresso. Desligado, ele só trabalha num card quando alguém pede.",
 
   "virtualMcp.addConnectionDialog.addConnectionTitle": "Adicionar Conexão",
   "virtualMcp.addConnectionDialog.authenticationFailedError":

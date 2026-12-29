@@ -11,7 +11,7 @@ export const virtualMcp = {
   "virtualMcp.settings.boardAutoPickup.label":
     "Super Agent picks up cards on its own",
   "virtualMcp.settings.boardAutoPickup.description":
-    "On, it takes cards nobody owns when they enter In Progress. Off, the board is only a record, and the agent works on a card only when someone assigns it, clicks Run or mentions the agent.",
+    "On, it takes the cards nobody owns that reach In Progress. Off, it works on a card only when someone asks.",
 
   "virtualMcp.addConnectionDialog.addConnectionTitle": "Add Connection",
   "virtualMcp.addConnectionDialog.authenticationFailedError":
