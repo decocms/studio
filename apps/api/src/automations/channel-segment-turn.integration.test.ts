@@ -34,7 +34,11 @@ import {
   ChannelSegmentsStorage,
   type TurnRange,
 } from "@/storage/channel-segments";
-import { type ChannelAttachment, ChannelsStorage } from "@/storage/channels";
+import {
+  type ChannelAttachment,
+  type ChannelEvent,
+  ChannelsStorage,
+} from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { ingestChannelEvents } from "@/tools/channels/ingest-events";
@@ -235,33 +239,46 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
       workflowID: `thread-run:${threadId}:${turnId}`,
     })();
 
+    const ingest = (event: ChannelEvent) =>
+      ingestChannelEvents(
+        { db: env.database.db, channels, orgFs: null },
+        { organizationId: env.orgId, id: connectionId, source: "whatsapp" },
+        [event],
+      );
+    const store = (
+      message: Omit<
+        Extract<ChannelEvent, { type: "message.upsert" }>["message"],
+        "conversation_id"
+      >,
+    ) =>
+      ingest({
+        type: "message.upsert",
+        message: { conversation_id: CHAT, ...message },
+      });
+    /** Sent from the account by another run or a person: with no author, as
+     *  the Cloud API number's own sends come. */
+    const accountSays = (id: string, text: string, ts = new Date()) =>
+      store({ id, ts, text });
+
     /** The founder says something: its turn, taken as the workflow takes it. */
     const say = async (
       id: string,
       words: string,
       derived?: string,
       attachments?: ChannelAttachment[],
+      replyTo?: string,
     ) => {
       const ts = new Date();
-      await ingestChannelEvents(
-        { db: env.database.db, channels, orgFs: null },
-        { organizationId: env.orgId, id: connectionId, source: "whatsapp" },
-        [
-          {
-            type: "message.upsert",
-            message: {
-              id,
-              conversation_id: CHAT,
-              ts,
-              text: words,
-              author_id: "5511999990000",
-              author_name: "Ana",
-              ...(derived ? { derived_text: derived } : {}),
-              ...(attachments ? { attachments } : {}),
-            },
-          },
-        ],
-      );
+      await store({
+        id,
+        ts,
+        text: words,
+        author_id: "5511999990000",
+        author_name: "Ana",
+        ...(derived ? { derived_text: derived } : {}),
+        ...(attachments ? { attachments } : {}),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+      });
       const placed = await segments.place(
         {
           native_threads: true,
@@ -320,7 +337,16 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     };
     const settle = (status: "completed" | "requires_action") =>
       ctx.storage.threads.update(threadId, { status });
-    return { threadId, say, queued, storedRun, settle };
+    return {
+      threadId,
+      ingest,
+      store,
+      accountSays,
+      say,
+      queued,
+      storedRun,
+      settle,
+    };
   };
 
   it("joins the run once, fenced as untrusted, with its author and what was read beside its words", async () => {
@@ -613,6 +639,71 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const { stored, given } = await turnText(threadId, turnId);
     expect(stored).toContain(`"path": "/app/org/home/${path}"`);
     expect(given).toBe(stored);
+  });
+
+  it("a turn's text says what its messages reply to, and what the account sent since the chat last ran", async () => {
+    const { threadId, store, accountSays, say, settle } = await chat();
+    const turn = async (id: string, words: string, replyTo?: string) => {
+      const { turnId, finish } = await say(
+        id,
+        words,
+        undefined,
+        undefined,
+        replyTo,
+      );
+      await finish();
+      const { stored } = await turnText(threadId, turnId);
+      return stored.split("---BEGIN EVENT DATA---")[1] ?? "";
+    };
+    const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+    await accountSays("o-1", "Quer ver a prévia?", hourAgo);
+    await store({
+      id: "x-1",
+      ts: hourAgo,
+      text: "Já vi essa.",
+      author_id: "5511999990000",
+      author_name: "Ana",
+    });
+    await settle("completed");
+    await accountSays("o-2", "Bom dia! Troquei o título.");
+
+    const first = await turn("m-1", "Quero ver", "o-1");
+    const [before = "", accountSaid = ""] = first.split('"account_said"');
+    const [, quoted = ""] = before.split('"quoted"');
+    expect(quoted).toContain('"id": "o-1"');
+    expect(quoted).toContain('"text": "Quer ver a prévia?"');
+    expect(quoted).toContain('"from_account": true');
+    // Only what the account sent, and only after the chat ran.
+    expect(accountSaid).toContain('"text": "Bom dia! Troquei o título."');
+    expect(accountSaid).not.toContain("Quer ver");
+    expect(accountSaid).not.toContain("Já vi essa.");
+
+    // Someone else's message says who wrote it.
+    await settle("completed");
+    const second = await turn("m-2", "essa mesma", "x-1");
+    expect(second).toContain('"text": "Já vi essa."');
+    expect(second).not.toContain("from_account");
+    expect(second).not.toContain("account_said");
+  });
+
+  it("tells nothing of a deleted or withheld message, nor of what the account says while the chat runs", async () => {
+    const { ingest, store, accountSays, say } = await chat();
+    await accountSays("o-1", "Apagada.");
+    await ingest({
+      type: "message.delete",
+      message: { id: "o-1", conversation_id: CHAT },
+    });
+    await store({ id: "o-2", ts: new Date(), raw: { withheld: true } });
+    await accountSays("o-3", "Já estou olhando.");
+    await (await say("m-1", "sim", undefined, undefined, "o-1")).finish();
+    await say("m-2", "esse", undefined, undefined, "o-2");
+    expect(posts).toHaveLength(2);
+    for (const { text } of posts) {
+      expect(text).toContain("---BEGIN EVENT DATA---");
+      for (const absent of ["quoted", "account_said", "Já estou olhando."]) {
+        expect(text).not.toContain(absent);
+      }
+    }
   });
 
   it("a turn whose files can't be read goes with its words and says so; an error that passes is tried again", async () => {
