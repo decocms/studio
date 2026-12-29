@@ -124,6 +124,8 @@ interface FilterField {
   multi?: boolean;
   /** A row after the values that leaves the menu, such as managing sprints. */
   action?: { label: string; onSelect: () => void };
+  /** What its values count are epics, not cards. */
+  countsEpics?: boolean;
 }
 
 function PriorityDot({ priority }: { priority: keyof typeof PRIORITY_CONFIG }) {
@@ -158,12 +160,14 @@ function useFilterFields({
   tags,
   sprints,
   index,
+  epics,
   onManageSprints,
 }: {
   members: Member[];
   tags: OrgTag[];
   sprints: readonly Sprint[];
   index: ProjectIndex;
+  epics?: boolean;
   onManageSprints?: () => void;
 }): FilterField[] {
   const t = useT();
@@ -423,19 +427,31 @@ function useFilterFields({
     },
   };
 
-  return [sprintField, assignee, priority, due, tagField, project];
+  return epics
+    ? [{ ...project, countsEpics: true }]
+    : [sprintField, assignee, priority, due, tagField, project];
 }
 
 /** How many cards have a value, right-aligned like Linear's. Null is a value
  *  already picked, which wears a check instead. */
-function MatchCount({ count }: { count: number | null }) {
+function MatchCount({
+  count,
+  epics,
+}: {
+  count: number | null;
+  epics?: boolean;
+}) {
   const t = useT();
   if (count === null) return <Check size={14} className="ml-auto shrink-0" />;
+  const one = epics
+    ? t("taskBoard.epics.epicCountOne")
+    : t("taskBoard.viewControls.matchCountOne");
+  const many = epics
+    ? t("taskBoard.epics.epicCountMany", { count })
+    : t("taskBoard.viewControls.matchCount", { count });
   return (
     <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-      {count === 1
-        ? t("taskBoard.viewControls.matchCountOne")
-        : t("taskBoard.viewControls.matchCount", { count })}
+      {count === 1 ? one : many}
     </span>
   );
 }
@@ -486,6 +502,7 @@ function FieldSubmenu({
         {field.options.map((option) => (
           <ValueRow
             key={option.id}
+            field={field}
             option={option}
             count={countFor(option)}
             onSelect={() => onSelect(option)}
@@ -513,10 +530,12 @@ function FieldSubmenu({
 
 /** One value of an already-named field, so the row carries the value alone. */
 function ValueRow({
+  field,
   option,
   count,
   onSelect,
 }: {
+  field: FilterField;
   option: FilterOption;
   count: number | null;
   onSelect: () => void;
@@ -529,7 +548,7 @@ function ValueRow({
     >
       <Glyph>{option.glyph}</Glyph>
       <span className="truncate">{option.label}</span>
-      <MatchCount count={count} />
+      <MatchCount count={count} epics={field.countsEpics} />
     </button>
   );
 }
@@ -554,7 +573,7 @@ function FlatRow({
       <ChevronRight size={12} className="shrink-0 text-muted-foreground/60" />
       <Glyph>{option.glyph}</Glyph>
       <span className="truncate">{option.label}</span>
-      <MatchCount count={count} />
+      <MatchCount count={count} epics={field.countsEpics} />
     </CommandItem>
   );
 }
@@ -682,6 +701,7 @@ export function TaskFilterButton({
   tags,
   sprints,
   index,
+  epics,
   onChange,
   onManageSprints,
 }: {
@@ -691,6 +711,8 @@ export function TaskFilterButton({
   tags: OrgTag[];
   sprints: readonly Sprint[];
   index: ProjectIndex;
+  /** On the Epics tab, which only the project narrows. */
+  epics?: boolean;
   onChange: (next: TaskFilters) => void;
   onManageSprints: () => void;
 }) {
@@ -700,6 +722,7 @@ export function TaskFilterButton({
     tags,
     sprints,
     index,
+    epics,
     onManageSprints,
   });
   const active = activeFilterFieldIds(filters, index).length > 0;
@@ -1093,6 +1116,7 @@ function FieldValueMenu({
   const row = (option: FilterOption, count: number | null) => (
     <ValueRow
       key={option.id}
+      field={field}
       option={option}
       count={count}
       onSelect={() => select(option)}
@@ -1164,6 +1188,7 @@ export function AppliedFiltersBar({
   tags,
   sprints,
   index,
+  epics,
   onChange,
   view,
 }: {
@@ -1173,12 +1198,14 @@ export function AppliedFiltersBar({
   tags: OrgTag[];
   sprints: readonly Sprint[];
   index: ProjectIndex;
+  /** On the Epics tab, which only the project narrows. */
+  epics?: boolean;
   onChange: (next: TaskFilters) => void;
   /** The list view's grouping and sorting; the board has neither. */
   view?: { grouping: GroupingProps; sorting: SortingProps };
 }) {
   const t = useT();
-  const fields = useFilterFields({ members, tags, sprints, index });
+  const fields = useFilterFields({ members, tags, sprints, index, epics });
   const activeIds = activeFilterFieldIds(filters, index);
   const arranged =
     view !== undefined &&
@@ -1229,18 +1256,21 @@ export function AppliedFiltersBar({
           </Badge>
         );
       })}
-      <FilterMenuPopover
-        filters={filters}
-        items={items}
-        index={index}
-        fields={fields}
-        onChange={onChange}
-        trigger={
-          <IconButton label={t("taskBoard.viewControls.addAnotherFilter")}>
-            <Plus />
-          </IconButton>
-        }
-      />
+      {/* A lone field has no other to add: its chip opens its values. */}
+      {fields.length > 1 && (
+        <FilterMenuPopover
+          filters={filters}
+          items={items}
+          index={index}
+          fields={fields}
+          onChange={onChange}
+          trigger={
+            <IconButton label={t("taskBoard.viewControls.addAnotherFilter")}>
+              <Plus />
+            </IconButton>
+          }
+        />
+      )}
       {activeIds.length > 0 && (
         <div className="ml-auto">
           <Button

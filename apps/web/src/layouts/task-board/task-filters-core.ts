@@ -134,6 +134,26 @@ export function taskMatchesFilters(
   return true;
 }
 
+/** The board's filters as the Epics tab reads them: the project alone. The
+ *  board opens on the running sprint and on a saved assignee, and an epic
+ *  seldom has either, so applying those would leave the tab empty. */
+export function epicFilters(filters: TaskFilters): TaskFilters {
+  return { ...EMPTY_FILTERS, projects: filters.projects };
+}
+
+/** The epics that tab lists. An epic goes by its own project: a card of a
+ *  picked project does not bring along the epic of another it sits under. */
+export function listedEpics(
+  items: readonly TaskBoardItem[],
+  filters: TaskFilters,
+  index: ProjectIndex,
+): TaskBoardItem[] {
+  const narrowing = epicFilters(filters);
+  return items.filter(
+    (item) => item.isEpic && taskMatchesFilters(item, narrowing, index),
+  );
+}
+
 /**
  * The sprint filter a URL value can actually apply. A link outlives the
  * sprint it names, and filtering by a deleted one would show an empty board,

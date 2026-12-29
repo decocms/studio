@@ -93,6 +93,9 @@ export const taskBoard = {
   "taskBoard.epics.newEpicTitle": "Untitled epic",
   "taskBoard.epics.empty":
     "No epics yet. An epic groups the cards that work toward one goal.",
+  "taskBoard.epics.noneMatch": "No epics match this filter.",
+  "taskBoard.epics.epicCountOne": "1 epic",
+  "taskBoard.epics.epicCountMany": "{count} epics",
   "taskBoard.epics.epicBadge": "Epic",
   "taskBoard.epics.parentLabel": "Parent",
   "taskBoard.epics.addParent": "Add to epic",

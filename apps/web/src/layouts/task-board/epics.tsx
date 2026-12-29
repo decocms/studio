@@ -250,17 +250,23 @@ export function SubtaskPill({ item }: { item: TaskBoardItem }) {
   );
 }
 
-/** The Epics tab: every epic with how far along it is. */
-export function EpicsView() {
+/** The Epics tab: each epic with how far along it is. */
+export function EpicsView({
+  epics,
+  narrowed,
+}: {
+  epics: readonly TaskBoardItem[];
+  /** A filter is on, so an empty list does not mean there are none. */
+  narrowed: boolean;
+}) {
   const t = useT();
   const board = useEpicBoard();
   if (!board) return null;
-  const epics = board.items.filter((item) => item.isEpic);
 
   if (epics.length === 0) {
     return (
       <div className="surface px-4 py-12 text-center text-sm text-muted-foreground">
-        {t("taskBoard.epics.empty")}
+        {narrowed ? t("taskBoard.epics.noneMatch") : t("taskBoard.epics.empty")}
       </div>
     );
   }
