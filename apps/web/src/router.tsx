@@ -401,6 +401,7 @@ const connectAppRoute = createRoute({
   validateSearch: z.lazy(() =>
     z.object({
       claim: z.string().max(100).optional().catch(undefined),
+      takeover: z.boolean().optional().catch(undefined),
       oauth_state: z.string().max(200).optional().catch(undefined),
     }),
   ),
@@ -416,6 +417,7 @@ const connectRepoRoute = createRoute({
   validateSearch: z.lazy(() =>
     z.object({
       claim: z.string().max(100).optional().catch(undefined),
+      takeover: z.boolean().optional().catch(undefined),
       git_error: z.string().optional().catch(undefined),
       git_flow: z.string().uuid().optional().catch(undefined),
       git_installation: z
@@ -438,6 +440,7 @@ const connectWordpressRoute = createRoute({
   validateSearch: z.lazy(() =>
     z.object({
       claim: z.string().max(100).optional().catch(undefined),
+      takeover: z.boolean().optional().catch(undefined),
       wp: z.string().max(40).optional().catch(undefined),
     }),
   ),
@@ -453,6 +456,7 @@ const permissionRequestRoute = createRoute({
   validateSearch: z.lazy(() =>
     z.object({
       claim: z.string().max(100).optional().catch(undefined),
+      takeover: z.boolean().optional().catch(undefined),
     }),
   ),
 });

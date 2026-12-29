@@ -4,15 +4,16 @@
  * (`?claim=`) that links the bot's account (a WhatsApp number) to the
  * person. A claim for an org Studio made
  * for that account signs the browser in as the account's own user, with one
- * tap (`ClaimSignInScreen`), or, for a person signed in, hands them that org
- * once they confirm with a code sent to the account
- * (`ChannelTakeoverScreen`). Otherwise the standard login comes first,
- * unless the claim is spent: then the link says so, with login second.
+ * tap (`ClaimSignInScreen`), or hands that org to a person with a Studio
+ * account of their own, signing in first if they need to, once they confirm
+ * with a code sent to the account (`ChannelTakeoverScreen`). Otherwise the
+ * standard login comes first, unless the claim is spent: then the link says
+ * so, with login second.
  */
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Navigate } from "@tanstack/react-router";
+import { Link, Navigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
 import { IntegrationIcon } from "@/components/integration-icon";
@@ -128,7 +129,8 @@ export interface LinkApp {
  * `onSignedIn` (the connection's OAuth); one that had a session lands on
  * the link's page again, without the spent claim, so the person sees who
  * they are now before connecting anything. A person signed in can link the
- * account to themselves instead, with a code (`onLinkToMe`).
+ * account to themselves instead, with a code (`onLinkToMe`); one signed out
+ * goes through the login first and comes back to that code.
  */
 function ClaimSignInScreen({
   org,
@@ -150,6 +152,9 @@ function ClaimSignInScreen({
   const t = useT();
   const email = authClient.useSession().data?.user.email;
   const name = info.connection?.title ?? app?.name;
+  // Not a secret: all it does is open the code screen (`ConnectOrgGate`).
+  const ownAccount = new URL(next, window.location.origin);
+  ownAccount.searchParams.set("takeover", "true");
   const signIn = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/auth/channel-claim/sign-in", {
@@ -198,7 +203,9 @@ function ClaimSignInScreen({
           ? t("common.connectLink.failed", { error: signIn.error.message })
           : email
             ? t("common.connectLink.signInReplaces", { email })
-            : undefined
+            : t("common.connectLink.signInOwnNote", {
+                channel: channelName(info.channel),
+              })
       }
     >
       <p className="text-sm text-muted-foreground">
@@ -225,16 +232,27 @@ function ClaimSignInScreen({
           {t("common.connectLink.linkToMe", { email })}
         </Button>
       )}
+      {!email && (
+        <Button size="lg" variant="outline" asChild>
+          <Link
+            to="/login"
+            search={{ next: ownAccount.pathname + ownAccount.search }}
+          >
+            {t("common.connectLink.signInOwn")}
+          </Link>
+        </Button>
+      )}
     </ConnectScreen>
   );
 }
 
 /**
  * A claim that signs in as the account's own user offers that first, signed
- * in or not; a person signed in may take the org with a code instead
- * (`ChannelTakeoverScreen`). Otherwise, signed out: the standard login,
- * which comes back to `next` (behind a "link expired" screen when the claim
- * is spent). Then the org, which needs membership.
+ * in or not; a person may take the org with a code instead
+ * (`ChannelTakeoverScreen`), which opens by itself when they come back from
+ * the login they chose for it (`?takeover=true`). Otherwise, signed out: the
+ * standard login, which comes back to `next` (behind a "link expired" screen
+ * when the claim is spent). Then the org, which needs membership.
  */
 export function ConnectOrgGate({
   org,
@@ -267,7 +285,8 @@ export function ConnectOrgGate({
   });
   const claimSignIn = useClaimSignIn(org, claim, connectionId);
   const takeover = useChannelTakeover(org, claim);
-  const [linkToMe, setLinkToMe] = useState(false);
+  const search = useSearch({ strict: false }) as { takeover?: boolean };
+  const [linkToMe, setLinkToMe] = useState(search.takeover === true);
 
   if (
     session.isPending ||
