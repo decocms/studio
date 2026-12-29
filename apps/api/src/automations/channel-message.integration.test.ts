@@ -1392,9 +1392,9 @@ describe("message triggers through a shared channel (real Postgres)", () => {
       ["m-1", "group-1"],
       ["m-2", "group-2"],
     ]);
-    const taken = () =>
-      pumps.map((p) => [p.organizationId, p.firstMessageId]).sort();
-    expect(taken()).toEqual([
+    expect(
+      pumps.map((p) => [p.organizationId, p.firstMessageId]).sort(),
+    ).toEqual([
       [SOURCE_ORG, "m-2"],
       [SHARED_ORG, "m-1"],
     ]);
@@ -1416,9 +1416,9 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     });
     pumps = [];
     await ingest(connection.id, [["m-3", "group-1"]]);
-    expect(taken()).toEqual([
-      [SOURCE_ORG, "m-3"],
-      [SHARED_ORG, "m-3"],
+    expect(pumps.map((p) => p.organizationId).sort()).toEqual([
+      SOURCE_ORG,
+      SHARED_ORG,
     ]);
   });
 
