@@ -28,6 +28,7 @@ const STAMPED = [
   "_owner",
   "_access",
   "_on_behalf_of",
+  "_claim",
 ];
 
 const TIMEOUT_MS = 30_000;
@@ -36,22 +37,27 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 /**
  * Who the worker is told acts (`viewer`, an email) and, when that person is
  * not the caller, who asked and from which org (`onBehalfOf`), which the
- * worker only records next to what it sends.
+ * worker only records next to what it sends. `claim` signs in the person a
+ * message goes to, from its links to the org with that slug
+ * (`link-claim.ts`): the worker puts it in what they get and keeps it
+ * nowhere.
  */
 export interface WorkerActor {
   viewer: string;
   onBehalfOf?: string;
+  claim?: { org: string; id: string };
 }
 
 /** The caller's arguments, with only Studio saying who acts. */
 export function forwardedArguments(
   args: Record<string, unknown>,
-  { viewer, onBehalfOf }: WorkerActor,
+  { viewer, onBehalfOf, claim }: WorkerActor,
 ): Record<string, unknown> {
   const forward = { ...args };
   for (const key of STAMPED) delete forward[key];
   forward._viewer = viewer;
   if (onBehalfOf) forward._on_behalf_of = onBehalfOf;
+  if (claim) forward._claim = claim;
   return forward;
 }
 

@@ -72,6 +72,7 @@ import {
   eventReadSource,
 } from "./virtual";
 import { keepConnectWaits } from "./connect-links";
+import { linkClaimFor } from "./link-claim";
 import { keepSentGrantMessage } from "./sent-grant-message";
 import { Cron } from "croner";
 import { normalizeMessages } from "../automations/normalize-messages";
@@ -1887,6 +1888,11 @@ interface ShareSendTarget {
    * organization is the issuer, never the one whose agent holds it.
    */
   files: StudioContext | null;
+  /** The claim for the links of a message (`linkClaimFor`). */
+  claim?: (
+    conversationId: string,
+    text: unknown,
+  ) => Promise<WorkerActor["claim"]>;
 }
 
 /**
@@ -1952,6 +1958,10 @@ async function sendThroughShareKey(
     throw new Error(NOT_ITS_MESSAGE);
   }
   const sent = await withSentFile(bound, key.files);
+  const claim =
+    input.tool === "send_message"
+      ? await key.claim?.(bound.conversationId, input.arguments.text)
+      : undefined;
   let result: unknown;
   try {
     result = await runBound(
@@ -1968,7 +1978,7 @@ async function sendThroughShareKey(
             : {}),
         },
       },
-      key.actor,
+      async () => ({ ...(await key.actor()), claim }),
     );
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
@@ -2068,6 +2078,12 @@ async function sendThroughVirtual(
     // The other side's setup is not this organization's to read about.
     unverified: VIRTUAL_READ_ONLY,
     files: ctx,
+    claim: (conversationId, text) =>
+      linkClaimFor(
+        ctx,
+        { connectionId: origin.connectionId, conversationId },
+        text,
+      ),
   });
 }
 

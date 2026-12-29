@@ -20,45 +20,63 @@ const SPEAKS = new Set(["send_message", "bot_say", "open_thread"]);
  *  inside another URL is not a link. */
 const URL_IN_TEXT = /(?<![^\s([<*_~`'"|])https?:\/\/[^\s)\]>"|]+/gi;
 
-/**
- * What the connect links in `text` wait for, each once: links of this Studio
- * to one of `orgs` (the names of the caller's organization), whole.
- */
-export function connectTargets(
+/** A link of this Studio in a message: `/<page>/<org>` or
+ *  `/<page>/<org>/<id>`. */
+interface StudioLink {
+  page: string;
+  id: string | undefined;
+  /** Whether it has a claim (`?claim=`), which signs its person in. */
+  claimed: boolean;
+}
+
+/** The links of this Studio in `text` to one of `orgs`, whole. */
+function studioLinks(
   text: string,
   baseUrl: string,
   orgs: readonly (string | undefined)[],
-): ConnectTarget[] {
+): StudioLink[] {
   const { origin } = new URL(baseUrl);
-  const targets = new Map<string, ConnectTarget>();
-  for (const match of text.matchAll(URL_IN_TEXT)) {
+  return [...text.matchAll(URL_IN_TEXT)].flatMap((match) => {
     // An id can end in `_`: it is mark-up only when one opens the link too.
     const italic = text[match.index - 1] === "_";
     const link = match[0].replace(
       italic ? /[.,;:!?*~`'…_]+$/ : /[.,;:!?*~`'…]+$/,
       "",
     );
-    const target = targetOf(link, origin, orgs);
+    try {
+      const url = new URL(link);
+      if (url.origin !== origin) return [];
+      const [page, org, id, ...rest] = url.pathname
+        .slice(1)
+        .split("/")
+        .map(decodeURIComponent);
+      return page && org && orgs.includes(org) && rest.length === 0
+        ? [{ page, id, claimed: url.searchParams.has("claim") }]
+        : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * What the connect links in `text` wait for, each once: links of this Studio
+ * to one of `orgs` (the names of the caller's organization).
+ */
+export function connectTargets(
+  text: string,
+  baseUrl: string,
+  orgs: readonly (string | undefined)[],
+): ConnectTarget[] {
+  const targets = new Map<string, ConnectTarget>();
+  for (const link of studioLinks(text, baseUrl, orgs)) {
+    const target = targetOf(link);
     if (target) targets.set(`${target.kind} ${target.connectionId}`, target);
   }
   return [...targets.values()];
 }
 
-function targetOf(
-  link: string,
-  origin: string,
-  orgs: readonly (string | undefined)[],
-): ConnectTarget | null {
-  let path: string[];
-  try {
-    const url = new URL(link);
-    if (url.origin !== origin) return null;
-    path = url.pathname.slice(1).split("/").map(decodeURIComponent);
-  } catch {
-    return null;
-  }
-  const [page, org, id, ...rest] = path;
-  if (!org || !orgs.includes(org) || rest.length > 0) return null;
+function targetOf({ page, id }: StudioLink): ConnectTarget | null {
   if (page === "connect-app" && id) {
     return { kind: "connection", connectionId: id };
   }
@@ -69,6 +87,18 @@ function targetOf(
     ? { kind: "wordpress", connectionId: null }
     : null;
 }
+
+/**
+ * Whether `text` has a link that takes a claim (`link-claim.ts`) and has
+ * none: a connect link, or a permission request's, to the org `slug`.
+ */
+export const takesClaim = (text: string, baseUrl: string, slug: string) =>
+  studioLinks(text, baseUrl, [slug]).some(
+    (link) =>
+      !link.claimed &&
+      (targetOf(link) !== null ||
+        (link.page === "permission-request" && !!link.id)),
+  );
 
 /**
  * Stores a wait for each connect link in a message just sent from a channel
