@@ -21,6 +21,10 @@ describe("withoutUrlSecrets", () => {
         "https://s.example/connect-channel/acme/:claim",
       ],
       [
+        "https://s.example/login?next=%2Fconnect-app%2Facme%2Fconn_1%3Fclaim%3Dchc_se-cr_et%26takeover%3Dtrue",
+        "https://s.example/login?next=%2Fconnect-app%2Facme%2Fconn_1%3Fclaim%3D:claim%26takeover%3Dtrue",
+      ],
+      [
         "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=abcd+efgh",
         "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=%3Apassword",
       ],

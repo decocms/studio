@@ -170,6 +170,27 @@ describe("posthog-client report URL privacy", () => {
       "https://studio.decocms.com/report/acme.com?utm_source=email",
     );
 
+    // The page's URL as web vitals and heatmaps send it: inside an object.
+    const login =
+      "https://studio.decocms.com/login?next=%2Fconnect-app%2Forg_example%2Fconn_1";
+    const at = new Date();
+    expect(
+      config.before_send({
+        properties: {
+          $web_vitals_LCP_event: {
+            name: "LCP",
+            $current_url: `${login}%3Fclaim%3Dchc_secret`,
+          },
+          $heatmap_data: { [`${login}%3Fclaim%3Dchc_secret`]: [{ x: 1 }] },
+          at,
+        },
+      }).properties,
+    ).toEqual({
+      $web_vitals_LCP_event: { name: "LCP", $current_url: login },
+      $heatmap_data: { [login]: [{ x: 1 }] },
+      at,
+    });
+
     expect(
       config.session_recording.maskCapturedNetworkRequestFn({
         name: "/api/_reports/site/acme.com?key=preview",

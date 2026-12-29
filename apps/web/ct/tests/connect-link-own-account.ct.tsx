@@ -80,8 +80,10 @@ test("signed out, the link also offers to sign in with the person's own account"
   await expect(
     page.getByRole("button", { name: "Continue as +55 ••• 1234" }),
   ).toBeVisible();
+  // Session replay records the page, and the claim signs in by itself.
+  expect(await page.content()).not.toContain("chc_example");
   await page
-    .getByRole("link", { name: "Sign in with my Studio account" })
+    .getByRole("button", { name: "Sign in with my Studio account" })
     .click();
   // The login returns to this same link, saying what was chosen.
   await expect(page.getByText(BACK, { exact: true })).toBeVisible();
@@ -131,6 +133,6 @@ test("signed out, a link that already says so still asks", async ({
     page.getByRole("button", { name: "Continue as +55 ••• 1234" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "Sign in with my Studio account" }),
+    page.getByRole("button", { name: "Sign in with my Studio account" }),
   ).toBeVisible();
 });

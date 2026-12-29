@@ -504,7 +504,7 @@ test("signed out, a person signs up with an account of their own and comes back 
     page.getByRole("button", { name: `Continue as ${masked}` }),
   ).toBeVisible();
   await page
-    .getByRole("link", { name: "Sign in with my Studio account" })
+    .getByRole("button", { name: "Sign in with my Studio account" })
     .click();
   await expect(page).toHaveURL(
     (url) =>

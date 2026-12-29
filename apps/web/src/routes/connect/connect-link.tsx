@@ -13,7 +13,7 @@
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Navigate, useSearch } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
 import { IntegrationIcon } from "@/components/integration-icon";
@@ -151,10 +151,19 @@ function ClaimSignInScreen({
 }) {
   const t = useT();
   const email = authClient.useSession().data?.user.email;
+  const navigate = useNavigate();
   const name = info.connection?.title ?? app?.name;
-  // Not a secret: all it does is open the code screen (`ConnectOrgGate`).
-  const ownAccount = new URL(next, window.location.origin);
-  ownAccount.searchParams.set("takeover", "true");
+  // The login, which comes back here with the code screen open (`takeover`,
+  // no secret). A button, not a link: an address in the page is recorded by
+  // session replay, and this one holds the claim, which signs in by itself.
+  const signInOwn = () => {
+    const link = new URL(next, window.location.origin);
+    link.searchParams.set("takeover", "true");
+    void navigate({
+      to: "/login",
+      search: { next: link.pathname + link.search },
+    });
+  };
   const signIn = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/auth/channel-claim/sign-in", {
@@ -233,13 +242,13 @@ function ClaimSignInScreen({
         </Button>
       )}
       {!email && (
-        <Button size="lg" variant="outline" asChild>
-          <Link
-            to="/login"
-            search={{ next: ownAccount.pathname + ownAccount.search }}
-          >
-            {t("common.connectLink.signInOwn")}
-          </Link>
+        <Button
+          size="lg"
+          variant="outline"
+          disabled={signIn.isPending}
+          onClick={signInOwn}
+        >
+          {t("common.connectLink.signInOwn")}
         </Button>
       )}
     </ConnectScreen>
