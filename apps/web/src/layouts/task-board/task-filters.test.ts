@@ -290,7 +290,7 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: "acme/site" }),
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["acme/site"] },
         INDEX,
       ),
     ).toBe(true);
@@ -300,7 +300,7 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: "acme/other" }),
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["acme/site"] },
         INDEX,
       ),
     ).toBe(false);
@@ -310,7 +310,7 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: null }),
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["acme/site"] },
         INDEX,
       ),
     ).toBe(false);
@@ -320,7 +320,7 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: "Acme/Site" }),
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["acme/site"] },
         INDEX,
       ),
     ).toBe(true);
@@ -330,7 +330,7 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: null }),
-        { ...EMPTY_FILTERS, project: NO_PROJECT_FILTER },
+        { ...EMPTY_FILTERS, projects: [NO_PROJECT_FILTER] },
         INDEX,
       ),
     ).toBe(true);
@@ -340,10 +340,22 @@ describe("taskMatchesFilters — project", () => {
     expect(
       taskMatchesFilters(
         item({ repo: "acme/site" }),
-        { ...EMPTY_FILTERS, project: NO_PROJECT_FILTER },
+        { ...EMPTY_FILTERS, projects: [NO_PROJECT_FILTER] },
         INDEX,
       ),
     ).toBe(false);
+  });
+
+  test("several projects match a card that is in any of them", () => {
+    const either = {
+      ...EMPTY_FILTERS,
+      projects: ["acme/site", NO_PROJECT_FILTER],
+    };
+    const matches = (repo: string | null) =>
+      taskMatchesFilters(item({ repo }), either, INDEX);
+    expect(matches("acme/site")).toBe(true);
+    expect(matches(null)).toBe(true);
+    expect(matches("acme/other")).toBe(false);
   });
 
   /** The filter is one clause among several, ANDed — unchanged from the repo
@@ -351,7 +363,7 @@ describe("taskMatchesFilters — project", () => {
   test("narrows alongside another filter rather than replacing it", () => {
     const filters = {
       ...EMPTY_FILTERS,
-      project: "acme/site",
+      projects: ["acme/site"],
       priority: "high" as const,
     };
     expect(

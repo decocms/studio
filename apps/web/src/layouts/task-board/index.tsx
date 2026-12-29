@@ -237,6 +237,7 @@ import {
   entryForFilter,
   entryForTask,
   filterAfterCreate,
+  narrowingProjects,
   stampFor,
   type AttributableTask,
   NO_PROJECT_FILTER,
@@ -1121,7 +1122,7 @@ function TaskBoardBody() {
     sprint: resolveSprintFilter(urlFilters.sprint, sprints),
     // The scope already is the project; a `?repo=` carried into it would
     // narrow by a control this board does not show.
-    project: scopeId ? null : urlFilters.project,
+    projects: scopeId ? [] : urlFilters.projects,
   };
   /** The sprint a new card is planned into: the one the board is showing,
    *  unless that one is closed and takes no new cards. */
@@ -1150,14 +1151,15 @@ function TaskBoardBody() {
   /** The projects a card can be stamped for — the same reachability-gated
    *  subset the task dialog's Project picker offers, reused by the bulk bar. */
   const projectEntries = stampableEntries(projectIndex);
-  /** What a new card inherits: the board's own project, else the active
-   *  Project filter's, so a card made while narrowed to a project belongs to
-   *  it. */
+  /** What a new card inherits: the board's own project, else the first one
+   *  the Project filter names, so a card made while narrowed to projects
+   *  belongs to one of them and stays on screen. */
+  const [firstPicked] = narrowingProjects(filters.projects, projectIndex);
   const activeProjectStamp = scopedProject
     ? { repo: projectRepo(scopedProject), virtualMcpId: scopedProject.id }
     : stampFor(
-        filters.project
-          ? (entryForFilter(filters.project, projectIndex) ?? null)
+        firstPicked
+          ? (entryForFilter(firstPicked, projectIndex) ?? null)
           : null,
       );
   const [preferences] = usePreferences();
@@ -1199,7 +1201,7 @@ function TaskBoardBody() {
   /** What the filter controls show: on a project's board, the project is a
    *  chip like any other, and clearing it widens to the org's board. */
   const shownFilters = scopeId
-    ? { ...filters, project: scopeFilterValue(scopeId, projectIndex) }
+    ? { ...filters, projects: [scopeFilterValue(scopeId, projectIndex)] }
     : filters;
   /** Counted against the org's cards there, so another project's choice
    *  reads its own count rather than this board's zero. */
@@ -1376,9 +1378,9 @@ function TaskBoardBody() {
    * made here.
    */
   const widenProjectFilterFor = (card: AttributableTask) => {
-    const next = filterAfterCreate(card, filters.project, projectIndex);
-    if (next !== filters.project) {
-      setFilters({ ...filters, project: next });
+    const next = filterAfterCreate(card, filters.projects, projectIndex);
+    if (next !== filters.projects) {
+      setFilters({ ...filters, projects: next });
     }
   };
 
@@ -1690,7 +1692,7 @@ function TaskBoardBody() {
               onClick={() =>
                 handleFiltersChange({
                   ...EMPTY_FILTERS,
-                  project: shownFilters.project,
+                  projects: shownFilters.projects,
                 })
               }
             >

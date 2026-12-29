@@ -1,20 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { buildProjectIndex, NO_PROJECT_FILTER } from "@/lib/project-index";
-import { activeFilterFieldIds, withFieldCleared } from "./filter-fields";
-import { BACKLOG_SPRINT_FILTER } from "./task-filters-core";
-/** Type-only: the board's filter module is a component file, and pulling it in
- *  at runtime would drag the whole UI tree into a pure test. */
-import type { TaskFilters } from "./task-filters-core";
-
-const EMPTY_FILTERS: TaskFilters = {
-  assignee: null,
-  priority: null,
-  due: null,
-  tags: [],
-  project: null,
-  sprint: null,
-  search: "",
-};
+import type { TaskBoardItem } from "./config";
+import {
+  activeFilterFieldIds,
+  countWithValue,
+  withFieldCleared,
+} from "./filter-fields";
+import {
+  BACKLOG_SPRINT_FILTER,
+  EMPTY_FILTERS,
+  type TaskFilters,
+} from "./task-filters-core";
 
 const EMPTY_INDEX = buildProjectIndex([]);
 const SITE_INDEX = buildProjectIndex([], ["acme/site"]);
@@ -50,7 +46,7 @@ describe("activeFilterFieldIds", () => {
   test("a project filter that narrows nothing gets no chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: "vir_gone" },
+        { ...EMPTY_FILTERS, projects: ["vir_gone"] },
         EMPTY_INDEX,
       ),
     ).toEqual([]);
@@ -59,7 +55,7 @@ describe("activeFilterFieldIds", () => {
   test("a resolvable project bucket does get a chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: "acme/site" },
+        { ...EMPTY_FILTERS, projects: ["vir_gone", "acme/site"] },
         SITE_INDEX,
       ),
     ).toEqual(["project"]);
@@ -68,7 +64,7 @@ describe("activeFilterFieldIds", () => {
   test("the no-project bucket narrows, so it gets a chip", () => {
     expect(
       activeFilterFieldIds(
-        { ...EMPTY_FILTERS, project: NO_PROJECT_FILTER },
+        { ...EMPTY_FILTERS, projects: [NO_PROJECT_FILTER] },
         EMPTY_INDEX,
       ),
     ).toEqual(["project"]);
@@ -100,6 +96,53 @@ describe("withFieldCleared", () => {
       withFieldCleared({ ...EMPTY_FILTERS, search: "login" }, "assignee")
         .search,
     ).toBe("login");
+  });
+});
+
+describe("countWithValue", () => {
+  const card = (repo: string | null, priority = "none", tag?: string) =>
+    ({
+      title: "",
+      description: null,
+      repo,
+      priority,
+      tags: tag ? [{ id: tag, name: tag }] : [],
+    }) as unknown as TaskBoardItem;
+
+  /** Several tags match any of them, so the count of a second one must not
+   *  include the cards of the first. */
+  test("a second tag counts its own cards alone", () => {
+    const cards = [
+      card(null, "high", "bug"),
+      card(null, "high", "docs"),
+      card(null, "low", "docs"),
+    ];
+    const addDocs = (f: TaskFilters) => ({ ...f, tags: [...f.tags, "docs"] });
+    const count = (filters: Partial<TaskFilters>) =>
+      countWithValue(
+        cards,
+        { ...EMPTY_FILTERS, ...filters },
+        "tags",
+        addDocs,
+        EMPTY_INDEX,
+      );
+
+    expect(count({ tags: ["bug"] })).toBe(2);
+    /** The other fields still narrow it. */
+    expect(count({ tags: ["bug"], priority: "high" })).toBe(1);
+  });
+
+  test("so does a second project", () => {
+    const cards = [card("acme/site"), card("acme/site"), card(null)];
+    expect(
+      countWithValue(
+        cards,
+        { ...EMPTY_FILTERS, projects: ["acme/site"] },
+        "project",
+        (f) => ({ ...f, projects: [...f.projects, NO_PROJECT_FILTER] }),
+        SITE_INDEX,
+      ),
+    ).toBe(1);
   });
 });
 

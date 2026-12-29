@@ -68,8 +68,10 @@ import { Separator } from "@decocms/ui/components/separator.tsx";
 import { useT, type TranslationKey } from "@/i18n/use-t.ts";
 import {
   entryForFilter,
+  narrowingProjects,
   NO_PROJECT_FILTER,
   type ProjectIndex,
+  type ProjectIndexEntry,
 } from "@/lib/project-index";
 import {
   PRIORITIES,
@@ -82,6 +84,7 @@ import {
 } from "./config";
 import {
   activeFilterFieldIds,
+  countWithValue,
   withFieldCleared,
   type FilterFieldId,
 } from "./filter-fields";
@@ -94,7 +97,6 @@ import {
   DUE_FILTERS,
   dueFilterLabelKey,
   EMPTY_FILTERS,
-  taskMatchesFilters,
   UNASSIGNED_FILTER,
   type TaskFilters,
 } from "./task-filters-core";
@@ -117,7 +119,8 @@ interface FilterField {
   /** The chip's value side, for whatever is currently set. */
   valueLabel: (filters: TaskFilters) => string;
   valueGlyph: (filters: TaskFilters) => ReactNode;
-  /** Tags match ANY of several, so its chip reads "is any of". */
+  /** Tags and projects take several values and match ANY of them, so their
+   *  menus stay open for the next pick. */
   multi?: boolean;
   /** A row after the values that leaves the menu, such as managing sprints. */
   action?: { label: string; onSelect: () => void };
@@ -302,37 +305,63 @@ function useFilterFields({
       ),
   };
 
+  /** One pickable project. A link can spell the same project another way
+   *  (`Owner/Name`, or its id), so what is picked is told by what it names. */
+  const projectOption = (
+    id: string,
+    label: string,
+    entry?: ProjectIndexEntry,
+  ): FilterOption => {
+    const isThis = (picked: string) =>
+      picked === id ||
+      (entry !== undefined && entryForFilter(picked, index) === entry);
+    return {
+      id,
+      label,
+      glyph: <ProjectEntryIcon entry={entry} />,
+      apply: (f) => ({
+        ...f,
+        projects: f.projects.some(isThis)
+          ? f.projects.filter((picked) => !isThis(picked))
+          : [...f.projects, id],
+      }),
+      isSelected: (f) => f.projects.some(isThis),
+    };
+  };
+  const soleProject = (f: TaskFilters) => {
+    const [first, ...more] = narrowingProjects(f.projects, index);
+    return more.length === 0 ? first : undefined;
+  };
   const project: FilterField = {
     id: "project",
     label: t("taskBoard.taskFilters.projectLabel"),
     icon: <ProjectEntryIcon entry={undefined} />,
+    multi: true,
     options: [
-      {
-        id: NO_PROJECT_FILTER,
-        label: t("taskBoard.taskFilters.projectNone"),
-        glyph: <ProjectEntryIcon entry={undefined} />,
-        apply: (f) => ({ ...f, project: NO_PROJECT_FILTER }),
-        isSelected: (f) => f.project === NO_PROJECT_FILTER,
-      },
-      ...alphabetical(index.options, (entry) => entry.title).map((entry) => ({
-        id: entry.id,
-        label: entry.title,
-        glyph: <ProjectEntryIcon entry={entry} />,
-        apply: (f: TaskFilters) => ({ ...f, project: entry.id }),
-        isSelected: (f: TaskFilters) => f.project === entry.id,
-      })),
+      projectOption(NO_PROJECT_FILTER, t("taskBoard.taskFilters.projectNone")),
+      ...alphabetical(index.options, (entry) => entry.title).map((entry) =>
+        projectOption(entry.id, entry.title, entry),
+      ),
     ],
-    valueLabel: (f) =>
-      f.project === NO_PROJECT_FILTER
+    valueLabel: (f) => {
+      const sole = soleProject(f);
+      if (sole === undefined) {
+        return t("taskBoard.taskFilters.projectsSelectedCount", {
+          count: narrowingProjects(f.projects, index).length,
+        });
+      }
+      return sole === NO_PROJECT_FILTER
         ? t("taskBoard.taskFilters.projectNone")
-        : f.project
-          ? (entryForFilter(f.project, index)?.title ?? f.project)
-          : "",
-    valueGlyph: (f) => (
-      <ProjectEntryIcon
-        entry={f.project ? entryForFilter(f.project, index) : undefined}
-      />
-    ),
+        : (entryForFilter(sole, index)?.title ?? sole);
+    },
+    valueGlyph: (f) => {
+      const sole = soleProject(f);
+      return (
+        <ProjectEntryIcon
+          entry={sole ? entryForFilter(sole, index) : undefined}
+        />
+      );
+    },
   };
 
   const sprintById = new Map(sprints.map((sprint) => [sprint.id, sprint]));
@@ -397,12 +426,16 @@ function useFilterFields({
   return [sprintField, assignee, priority, due, tagField, project];
 }
 
-/** How many cards a choice would leave, right-aligned like Linear's. */
-function MatchCount({ count }: { count: number }) {
+/** How many cards have a value, right-aligned like Linear's. Null is a value
+ *  already picked, which wears a check instead. */
+function MatchCount({ count }: { count: number | null }) {
   const t = useT();
+  if (count === null) return <Check size={14} className="ml-auto shrink-0" />;
   return (
     <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-      {t("taskBoard.viewControls.matchCount", { count })}
+      {count === 1
+        ? t("taskBoard.viewControls.matchCountOne")
+        : t("taskBoard.viewControls.matchCount", { count })}
     </span>
   );
 }
@@ -425,7 +458,7 @@ function FieldSubmenu({
 }: {
   field: FilterField;
   open: boolean;
-  countFor: (option: FilterOption) => number;
+  countFor: (option: FilterOption) => number | null;
   onSelect: (option: FilterOption) => void;
   onAction: () => void;
 }) {
@@ -485,7 +518,7 @@ function ValueRow({
   onSelect,
 }: {
   option: FilterOption;
-  count: number;
+  count: number | null;
   onSelect: () => void;
 }) {
   return (
@@ -511,7 +544,7 @@ function FlatRow({
 }: {
   field: FilterField;
   option: FilterOption;
-  count: number;
+  count: number | null;
   onSelect: () => void;
 }) {
   return (
@@ -551,14 +584,13 @@ function FilterMenu({
 
   const select = (field: FilterField, option: FilterOption) => {
     onChange(option.apply(filters));
-    // Tags accumulate, so its panel stays open for the next one.
     if (!field.multi) onClose();
   };
 
-  const countFor = (option: FilterOption) =>
-    items.filter((item) =>
-      taskMatchesFilters(item, option.apply(filters), index),
-    ).length;
+  const countFor = (field: FilterField, option: FilterOption) =>
+    option.isSelected(filters)
+      ? null
+      : countWithValue(items, filters, field.id, option.apply, index);
 
   // An org with no tags has no tag filter: the field would open onto nothing.
   const offered = fields.filter(
@@ -590,7 +622,7 @@ function FilterMenu({
                 key={field.id}
                 field={field}
                 open={browsing && active === field.label}
-                countFor={countFor}
+                countFor={(option) => countFor(field, option)}
                 onSelect={(option) => select(field, option)}
                 onAction={() => {
                   onClose();
@@ -607,7 +639,7 @@ function FilterMenu({
                   key={`${field.id}:${option.id}`}
                   field={field}
                   option={option}
-                  count={countFor(option)}
+                  count={countFor(field, option)}
                   onSelect={() => select(field, option)}
                 />
               )),
@@ -1034,7 +1066,7 @@ function ViewChips({
 /** The values of ONE field, reached from the chip that already names it — so
  *  changing "Priority is Medium" to High is a click on the value, not a trip
  *  back through the add-filter menu. What is set floats to the top and wears a
- *  check; the rest carry how many cards they would leave. */
+ *  check; the rest carry how many cards have them. */
 function FieldValueMenu({
   field,
   filters,
@@ -1055,31 +1087,16 @@ function FieldValueMenu({
 
   const select = (option: FilterOption) => {
     onChange(option.apply(filters));
-    // Tags accumulate, so the list stays open for the next one.
     if (!field.multi) onClose();
   };
 
-  const row = (option: FilterOption, showCount: boolean) => (
-    <button
+  const row = (option: FilterOption, count: number | null) => (
+    <ValueRow
       key={option.id}
-      type="button"
-      className={cn(commandItemVariants({ highlight: "hover" }))}
-      onClick={() => select(option)}
-    >
-      <Glyph>{option.glyph}</Glyph>
-      <span className="truncate">{option.label}</span>
-      {showCount ? (
-        <MatchCount
-          count={
-            items.filter((item) =>
-              taskMatchesFilters(item, option.apply(filters), index),
-            ).length
-          }
-        />
-      ) : (
-        <Check size={14} className="ml-auto shrink-0" />
-      )}
-    </button>
+      option={option}
+      count={count}
+      onSelect={() => select(option)}
+    />
   );
 
   return (
@@ -1087,9 +1104,14 @@ function FieldValueMenu({
       <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
         {field.label}
       </p>
-      {selected.map((option) => row(option, false))}
+      {selected.map((option) => row(option, null))}
       {selected.length > 0 && rest.length > 0 && <Separator className="my-1" />}
-      {rest.map((option) => row(option, true))}
+      {rest.map((option) =>
+        row(
+          option,
+          countWithValue(items, filters, field.id, option.apply, index),
+        ),
+      )}
     </div>
   );
 }
@@ -1174,6 +1196,7 @@ export function AppliedFiltersBar({
       {activeIds.map((id) => {
         const field = fields.find((candidate) => candidate.id === id);
         if (!field) return null;
+        const picked = field.options.filter((o) => o.isSelected(filters));
         return (
           <Badge key={id} variant="outline" size="segmented">
             <span className="flex h-full items-center gap-1.5 px-2.5 text-foreground">
@@ -1182,7 +1205,7 @@ export function AppliedFiltersBar({
             </span>
             <Separator orientation="vertical" />
             <span className="px-2 text-muted-foreground">
-              {field.multi
+              {picked.length > 1
                 ? t("taskBoard.viewControls.isAnyOf")
                 : t("taskBoard.viewControls.is")}
             </span>
