@@ -161,11 +161,11 @@ describe("decidedNotice", () => {
       decided_by: name === null ? null : { id: "user_1", name },
     });
 
-  test("says what was decided, by whom, and to go on", () => {
+  test("says what was decided, who approved it, and to go on", () => {
     expect(notice("approved", "Ana")).toBe(
       "[Evento externo] O pedido de permissão prq_1 foi aprovado por Ana. Continue de onde parou nesta conversa: pegue o acesso e termine o que foi pedido.",
     );
-    expect(notice("denied")).toBe(
+    expect(notice("denied", "Ana")).toBe(
       "[Evento externo] O pedido de permissão prq_1 foi negado. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.",
     );
   });
