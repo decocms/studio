@@ -1,5 +1,10 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
+import {
+  fetchUnlessStalled,
+  LONG_WAIT_MS,
+  stallLimitMs,
+} from "./fetch-unless-stalled";
 import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
@@ -178,20 +183,27 @@ export async function fetchLiveMeta(
   previous?: LiveMeta,
   /** What this browser has learned about each runtime; see above. */
   support: ConditionalSupport = conditionalSupport,
+  /** How long to wait with nothing arriving. Only for Studio's own route: a dev server may be compiling. */
+  stallMs?: number,
 ): Promise<LiveMeta | null> {
+  const ask = (headers: Record<string, string>) => {
+    const init: RequestInit = { cache: "no-store", headers };
+    const asked =
+      stallMs === undefined
+        ? fetch(url, init)
+        : fetchUnlessStalled(url, init, stallMs);
+    return asked.catch(() => null);
+  };
   const known = support.get(url);
   const etag = known === "refused" ? undefined : previous?.etag;
-  const first = await fetch(url, {
-    cache: "no-store",
-    headers: etag ? { "If-None-Match": etag } : {},
-  }).catch(() => null);
+  const first = await ask(etag ? { "If-None-Match": etag } : {});
   // Only while it is still unknown. Once a conditional request has worked
   // against this runtime, a failure is the server being unreachable and
   // asking again plainly just doubles the cost of a dev server that is down.
-  const retryPlainly = !first && !!etag && known === undefined;
-  const res = retryPlainly
-    ? await fetch(url, { cache: "no-store", headers: {} }).catch(() => null)
-    : first;
+  // Studio's own route never refuses the header, so there it only stalled.
+  const retryPlainly =
+    !first && !!etag && known === undefined && stallMs === undefined;
+  const res = retryPlainly ? await ask({}) : first;
   if (etag) {
     // The plain request answering where the conditional one could not is the
     // only evidence that the HEADER, not the server, was the problem.
@@ -297,7 +309,10 @@ export function useLiveMeta(
       }
       const readCommitted = () =>
         fastPreviewActive
-          ? readCommittedMetaViaGit<LiveMeta>(params!)
+          ? readCommittedMetaViaGit<LiveMeta>(
+              params!,
+              stallLimitMs(queryClient, queryKey),
+            )
           : readCommittedJson<LiveMeta>(
               params!,
               decoRepoPath(packagePath, ".deco/meta.gen.json"),
@@ -336,9 +351,18 @@ export function useLiveMeta(
         // build" every couple of seconds. An etag is also what says the
         // runtime is new enough to accept the conditional request at all.
         const held = queryClient.getQueryData<LiveMeta>(queryKey);
+        // With a source behind it, a pull request's preview is asked only once:
+        // it gets the long wait, or a slow start would hand over an older schema.
+        const stallMs =
+          source === sources.at(-1)
+            ? stallLimitMs(queryClient, queryKey)
+            : LONG_WAIT_MS;
         return fetchLiveMeta(
           metaSourceUrl(source, params!),
           localOverride || held?.etag ? held : undefined,
+          undefined,
+          // A sandbox's lifecycle asks again; without one only a failure does.
+          fastPreviewActive ? stallMs : undefined,
         );
       };
       // Fast Preview's sites often commit no schema, and that "not found" takes

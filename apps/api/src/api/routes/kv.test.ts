@@ -101,4 +101,27 @@ describe("createKVRoutes", () => {
 
     expect((await app.request("/kv/interests:user-1")).status).toBe(403);
   });
+
+  it("keeps the record of issued site keys out of reach", async () => {
+    const { storage, values } = createStorage();
+    const stored = { tokens: [{ kid: "k1", iat: 1 }] };
+    values.set("org-1/site-tokens:acme", stored);
+    const app = createApp(
+      { user: { id: "user-1" } } as StudioContext["auth"],
+      storage,
+    );
+    for (const init of [
+      {},
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tokens: [] }),
+      },
+      { method: "DELETE" },
+    ]) {
+      const res = await app.request("/kv/site-tokens:acme", init);
+      expect(res.status).toBe(403);
+    }
+    expect(values.get("org-1/site-tokens:acme")).toEqual(stored);
+  });
 });

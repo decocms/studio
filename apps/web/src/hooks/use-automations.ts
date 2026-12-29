@@ -7,6 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMCPClient, useProjectContext, SELF_MCP_ALIAS_ID } from "@/sdk";
 import { toast } from "sonner";
+import { useT } from "@/i18n/use-t.ts";
 import { KEYS } from "../lib/query-keys";
 import { useStudioTools } from "../lib/studio-tools";
 import type { StudioToolInput as ToolInput } from "@decocms/shared/tools/tool-io";
@@ -247,6 +248,24 @@ export function useDexChannels(automationId: string, enabled = true) {
     queryFn: () => studio.call("AUTOMATION_DEX_CHANNELS_GET", {}),
     enabled,
     staleTime: 10_000,
+  });
+}
+
+/** Turns the org's built-in Dex on or off per channel source or connection. */
+export function useSetDexChannels(automationId: string) {
+  const { org } = useProjectContext();
+  const studio = useStudioTools();
+  const queryClient = useQueryClient();
+  const t = useT();
+  return useMutation({
+    mutationFn: (change: ToolInput<"AUTOMATION_DEX_CHANNELS_SET">) =>
+      studio.call("AUTOMATION_DEX_CHANNELS_SET", change),
+    onSuccess: (view) =>
+      queryClient.setQueryData(
+        KEYS.automationDexChannels(org.id, automationId),
+        view,
+      ),
+    onError: () => toast.error(t("automations.dexChannels.failedToSave")),
   });
 }
 

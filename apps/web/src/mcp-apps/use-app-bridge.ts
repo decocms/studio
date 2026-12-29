@@ -69,6 +69,9 @@ export interface McpHostUser {
 export interface McpHostProject {
   org: string;
   site?: string;
+  /** Editor v8: the draft of the open coding session, whose preview Studio
+   *  pointed at the session's sandbox. Absent outside a coding session. */
+  draft?: string;
   /** Editor v8: the app section to open, surfaced as hostContext.view (not
    *  inside `project`). */
   view?: string;
@@ -107,8 +110,22 @@ function buildHostContext(
 }
 
 /** `project` as the app sees it: without the view, which has its own key. */
-function hostProject({ view: _view, ...project }: McpHostProject) {
+export function hostProject({ view: _view, ...project }: McpHostProject) {
   return project;
+}
+
+/** Whether the app would see another project (a fresh object each render is
+ *  not a change). */
+export function hostProjectChanged(
+  prev: McpHostProject | undefined,
+  next: McpHostProject | undefined,
+): boolean {
+  return (
+    prev?.org !== next?.org ||
+    prev?.site !== next?.site ||
+    prev?.draft !== next?.draft ||
+    prev?.view !== next?.view
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +247,8 @@ class BridgeStore {
     if (
       config.displayMode !== prev.displayMode ||
       config.locale !== prev.locale ||
-      config.user !== prev.user
+      config.user !== prev.user ||
+      hostProjectChanged(prev.project, config.project)
     ) {
       this.pushHostContext();
     }

@@ -1,7 +1,7 @@
 /**
  * A built-in automation's settings: what it does, and whether it is on. It
  * can't be edited; its runs follow the board's column instructions, which is
- * where an org customizes it.
+ * where an org customizes it. Dex's also has where it answers.
  */
 
 import { TriggerCard } from "@/components/automations/trigger-card.tsx";
@@ -12,6 +12,7 @@ import {
 import { useT } from "@/i18n/use-t.ts";
 import { Badge } from "@decocms/ui/components/badge.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
+import { DexChannelSwitches } from "./dex-channel-switches.tsx";
 
 export function BuiltinAutomationSettings({
   automation,
@@ -51,14 +52,19 @@ export function BuiltinAutomationSettings({
         <span className="text-xs font-semibold text-muted-foreground/60">
           {t("automations.automationDetail.starter")}
         </span>
-        {automation.triggers.map((trigger) => (
-          <TriggerCard
-            key={trigger.id}
-            trigger={trigger}
-            automationId={automation.id}
-            readOnly
-          />
-        ))}
+        {automation.triggers.map((trigger) =>
+          // The built-in Dex's starter on every channel: no connection.
+          trigger.type === "channel_trigger" && !trigger.connection_id ? (
+            <DexChannelSwitches key={trigger.id} automationId={automation.id} />
+          ) : (
+            <TriggerCard
+              key={trigger.id}
+              trigger={trigger}
+              automationId={automation.id}
+              readOnly
+            />
+          ),
+        )}
       </div>
 
       <div className="flex flex-col gap-2.5">

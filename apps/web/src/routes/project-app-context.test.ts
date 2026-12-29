@@ -65,4 +65,21 @@ describe("projectAppContext", () => {
     });
     expect(projectAppContext(true, "acme", null, "")).toEqual({ org: "acme" });
   });
+
+  test("carries a coding session's draft only when it is wired", () => {
+    expect(
+      projectAppContext(true, "acme", "store", undefined, "dev-abc123"),
+    ).toEqual({ org: "acme", site: "store", draft: "dev-abc123" });
+    expect(projectAppContext(true, "acme", "store", undefined)).toEqual({
+      org: "acme",
+      site: "store",
+    });
+    expect(projectAppContext(true, "acme", "store", undefined, "")).toEqual({
+      org: "acme",
+      site: "store",
+    });
+    expect(
+      projectAppContext(false, "acme", "store", undefined, "dev-abc123"),
+    ).toBeUndefined();
+  });
 });
