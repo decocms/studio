@@ -24,8 +24,9 @@
  * so existence doesn't leak); the caller's project scope over the site's
  * project (403 `project_not_allowed`, `isProjectAllowed`); the route's
  * `CMS_READ` / `CMS_WRITE` / `CMS_PUBLISH` (publish and rollback) /
- * `CMS_SITE_TOKEN_ISSUE` / `analytics:settings.write` (key pairs: owners,
- * admins and roles that list it) permission (403
+ * `CMS_SITE_TOKEN_ISSUE` / `analytics:settings.write` (key pairs only: owners,
+ * admins and roles that list it; a private key alone is a site token, which
+ * every member may issue) permission (403
  * `forbidden`, `ctx.access.check`); the `cms` plan
  * gate on that organization (403, failing open); a blocked organization's
  * writes (403 `org_blocked`); then a configured delivery bucket (503). No
@@ -97,7 +98,11 @@ import {
 } from "@/hosted/preview-hosts";
 import { isRevisionId } from "@/hosted/revision-id";
 import { refuseUnguardedSave, saveRequestBody } from "@/hosted/save-guards";
-import { createSiteTokens, importSigningKey } from "@/hosted/site-token";
+import {
+  createSiteTokens,
+  importSigningKey,
+  type SiteTokenIssuer,
+} from "@/hosted/site-token";
 import { viaOf } from "@/hosted/via";
 import { getSettings } from "@/settings";
 import type { DraftStoragePort } from "@/storage/ports";
@@ -434,6 +439,39 @@ function siteTokens(c: Context<CmsEnv>) {
   });
 }
 
+/** Who is issuing, from the credential and never from the request. */
+function issuerOf(c: Context<CmsEnv>): SiteTokenIssuer {
+  const { auth } = c.var.studioContext;
+  return {
+    userId: c.get("cmsSite").userId,
+    method: auth.method ?? "unknown",
+    ...(auth.apiKey ? { apiKeyId: auth.apiKey.id } : {}),
+    ...(auth.impersonatedBy ? { impersonatedBy: auth.impersonatedBy } : {}),
+  };
+}
+
+/** The audit line of an issued credential: its `kid`, never the credential. */
+function auditIssued(
+  c: Context<CmsEnv>,
+  event: "site_token_issued" | "site_key_pair_issued",
+  kid: string,
+  issuer: SiteTokenIssuer,
+) {
+  const site = c.get("cmsSite");
+  console.info(
+    JSON.stringify({
+      audit: event,
+      kid,
+      organization_id: site.organizationId,
+      site: site.site,
+      actor_user_id: issuer.userId,
+      auth_method: issuer.method,
+      api_key_id: issuer.apiKeyId ?? null,
+      impersonated_by: issuer.impersonatedBy ?? null,
+    }),
+  );
+}
+
 /** The request without `Accept-Encoding`: the route reads the handler's answers. */
 function uncompressed(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -718,7 +756,10 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
       );
     }
     try {
-      return c.json(await tokens.issue(site.organizationId, site.site));
+      const issuer = issuerOf(c);
+      const issued = await tokens.issue(site.organizationId, site.site, issuer);
+      auditIssued(c, "site_token_issued", issued.record.kid, issuer);
+      return c.json(issued);
     } catch (err) {
       return cmsError(c, err);
     }
@@ -752,11 +793,15 @@ export function createCmsRoutes(options: CmsRoutesOptions = {}) {
       if (!("id" in proven)) {
         return fail(c, proven.status, proven.code, proven.error);
       }
-      return c.json(
-        await tokens.issuePair(site.organizationId, site.site, proven.id),
-        200,
-        { "Cache-Control": "no-store" },
+      const issuer = issuerOf(c);
+      const pair = await tokens.issuePair(
+        site.organizationId,
+        site.site,
+        proven.id,
+        issuer,
       );
+      auditIssued(c, "site_key_pair_issued", pair.record.kid, issuer);
+      return c.json(pair, 200, { "Cache-Control": "no-store" });
     } catch (err) {
       return cmsError(c, err);
     }

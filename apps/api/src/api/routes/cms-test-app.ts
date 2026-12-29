@@ -119,6 +119,7 @@ export function cmsTestApp(
                   organizationId: sites[slug],
                   projectId: siteProjects[slug] ?? null,
                   source: options.siteSource ?? "deco-import",
+                  createdAt: "2026-05-01T00:00:00.000Z",
                 }
               : null,
         },
@@ -192,7 +193,11 @@ export function cmsTestApp(
     } catch {
       json = text;
     }
-    return { status: res.status, body: json as Record<string, any> };
+    return {
+      status: res.status,
+      headers: res.headers,
+      body: json as Record<string, any>,
+    };
   };
   const rpc = (
     site: string,
@@ -210,6 +215,7 @@ export function cmsTestApp(
     app,
     delivery,
     table,
+    kv,
     patches,
     project,
     call,

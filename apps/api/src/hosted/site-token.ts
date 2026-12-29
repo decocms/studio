@@ -6,9 +6,9 @@
  *   payload {"site":"<site>","kid":"<token id>","iat":<unix seconds>}
  *
  * No expiry and no revocation: the edge checks only the signature, and stamps
- * the telemetry with the token's site. Issuing always works; Studio lists the
- * tokens it issued (kid and time). The token itself is shown once and never
- * stored.
+ * the telemetry with the token's site. Issuing again only adds a token; the
+ * older ones keep working for as long as the signing key does. Studio records
+ * what it issued (kid, time, who asked), never the token, which is shown once.
  *
  * A key pair is one of those tokens (the private key) and a browser key for
  * Deco Analytics, signed by the same key under the same `kid`:
@@ -17,23 +17,38 @@
  *            "kid","iat"}
  *
  * The browser key is printed in the page source, so it must never carry
- * `site`: the edge would take it for a server token.
+ * `site`: the edge would take it for a server token. Being public, it is kept
+ * in the record.
  */
 
 import type { KVStorage } from "@/storage/kv";
 
+/** What the organization's members see of an issued token. */
 export interface SiteTokenRecord {
   kid: string;
   /** Issued at, Unix seconds (the token's `iat`). */
   iat: number;
-  /** Only on a key pair. The browser key is public, so it is kept. */
+  /** Only on a key pair. */
   analyticsSiteId?: string;
   publicKey?: string;
 }
 
+/** Stored, not listed. Records from before it have none. */
+export interface SiteTokenIssuer {
+  userId: string;
+  /** The credential kind (`auth.method`). */
+  method: string;
+  apiKeyId?: string;
+  /** The deployment admin acting as `userId`. */
+  impersonatedBy?: string;
+}
+
 // OPEN: O-S2 — token records live in the org KV per site; no migration.
+/** Reserved: the generic kv REST API refuses keys under it. */
+export const SITE_TOKENS_KEY_PREFIX = "site-tokens:";
+
 function recordsKey(site: string): string {
-  return `site-tokens:${site}`;
+  return `${SITE_TOKENS_KEY_PREFIX}${site}`;
 }
 
 function parseRecords(
@@ -41,13 +56,28 @@ function parseRecords(
 ): SiteTokenRecord[] {
   const tokens = value?.tokens;
   if (!Array.isArray(tokens)) return [];
-  return tokens.filter(
-    (t): t is SiteTokenRecord =>
-      typeof t === "object" &&
-      t !== null &&
-      typeof (t as SiteTokenRecord).kid === "string" &&
-      typeof (t as SiteTokenRecord).iat === "number",
-  );
+  return tokens
+    .filter(
+      (t): t is SiteTokenRecord =>
+        typeof t === "object" &&
+        t !== null &&
+        typeof (t as SiteTokenRecord).kid === "string" &&
+        typeof (t as SiteTokenRecord).iat === "number",
+    )
+    .map(({ kid, iat, analyticsSiteId, publicKey }) => ({
+      kid,
+      iat,
+      ...(typeof analyticsSiteId === "string" ? { analyticsSiteId } : {}),
+      ...(typeof publicKey === "string" ? { publicKey } : {}),
+    }));
+}
+
+export async function listSiteTokens(
+  kv: KVStorage,
+  organizationId: string,
+  site: string,
+): Promise<SiteTokenRecord[]> {
+  return parseRecords(await kv.get(organizationId, recordsKey(site)));
 }
 
 const b64u = (bytes: Uint8Array | ArrayBuffer) =>
@@ -85,36 +115,38 @@ export function createSiteTokens(deps: {
   kv: KVStorage;
   signingKey: () => Promise<CryptoKey>;
 }) {
-  const list = async (organizationId: string, site: string) =>
-    parseRecords(await deps.kv.get(organizationId, recordsKey(site)));
-
   // OPEN: O-15 — kid is this token's id: 16 random bytes, base64url.
   const newRecord = (): SiteTokenRecord => ({
     kid: b64u(crypto.getRandomValues(new Uint8Array(16))),
     iat: Math.floor(Date.now() / 1000),
   });
 
-  const save = async (
+  const save = (
     organizationId: string,
     site: string,
     record: SiteTokenRecord,
-  ) => {
-    const records = await list(organizationId, site);
-    await deps.kv.set(organizationId, recordsKey(site), {
-      tokens: [...records, record],
+    issuedBy: SiteTokenIssuer,
+  ) =>
+    deps.kv.append(organizationId, recordsKey(site), "tokens", {
+      ...record,
+      issuedBy,
     });
-  };
 
   return {
-    list,
+    list: (organizationId: string, site: string) =>
+      listSiteTokens(deps.kv, organizationId, site),
 
-    async issue(organizationId: string, site: string) {
+    async issue(
+      organizationId: string,
+      site: string,
+      issuedBy: SiteTokenIssuer,
+    ) {
       const record = newRecord();
       const token = await signToken(await deps.signingKey(), {
         site,
         ...record,
       });
-      await save(organizationId, site, record);
+      await save(organizationId, site, record, issuedBy);
       return { token, record };
     },
 
@@ -123,6 +155,7 @@ export function createSiteTokens(deps: {
       organizationId: string,
       site: string,
       analyticsSiteId: string,
+      issuedBy: SiteTokenIssuer,
     ) {
       const { kid, iat } = newRecord();
       const key = await deps.signingKey();
@@ -137,7 +170,7 @@ export function createSiteTokens(deps: {
         }),
       ]);
       const record = { kid, iat, analyticsSiteId, publicKey };
-      await save(organizationId, site, record);
+      await save(organizationId, site, record, issuedBy);
       return { privateKey, publicKey, record };
     },
   };

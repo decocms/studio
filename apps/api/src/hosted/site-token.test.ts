@@ -2,6 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { memoryKv } from "./hosted-test-helpers";
 import { createSiteTokens, importSigningKey } from "./site-token";
 
+const BY = { userId: "usr_ana", method: "session" };
+
 async function keyPair() {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
     "sign",
@@ -24,7 +26,7 @@ describe("site tokens", () => {
   it("issues an EdDSA JWS of {site, kid, iat} the edge can verify", async () => {
     const { pkcs8, publicKey } = await keyPair();
     const tokens = setup(pkcs8);
-    const { token, record } = await tokens.issue("org", "acme");
+    const { token, record } = await tokens.issue("org", "acme", BY);
     const [h, p, sig] = token.split(".");
     expect(JSON.parse(Buffer.from(h!, "base64url").toString())).toEqual({
       alg: "EdDSA",
@@ -52,7 +54,7 @@ describe("site tokens", () => {
   it("issues a pair: a site token and a browser key without a site claim, under one kid", async () => {
     const { pkcs8, publicKey } = await keyPair();
     const tokens = setup(pkcs8);
-    const pair = await tokens.issuePair("org", "acme", "s42");
+    const pair = await tokens.issuePair("org", "acme", "s42", BY);
     const { kid, iat } = pair.record;
     const claims = async (token: string) => {
       const [h, p, sig] = token.split(".");
@@ -79,7 +81,7 @@ describe("site tokens", () => {
       kid,
       iat,
     });
-    const older = await tokens.issue("org", "acme");
+    const older = await tokens.issue("org", "acme", BY);
     const listed = await tokens.list("org", "acme");
     expect(listed).toEqual([
       { kid, iat, analyticsSiteId: "s42", publicKey: pair.publicKey },
@@ -92,7 +94,8 @@ describe("site tokens", () => {
     const { pkcs8 } = await keyPair();
     const tokens = setup(pkcs8);
     const issued = [];
-    for (let i = 0; i < 4; i++) issued.push(await tokens.issue("org", "acme"));
+    for (let i = 0; i < 4; i++)
+      issued.push(await tokens.issue("org", "acme", BY));
     expect(new Set(issued.map((i) => i.record.kid)).size).toBe(4);
     expect(await tokens.list("org", "acme")).toEqual(
       issued.map((i) => i.record),

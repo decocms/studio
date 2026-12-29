@@ -160,7 +160,9 @@ export const ANALYTICS_PERMISSIONS = {
 /**
  * Deco Analytics' admin API (decocms/analytics): which hosts may send a
  * site's browser data. The API picks the site by `analyticsSiteId`, never by
- * slug. Creating the site's key pair needs `settingsWrite` too.
+ * slug. `settingsWrite` also gates creating a key pair, and so the browser key.
+ * It doesn't gate the private key alone: `CMS_SITE_TOKEN_ISSUE` still issues
+ * one, and every member holds it.
  */
 export const ANALYTICS_APP: AppManifest = {
   id: "analytics",

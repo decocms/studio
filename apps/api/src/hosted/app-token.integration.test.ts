@@ -26,6 +26,7 @@ import {
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
+import { KyselyKVStorage } from "../storage/kv";
 import { OrgSiteStorage } from "../storage/org-sites";
 import { VirtualMCPStorage } from "../storage/virtual";
 import { issueAppToken } from "./app-token";
@@ -183,6 +184,7 @@ describe("issueAppToken", () => {
       storage: {
         orgSites: sites,
         virtualMcps: projects,
+        kv: new KyselyKVStorage(database.db),
         orgSsoConfig: {
           getByOrgId: async (id: string) =>
             ssoEnforced.has(id) ? { enforced: true } : null,

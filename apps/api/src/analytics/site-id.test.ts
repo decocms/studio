@@ -4,6 +4,9 @@ import { getSettings, setGlobalSettings } from "../settings";
 import { projectAnalyticsSiteId, provenAnalyticsSiteId } from "./site-id";
 
 const ORG = "org_1";
+const CLAIMED = "2026-05-01T00:00:00.000Z";
+/** As PostgREST writes a timestamptz. */
+const BEFORE = "2024-01-01T10:00:00.123456+00:00";
 /** The collector's (decocms/analytics `ID_SHAPE`). */
 const ID_SHAPE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -11,10 +14,24 @@ function ctx(
   over: {
     row?: Record<string, unknown> | null;
     project?: Record<string, unknown> | null;
+    /** Analytics ids of the key pairs already issued for the site. */
+    issued?: string[];
   } = {},
 ): StudioContext {
   return {
     storage: {
+      kv: {
+        get: async () => ({
+          tokens: [
+            { kid: "old", iat: 1 },
+            ...(over.issued ?? []).map((analyticsSiteId) => ({
+              kid: "k",
+              iat: 1,
+              analyticsSiteId,
+            })),
+          ],
+        }),
+      },
       orgSites: {
         getBySlug: async () =>
           over.row === null
@@ -24,6 +41,7 @@ function ctx(
                 organizationId: ORG,
                 projectId: "p1",
                 source: "deco-import",
+                createdAt: CLAIMED,
                 ...over.row,
               },
       },
@@ -75,7 +93,7 @@ async function resolve(
 const sites =
   (...ids: unknown[]) =>
   () =>
-    Response.json(ids.map((id) => ({ id })));
+    Response.json(ids.map((id) => ({ id, created_at: BEFORE })));
 
 describe("provenAnalyticsSiteId", () => {
   const original = getSettings();
@@ -112,6 +130,71 @@ describe("provenAnalyticsSiteId", () => {
       );
       expect(answer).toBe("analytics_site_unproven");
     }
+  });
+
+  it("refuses a deco.cx site created after the claim: a reused name", async () => {
+    for (const created_at of [
+      "2026-05-01T00:00:01+00:00",
+      "2026-12-01T00:00:00+00:00",
+      null,
+      undefined,
+      "not a date+00",
+      "2024-01-01T10:00:00",
+      "2024-01-01",
+      1704103200000,
+    ]) {
+      const { answer } = await resolve(
+        ctx(),
+        () => Response.json([{ id: 42, created_at }]),
+        registered("s42"),
+      );
+      expect([created_at, answer]).toEqual([
+        created_at,
+        "analytics_site_unproven",
+      ]);
+    }
+  });
+
+  it("never moves a site off an id its keys already carry", async () => {
+    const keep = await resolve(
+      ctx({ issued: ["s42"] }),
+      sites(42),
+      registered("s42"),
+    );
+    expect(keep.answer).toBe("s42");
+    // The name now belongs to another row, or to none.
+    for (const deco of [sites(43), sites()]) {
+      const { answer } = await resolve(
+        ctx({ issued: ["s42"] }),
+        deco,
+        unregistered,
+      );
+      expect(answer).toBe("analytics_site_unproven");
+    }
+    const external = ctx({
+      issued: ["s42"],
+      project: { metadata: { decoAnalytics: { id: "d-acme-1", key: "dq_x" } } },
+    });
+    expect((await resolve(external, sites(42))).answer).toBe(
+      "analytics_site_unproven",
+    );
+  });
+
+  it("keeps a project's own id once issued, even if deco.cx has the site later", async () => {
+    const own = projectAnalyticsSiteId("p1");
+    const { answer, urls } = await resolve(
+      ctx({ issued: [own] }),
+      sites(42),
+      registered("s42"),
+    );
+    expect(answer).toBe(own);
+    expect(urls).toEqual([]);
+    // Another project had the slug before: its id isn't this one's.
+    const relinked = await resolve(
+      ctx({ issued: [projectAnalyticsSiteId("p0")] }),
+      sites(),
+    );
+    expect(relinked.answer).toBe(own);
   });
 
   it("refuses when the control-plane has another id, or no such site", async () => {

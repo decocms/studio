@@ -893,6 +893,8 @@ describe("POST /:site/key-pairs", () => {
     fetchSpy.mockRestore();
     setGlobalSettings(original);
   });
+  const nothingIssued = async (t: ReturnType<typeof cmsTestApp>) =>
+    expect((await t.call("GET", "acme/site-tokens")).body.tokens).toEqual([]);
   const as = (t: ReturnType<typeof cmsTestApp>, role: string) =>
     t.as({ userId: "usr_ana", method: "mcpOAuth", role });
 
@@ -902,6 +904,7 @@ describe("POST /:site/key-pairs", () => {
       as(t, role);
       const issued = await t.call("POST", "acme/key-pairs");
       expect(issued.status).toBe(200);
+      expect(issued.headers.get("cache-control")).toBe("no-store");
       const { privateKey, publicKey, record } = issued.body;
       as(t, "user");
       const listed = await t.call("GET", "acme/site-tokens");
@@ -954,8 +957,66 @@ describe("POST /:site/key-pairs", () => {
       409,
       "analytics_site_unproven",
     ]);
-    expect(res.body.privateKey).toBeUndefined();
-    expect((await t.call("GET", "acme/site-tokens")).body.tokens).toEqual([]);
+    expect(Object.keys(res.body).sort()).toEqual(["code", "error"]);
+    await nothingIssued(t);
+  });
+
+  it("answers 503 with no key while the analytics id can't be checked", async () => {
+    fetchSpy.mockImplementation(
+      (async () =>
+        new Response("down", { status: 500 })) as unknown as typeof fetch,
+    );
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const t = cmsTestApp();
+      as(t, "owner");
+      const res = await t.call("POST", "acme/key-pairs");
+      expect([res.status, res.body.code]).toEqual([
+        503,
+        "analytics_site_unavailable",
+      ]);
+      expect(Object.keys(res.body).sort()).toEqual(["code", "error"]);
+      await nothingIssued(t);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("records who issued each key and logs it once, without listing it or logging a key", async () => {
+    const info = spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const t = cmsTestApp();
+      as(t, "owner");
+      const pair = (await t.call("POST", "acme/key-pairs")).body;
+      const single = (await t.call("POST", "acme/site-tokens")).body;
+      const issuedBy = { userId: "usr_ana", method: "mcpOAuth" };
+      expect(await t.kv.get("org_1", "site-tokens:acme")).toEqual({
+        tokens: [
+          { ...pair.record, issuedBy },
+          { ...single.record, issuedBy },
+        ],
+      });
+      const listed = (await t.call("GET", "acme/site-tokens")).body;
+      expect(listed.tokens).toEqual([pair.record, single.record]);
+      expect(JSON.stringify([listed, pair, single])).not.toContain("usr_ana");
+
+      const line = (audit: string, kid: string) => ({
+        audit,
+        kid,
+        organization_id: "org_1",
+        site: "acme",
+        actor_user_id: "usr_ana",
+        auth_method: "mcpOAuth",
+        api_key_id: null,
+        impersonated_by: null,
+      });
+      expect(info.mock.calls.map(([text]) => JSON.parse(text))).toEqual([
+        line("site_key_pair_issued", pair.record.kid),
+        line("site_token_issued", single.record.kid),
+      ]);
+    } finally {
+      info.mockRestore();
+    }
   });
 
   it("answers 404 for a site of an organization the caller isn't in", async () => {
