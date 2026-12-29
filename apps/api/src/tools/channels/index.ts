@@ -173,6 +173,8 @@ const ConversationSchema = z.object({
   visibility: VisibilitySchema,
   /** Only a label rule made it external: it is shared through its `by_rule` labels alone. */
   external_by_rule: z.boolean(),
+  /** A person set the visibility, so no label rule changes it. */
+  visibility_by_person: z.boolean(),
   labels: z.array(ConversationLabelSchema),
   /** Whether its dispatcher is on (CHANNELS_CONVERSATION_DISPATCHER_SET). */
   dispatcher_enabled: z.boolean(),
@@ -2645,6 +2647,7 @@ export const CHANNELS_CONVERSATION_LABEL = defineTool({
   outputSchema: ConversationSchema.pick({
     visibility: true,
     external_by_rule: true,
+    visibility_by_person: true,
     labels: true,
   }),
   handler: async (input, ctx) => {
@@ -2709,7 +2712,7 @@ export const CHANNELS_LABEL_RULE_LIST = defineTool({
 export const CHANNELS_LABEL_RULE_SAVE = defineTool({
   name: "CHANNELS_LABEL_RULE_SAVE",
   description:
-    "Create a channel connection's label rule, or change the one `id` names. A conversation where someone taking part has the email `value` (`kind: email`), or an email at the domain `value` (`kind: email_domain`; exact, a subdomain needs its own rule), gets the label and becomes external: every share key for that label reads it, whole. It applies to conversations already stored and to new ones. Participants are the ones the channel's source reports, not whoever wrote: with a source that doesn't report them, no conversation matches. A conversation matching several rules gets all their labels. Labels and visibility a person set stay as they are. Changing or deleting the rule takes back what only it gave. `label_value_id` comes from CHANNELS_LABEL_LIST.",
+    "Create a channel connection's label rule, or change the one `id` names. A conversation where someone taking part has the email `value` (`kind: email`), or an email at the domain `value` (`kind: email_domain`; exact, a subdomain needs its own rule), gets the label and becomes external: every share key for that label reads it, whole. It applies to conversations already stored and to new ones. When it would share conversations already stored, nothing is saved: `id` is null and `to_share` says how many. Tell the person the number, and only if they agree call again with it as `confirm_sharing`. A stored conversation whose participants the source reports later is shared then, without being counted here. Participants are the ones the channel's source reports, not whoever wrote: with a source that doesn't report them, no conversation matches. A conversation matching several rules gets all their labels. Labels and visibility a person set stay as they are (`visibility_by_person`); a conversation made internal before label rules existed may not be known as such. Changing or deleting the rule takes back what only it gave. `label_value_id` comes from CHANNELS_LABEL_LIST.",
   annotations: {
     title: "Save Channel Label Rule",
     readOnlyHint: false,
@@ -2723,8 +2726,10 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
     kind: LabelRuleSchema.shape.kind,
     value: z.string().min(1).max(254),
     label_value_id: z.string().min(1).max(100),
+    /** How many stored conversations the person agreed to share. */
+    confirm_sharing: z.number().int().min(0).optional(),
   }),
-  outputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string().nullable(), to_share: z.number() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
     await refuseVirtual(ctx, org.id, input.connection_id, VIRTUAL_RULES);
@@ -2745,6 +2750,7 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
         value,
         labelValueId: input.label_value_id,
       },
+      input.confirm_sharing,
     );
     if (saved === "duplicate") {
       throw new Error("This channel already has that rule.");
@@ -2752,7 +2758,7 @@ export const CHANNELS_LABEL_RULE_SAVE = defineTool({
     if (!saved) {
       throw new Error("Channel connection, label value or rule not found.");
     }
-    return saved;
+    return { id: saved.id, to_share: saved.toShare };
   },
 });
 

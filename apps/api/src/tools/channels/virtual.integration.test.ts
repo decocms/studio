@@ -1804,15 +1804,22 @@ describe("a channel added with a share key", () => {
     expect(before).not.toContain(meeting);
     expect(await messageIds(whatsapp, meeting)).toEqual([]);
 
-    const { id } = await CHANNELS_LABEL_RULE_SAVE.handler(
-      {
-        connection_id: whatsappOrigin,
-        kind: "email_domain",
-        value: "@ACME.example",
-        label_value_id: acmeValueId,
-      },
-      makeCtx(OWNER, "CHANNELS_LABEL_RULE_SAVE"),
-    );
+    const save = (confirm_sharing?: number) =>
+      CHANNELS_LABEL_RULE_SAVE.handler(
+        {
+          connection_id: whatsappOrigin,
+          kind: "email_domain",
+          value: "@ACME.example",
+          label_value_id: acmeValueId,
+          confirm_sharing,
+        },
+        makeCtx(OWNER, "CHANNELS_LABEL_RULE_SAVE"),
+      );
+    // Until the person agrees to the number, nothing is shared.
+    expect(await save()).toEqual({ id: null, to_share: 1 });
+    expect(await conversationIds(whatsapp)).toEqual(before);
+    const { id } = await save(1);
+    if (!id) throw new Error("rule not saved");
     expect((await conversationIds(whatsapp)).sort()).toEqual(
       [...before, meeting].sort(),
     );

@@ -75,13 +75,14 @@ describe("channel label rules", () => {
     kind: "email_domain" | "email" = "email_domain",
     id?: string,
   ) => {
-    const saved = await channels.saveLabelRule(ORG, connectionId, {
-      id,
-      kind,
-      value,
-      labelValueId,
-    });
-    if (!saved || saved === "duplicate") throw new Error(`rule: ${saved}`);
+    const saved = await channels.saveLabelRule(
+      ORG,
+      connectionId,
+      { id, kind, value, labelValueId },
+      1000,
+    );
+    if (!saved || saved === "duplicate" || !saved.id)
+      throw new Error(`rule: ${saved}`);
     return saved.id;
   };
 
@@ -466,6 +467,62 @@ describe("channel label rules", () => {
         label: { key: "client", value: "acme", value_id: acme },
       },
     ]);
+  });
+
+  it("shares stored conversations only once their number is confirmed", async () => {
+    const at = await connect();
+    const other = await labelValue("initech");
+    await channels.ingest(ORG, at, [
+      meeting("a", ["ana@acme.com", "bob@acme.com"]),
+      meeting("b", ["ana@acme.com"]),
+      meeting("labelled", ["ana@acme.com"], { visibility: "external" }),
+      meeting("kept", ["ana@acme.com"]),
+      meeting("other", ["ana@globex.com"]),
+      meeting("unknown"),
+    ]);
+    // Already read through the label, and already internal but now by choice.
+    await channels.labelConversation(ORG, {
+      connectionId: at,
+      conversationId: "labelled",
+      add: [acme],
+      remove: [],
+    });
+    const kept = await channels.labelConversation(ORG, {
+      connectionId: at,
+      conversationId: "kept",
+      add: [],
+      remove: [],
+      visibility: "internal",
+    });
+    expect(kept).toMatchObject({
+      visibility: "internal",
+      visibility_by_person: true,
+    });
+    const save = (labelValueId: string, confirmed?: number, id?: string) =>
+      channels.saveLabelRule(
+        ORG,
+        at,
+        { id, kind: "email_domain", value: "acme.com", labelValueId },
+        confirmed,
+      );
+
+    expect(await save(acme)).toEqual({ id: null, toShare: 2 });
+    expect(await save(acme, 1)).toEqual({ id: null, toShare: 2 });
+    expect(await channels.listLabelRules(ORG, at)).toEqual([]);
+    expect(await readBy(acme, at)).toEqual(["labelled"]);
+
+    const saved = await save(acme, 2);
+    if (!saved || saved === "duplicate" || !saved.id) throw new Error("rule");
+    const { id } = saved;
+    expect(saved.toShare).toBe(2);
+    expect(await readBy(acme, at)).toEqual(["a", "b", "labelled"]);
+
+    // Another label opens them, and the external one, to other readers.
+    expect(await save(other, undefined, id)).toEqual({ id: null, toShare: 3 });
+    expect(await readBy(other, at)).toEqual([]);
+    expect(await save(other, 3, id)).toEqual({ id, toShare: 3 });
+    expect(await readBy(other, at)).toEqual(["a", "b", "labelled"]);
+    expect(await readBy(acme, at)).toEqual(["labelled"]);
   });
 
   it("rules changed while conversations arrive leave nothing out of step", async () => {

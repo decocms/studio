@@ -211,6 +211,8 @@ function RuleDialog({
   const [kind, setKind] = useState<Rule["kind"]>(rule?.kind ?? "email_domain");
   const [value, setValue] = useState(rule?.value ?? "");
   const [labelValueId, setLabelValueId] = useState(rule?.label.value_id ?? "");
+  /** Stored conversations it would share, to agree to; any edit asks again. */
+  const [toShare, setToShare] = useState(0);
 
   const save = useMutation({
     mutationFn: () =>
@@ -220,9 +222,14 @@ function RuleDialog({
         kind,
         value: value.trim(),
         label_value_id: labelValueId,
+        confirm_sharing: toShare,
       }),
     // Stored conversations change with it.
-    onSuccess: async () => {
+    onSuccess: async (saved) => {
+      if (!saved.id) {
+        setToShare(saved.to_share);
+        return;
+      }
       onClose();
       await queryClient.invalidateQueries({ queryKey: KEYS.channels(org.id) });
       toast.success(t("channelsSharing.rules.saved"));
@@ -256,9 +263,10 @@ function RuleDialog({
             </Label>
             <Select
               value={kind}
-              onValueChange={(next) =>
-                setKind(next === "email" ? "email" : "email_domain")
-              }
+              onValueChange={(next) => {
+                setKind(next === "email" ? "email" : "email_domain");
+                setToShare(0);
+              }}
             >
               <SelectTrigger id="label-rule-kind" className="w-full">
                 <SelectValue />
@@ -284,7 +292,10 @@ function RuleDialog({
               spellCheck={false}
               placeholder={kind === "email" ? "ana@example.com" : "example.com"}
               value={value}
-              onChange={(e) => setValue(e.target.value)}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setToShare(0);
+              }}
             />
             {kind === "email_domain" && (
               <p className="text-xs text-muted-foreground">
@@ -301,7 +312,13 @@ function RuleDialog({
                 {t("channelsSharing.noLabelsYet")}
               </p>
             ) : (
-              <Select value={labelValueId} onValueChange={setLabelValueId}>
+              <Select
+                value={labelValueId}
+                onValueChange={(next) => {
+                  setLabelValueId(next);
+                  setToShare(0);
+                }}
+              >
                 <SelectTrigger id="label-rule-label" className="w-full">
                   <SelectValue
                     placeholder={t("channelsSharing.rules.pickLabel")}
@@ -317,6 +334,13 @@ function RuleDialog({
               </Select>
             )}
           </div>
+          {toShare > 0 && (
+            <p role="alert" className="text-sm text-warning">
+              {toShare === 1
+                ? t("channelsSharing.rules.confirmOne")
+                : t("channelsSharing.rules.confirm", { count: toShare })}
+            </p>
+          )}
           {save.isError && (
             <p role="alert" className="text-sm text-destructive">
               {save.error.message}
@@ -333,7 +357,9 @@ function RuleDialog({
             >
               {save.isPending
                 ? t("channelsSharing.rules.saving")
-                : t("channelsSharing.rules.save")}
+                : toShare > 0
+                  ? t("channelsSharing.rules.saveAndShare")
+                  : t("channelsSharing.rules.save")}
             </Button>
           </DialogFooter>
         </form>

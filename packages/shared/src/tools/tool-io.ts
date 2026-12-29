@@ -898,6 +898,7 @@ export interface StudioToolIO {
         not_receiving_since: string | null;
         visibility: "external" | "internal";
         external_by_rule: boolean;
+        visibility_by_person: boolean;
         labels: {
           key_id: string;
           key: string;
@@ -1163,6 +1164,7 @@ export interface StudioToolIO {
     output: {
       visibility: "external" | "internal";
       external_by_rule: boolean;
+      visibility_by_person: boolean;
       labels: {
         key_id: string;
         key: string;
@@ -1191,8 +1193,9 @@ export interface StudioToolIO {
       value: string;
       label_value_id: string;
       id?: string | undefined;
+      confirm_sharing?: number | undefined;
     };
-    output: { id: string };
+    output: { id: string | null; to_share: number };
   };
   CHANNELS_LABEL_RULE_DELETE: {
     input: { connection_id: string; id: string };

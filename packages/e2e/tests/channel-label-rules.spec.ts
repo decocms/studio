@@ -102,6 +102,10 @@ test("a label rule shares a client's conversations with it, and takes them back"
     .click();
   await page.getByRole("option", { name: "client: acme" }).click();
   await page.getByRole("button", { name: "Save rule" }).click();
+  // It names how many stored conversations it shares before it does.
+  await expect(page.getByText("This shares 1 conversation")).toBeVisible();
+  expect(await clientReads()).toEqual([]);
+  await page.getByRole("button", { name: "Share and save" }).click();
   await expect(page.getByText("@acme.example")).toBeVisible();
   // A key is only added once it has something to show.
   await callSelfMcpTool(client, clientSlug, "CHANNELS_CONNECTION_ADD", { key });
@@ -114,6 +118,10 @@ test("a label rule shares a client's conversations with it, and takes them back"
     .getByRole("textbox", { name: "An email at the domain" })
     .fill("globex.example");
   await page.getByRole("button", { name: "Save rule" }).click();
+  // It names how many stored conversations it shares before it does.
+  await expect(page.getByText("This shares 1 conversation")).toBeVisible();
+  expect(await clientReads()).toEqual(["acme-weekly"]);
+  await page.getByRole("button", { name: "Share and save" }).click();
   await expect(page.getByText("@globex.example")).toBeVisible();
   await expect.poll(clientReads).toEqual(["globex-weekly"]);
 

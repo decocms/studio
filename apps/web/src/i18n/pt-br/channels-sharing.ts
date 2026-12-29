@@ -6,6 +6,8 @@ export const channelsSharing = {
   "channelsSharing.internal": "Interna",
   "channelsSharing.external": "Externa",
   "channelsSharing.internalHint": "Só esta organização lê.",
+  "channelsSharing.internalByDefault":
+    "Ninguém escolheu isso, então uma regra de rótulo pode compartilhar a conversa. Aperte Interna para mantê-la interna.",
   "channelsSharing.externalHint":
     "Chaves de compartilhamento de um dos rótulos dela também leem.",
   "channelsSharing.externalByRuleHint":
@@ -89,7 +91,7 @@ export const channelsSharing = {
   "channelsSharing.rules.delete": "Excluir a regra de {value}",
   "channelsSharing.rules.editTitle": "Editar regra",
   "channelsSharing.rules.formDescription":
-    "Vale para as conversas novas e para as que já estão aqui. Rótulos e visibilidade definidos à mão ficam como estão.",
+    "Vale para as conversas novas e para as que já estão aqui, agora ou quando o canal informar quem participa. Conversas marcadas como internas à mão continuam internas, mas uma marcada antes de existirem regras de rótulo pode não ser reconhecida.",
   "channelsSharing.rules.participant": "Quando alguém que participa tem",
   "channelsSharing.rules.domain": "Um e-mail do domínio",
   "channelsSharing.rules.email": "O e-mail",
@@ -98,6 +100,11 @@ export const channelsSharing = {
   "channelsSharing.rules.label": "Dar o rótulo e compartilhar",
   "channelsSharing.rules.pickLabel": "Escolha um rótulo",
   "channelsSharing.rules.save": "Salvar regra",
+  "channelsSharing.rules.confirmOne":
+    "Isso compartilha 1 conversa que já está aqui com quem tem uma chave de compartilhamento do rótulo. Confira antes se ela deveria continuar interna.",
+  "channelsSharing.rules.confirm":
+    "Isso compartilha {count} conversas que já estão aqui com quem tem uma chave de compartilhamento do rótulo. Confira antes se alguma deveria continuar interna.",
+  "channelsSharing.rules.saveAndShare": "Compartilhar e salvar",
   "channelsSharing.rules.saving": "Salvando…",
   "channelsSharing.rules.saved": "Regra salva",
   "channelsSharing.rules.deleted": "Regra excluída",

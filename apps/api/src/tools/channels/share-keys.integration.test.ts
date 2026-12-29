@@ -243,6 +243,7 @@ describe("channels share keys", () => {
           kind: "email_domain",
           value,
           label_value_id: acmeValueId,
+          confirm_sharing: 100,
         },
         makeCtx("CHANNELS_LABEL_RULE_SAVE", principal),
       );
@@ -257,6 +258,7 @@ describe("channels share keys", () => {
         makeCtx("CHANNELS_LABEL_RULE_DELETE", principal),
       );
     const { id } = await save(owner);
+    if (!id) throw new Error("rule not saved");
     await expect(save(owner)).rejects.toThrow("already has that rule");
     await expect(save(owner, "*.acme.example")).rejects.toThrow("Not a domain");
     const user: Principal = { kind: "member", role: "user" };

@@ -4,6 +4,8 @@ export const channelsSharing = {
   "channelsSharing.internal": "Internal",
   "channelsSharing.external": "External",
   "channelsSharing.internalHint": "Only this organization reads it.",
+  "channelsSharing.internalByDefault":
+    "Nobody chose this, so a label rule can share it. Press Internal to keep it internal.",
   "channelsSharing.externalHint":
     "Share keys for one of its labels read it too.",
   "channelsSharing.externalByRuleHint":
@@ -87,7 +89,7 @@ export const channelsSharing = {
   "channelsSharing.rules.delete": "Delete the rule for {value}",
   "channelsSharing.rules.editTitle": "Edit rule",
   "channelsSharing.rules.formDescription":
-    "Applies to new conversations and to the ones already here. Labels and visibility someone set by hand stay as they are.",
+    "Applies to new conversations and to the ones already here, now or when the channel reports who takes part. Conversations marked internal by hand stay internal, but one marked before label rules existed may not be recognized.",
   "channelsSharing.rules.participant": "When someone taking part has",
   "channelsSharing.rules.domain": "An email at the domain",
   "channelsSharing.rules.email": "The email",
@@ -96,6 +98,11 @@ export const channelsSharing = {
   "channelsSharing.rules.label": "Give the label and share",
   "channelsSharing.rules.pickLabel": "Pick a label",
   "channelsSharing.rules.save": "Save rule",
+  "channelsSharing.rules.confirmOne":
+    "This shares 1 conversation already here with whoever has a share key for the label. Check it first if it was meant to stay internal.",
+  "channelsSharing.rules.confirm":
+    "This shares {count} conversations already here with whoever has a share key for the label. Check them first if any was meant to stay internal.",
+  "channelsSharing.rules.saveAndShare": "Share and save",
   "channelsSharing.rules.saving": "Saving…",
   "channelsSharing.rules.saved": "Rule saved",
   "channelsSharing.rules.deleted": "Rule deleted",

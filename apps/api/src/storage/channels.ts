@@ -23,6 +23,7 @@ import {
 import {
   applyLabelRules,
   changeLabelRules,
+  countToShare,
   hasCode,
   isDeadlock,
   replaceParticipants,
@@ -409,6 +410,8 @@ export interface ChannelConversation {
   visibility: ChannelVisibility;
   /** Only a label rule made it external: shared through its `by_rule` labels alone. */
   external_by_rule: boolean;
+  /** A person set the visibility, so no label rule changes it. */
+  visibility_by_person: boolean;
   labels: ChannelConversationLabel[];
   /** Its dispatcher's switch; false for a share key, which can't change it. */
   dispatcher_enabled: boolean;
@@ -2939,6 +2942,7 @@ export class ChannelsStorage {
         not_receiving_since: isoOrNull(r.not_receiving_since),
         visibility: r.visibility,
         external_by_rule: !scope && r.visibility_source === "rule",
+        visibility_by_person: !scope && r.visibility_source === "manual",
         labels: labels.get(`${r.connection_id}\u0000${r.external_id}`) ?? [],
         dispatcher_enabled: scope ? false : r.dispatcher_enabled,
       })),
@@ -3583,7 +3587,10 @@ export class ChannelsStorage {
   /**
    * Create a label rule, or change the one `id` names, and apply it to every
    * stored conversation; `value` is stored as given (`labelRuleValue`
-   * normalizes it). Null when the connection (or a virtual one), the label
+   * normalizes it). When it would share more stored conversations than
+   * `confirmed`, nothing is saved: `id` is null and `toShare` says how many.
+   * They are counted under the lock the change is made with, so none is shared
+   * uncounted. Null when the connection (or a virtual one), the label
    * value or the rule isn't the org's; `duplicate` when another rule already
    * says the same.
    */
@@ -3596,7 +3603,8 @@ export class ChannelsStorage {
       value: string;
       labelValueId: string;
     },
-  ): Promise<{ id: string } | "duplicate" | null> {
+    confirmed = 0,
+  ): Promise<{ id: string | null; toShare: number } | "duplicate" | null> {
     const fields = {
       kind: rule.kind,
       value: rule.value,
@@ -3622,6 +3630,13 @@ export class ChannelsStorage {
             .where("v.id", "=", rule.labelValueId)
             .executeTakeFirst();
           if (!known) return null;
+          const toShare = await countToShare(
+            trx,
+            organizationId,
+            connectionId,
+            rule,
+          );
+          if (toShare > confirmed) return { id: null, toShare };
           const saved = rule.id
             ? await trx
                 .updateTable("channels.label_rules")
@@ -3641,7 +3656,7 @@ export class ChannelsStorage {
                 })
                 .returning("id")
                 .executeTakeFirst();
-          return saved ?? null;
+          return saved ? { id: saved.id, toShare } : null;
         },
       );
     } catch (err) {
@@ -3704,7 +3719,7 @@ export class ChannelsStorage {
     },
   ): Promise<Pick<
     ChannelConversation,
-    "visibility" | "external_by_rule" | "labels"
+    "visibility" | "external_by_rule" | "visibility_by_person" | "labels"
   > | null> {
     const conversation = await this.db
       .selectFrom("channels.conversations")
@@ -3739,6 +3754,7 @@ export class ChannelsStorage {
     return {
       visibility: row.visibility,
       external_by_rule: row.visibility_source === "rule",
+      visibility_by_person: row.visibility_source === "manual",
       labels:
         labels.get(`${input.connectionId}\u0000${input.conversationId}`) ?? [],
     };

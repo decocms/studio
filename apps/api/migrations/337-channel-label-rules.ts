@@ -14,7 +14,11 @@ import { type Kysely, sql } from "kysely";
  *   too. Null: no rule gives it. A `made` row keeps `source = 'ingest'`, which
  *   the previous release already shows as kept by the system.
  * - `conversations.visibility_source`: `manual`, a person set the visibility
- *   and no rule changes it; `rule`, a rule made it external. Null: neither.
+ *   and no rule changes it; `rule`, a rule made it external. Null: neither, or
+ *   not known. Nothing recorded who set the visibility before this. An
+ *   internal conversation with a label a person set was handled by someone who
+ *   left it internal, so it becomes `manual`. Any other stays null and a rule
+ *   may share it, which is why saving a rule asks first (`saveLabelRule`).
  *
  * Custom roles holding every `channels:share` tool get the rule tools too, so
  * they keep the capability, as migration 326 did for the policy.
@@ -48,6 +52,16 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         CHECK (rule_state IN ('made', 'matched'))
   `.execute(db);
   await sql`SET LOCAL lock_timeout = DEFAULT`.execute(db);
+
+  await sql`
+    UPDATE channels.conversations c SET visibility_source = 'manual'
+    WHERE c.visibility = 'internal' AND c.visibility_source IS NULL
+      AND EXISTS (
+        SELECT 1 FROM channels.conversation_labels l
+        WHERE l.connection_id = c.connection_id
+          AND l.conversation_id = c.external_id
+          AND l.source = 'manual')
+  `.execute(db);
 
   const ch = db.schema.withSchema("channels");
   await ch

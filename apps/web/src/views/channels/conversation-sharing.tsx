@@ -150,6 +150,9 @@ export function ConversationSharing({
           onValueChange={(value) => {
             if (value === "internal" || value === "external") {
               save({ visibility: value });
+            } else if (!external) {
+              // Internal pressed again: kept so by a person, not by default.
+              save({ visibility: "internal" });
             }
           }}
         >
@@ -167,6 +170,11 @@ export function ConversationSharing({
               ? t("channelsSharing.externalHint")
               : t("channelsSharing.internalHint")}
         </p>
+        {!external && !conversation.visibility_by_person && canShare && (
+          <p className="text-xs text-muted-foreground">
+            {t("channelsSharing.internalByDefault")}
+          </p>
+        )}
         {byRule && canShare && sharing.size < carried.size && (
           <Button
             variant="outline"

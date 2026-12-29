@@ -303,9 +303,9 @@ export function BulkBar({
 
   const setVisibility = (visibility: Visibility) =>
     apply.mutate({
-      changes: selected
-        .filter((c) => c.visibility !== visibility || c.external_by_rule)
-        .map((c) => ({ conversationId: c.id, visibility })),
+      // Also the ones already so: it records a person's choice, which no
+      // label rule changes.
+      changes: selected.map((c) => ({ conversationId: c.id, visibility })),
       kept: 0,
     });
 

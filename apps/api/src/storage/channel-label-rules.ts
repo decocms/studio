@@ -75,6 +75,42 @@ export async function replaceParticipants(
   }
 }
 
+/**
+ * How many stored conversations of a connection a new rule would open to the
+ * readers of its label: it matches them, they aren't already shared through
+ * that label, and no person keeps them internal. The `CASE` keeps
+ * each `IN` hashed: as a join, stale statistics turn it into a nested loop.
+ */
+export async function countToShare(
+  trx: Transaction<Database>,
+  organizationId: string,
+  connectionId: string,
+  rule: { kind: ChannelLabelRuleKind; value: string; labelValueId: string },
+): Promise<number> {
+  const { rows } = await sql<{ n: number }>`
+    SELECT count(*)::int AS n FROM channels.conversations c
+    WHERE c.organization_id = ${organizationId}
+      AND c.connection_id = ${connectionId}
+      AND c.deleted_at IS NULL
+      AND CASE WHEN c.external_id IN (
+        SELECT p.conversation_id FROM channels.conversation_participants p
+        WHERE p.connection_id = ${connectionId}
+          AND ${rule.value} = CASE ${rule.kind}::text
+            WHEN 'email' THEN p.email ELSE split_part(p.email, '@', 2) END)
+      THEN CASE c.visibility
+        WHEN 'internal' THEN c.visibility_source IS NULL
+        ELSE (c.external_id, c.visibility_source IS NOT DISTINCT FROM 'rule')
+          NOT IN (
+            SELECT l.conversation_id, only_rules
+            FROM channels.conversation_labels l, (VALUES (true), (false)) v(only_rules)
+            WHERE l.connection_id = ${connectionId}
+              AND l.label_value_id = ${rule.labelValueId}
+              AND (l.rule_state IS NOT NULL OR NOT only_rules)) END
+      ELSE false END
+  `.execute(trx);
+  return rows[0]?.n ?? 0;
+}
+
 const lockKey = (connectionId: string) =>
   sql`hashtextextended(${`channel-label-rules:${connectionId}`}, 0)`;
 
