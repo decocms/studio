@@ -33,6 +33,7 @@ import { OrgFs } from "../../file-storage/org-fs";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { createAutomationsStorage } from "../../storage/automations";
+import { ChannelAccountStorage } from "../../storage/channel-accounts";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import { SqlThreadStorage } from "../../storage/threads";
@@ -183,7 +184,11 @@ describe("a channel added with a share key", () => {
       boundAuth,
       vault,
       db: database.db,
-      storage: { channels, users },
+      storage: {
+        channels,
+        users,
+        channelAccounts: new ChannelAccountStorage(database.db),
+      },
       orgFs: orgFsOf(orgId),
     } as unknown as StudioContext;
   }
@@ -1726,6 +1731,55 @@ describe("a channel added with a share key", () => {
           }
         });
 
+        it("tells the worker whose founder the chat is with, on the deployment's number", async () => {
+          const before = process.env[DM_SOURCE_CONNECTION_ENV];
+          const founders = () => calls.map((c) => c.arguments?._founder_org);
+          const phone = DM.split("@")[0]!;
+          await database.db
+            .insertInto("channel_accounts")
+            .values({
+              channel: "whatsapp",
+              account_id: phone,
+              account_name: "Founder",
+              user_id: RECEIVER_USER,
+              organization_id: RECEIVER,
+            })
+            .execute();
+          const say = () =>
+            send(sending, "send_message", { group_jid: DM, text: "oi" });
+          try {
+            // Another number's chat isn't a founder's.
+            await say();
+            expect(founders()).toEqual([undefined]);
+            process.env[DM_SOURCE_CONNECTION_ENV] = whatsappOrigin;
+            calls.length = 0;
+            await say();
+            await send(sending, "invite", { chat: DM, phone: "+55 21 9999" });
+            await send(sending, "send_message", {
+              group_jid: "client@g.us",
+              text: "oi",
+            });
+            expect(founders()).toEqual([RECEIVER, RECEIVER, undefined]);
+            // The phone has another organization now.
+            calls.length = 0;
+            await database.db
+              .updateTable("channel_accounts")
+              .set({ organization_id: OWNER })
+              .where("account_id", "=", phone)
+              .execute();
+            await say();
+            expect(founders()).toEqual([undefined]);
+          } finally {
+            await database.db
+              .deleteFrom("channel_accounts")
+              .where("account_id", "=", phone)
+              .execute();
+            if (before === undefined)
+              delete process.env[DM_SOURCE_CONNECTION_ENV];
+            else process.env[DM_SOURCE_CONNECTION_ENV] = before;
+          }
+        });
+
         it("refuses an organization the caller names", async () => {
           for (const [tool, args] of [
             ["invite", { phone: "+55 21 9999" }],
@@ -1735,6 +1789,13 @@ describe("a channel added with a share key", () => {
               send(sending, tool, { chat: DM, ...args, _org: "another-org" }),
             ).rejects.toThrow("can't set '_org'");
           }
+          await expect(
+            send(sending, "send_message", {
+              group_jid: DM,
+              text: "oi",
+              _founder_org: "another-org",
+            }),
+          ).rejects.toThrow("can't set '_founder_org'");
           expect(calls).toEqual([]);
         });
 

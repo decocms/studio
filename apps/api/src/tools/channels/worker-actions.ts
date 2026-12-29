@@ -34,7 +34,8 @@ const manage = (
  * someone, send the morning's improvement, stop or resume the mornings,
  * link to a preview of the founder's org.
  * Only from the DM's channel added with a key: the key reaches only that DM,
- * and the worker takes the founder from it. No organization is sent.
+ * and the worker takes the founder from it. The organization is Studio's to
+ * say (`founder-chat.ts`), never the caller's.
  */
 const founderDm = (args: readonly string[]): ActionSpec => ({
   scope: "channels:send",

@@ -72,6 +72,7 @@ import {
   eventReadSource,
 } from "./virtual";
 import { keepConnectWaits } from "./connect-links";
+import { founderOrgOf } from "./founder-chat";
 import { linkClaimFor } from "./link-claim";
 import { keepSentGrantMessage } from "./sent-grant-message";
 import { Cron } from "croner";
@@ -1893,6 +1894,8 @@ interface ShareSendTarget {
     conversationId: string,
     text: unknown,
   ) => Promise<WorkerActor["claim"]>;
+  /** Whose founder's chat the conversation is (`founderOrgOf`). */
+  founderOrg?: (conversationId: string) => Promise<string | undefined>;
 }
 
 /**
@@ -1958,6 +1961,7 @@ async function sendThroughShareKey(
     throw new Error(NOT_ITS_MESSAGE);
   }
   const sent = await withSentFile(bound, key.files);
+  const founderOrg = await key.founderOrg?.(bound.conversationId);
   const claim =
     input.tool === "send_message"
       ? await key.claim?.(bound.conversationId, input.arguments.text)
@@ -1978,7 +1982,7 @@ async function sendThroughShareKey(
             : {}),
         },
       },
-      async () => ({ ...(await key.actor()), claim }),
+      async () => ({ ...(await key.actor()), claim, founderOrg }),
     );
   } catch (error) {
     // Another organization holds the key: it learns that the send failed,
@@ -2084,6 +2088,8 @@ async function sendThroughVirtual(
         { connectionId: origin.connectionId, conversationId },
         text,
       ),
+    founderOrg: (conversationId) =>
+      founderOrgOf(ctx, { connectionId: origin.connectionId, conversationId }),
   });
 }
 

@@ -133,6 +133,7 @@ describe("forwardedArguments", () => {
       _access: "admin",
       _on_behalf_of: "anyone@example.com",
       _claim: { org: "o", id: "chc_1" },
+      _founder_org: "org_other",
     };
     expect(forwardedArguments(args, { viewer: "me@example.com" })).toEqual({
       chat: "c1",
@@ -146,6 +147,19 @@ describe("forwardedArguments", () => {
     expect(
       forwardedArguments({ text: "oi" }, { viewer: "me@example.com", claim }),
     ).toEqual({ text: "oi", _viewer: "me@example.com", _claim: claim });
+  });
+
+  test("stamps whose founder the chat is with", () => {
+    expect(
+      forwardedArguments(
+        { text: "oi" },
+        { viewer: "me@example.com", founderOrg: "org_example" },
+      ),
+    ).toEqual({
+      text: "oi",
+      _viewer: "me@example.com",
+      _founder_org: "org_example",
+    });
   });
 
   test("stamps who asked when the worker acts as someone else", () => {

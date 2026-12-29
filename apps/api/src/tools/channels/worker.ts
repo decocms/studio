@@ -29,6 +29,7 @@ const STAMPED = [
   "_access",
   "_on_behalf_of",
   "_claim",
+  "_founder_org",
 ];
 
 const TIMEOUT_MS = 30_000;
@@ -40,24 +41,27 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
  * worker only records next to what it sends. `claim` signs in the person a
  * message goes to, from its links to the org with that slug
  * (`link-claim.ts`): the worker puts it in what they get and keeps it
- * nowhere.
+ * nowhere. `founderOrg` is the id of the organization whose founder the
+ * direct chat is with (`founder-chat.ts`).
  */
 export interface WorkerActor {
   viewer: string;
   onBehalfOf?: string;
   claim?: { org: string; id: string };
+  founderOrg?: string;
 }
 
 /** The caller's arguments, with only Studio saying who acts. */
 export function forwardedArguments(
   args: Record<string, unknown>,
-  { viewer, onBehalfOf, claim }: WorkerActor,
+  { viewer, onBehalfOf, claim, founderOrg }: WorkerActor,
 ): Record<string, unknown> {
   const forward = { ...args };
   for (const key of STAMPED) delete forward[key];
   forward._viewer = viewer;
   if (onBehalfOf) forward._on_behalf_of = onBehalfOf;
   if (claim) forward._claim = claim;
+  if (founderOrg) forward._founder_org = founderOrg;
   return forward;
 }
 
