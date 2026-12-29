@@ -410,6 +410,22 @@ export class ChannelAccountStorage {
       .execute();
   }
 
+  /** Whether the account is linked to a member of the organization. */
+  async isMember(
+    ref: ChannelAccountRef,
+    organizationId: string,
+  ): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("channel_accounts as a")
+      .innerJoin("member as m", "m.userId", "a.user_id")
+      .select("m.id")
+      .where("a.channel", "=", ref.channel)
+      .where("a.account_id", "=", ref.accountId)
+      .where("m.organizationId", "=", organizationId)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
   /** The person an account stands for, as Studio knows them. */
   async person(userId: string): Promise<{
     id: string;

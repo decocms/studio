@@ -1464,6 +1464,7 @@ export class ChannelsStorage {
     source: string;
     linked: boolean;
     virtual: boolean;
+    kind: string | null;
   } | null> {
     const row = await this.db
       .selectFrom("channels.connections")
@@ -1473,6 +1474,7 @@ export class ChannelsStorage {
         "source",
         "source_linked_at",
         "virtual_origin_id",
+        "source_kind",
       ])
       .where("id", "=", connectionId)
       .executeTakeFirst();
@@ -1483,6 +1485,7 @@ export class ChannelsStorage {
           source: row.source,
           linked: row.source_linked_at !== null,
           virtual: row.virtual_origin_id !== null,
+          kind: row.source_kind,
         }
       : null;
   }

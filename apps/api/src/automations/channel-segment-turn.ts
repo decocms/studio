@@ -51,6 +51,7 @@ import { CHANNEL_SEGMENTS_QUEUE } from "@/dispatch-queue/queue-names";
 import { listThreadGateQueue } from "@/dispatch-queue/thread-gate-queue";
 import { agentSandboxEnabled } from "@/settings";
 import type { AutomationsStorage } from "@/storage/automations";
+import { ChannelAccountStorage } from "@/storage/channel-accounts";
 import type {
   ChannelSegmentsStorage,
   ReadSource,
@@ -268,16 +269,21 @@ async function dexGuide(
   // Imported here: the providers import much of the app.
   const { providerOf } = await import("@/tools/channels/provider");
   return (
-    providerOf(connection.source).dexGuide?.(segment.conversationId) ?? null
+    providerOf(connection.source).dexGuide?.(
+      segment.conversationId,
+      // None on a shared connection: another organization says whom its chats
+      // are with, and Dex would treat that person as one of this one's own.
+      connection.virtual ? null : connection.kind,
+    ) ?? null
   );
 }
 
 /** What a guide tells a turn, as an automation's stored messages. */
-function guideMessages(
+async function guideMessages(
   ctx: StudioContext,
   segment: TurnSegment,
   guide: DexGuide,
-): string {
+): Promise<string> {
   const orgSlug = ctx.organization?.slug ?? segment.organizationId;
   const text = guide.told({
     connectionId: segment.connectionId,
@@ -285,6 +291,12 @@ function guideMessages(
     orgSlug,
     membersUrl: new URL(orgSettingsPath(orgSlug, "members"), ctx.baseUrl).href,
     ownInstructions: DEX_OWN_INSTRUCTIONS,
+    member:
+      !!guide.person &&
+      (await new ChannelAccountStorage(ctx.db).isMember(
+        guide.person,
+        segment.organizationId,
+      )),
   });
   return JSON.stringify([{ role: "system", parts: [{ type: "text", text }] }]);
 }
@@ -517,7 +529,7 @@ async function deliverToSegment(
   const builtInDex = automation.system_key === DEX_SYSTEM_KEY;
   const guide = builtInDex && !dexDm ? await dexGuide(ctx, segment) : null;
   const messages = guide
-    ? guideMessages(ctx, segment, guide)
+    ? await guideMessages(ctx, segment, guide)
     : builtInDex && dexDm
       ? dmInstructions(segment.connectionId, segment.conversationId)
       : automation.messages;
