@@ -37,6 +37,7 @@ type IdPrefixes =
   | "chan"
   | "chlk"
   | "chlv"
+  | "chlr"
   | "chs"
   | "chfu"
   | "chcw"

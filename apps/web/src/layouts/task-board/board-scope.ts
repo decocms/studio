@@ -50,8 +50,7 @@ export function scopedBoardItems<T extends AttributableTask>({
 }
 
 /** The single project a filter value names, or null for none or several. */
-function soleProject(filterId: string | null, index: ProjectIndex) {
-  if (filterId === null) return null;
+function soleProject(filterId: string, index: ProjectIndex) {
   const entry = entryForFilter(filterId, index);
   const [only, ...rest] = entry?.projects ?? [];
   return only && rest.length === 0 ? only.id : null;
@@ -70,8 +69,9 @@ export function scopeFilterValue(scopeId: string, index: ProjectIndex): string {
 
 /**
  * Where a filter change made on a project's board lands. Scope is the route,
- * not `?repo=`, so a different Project value is a navigation: to that
- * project's board when it names one project, else to the org's board.
+ * not `?repo=`, so a different Project value is a navigation: to a project's
+ * board when it names that project alone, else to the org's board. Picking a
+ * second project there is how the two boards are read as one.
  */
 export function scopedFilterTarget(
   next: TaskFilters,
@@ -80,14 +80,14 @@ export function scopedFilterTarget(
 ):
   | { kind: "project"; projectId: string; filters: TaskFilters }
   | { kind: "org"; filters: TaskFilters } {
-  const projectId = soleProject(next.project, index);
+  const [picked, ...more] = next.projects;
+  const projectId =
+    picked === undefined || more.length > 0
+      ? null
+      : picked === scopeId
+        ? scopeId
+        : soleProject(picked, index);
   return projectId
-    ? { kind: "project", projectId, filters: { ...next, project: null } }
-    : next.project === scopeId
-      ? {
-          kind: "project",
-          projectId: scopeId,
-          filters: { ...next, project: null },
-        }
-      : { kind: "org", filters: next };
+    ? { kind: "project", projectId, filters: { ...next, projects: [] } }
+    : { kind: "org", filters: next };
 }
