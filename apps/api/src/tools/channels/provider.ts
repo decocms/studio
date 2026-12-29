@@ -33,6 +33,7 @@ import type {
   PolicyVerdict,
 } from "./policy";
 import { ChannelRefusal } from "./refusal";
+import { whatsappDexGuide } from "./whatsapp-dex";
 import {
   callWorkerTool,
   listWorkerTools,
@@ -55,6 +56,31 @@ export interface ChannelTarget {
   connectionId: string;
 }
 
+/**
+ * How the built-in Dex (`automations/builtin.ts`) speaks in a conversation,
+ * in place of its prompt, which is every channel's.
+ */
+export interface DexGuide {
+  /**
+   * Files of deco's Library its team edits to say how Dex behaves here.
+   * Studio puts their text in the conversation when they change
+   * (`automations/turn-instructions.ts`), and after it the organization's
+   * own (`ownInstructions`).
+   */
+  files: readonly string[];
+  /** What every turn is told, as its system message. */
+  told(conversation: {
+    connectionId: string;
+    conversationId: string;
+    /** The Studio organization Dex answers in. */
+    orgSlug: string;
+    /** Where its admins change what Dex may do. */
+    membersUrl: string;
+    /** The file of the organization's Library with its own instructions. */
+    ownInstructions: string;
+  }): string;
+}
+
 export interface ChannelProvider {
   source: string;
   runtime: "worker" | "native";
@@ -71,6 +97,9 @@ export interface ChannelProvider {
   actions: ActionInventory;
   /** What a `channel_trigger` on its connections may start on. */
   events: readonly ChannelTriggerEvent[];
+  /** How the built-in Dex speaks in a conversation here. Null, or no hook:
+   *  its own prompt says enough. */
+  dexGuide?(conversationId: string): DexGuide | null;
   /** Throws, before any argument is checked, when it can't act now. */
   ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
   /** The tools it has now; `actions` picks the ones that run. */
@@ -255,7 +284,9 @@ export function workerProvider(source: string): ChannelProvider {
     listTools: () => listWorkerTools(source),
     callTool: ({ tool, args, actor, signal }) =>
       callWorkerTool(source, tool, args, actor, undefined, signal),
-    ...(source === "whatsapp" ? { onConnected: notifyConnected } : {}),
+    ...(source === "whatsapp"
+      ? { onConnected: notifyConnected, dexGuide: whatsappDexGuide }
+      : {}),
   };
 }
 

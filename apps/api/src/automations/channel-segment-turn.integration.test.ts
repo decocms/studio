@@ -45,6 +45,7 @@ import {
   buildThreadTestContext,
   type ThreadTestEnv,
 } from "@/tools/thread/test-helpers";
+import { ensureDexAutomation } from "./builtin";
 import { turnMessageId } from "./channel-message";
 import {
   deliverTurn,
@@ -53,6 +54,7 @@ import {
 import { instructionFiles } from "./turn-instructions";
 
 const CHAT = "5511999990000@s.whatsapp.net";
+const GROUP = "120363000000000000@g.us";
 const FENCE = "fence-1";
 
 /** A thread's gate as the queue sees it while its run goes: PENDING until
@@ -173,24 +175,11 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     await env.close();
   }, 60_000);
 
-  /** Dex's DM automation on a chat, and its thread with the run answering
-   *  `turnId` working on it. `instructionFiles`: its trigger's. */
-  const chat = async (
-    turnId = `chmsg-running-${++n}`,
-    instructionFiles?: string[],
+  /** An automation of the org's, and its trigger on a connection. */
+  const automationOn = async (
+    connectionId: string,
+    params: Record<string, unknown>,
   ) => {
-    const created = await channels.createConnection({
-      organizationId: env.orgId,
-      source: "whatsapp",
-      externalId: `wa-${crypto.randomUUID()}`,
-    });
-    if (!created) throw new Error("connection not created");
-    const connectionId = created.connection.id;
-    await channels.ensureConversation(env.orgId, connectionId, {
-      id: CHAT,
-      kind: "direct",
-    });
-    const threadId = crypto.randomUUID();
     const automation = await automations.create({
       organization_id: env.orgId,
       name: "Dex on WhatsApp",
@@ -205,14 +194,42 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
       type: "channel_trigger",
       connection_id: connectionId,
       event_type: "message",
-      params: JSON.stringify({
-        conversation: true,
-        conversation_ids: [CHAT],
-        thread_id: threadId,
-        segmentation: { idle_gap_s: null },
-        ...(instructionFiles ? { instruction_files: instructionFiles } : {}),
-      }),
+      params: JSON.stringify({ conversation: true, ...params }),
     });
+    return { automationId: automation.id, triggerId: trigger.id };
+  };
+
+  /** Dex's DM automation on a chat, and its thread with the run answering
+   *  `turnId` working on it. `instructionFiles`: its trigger's. `group`: a
+   *  group instead, on the automation it makes there. */
+  const chat = async (
+    turnId = `chmsg-running-${++n}`,
+    instructionFiles?: string[],
+    group?: (
+      connectionId: string,
+    ) => Promise<{ automationId: string; triggerId: string }>,
+  ) => {
+    const conversationId = group ? GROUP : CHAT;
+    const created = await channels.createConnection({
+      organizationId: env.orgId,
+      source: "whatsapp",
+      externalId: `wa-${crypto.randomUUID()}`,
+    });
+    if (!created) throw new Error("connection not created");
+    const connectionId = created.connection.id;
+    await channels.ensureConversation(env.orgId, connectionId, {
+      id: conversationId,
+      kind: group ? "group" : "direct",
+    });
+    const threadId = crypto.randomUUID();
+    const { automationId, triggerId } = group
+      ? await group(connectionId)
+      : await automationOn(connectionId, {
+          conversation_ids: [CHAT],
+          thread_id: threadId,
+          segmentation: { idle_gap_s: null },
+          ...(instructionFiles ? { instruction_files: instructionFiles } : {}),
+        });
     await ctx.storage.threads.create({
       id: threadId,
       organization_id: env.orgId,
@@ -245,7 +262,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
             type: "message.upsert",
             message: {
               id,
-              conversation_id: CHAT,
+              conversation_id: conversationId,
               ts,
               text: words,
               author_id: "5511999990000",
@@ -264,10 +281,10 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
         },
         {
           organizationId: env.orgId,
-          automationId: automation.id,
-          triggerId: trigger.id,
+          automationId,
+          triggerId,
           connectionId,
-          conversationId: CHAT,
+          conversationId,
           messageId: id,
           authorId: "5511999990000",
           ts,
@@ -313,7 +330,7 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     };
     const settle = (status: "completed" | "requires_action") =>
       ctx.storage.threads.update(threadId, { status });
-    return { threadId, say, queued, storedRun, settle };
+    return { connectionId, threadId, say, queued, storedRun, settle };
   };
 
   it("joins the run once, fenced as untrusted, with its author and what was read beside its words", async () => {
@@ -420,7 +437,8 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     if (text !== undefined) await write(text);
     return { path, write };
   };
-  /** A turn's stored text, and the text its queued run was given. */
+  /** A turn's stored text, and what its queued run was given: the turn's
+   *  text, and the system text beside it. */
   const turnText = async (threadId: string, turnId: string) => {
     const rows = await env.database.db
       .selectFrom("thread_message_parts")
@@ -443,13 +461,14 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const input = gate?.input?.[0] as
       | { request: { messages: { role: string; parts: unknown[] }[] } }
       | undefined;
+    const said = (role: "user" | "system") =>
+      input
+        ? text(input.request.messages.find((m) => m.role === role)?.parts ?? [])
+        : null;
     return {
       stored: text(rows.map((r) => r.payload)),
-      given: input
-        ? text(
-            input.request.messages.find((m) => m.role === "user")?.parts ?? [],
-          )
-        : null,
+      given: said("user"),
+      system: said("system"),
     };
   };
   /** The turn's run is over: `read`, it ended well (`onRunEnded`). */
@@ -605,5 +624,78 @@ describe("a founder's message while a run goes (real Postgres, real DBOS)", () =
     const files = await instructionFiles(env.database.db, refs);
     // The other one isn't shared by link.
     expect(files.map((f) => f.path)).toEqual([path]);
+  });
+
+  /** Write a file of an organization's Library. `shared`: by link. */
+  const libraryFile = async (
+    orgId: string,
+    path: string,
+    body: string,
+    shared = false,
+  ) => {
+    const home = channelOrgFs(env.database.db, orgId);
+    await home.write("home", path, body, { actor: env.userId });
+    if (shared) {
+      await home.setShareMode("home", path, "public", { actor: env.userId });
+    }
+  };
+
+  it("the built-in Dex in a WhatsApp group: how to answer there, with its team's instructions and then the org's; no other automation is told", async () => {
+    const { db } = env.database;
+    await db
+      .insertInto("organization")
+      .values({
+        id: "org_deco",
+        name: "deco",
+        slug: "decocms",
+        createdAt: new Date().toISOString(),
+      })
+      .execute();
+    await libraryFile("org_deco", "dex/prompt.md", "Seja o Dex.", true);
+    await libraryFile("org_deco", "dex/whatsapp.md", "Sem markdown.", true);
+    await libraryFile(env.orgId, "dex/override.md", "Fale de moda.");
+
+    const dex = await chat(undefined, undefined, async () => {
+      const automationId = await ensureDexAutomation(db, {
+        organizationId: env.orgId,
+        dexId,
+      });
+      if (!automationId) throw new Error("Dex built-in not seeded");
+      await automations.update(automationId, env.orgId, {
+        models: JSON.stringify({ modelId: "model-1", credentialId }),
+      });
+      return { automationId, triggerId: `trg_${automationId}` };
+    });
+    const asked = await dex.say("m-1", "@Dex quanto vendeu?");
+    const turn = await turnText(dex.threadId, asked.turnId);
+    expect(turn.system).toContain(
+      'This is a WhatsApp group of the Studio organization "test-org"',
+    );
+    expect(turn.system).toContain(
+      `{"connection_id": "${dex.connectionId}", "tool": "send_message", "arguments": {"group_jid": "${GROUP}", "text": …}}`,
+    );
+    expect(turn.system).toContain(
+      "https://studio.example.com/test-org/settings/members",
+    );
+    expect(turn.given?.split("\n\n").slice(0, 4)).toEqual([
+      expect.stringContaining(CURRENT),
+      "--- BEGIN dex/prompt.md ---\nSeja o Dex.\n--- END dex/prompt.md ---",
+      "--- BEGIN dex/whatsapp.md ---\nSem markdown.\n--- END dex/whatsapp.md ---",
+      expect.stringContaining(
+        "--- BEGIN dex/override.md ---\nFale de moda.\n--- END dex/override.md ---",
+      ),
+    ]);
+    // Its own prompt is for channels that say nothing.
+    expect(turn.given).not.toContain("follow the `dex` skill");
+    expect(turn.given).toContain("@Dex quanto vendeu?");
+
+    const other = await chat(undefined, undefined, (connectionId) =>
+      automationOn(connectionId, { conversation_ids: [GROUP] }),
+    );
+    const toOther = await other.say("m-1", "@Dex quanto vendeu?");
+    const plain = await turnText(other.threadId, toOther.turnId);
+    expect(plain.system).toBe("");
+    expect(plain.given).toContain("@Dex quanto vendeu?");
+    expect(plain.given).not.toContain(CURRENT);
   });
 });

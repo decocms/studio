@@ -64,6 +64,13 @@ describe("providerOf", () => {
       CHANNEL_SOURCES.filter((s) => providerOf(s).onConnected !== undefined),
     ).toEqual(["whatsapp"]);
   });
+
+  test("only a whatsapp group tells the built-in Dex how to speak there", () => {
+    const group = "120363000000000000@g.us";
+    expect(
+      CHANNEL_SOURCES.filter((s) => providerOf(s).dexGuide?.(group) != null),
+    ).toEqual(["whatsapp"]);
+  });
 });
 
 describe("announceConnected", () => {

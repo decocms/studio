@@ -43,6 +43,7 @@ import type {
   DebounceConfig,
 } from "@decocms/shared/automations/channel-message";
 import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
+import { orgSettingsPath } from "@decocms/shared/organization-paths";
 import type { StudioContext } from "@/core/studio-context";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
@@ -62,10 +63,12 @@ import type { ChannelsStorage, InsertedMessage } from "@/storage/channels";
 import type { Automation, AutomationTrigger, Thread } from "@/storage/types";
 import {
   currentDmInstructions,
+  DEX_FOUNDER_FILES,
   dexLibraryFiles,
   dmInstructions,
   isDexDmTrigger,
 } from "@/tools/channel-accounts/dm-channel";
+import type { DexGuide } from "@/tools/channels/provider";
 import {
   CONVERSATIONAL_EVENT_TYPES,
   MESSAGE_EVENT_TYPES,
@@ -247,6 +250,43 @@ async function currentInstructions(
     );
     return null;
   }
+}
+
+/** Where an organization's own instructions for Dex are, in its `home`. */
+const DEX_OWN_INSTRUCTIONS = "dex/override.md";
+
+/** How the built-in Dex speaks in the segment's conversation, when its
+ *  channel says (`ChannelProvider.dexGuide`). */
+async function dexGuide(
+  ctx: StudioContext,
+  segment: TurnSegment,
+): Promise<DexGuide | null> {
+  const connection = await ctx.storage.channels.connectionById(
+    segment.connectionId,
+  );
+  if (!connection) return null;
+  // Imported here: the providers import much of the app.
+  const { providerOf } = await import("@/tools/channels/provider");
+  return (
+    providerOf(connection.source).dexGuide?.(segment.conversationId) ?? null
+  );
+}
+
+/** What a guide tells a turn, as an automation's stored messages. */
+function guideMessages(
+  ctx: StudioContext,
+  segment: TurnSegment,
+  guide: DexGuide,
+): string {
+  const orgSlug = ctx.organization?.slug ?? segment.organizationId;
+  const text = guide.told({
+    connectionId: segment.connectionId,
+    conversationId: segment.conversationId,
+    orgSlug,
+    membersUrl: new URL(orgSettingsPath(orgSlug, "members"), ctx.baseUrl).href,
+    ownInstructions: DEX_OWN_INSTRUCTIONS,
+  });
+  return JSON.stringify([{ role: "system", parts: [{ type: "text", text }] }]);
 }
 
 type TurnOutcome =
@@ -472,19 +512,18 @@ async function deliverToSegment(
     config,
     (await rt.dexId?.()) ?? null,
   );
+  // Dex's built-in is told the instructions of a founder's chat, or of its
+  // channel, in place of its prompt, which is every channel's.
+  const builtInDex = automation.system_key === DEX_SYSTEM_KEY;
+  const guide = builtInDex && !dexDm ? await dexGuide(ctx, segment) : null;
+  const messages = guide
+    ? guideMessages(ctx, segment, guide)
+    : builtInDex && dexDm
+      ? dmInstructions(segment.connectionId, segment.conversationId)
+      : automation.messages;
   const resolved = await resolveAutomationModel(ctx, automation);
   const { abortSignal: _local, ...base } = buildStreamRequest(
-    // A founder's chat on Dex's built-in is told the chat's instructions in
-    // place of the built-in's prompt, which is every channel's.
-    dexDm && automation.system_key === DEX_SYSTEM_KEY
-      ? {
-          ...automation,
-          messages: dmInstructions(
-            segment.connectionId,
-            segment.conversationId,
-          ),
-        }
-      : automation,
+    { ...automation, messages },
     trigger.id,
     thread.id,
     resolved,
@@ -532,6 +571,11 @@ async function deliverToSegment(
     metadata: { created_at: new Date().toISOString() },
   };
 
+  const ownFile = (path: string): InstructionFileRef => ({
+    organizationId: automation.organization_id,
+    path,
+    publicOnly: false,
+  });
   await deliverToThread(ctx, {
     organizationId: automation.organization_id,
     thread,
@@ -564,12 +608,15 @@ async function deliverToSegment(
         threadId,
         harnessId,
         async () => [
-          ...(config.instruction_files ?? []).map((path) => ({
-            organizationId: automation.organization_id,
-            path,
-            publicOnly: false,
-          })),
-          ...(dexDm ? await dexLibraryFiles(ctx.db) : []),
+          ...(config.instruction_files ?? []).map(ownFile),
+          ...(dexDm ? await dexLibraryFiles(ctx.db, DEX_FOUNDER_FILES) : []),
+          // The organization's own last: where the two differ, it wins.
+          ...(guide
+            ? [
+                ...(await dexLibraryFiles(ctx.db, guide.files)),
+                ownFile(DEX_OWN_INSTRUCTIONS),
+              ]
+            : []),
         ],
       );
       return current
