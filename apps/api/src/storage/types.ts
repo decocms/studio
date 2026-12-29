@@ -2204,7 +2204,7 @@ export interface ChannelFollowUpTable {
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
-/** A connect link sent from a segment, kept until it expires — see migration 335. */
+/** A connect link sent from a segment, kept until it expires — see migration 339. */
 export interface ChannelConnectWaitTable {
   id: string;
   organization_id: string;
