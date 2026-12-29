@@ -52,7 +52,9 @@
  *   (`dex-channels.ts`). It is the one
  *   built-in whose conversation triggers dispatch reads, and whose channel
  *   turns run (`channel-segment-turn.ts`). A founder's direct chat is one
- *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`).
+ *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`). Its turns
+ *   there, and where a channel says how Dex speaks in it
+ *   (`ChannelProvider.dexGuide`), get that in place of its prompt.
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org

@@ -324,17 +324,16 @@ export function isDexDmTrigger(
   );
 }
 
-/** Dex's instructions for founders, which deco's team edits in Studio's
- *  Library: files of deco's organization, shared by link. The prompt names
- *  the other two. */
-const DEX_LIBRARY = {
-  orgSlug: "decocms",
-  paths: [
-    "dex-startups/prompt.md",
-    "dex-startups/skill.md",
-    "dex-startups/design.md",
-  ],
-} as const;
+/** The organization whose Library has Dex's instructions, which deco's team
+ *  edits in Studio: files shared by link. */
+const DECO_ORG_SLUG = "decocms";
+
+/** Dex's instructions for founders. The prompt names the other two. */
+export const DEX_FOUNDER_FILES: readonly string[] = [
+  "dex-startups/prompt.md",
+  "dex-startups/skill.md",
+  "dex-startups/design.md",
+];
 
 /** Where a run reads the prompt when Studio hasn't put it in the
  *  conversation: a deployment without deco's organization. */
@@ -342,20 +341,20 @@ const DM_PROMPT_URL =
   "https://studio.decocms.com/api/decocms/fs/home/read?path=dex-startups%2Fprompt.md";
 
 /**
- * The files of Dex's instructions, for Studio to put in a founder's turn
- * when they change (`turn-instructions.ts`). None where deco's
- * organization doesn't exist.
+ * Files of Dex's instructions, for Studio to put in a turn when they change
+ * (`turn-instructions.ts`). None where deco's organization doesn't exist.
  */
 export async function dexLibraryFiles(
   db: Kysely<Database>,
+  paths: readonly string[],
 ): Promise<InstructionFileRef[]> {
   const org = await db
     .selectFrom("organization")
     .select("id")
-    .where("slug", "=", DEX_LIBRARY.orgSlug)
+    .where("slug", "=", DECO_ORG_SLUG)
     .executeTakeFirst();
   return org
-    ? DEX_LIBRARY.paths.map((path) => ({
+    ? paths.map((path) => ({
         organizationId: org.id,
         path,
         publicOnly: true,

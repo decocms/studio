@@ -4,7 +4,7 @@
   "automations/channel-connect-waits.ts": "14513776df8330236f7ec8216b38a1034017418d9309ba6e969fb53737e8d65a",
   "automations/channel-decided-requests.ts": "dcc4eec8de4159a2f9709917717ba5ddc483e0f0a6ac9322b66e471137655049",
   "automations/channel-event-workflow.ts": "8efee043a0c6e6a95a71140011cb62819f99a8221458bf605c15e269ca09b494",
-  "automations/channel-segment-turn.ts": "c2e85481b176461dc2630f5d8700188ab4a95aac9200b28455a40b3238de96db",
+  "automations/channel-segment-turn.ts": "342861cc635e9af511fab6f1a8ac80730eea9e0f7d9c66bcaadc522bbc8595f8",
   "automations/dbos-workflow.ts": "24178a05b39578f576295fcd01a96f3675b3a9fadb4ed4d19fc69bd23f3940a6",
   "billing/dbos-subscription-sweep.ts": "d5d90cb91f31146226c0b583e6e6af7a68504d28c256b05d9e564e985a37f4ca",
   "dispatch-queue/hosted-harness-workflow.ts": "6cb16bdf774395421068c8386e39ac00400dbec4e5df19db761f7a26785edd25",
