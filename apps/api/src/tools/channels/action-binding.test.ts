@@ -545,8 +545,12 @@ describe("bindAction", () => {
       ).toThrow("can't set 'bot'");
     });
 
-    test("passes on the idempotency key of a WhatsApp send, the one worker that takes it", () => {
-      const args = { text: "hi", idempotency_key: "k-1" };
+    test("passes on the template and idempotency key of a WhatsApp send, the one worker that takes them", () => {
+      const args = {
+        text: "hi",
+        template: "dex_update",
+        idempotency_key: "k-1",
+      };
       expect(
         bindAction(
           "whatsapp",
@@ -564,7 +568,7 @@ describe("bindAction", () => {
           ACCOUNT,
           share,
         ),
-      ).toThrow("can't set 'idempotency_key'");
+      ).toThrow("can't set 'template', 'idempotency_key'");
     });
 
     test("refuses the sending account, another target and fields only Studio writes", () => {
