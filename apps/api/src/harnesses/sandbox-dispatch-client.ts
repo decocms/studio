@@ -558,9 +558,14 @@ export class SandboxDispatchClient {
         agent,
         settingsRead,
       ]);
+    const runMetadata = this.ctx.metadata?.runMetadata;
     // A Blocks v8 project's run also reaches the editor's `edit_open_draft`
-    // (see blocksV8EditorConnection), only as far as the dispatcher may.
-    const editor = await this.blocksV8Editor(ownAgent, organization.id);
+    // (see blocksV8EditorConnection), only as far as the dispatcher may. Not on
+    // a turn the board started: the tool leaves the change to the editor open
+    // beside the chat, and with none there the change would be lost.
+    const editor = runMetadata?.taskBoardItemId
+      ? null
+      : await this.blocksV8Editor(ownAgent, organization.id);
     const runCandidates =
       editor && !candidates.some((c) => c.id === editor.id)
         ? [...candidates, editor]
@@ -607,7 +612,7 @@ export class SandboxDispatchClient {
       toolNames: [...selfTools, ...cmsKeys, ...orgFsKeys],
       grants,
       runMetadata: orgFlagEnabled(settings?.flags, "sandbox_run_metadata")
-        ? this.ctx.metadata?.runMetadata
+        ? runMetadata
         : undefined,
     });
     const mcp = await mintMcpEndpoint(
@@ -638,7 +643,7 @@ export class SandboxDispatchClient {
       organization,
       agentId: this.virtualMcpId,
       agent: ownAgent,
-      runClass: this.ctx.metadata?.runMetadata?.[RUN_CLASS_METADATA_KEY],
+      runClass: runMetadata?.[RUN_CLASS_METADATA_KEY],
       thread,
       homeChat,
       connections,

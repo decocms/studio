@@ -3,7 +3,7 @@
  * own run (`enqueueSuperAgentForTask`), linked to the card, on its repository
  * and pull request, with the board's prompts and tools. The fire workflow
  * takes this branch for any fire with a card target; the trigger only decides
- * when and on which card.
+ * when and on which card, and `agentForCard` says as which agent.
  */
 
 import {
@@ -32,6 +32,7 @@ import {
   MENTIONS_SYSTEM_KEY,
   REVIEWER_SYSTEM_KEY,
 } from "./builtin";
+import { agentForCard } from "./card-agent";
 import {
   type CommentForRun,
   mentionInstruction,
@@ -112,7 +113,13 @@ export async function runAutomationOnCard(
   );
   if (!item) return { skipped: "card_gone" };
   if (automation.system_key === REVIEWER_SYSTEM_KEY && target.review) {
-    return await runReviewOnCard(ctx, item, triggerId, target.review);
+    return await runReviewOnCard(
+      ctx,
+      automation,
+      item,
+      triggerId,
+      target.review,
+    );
   }
   if (automation.system_key === MENTIONS_SYSTEM_KEY && target.mention) {
     return await runMentionOnCard(
@@ -180,12 +187,13 @@ export async function runAutomationOnCard(
 
   const fence = cardFireFence(triggerId, target.eventKey);
   try {
-    await enqueueSuperAgentForTask(ctx, card, {
+    const run = await agentForCard(ctx, automation, card);
+    await enqueueSuperAgentForTask(ctx, run.card, {
       instruction: automationInstruction(automation.messages) || undefined,
       column: target.columnKey,
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
         triggerId,
         fence,
         announce: true,
@@ -220,13 +228,14 @@ async function runManuallyOnCard(
 ): Promise<CardRunOutcome> {
   const fence = cardFireFence(triggerId, target.eventKey);
   try {
-    await enqueueSuperAgentForTask(ctx, item, {
+    const run = await agentForCard(ctx, automation, item);
+    await enqueueSuperAgentForTask(ctx, run.card, {
       ...target.manual,
       instruction: automationInstruction(automation.messages) || undefined,
       column: target.columnKey,
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
         triggerId,
         fence,
         announce: true,
@@ -253,7 +262,8 @@ async function runMentionOnCard(
   mention: CommentForRun & { tieId: string },
 ): Promise<CardRunOutcome> {
   try {
-    const dispatched = await enqueueSuperAgentForTask(ctx, item, {
+    const run = await agentForCard(ctx, automation, item);
+    const dispatched = await enqueueSuperAgentForTask(ctx, run.card, {
       column: item.status,
       instruction: mentionInstruction(item, {
         ...mention,
@@ -261,7 +271,7 @@ async function runMentionOnCard(
       }),
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
         triggerId,
         fence: cardFireFence(triggerId, eventKey),
       },
@@ -286,27 +296,32 @@ async function runMentionOnCard(
  *  checked the review is due. */
 async function runReviewOnCard(
   ctx: StudioContext,
+  automation: Automation,
   item: TaskBoardItem,
   triggerId: string,
   review: NonNullable<CardTarget["review"]>,
 ): Promise<CardRunOutcome> {
   const cycleAt = new Date(review.cycleAt);
-  const queued = await enqueueReviewerForTask(
-    ctx,
-    item,
-    review.kind,
-    cycleAt,
-    review.attempt,
-    review.modelClass,
-    triggerId,
-  ).catch((err) => {
+  let queued: boolean;
+  try {
+    const run = await agentForCard(ctx, automation, item);
+    queued = await enqueueReviewerForTask(
+      ctx,
+      run.card,
+      review.kind,
+      cycleAt,
+      review.attempt,
+      review.modelClass,
+      triggerId,
+      run.project,
+    );
+  } catch (err) {
     console.warn(
       `[automations] ${review.kind} on card ${item.id} was not dispatched:`,
       err instanceof Error ? err.message : err,
     );
-    return null;
-  });
-  if (queued === null) return { skipped: "rejected" };
+    return { skipped: "rejected" };
+  }
   // A concurrent fire already started this attempt's run.
   if (!queued) return { skipped: "busy" };
   return {

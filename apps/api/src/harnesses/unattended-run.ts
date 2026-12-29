@@ -46,3 +46,15 @@ export function isUnattendedRun(args: {
   if (args.runClass || !thread || thread.metadata?.source) return true;
   return isUnattendedThread(thread);
 }
+
+/**
+ * Whether a person watches the run's dev server beside the chat: a chat on an
+ * agent with a repository of its own. A card's run is headless whatever its
+ * agent, so it gets a plain checkout and lets the pod go when it ends.
+ */
+export function isPreviewWatched(args: {
+  agentRepository: { url?: string } | null | undefined;
+  thread: RunThread | null | undefined;
+}): boolean {
+  return Boolean(args.agentRepository?.url) && !isBoardRunThread(args.thread);
+}

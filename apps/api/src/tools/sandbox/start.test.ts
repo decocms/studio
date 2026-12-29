@@ -10,6 +10,7 @@ import type {
 import { composeSandboxRef } from "@decocms/sandbox/provider";
 import type { SandboxProvider } from "@decocms/sandbox/provider/agent-sandbox";
 import { ConfigRequestError } from "@decocms/sandbox/daemon-client";
+import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
 import { isTransientRunFailure } from "../task-board/transient-failure";
 
 // Mock the hosted runner before importing SANDBOX_START.
@@ -531,6 +532,45 @@ describe("SANDBOX_START", () => {
       metadata: { sandboxMap: SandboxMap };
     };
     expect(Object.keys(updated.metadata.sandboxMap)).toEqual([USER_ID]);
+  });
+
+  it("saves nothing of a card's run on its project, and its sandbox on its thread", async () => {
+    // Every lockfile is there, so a boot detects a runtime to save.
+    globalThis.fetch = mock(async () =>
+      Response.json({ content: btoa("{}"), encoding: "base64" }),
+    ) as unknown as typeof fetch;
+    const virtualMcp = makeVirtualMcp(ORG_ID, {
+      repository: BASE_METADATA.repository,
+    } as unknown as Metadata);
+    const provision = async (metadata: Record<string, unknown>) => {
+      const updateSpy = mock(async () => {});
+      const ctx = makeCtx({
+        virtualMcp,
+        updateSpy,
+        thread: { created_by: USER_ID, metadata },
+      });
+      await SANDBOX_START.handler(
+        { virtualMcpId: VMCP_ID, branch: "thread:t1/conn_a" },
+        ctx,
+      );
+      const threadUpdate = ctx.storage.threads
+        .update as unknown as typeof updateSpy;
+      return {
+        project: JSON.stringify(updateSpy.mock.calls),
+        thread: JSON.stringify(threadUpdate.mock.calls),
+      };
+    };
+
+    const chat = await provision({});
+    expect(chat.project).toContain('"selected":"deno"');
+    expect(chat.project).toContain('"sandboxHandle":"vm_xyz"');
+    expect(chat.thread).toContain('"sandboxHandle":"vm_xyz"');
+
+    const run = await provision({
+      [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card.",
+    });
+    expect(run.project).toBe("[]");
+    expect(run.thread).toContain('"sandboxHandle":"vm_xyz"');
   });
 
   it("persists the hosted sandbox under the fixed map key", async () => {

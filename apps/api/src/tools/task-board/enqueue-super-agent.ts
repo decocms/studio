@@ -75,9 +75,9 @@ export type SuperAgentPromptOpts = {
    *  a call without a key means and the monitoring filter can tell it
    *  apart. */
   source?: { kind: "jira"; issueKeys: string[]; title: string; body: string };
-  /** An automation fired this run on the card: its agent runs it, the thread
-   *  is named after it and listed in its history, and `fence` makes the fire
-   *  start one run however many times it is replayed. */
+  /** An automation fired this run on the card: `agentId` runs it, the thread
+   *  is named after the automation and listed in its history, and `fence` makes
+   *  the fire start one run however many times it is replayed. */
   automation?: {
     name: string;
     agentId: string;

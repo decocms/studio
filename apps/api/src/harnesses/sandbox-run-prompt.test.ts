@@ -188,6 +188,21 @@ describe("runIdentityParagraph", () => {
     );
   });
 
+  test("a card's run is told whose work it is, not who it is", () => {
+    expect(
+      runIdentityParagraph({
+        ...project,
+        cardRun: true,
+        connections: ["Code Host"],
+        connectionsViaStudio: true,
+      }),
+    ).toBe(
+      'This run belongs to the project "Example Storefront" in the organization "Example Org". ' +
+        'It is connected to "Code Host". ' +
+        `To use a connection, ${tools("its")}.`,
+    );
+  });
+
   test("an empty description and zero connections add nothing", () => {
     for (const description of [undefined, null, "", "  \n "]) {
       const text = runIdentityParagraph({
@@ -436,7 +451,43 @@ describe("resolveRunIdentity", () => {
     }
   });
 
-  test("board, reviewer, Jira, triggered and automation runs get no paragraph", () => {
+  test("a card's run on a project is told which one, on its first turn and on later ones", () => {
+    const thread = {
+      ...chat,
+      trigger_id: "trg_1",
+      metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
+    };
+    for (const runClass of ["new_task", "reviewer", "retry", undefined]) {
+      expect(resolveRunIdentity({ ...projectRun, thread, runClass })).toEqual({
+        kind: "project",
+        cardRun: true,
+        title: "Example Storefront",
+        description: "Sells goods.",
+        organization: "Example Org",
+        connections: ["Code Host", "Design"],
+        connectionsViaStudio: true,
+      });
+    }
+  });
+
+  test("a card's run as the Super Agent, and a Jira issue's run, get no paragraph", () => {
+    const metadata = { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." };
+    expect(
+      resolveRunIdentity({
+        ...homeRun,
+        homeChat: false,
+        thread: { ...chat, metadata },
+      }),
+    ).toBeNull();
+    expect(
+      resolveRunIdentity({
+        ...projectRun,
+        thread: { ...chat, metadata: { ...metadata, source: "jira" } },
+      }),
+    ).toBeNull();
+  });
+
+  test("reviewer, Jira, triggered and automation runs outside a card get no paragraph", () => {
     const threads = [
       null,
       undefined,
@@ -444,7 +495,6 @@ describe("resolveRunIdentity", () => {
       { ...chat, metadata: { source: "jira" } },
       { ...chat, metadata: { source: "other" } },
       { ...chat, metadata: { [AUTOMATION_THREAD_KEY]: "auto_1" } },
-      { ...chat, metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." } },
       { ...chat, title: "Reviewer: Fix the header" },
     ];
     for (const run of [projectRun, { ...homeRun, homeChat: false }]) {

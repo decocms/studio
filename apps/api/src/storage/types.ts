@@ -3106,9 +3106,9 @@ export interface TaskBoardItem {
    * cannot. Null for a card that names only a name, or none at all.
    */
   repositoryId: string | null;
-  /** The project this card belongs to. Attribution only: a run still checks
-   *  out `repo`/`repositoryId`. Null leaves the card attributed by its
-   *  repository and runs, as before migration 249. */
+  /** The project this card belongs to, and the agent the built-in automations
+   *  run it as; a run still checks out `repo`/`repositoryId`. Null leaves the
+   *  card attributed by its repository and runs, as before migration 249. */
   virtualMcpId: string | null;
   /** The sprint this card is planned into; null = backlog. */
   sprintId: string | null;

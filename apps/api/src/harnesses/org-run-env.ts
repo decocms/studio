@@ -1,10 +1,10 @@
 /**
  * Org-wide env for task-board runs, read from one vault secret.
  *
- * A board run is dispatched by the board, not by a person opening an agent, so
- * it has no virtual MCP whose `metadata.runtime.env` it could inherit — its
- * `virtual_mcp_id` is the synthetic Decopilot id, which has no row. Its pod
- * therefore boots with nothing but the model credential.
+ * A board run on a card with no project has no virtual MCP whose
+ * `metadata.runtime.env` it could inherit: its `virtual_mcp_id` is the
+ * synthetic Decopilot id, which has no row. Its pod would boot with nothing but
+ * the model credential.
  *
  * So: an org-scoped secret named `TASK_RUN_ENV` holding a `.env` blob. No new
  * column, no new tool, no new UI — Settings → Secrets already creates and

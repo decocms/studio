@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
 import { AUTOMATION_THREAD_KEY } from "@/storage/automations";
-import { isUnattendedRun, isUnattendedThread } from "./unattended-run";
+import {
+  isPreviewWatched,
+  isUnattendedRun,
+  isUnattendedThread,
+} from "./unattended-run";
 
 const chat = { title: "Fix the header", created_by: "user_1", metadata: {} };
 const base = { runClass: undefined, thread: chat };
@@ -78,5 +82,27 @@ describe("isUnattendedThread", () => {
     expect(isUnattendedThread({ ...chat, metadata: { source: "other" } })).toBe(
       false,
     );
+  });
+});
+
+describe("isPreviewWatched", () => {
+  const agentRepository = { url: "https://github.com/acme/web" };
+
+  test("a chat is watched when its agent has a repository", () => {
+    expect(isPreviewWatched({ agentRepository, thread: chat })).toBe(true);
+    for (const none of [null, undefined, {}]) {
+      expect(isPreviewWatched({ agentRepository: none, thread: chat })).toBe(
+        false,
+      );
+    }
+  });
+
+  test("a card's run never is, its agent having a repository or not", () => {
+    const thread = {
+      ...chat,
+      metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
+    };
+    expect(isPreviewWatched({ agentRepository, thread })).toBe(false);
+    expect(isPreviewWatched({ agentRepository: null, thread })).toBe(false);
   });
 });

@@ -3,7 +3,8 @@
  * own instructions: the per-user context Decopilot renders into its system
  * prompt, when a person is in the run (`isUnattendedRun`), and the chat mode
  * the user picked for this message.
- * A chat also gets who its model is (`runIdentityParagraph`).
+ * A chat also gets who its model is, and a card's run which project it is in
+ * (`runIdentityParagraph`).
  */
 
 import { getDecopilotId } from "@decocms/shared/sdk";
@@ -11,6 +12,7 @@ import type { ChatMode } from "@/harnesses/lib/decopilot/mode-config";
 import { renderUserContextBlock } from "@/harnesses/lib/decopilot/user-context-block";
 import type { HarnessUserContext } from "@/harnesses/lib/types";
 import { isUnattendedRun, type RunThread } from "@/harnesses/unattended-run";
+import { isBoardRunThread } from "@/tools/task-board/task-run-context";
 
 /** A Studio tool, named bare: the runner tells the model how a bare name is called (CLI or mounted server). */
 export const studioTool = (name: string) => `the Studio tool \`${name}\``;
@@ -65,6 +67,9 @@ export function sandboxRunPrompt(args: {
 export type RunIdentity =
   | {
       kind: "project";
+      /** A card's run: what it is comes from its own prompt, so it is only
+       *  told whose work this is. */
+      cardRun?: boolean;
       title: string;
       description?: string | null;
       organization?: string;
@@ -121,7 +126,7 @@ const connectionTools = (whose: "its" | "their") =>
   `find ${whose} tools with ${studioTool("CONNECTION_TOOLS_SEARCH")}, ` +
   `then call one with ${studioTool("CONNECTION_TOOL_CALL")}`;
 
-/** The one paragraph that tells a chat's model who it is. Second person, no other agents, no tool lists. */
+/** The one paragraph that tells a chat's model who it is, or a card's run which project it works in. Second person, no other agents, no tool lists. */
 export function runIdentityParagraph(identity: RunIdentity): string {
   const organization = identity.organization?.trim()
     ? `the organization ${quoted(identity.organization, MAX_NAME_CHARS)}`
@@ -144,7 +149,8 @@ export function runIdentityParagraph(identity: RunIdentity): string {
   }
   const connections = nameList(identity.connections);
   return [
-    `You are the agent of the project ${quoted(identity.title, MAX_NAME_CHARS)}` +
+    `${identity.cardRun ? "This run belongs to" : "You are the agent of"} ` +
+      `the project ${quoted(identity.title, MAX_NAME_CHARS)}` +
       `${organization ? ` in ${organization}` : ""}.`,
     identity.description?.trim()
       ? `The project's description: ${quoted(identity.description, MAX_DESCRIPTION_CHARS)}`
@@ -161,9 +167,11 @@ export function runIdentityParagraph(identity: RunIdentity): string {
 /**
  * Who a run's model is told it is, or null for a run that gets no identity
  * paragraph: board, reviewer, Jira, triggered and automation runs carry a
- * persona prompt of their own. Dex's runs in a founder's direct chat were
- * given the org's connections (`homeChat`), so they get it: it is what says
- * how to reach them. Reads only what the dispatch already loaded.
+ * persona prompt of their own. A card's run on a project still gets which
+ * project that is and how to reach its connections; a Jira run reads its issue
+ * alone. Dex's runs in a founder's direct chat were given the org's
+ * connections (`homeChat`), so they get it: it is what says how to reach them.
+ * Reads only what the dispatch already loaded.
  */
 export function resolveRunIdentity(args: {
   organization: { id: string; name?: string; slug?: string };
@@ -185,13 +193,18 @@ export function resolveRunIdentity(args: {
   selfTools: readonly string[];
 }): RunIdentity | null {
   const unattended = isUnattendedRun(args);
-  if (!args.homeChat && unattended) return null;
+  const onSuperAgent = args.agentId === getDecopilotId(args.organization.id);
+  const cardRun =
+    !onSuperAgent &&
+    isBoardRunThread(args.thread) &&
+    !args.thread?.metadata?.source;
+  if (!args.homeChat && unattended && !cardRun) return null;
   const organization = args.organization.name ?? args.organization.slug;
   const viaStudio = (connections: readonly { id: string }[]) =>
     args.selfTools.includes("CONNECTION_TOOLS_SEARCH") &&
     args.selfTools.includes("CONNECTION_TOOL_CALL") &&
     connections.some((connection) => !args.mountedIds.has(connection.id));
-  if (args.agentId === getDecopilotId(args.organization.id)) {
+  if (onSuperAgent) {
     return {
       kind: "home",
       organization,
@@ -206,6 +219,7 @@ export function resolveRunIdentity(args: {
   );
   return {
     kind: "project",
+    ...(cardRun ? { cardRun: true } : {}),
     title,
     description: args.agent?.description,
     organization,

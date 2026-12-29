@@ -55,7 +55,7 @@ import {
   SandboxDispatchClient,
 } from "@/harnesses/sandbox-dispatch-client";
 import { RUN_CLASS_METADATA_KEY } from "@/dispatch-queue/run-priority";
-import { isUnattendedRun } from "@/harnesses/unattended-run";
+import { isPreviewWatched, isUnattendedRun } from "@/harnesses/unattended-run";
 import { sandboxRunPrompt } from "@/harnesses/sandbox-run-prompt";
 import { markTurn } from "@/harnesses/turn-latency";
 import { withRunTitle } from "@/harnesses/sandbox-run-title";
@@ -1435,14 +1435,14 @@ async function prepareRun(
       userContext,
     };
 
-    // Agent repo = Code Agent chat, previewed live; a task run's repo is on the thread.
-    const previewWatched = Boolean(
-      (
+    const previewWatched = isPreviewWatched({
+      agentRepository: (
         effectiveVirtualMcp.metadata as {
           repository?: RepositoryBinding | null;
         } | null
-      )?.repository?.url,
-    );
+      )?.repository,
+      thread: mem.thread,
+    });
     const wireHarnessInput: WireHarnessInput = {
       threadId: mem.thread.id,
       userMessage:

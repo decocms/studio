@@ -141,8 +141,8 @@ export async function enqueueAgentRunForTask(
     /** Extra thread metadata, merged over the run's own — how a Jira-triggered
      *  run is stamped for its tool surface and the monitoring filter. */
     metadata?: Record<string, unknown>;
-    /** The agent the run is, when an automation chose one. Defaults to the
-     *  org's Super Agent. */
+    /** The agent the run is: the card's project, or an automation's own.
+     *  Defaults to the org's Super Agent. */
     agentId?: string;
     /** The automation trigger that fired this run, stamped on the thread so
      *  the automation's run history lists it. */
@@ -212,7 +212,7 @@ export async function enqueueAgentRunForTask(
     message_storage_version: 2,
     harness_id: harnessId,
     created_by: userId,
-    // Provably the computed default too: `agentId` is the synthetic Super Agent vMCP, which has no `fastPreview`.
+    // Not the computed default: a project with `fastPreview` would make it `cms`, and a card's run works in a sandbox.
     metadata: { runtime: "sandbox" },
   });
   // Another trigger already created this run — it owns the dispatch.

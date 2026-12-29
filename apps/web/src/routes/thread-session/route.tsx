@@ -31,6 +31,7 @@ import {
   branchUserLabel,
   generateBranchName,
 } from "@decocms/shared/branch-name";
+import { isSyntheticBranch } from "@decocms/shared/is-synthetic-branch";
 import {
   useThreadActions,
   useThreadManager,
@@ -278,6 +279,8 @@ function VmEventsBridge({
     !!sessionRuntime &&
     isOwnDraftThread &&
     !!currentBranch &&
+    // A card's run has a sandbox key in place of a branch.
+    !isSyntheticBranch(currentBranch) &&
     currentBranch !== draftsBase &&
     currentDraft === null;
   const namedDraftForBranchRef = useRef<string | null>(null);

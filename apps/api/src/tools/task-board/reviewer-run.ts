@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 import {
@@ -154,10 +155,13 @@ export function buildReviewerPrompt(args: {
   pinnedRepo: string | null;
   priorReviewAt: number;
   reviewToken: string;
+  /** The instructions of the project the review runs as, if it has any. */
+  projectInstructions: string | null;
 }): { instructions: string; prompt: string; system: string } {
   const { task, kind, repo, pinnedRepo, priorReviewAt, reviewToken } = args;
-  // Who this run IS: replaces the org agent's instructions, which describe the
-  // Super Agent that wrote the PR.
+  const projectInstructions = args.projectInstructions?.trim();
+  // Who this run IS: replaces its agent's own instructions, which describe
+  // whoever wrote the PR. A project's come back below, as context.
   const instructions = [
     REVIEWER_FOCUS[kind],
     "",
@@ -174,6 +178,20 @@ export function buildReviewerPrompt(args: {
       "task in QA and cleared it for release. Pushing fixes to the PR's own branch is expected of " +
       "you; opening a second pull request, force-pushing, or touching any " +
       "other ref is not.",
+    ...(projectInstructions
+      ? [
+          "",
+          "The task belongs to a project. The project's own instructions are " +
+            "below: read them for what the project is and what its code should " +
+            "look like, and judge the change against them. They were written for " +
+            "the agent that does the work, not for this review. Where they " +
+            "conflict with your instructions for this review, the review's win.",
+          "",
+          "<project-instructions>",
+          projectInstructions,
+          "</project-instructions>",
+        ]
+      : []),
   ].join("\n");
 
   // The user turn the thread shows: the task under review.
@@ -227,7 +245,8 @@ export function buildReviewerPrompt(args: {
 /**
  * Enqueue a single reviewer run: a fresh thread (titled `<Reviewer>: <task>`),
  * a "delegated to <reviewer>" timeline entry, and the review prompt dispatched
- * on the org's agent. The reviewer ends by calling `TASK_BOARD_REVIEW_DECISION`.
+ * on `project`, or on the org's agent when the card has none. The reviewer ends
+ * by calling `TASK_BOARD_REVIEW_DECISION`.
  *
  * `attempt` is the cycle's spent-attempt count — it only moves the fence, so a
  * retry after a dead attempt gets ids of its own instead of colliding with the
@@ -242,6 +261,9 @@ export async function enqueueReviewerForTask(
   modelClass: ClaudeCodeModelClass,
   /** The built-in Reviewer's trigger, so the run shows in its history. */
   triggerId: string,
+  /** The card's project: the review gets its connections and, as context, its
+   *  instructions. */
+  project: VirtualMCPEntity | null,
 ): Promise<boolean> {
   const organizationId = task.organizationId;
   // Proves to TASK_BOARD_REVIEW_DECISION that the caller is this reviewer.
@@ -270,6 +292,7 @@ export async function enqueueReviewerForTask(
     pinnedRepo,
     priorReviewAt,
     reviewToken,
+    projectInstructions: project?.metadata.instructions ?? null,
   });
 
   // Create + link the reviewer thread and dispatch its run (shared plumbing).
@@ -286,6 +309,7 @@ export async function enqueueReviewerForTask(
     system,
     temperature: 0.3,
     modelClass,
+    ...(project ? { agentId: project.id } : {}),
     agent: { instructions },
     ...(repo ? { repo } : {}),
     fence: { threadId: fenceThreadId, workflowID: fenceKey },
