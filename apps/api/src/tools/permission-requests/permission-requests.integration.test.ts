@@ -34,6 +34,7 @@ import {
   PermissionRequestStorage,
 } from "../../storage/permission-requests";
 import type { Permission } from "../../storage/types";
+import { setDecidedRequestListener } from "./decided";
 import {
   PERMISSION_REQUEST_ANNOUNCE_CONNECTION,
   PERMISSION_REQUEST_CLAIM_KEY,
@@ -522,6 +523,44 @@ describe("permission requests", () => {
     expect((await decide(id, "approve", owner)).request.status).toBe(
       "approved",
     );
+  });
+
+  it("tells of a decision once it is applied, which stands if that fails", async () => {
+    const told: unknown[] = [];
+    let down = false;
+    setDecidedRequestListener(async (organizationId, request) => {
+      told.push([organizationId, request.id, request.status]);
+      if (down) throw new Error("down");
+    });
+    try {
+      const ask = async () =>
+        (
+          await create({
+            kind: "temporary_grant",
+            permissions: { self: ["CHANNELS_MESSAGE_LIST"] },
+            reason: "Read one thread",
+          })
+        ).id;
+      const [approved, denied] = [await ask(), await ask()];
+      failMint = true;
+      await expect(decide(approved, "approve", owner)).rejects.toThrow();
+      failMint = false;
+      expect(told).toEqual([]);
+
+      await decide(approved, "approve", owner);
+      await expect(decide(approved, "deny", owner)).rejects.toThrow("already");
+      down = true;
+      expect((await decide(denied, "deny", owner)).request.status).toBe(
+        "denied",
+      );
+      expect(told).toEqual([
+        [ORG_ID, approved, "approved"],
+        [ORG_ID, denied, "denied"],
+      ]);
+    } finally {
+      failMint = false;
+      setDecidedRequestListener(null);
+    }
   });
 
   it("mergePermissions unions tools per resource", () => {

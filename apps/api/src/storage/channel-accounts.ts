@@ -1,6 +1,8 @@
+import { createHmac } from "node:crypto";
 import { activeOrganizations } from "@decocms/shared/organization/org-archived";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import { type Kysely, sql } from "kysely";
+import { getSigningKey } from "@/core/signing-key";
 import { ChannelTakeoverCodeStorage } from "./channel-account-codes";
 import {
   claimIdsOf,
@@ -81,6 +83,26 @@ export class ChannelClaimNeedsCodeError extends Error {
 /** How long a connect link lives. */
 export const CHANNEL_CLAIM_TTL_SECONDS = 15 * 60;
 
+/** How long the messages of one answer share a claim (`linkClaim`). */
+const LINK_CLAIM_SHARED_MS = 2 * 60_000;
+
+/**
+ * The token of the claim `linkClaim` made at `createdAt`: made again from
+ * the row, which only has its hash. In hex, so no chat app takes its last
+ * character for punctuation or mark-up.
+ */
+function linkClaimToken(
+  { channel, accountId, organizationId }: NewChannelAccountClaim,
+  createdAt: Date,
+): string {
+  const mac = createHmac("sha256", getSigningKey())
+    .update(
+      `channel-link-claim:${channel}:${accountId}:${organizationId}:${createdAt.getTime()}`,
+    )
+    .digest("hex");
+  return `chc_${mac}`;
+}
+
 /** `%` and `_` are literal in an account-id prefix. */
 const likePrefix = (prefix: string) =>
   `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -101,7 +123,52 @@ export class ChannelAccountStorage {
   async createClaim(
     input: NewChannelAccountClaim,
   ): Promise<ChannelAccountClaim> {
-    const token = generatePrefixedId("chc");
+    return this.saveClaim(input, generatePrefixedId("chc"), new Date());
+  }
+
+  /**
+   * The token that signs in the provisional user holding this account, for
+   * the links of a message Studio sends to the account's own direct chat.
+   * Null when no provisional user holds it in that org. One answer often
+   * goes out as several messages, and a new claim ends the links of the one
+   * before: a claim made here in the last two minutes is given again. Null
+   * too when `createClaim` made one in that time: the channel's worker asked
+   * for it, to put on these links itself, and a new one would end it.
+   */
+  async linkClaim(input: NewChannelAccountClaim): Promise<string | null> {
+    if (!signsIn(input)) return null;
+    return this.db.transaction().execute(async (trx) => {
+      await lockChannelAccount(trx, input);
+      const accounts = new ChannelAccountStorage(trx);
+      if (!(await accounts.provisionalHolder(input))) return null;
+      const now = new Date();
+      const last = await trx
+        .selectFrom("channel_account_claims")
+        .select(["id", "created_at"])
+        .where("channel", "=", input.channel)
+        .where("account_id", "=", input.accountId)
+        .where("organization_id", "=", input.organizationId)
+        .where("used_at", "is", null)
+        .where(
+          "created_at",
+          ">",
+          new Date(now.getTime() - LINK_CLAIM_SHARED_MS),
+        )
+        .executeTakeFirst();
+      if (last) {
+        const token = linkClaimToken(input, last.created_at);
+        return claimTokenHash(token) === last.id ? token : null;
+      }
+      return (await accounts.saveClaim(input, linkClaimToken(input, now), now))
+        .id;
+    });
+  }
+
+  private async saveClaim(
+    input: NewChannelAccountClaim,
+    token: string,
+    createdAt: Date,
+  ): Promise<ChannelAccountClaim> {
     const claim = {
       id: claimTokenHash(token),
       organization_id: input.organizationId,
@@ -109,8 +176,10 @@ export class ChannelAccountStorage {
       account_where: input.accountWhere ?? null,
       account_email: input.accountEmail?.trim().toLowerCase() || null,
       return_url: input.returnUrl,
-      created_at: new Date(),
-      expires_at: new Date(Date.now() + CHANNEL_CLAIM_TTL_SECONDS * 1000),
+      created_at: createdAt,
+      expires_at: new Date(
+        createdAt.getTime() + CHANNEL_CLAIM_TTL_SECONDS * 1000,
+      ),
     };
     const row = await this.db
       .insertInto("channel_account_claims")

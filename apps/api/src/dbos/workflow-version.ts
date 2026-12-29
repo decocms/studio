@@ -195,5 +195,10 @@
  * it would find no such workflow and leave it PENDING, holding its segment's
  * partition. The turns' own steps don't change; a v26 turn left behind is
  * debounced again by the segment sweep.
+ *
+ * Version 28 adds `channelNoticeWorkflow`, the notice that a permission
+ * request was decided on its page. It runs on the segment turns' queue, which
+ * v27 pods take from too: one that dequeued it would leave it PENDING, as
+ * with `channelConnectedWorkflow`.
  */
-export const DBOS_WORKFLOW_VERSION = "27";
+export const DBOS_WORKFLOW_VERSION = "28";

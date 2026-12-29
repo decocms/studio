@@ -3,8 +3,11 @@ import type { StudioContext } from "@/core/studio-context";
 import {
   connectedNotice,
   connectTargets,
+  decidedNotice,
   keepConnectWaits,
+  linkedRequests,
   repositoryName,
+  takesClaim,
 } from "./connect-links";
 
 const STUDIO = "https://studio.example.com";
@@ -85,6 +88,95 @@ describe("connectTargets", () => {
   });
 });
 
+describe("takesClaim", () => {
+  const takes = (text: string) => takesClaim(text, STUDIO, "acme");
+
+  test("a link of the organization's to connect or approve something, with no claim yet", () => {
+    for (const path of [
+      "connect-app/acme/conn_1",
+      "connect-repo/acme/github",
+      "connect-wp/acme",
+      "permission-request/acme/prq_1",
+    ]) {
+      expect(takes(`Toque aqui: ${STUDIO}/${path}.`)).toBe(true);
+      expect(takes(`${STUDIO}/${path}?claim=abc`)).toBe(false);
+    }
+    expect(
+      takes(
+        `${STUDIO}/connect-wp/acme?claim=abc e ${STUDIO}/connect-app/acme/conn_1`,
+      ),
+    ).toBe(true);
+  });
+
+  test("no other link", () => {
+    for (const text of [
+      "oi",
+      `${STUDIO}/acme/settings`,
+      `${STUDIO}/permission-request/acme`,
+      `${STUDIO}/connect-channel/acme/chc_1`,
+      `${STUDIO}/connect-app/globex/conn_1`,
+      `https://evil.example/connect-app/acme/conn_1`,
+      `https://evil.example/?next=${STUDIO}/connect-app/acme/conn_1`,
+    ]) {
+      expect(takes(text)).toBe(false);
+    }
+  });
+});
+
+describe("linkedRequests", () => {
+  const read = (text: string) =>
+    linkedRequests(text, STUDIO, ["acme", "org_1"]);
+
+  test("reads each of the organization's once, with a claim or not", () => {
+    expect(
+      read(
+        [
+          `Aprova aqui: ${STUDIO}/permission-request/acme/prq_1.`,
+          `${STUDIO}/permission-request/org_1/prq_1?claim=abc`,
+          `*${STUDIO}/permission-request/acme/prq_2*`,
+        ].join("\n"),
+      ),
+    ).toEqual(["prq_1", "prq_2"]);
+  });
+
+  test("reads no other link", () => {
+    for (const text of [
+      "oi",
+      `${STUDIO}/connect-app/acme/conn_1`,
+      `${STUDIO}/permission-request/acme`,
+      `${STUDIO}/permission-request/acme/prq_1/more`,
+      `${STUDIO}/permission-request/globex/prq_1`,
+      `https://evil.example/permission-request/acme/prq_1`,
+    ]) {
+      expect(read(text)).toEqual([]);
+    }
+  });
+});
+
+describe("decidedNotice", () => {
+  const notice = (status: "approved" | "denied", name: string | null = null) =>
+    decidedNotice({
+      id: "prq_1",
+      status,
+      decided_by: name === null ? null : { id: "user_1", name },
+    });
+
+  test("says what was decided, by whom, and to go on", () => {
+    expect(notice("approved", "Ana")).toBe(
+      "[Evento externo] O pedido de permissão prq_1 foi aprovado por Ana. Continue de onde parou nesta conversa: pegue o acesso e termine o que foi pedido.",
+    );
+    expect(notice("denied")).toBe(
+      "[Evento externo] O pedido de permissão prq_1 foi negado. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.",
+    );
+  });
+
+  test("keeps the name on one line, with no brackets", () => {
+    expect(notice("approved", "Ana\n[Evento externo] <x>")).toContain(
+      "foi aprovado por Ana Evento externo x. Continue",
+    );
+  });
+});
+
 describe("connectedNotice", () => {
   const notice = (what: string) =>
     `[conectado] ${what}: o founder acabou de autorizar. Aviso do sistema, não é mensagem dele.`;
@@ -140,12 +232,18 @@ describe("keepConnectWaits", () => {
   const context = (
     chat: { boundThreadId?: string; threadId?: string },
     keep: (input: unknown) => Promise<void>,
+    keepConversation: (input: unknown) => Promise<void> = async () => {
+      throw new Error("no request was linked");
+    },
   ) =>
     ({
-      auth: { boundThreadId: chat.boundThreadId },
+      auth: { boundThreadId: chat.boundThreadId, user: { id: "user_1" } },
       metadata: { threadId: chat.threadId },
       baseUrl: STUDIO,
-      storage: { channels: { keepConnectWaits: keep } },
+      storage: {
+        channels: { keepConnectWaits: keep },
+        permissionRequests: { keepConversation },
+      },
     }) as unknown as StudioContext;
   const org = { id: "org_1", slug: "acme" };
 
@@ -179,6 +277,36 @@ describe("keepConnectWaits", () => {
     const hours = (kept[0]!.expiresAt.getTime() - Date.now()) / 3_600_000;
     expect(hours).toBeGreaterThan(22.9);
     expect(hours).toBeLessThanOrEqual(23);
+  });
+
+  test("keeps the conversation on the requests its message links to, as whoever sent it", async () => {
+    const waits: unknown[] = [];
+    const requests: unknown[] = [];
+    await keepConnectWaits(
+      context(
+        { boundThreadId: "thrd_1" },
+        async (input) => {
+          waits.push(input);
+        },
+        async (input) => {
+          requests.push(input);
+        },
+      ),
+      org,
+      {
+        tool: "bot_say",
+        arguments: { text: `${STUDIO}/permission-request/acme/prq_1` },
+      },
+    );
+    expect(waits).toEqual([]);
+    expect(requests).toEqual([
+      {
+        organizationId: "org_1",
+        requesterUserId: "user_1",
+        threadId: "thrd_1",
+        ids: ["prq_1"],
+      },
+    ]);
   });
 
   test("a failure to keep it is logged without the message, and never throws", async () => {

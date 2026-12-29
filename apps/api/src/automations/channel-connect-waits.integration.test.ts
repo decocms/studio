@@ -1,6 +1,7 @@
 /**
- * A connect link a channel run sends, and what its conversation hears once
- * someone authorizes it, against real Postgres and a real DBOS executor. The
+ * A link a channel run sends for someone to authorize something, or to
+ * decide its permission request, and what its conversation hears once they
+ * do, against real Postgres and a real DBOS executor. The
  * channel's worker is a real HTTP server. The thread-gate queue is not
  * registered, so what the thread is told stays ENQUEUED there.
  */
@@ -32,11 +33,16 @@ import {
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { ChannelsStorage } from "@/storage/channels";
 import { OrganizationSettingsStorage } from "@/storage/organization-settings";
+import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { CHANNELS_ACTION_SEND } from "@/tools/channels";
 import {
   announceConnected,
   setConnectWaitsResumer,
 } from "@/tools/channels/provider";
+import {
+  announceDecided,
+  setDecidedRequestListener,
+} from "@/tools/permission-requests/decided";
 import {
   buildThreadTestContext,
   type ThreadTestEnv,
@@ -45,12 +51,16 @@ import {
   registerChannelConnectedWorkflow,
   resumeConnectWaits,
 } from "./channel-connect-waits";
+import {
+  registerChannelNoticeWorkflow,
+  resumeDecidedRequest,
+} from "./channel-decided-requests";
 import { setChannelSegmentTurnRuntime } from "./channel-segment-turn";
 
 const notice = (what: string) =>
   `[conectado] ${what}: o founder acabou de autorizar. Aviso do sistema, não é mensagem dele.`;
 
-describe("a connect link sent in a channel conversation (real Postgres, real DBOS)", () => {
+describe("a link sent in a channel conversation (real Postgres, real DBOS)", () => {
   const databaseUrl =
     process.env.DATABASE_URL ??
     "postgresql://postgres:postgres@localhost:5432/postgres";
@@ -61,6 +71,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
   let automations: AutomationsStorage;
   let channels: ChannelsStorage;
   let segments: ChannelSegmentsStorage;
+  let requests: PermissionRequestStorage;
   let agentId: string;
   let credentialId: string;
   let channelId: string;
@@ -94,6 +105,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
     automations = createAutomationsStorage(db);
     channels = new ChannelsStorage(db);
     segments = new ChannelSegmentsStorage(db);
+    requests = new PermissionRequestStorage(db);
     const aiProviderKeys = new AIProviderKeyStorage(db, env.ctx.vault);
     ctx = {
       ...env.ctx,
@@ -102,6 +114,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
         ...env.ctx.storage,
         channels,
         organizationSettings: new OrganizationSettingsStorage(db),
+        permissionRequests: requests,
         aiProviderKeys,
       },
     } as unknown as StudioContext;
@@ -140,6 +153,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
       },
     });
     registerChannelConnectedWorkflow();
+    registerChannelNoticeWorkflow();
     DBOS.setConfig(
       buildDbosConfig({
         systemDatabaseUrl: databaseUrl,
@@ -166,6 +180,9 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
     setConnectWaitsResumer((connected) =>
       resumeConnectWaits(channels, connected),
     );
+    setDecidedRequestListener((organizationId, request) =>
+      resumeDecidedRequest(requests, organizationId, request),
+    );
   });
 
   beforeEach(() => {
@@ -175,6 +192,7 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
 
   afterAll(async () => {
     setConnectWaitsResumer(null);
+    setDecidedRequestListener(null);
     await DBOS.shutdown();
     worker.stop(true);
     setGlobalSettings(previousSettings);
@@ -280,12 +298,9 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
       );
 
     /** The notices started for the conversation, each run to its end. */
-    const notices = async () => {
+    const notices = async (workflowName = "channelConnectedWorkflow") => {
       const started = (
-        await DBOS.listWorkflows({
-          workflowName: "channelConnectedWorkflow",
-          loadInput: true,
-        })
+        await DBOS.listWorkflows({ workflowName, loadInput: true })
       ).filter((w) => {
         const input = w.input?.[0] as { segmentId: string } | undefined;
         return input?.segmentId === segmentId;
@@ -448,4 +463,90 @@ describe("a connect link sent in a channel conversation (real Postgres, real DBO
     expect(await unread.told()).toEqual([]);
     expect(heard).toEqual([]);
   }, 60_000);
+
+  describe("to a permission request", () => {
+    /** One that `requesterUserId` made. */
+    const request = (requesterUserId = env.userId) =>
+      requests.create({
+        organizationId: env.orgId,
+        requesterUserId,
+        kind: "role_grant",
+        permissions: { self: ["CHANNELS_MESSAGE_LIST"] },
+        reason: "Read one thread",
+        durationSeconds: null,
+        targetRole: "bot-extras",
+        expiresAt: new Date(Date.now() + 60 * 60_000),
+      });
+    const page = (id: string, org?: string) =>
+      link(`permission-request/${id}`, org);
+    /** Someone decides it on its page. */
+    const decide = async (id: string, status: "approved" | "denied") => {
+      await requests.decide(env.orgId, id, { status, decidedBy: env.userId });
+      const decided = await requests.get(env.orgId, id);
+      if (!decided) throw new Error("the request is gone");
+      await announceDecided(env.orgId, decided);
+      return decided.decided_by?.name;
+    };
+    const event = (id: string, how: string) =>
+      `[Evento externo] O pedido de permissão ${id} foi ${how}`;
+
+    it("once decided, tells the thread that sent its link last, once", async () => {
+      const [first, last] = [await conversation(), await conversation()];
+      const [yes, no] = [await request(), await request()];
+      await first.say(`Pedi acesso, aprova aqui: ${page(yes)}`);
+      await last.say(`${page(yes)}?claim=abc e ${page(no, env.orgId)}.`);
+
+      const by = await decide(yes, "approved");
+      const [started, ...more] = await last.notices("channelNoticeWorkflow");
+      expect(more).toEqual([]);
+      expect(started).toMatchObject({
+        queueName: CHANNEL_SEGMENTS_QUEUE,
+        queuePartitionKey: last.segmentId,
+      });
+      const approved = last.turn(
+        `${event(yes, `aprovado por ${by}`)}. Continue de onde parou nesta conversa: pegue o acesso e termine o que foi pedido.`,
+      );
+      expect(await last.told()).toEqual([approved]);
+
+      await decide(yes, "approved");
+      await decide(no, "denied");
+      expect(await last.notices("channelNoticeWorkflow")).toHaveLength(2);
+      expect(await last.told()).toEqual([
+        approved,
+        last.turn(
+          `${event(no, `negado por ${by}`)}. Continue de onde parou nesta conversa: diga às pessoas o que aconteceu e o que dá para fazer.`,
+        ),
+      ]);
+      expect(await first.notices("channelNoticeWorkflow")).toEqual([]);
+      expect(await first.told()).toEqual([]);
+    }, 60_000);
+
+    it("tells nobody of one sent by hand or from another thread, someone else's, or already decided", async () => {
+      const chat = await conversation();
+      const other = `${env.userId}-other`;
+      await sql`
+        INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+        VALUES (${other}, ${`${other}@test.com`}, true, 'Other', now(), now())
+      `.execute(env.database.db);
+      const [byHand, elsewhere, theirs, decided] = [
+        await request(),
+        await request(),
+        await request(other),
+        await request(),
+      ];
+      await chat.say(page(byHand), null);
+      await chat.say(page(elsewhere), await newThread());
+      await chat.say(page(theirs));
+      await requests.decide(env.orgId, decided, {
+        status: "denied",
+        decidedBy: env.userId,
+      });
+      await chat.say(page(decided));
+      for (const id of [byHand, elsewhere, theirs, decided]) {
+        await decide(id, "approved");
+      }
+      expect(await chat.notices("channelNoticeWorkflow")).toEqual([]);
+      expect(await chat.told()).toEqual([]);
+    }, 60_000);
+  });
 });
