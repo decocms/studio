@@ -25,10 +25,11 @@ describe("fetchDecofile", () => {
     );
     globalThis.fetch = fetched as unknown as typeof fetch;
     const queryClient = new QueryClient();
-    expect(await fetchDecofile(queryClient, PARAMS)).toEqual({ home: {} });
-    expect(fetched).toHaveBeenCalledWith("/api/acme/decofile/p1/draft", {
-      cache: "no-cache",
-    });
+    expect(await fetchDecofile(queryClient, PARAMS, 500)).toEqual({ home: {} });
+    expect(fetched).toHaveBeenCalledWith(
+      "/api/acme/decofile/p1/draft",
+      expect.objectContaining({ cache: "no-cache" }),
+    );
     return getDecofileDraft(queryClient, PARAMS);
   }
 
@@ -57,7 +58,7 @@ describe("fetchDecofile", () => {
           })
         : new Response('{"version":"v1","decofile":{"home":');
     }) as unknown as typeof fetch;
-    const read = fetchDecofile(new QueryClient(), PARAMS);
+    const read = fetchDecofile(new QueryClient(), PARAMS, 500);
     expect(await read).toEqual({ home: {} });
     expect(asked).toEqual(["no-cache", "reload"]);
   });

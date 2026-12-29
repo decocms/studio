@@ -389,6 +389,17 @@ describe("fetchLiveMeta", () => {
     ).toBeNull();
   });
 
+  it("a deployed site that never answers is no answer", async () => {
+    globalThis.fetch = ((_url: string, init?: RequestInit) =>
+      new Promise((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      })) as unknown as typeof fetch;
+    expect(
+      await fetchLiveMeta(PREVIEW_META, undefined, unknownRuntime(), 20),
+    ).toBeNull();
+  });
+
   it("an HTML 200 (not a deco site) is no answer", async () => {
     stubFetch(async () => new Response("<!doctype html>", { status: 200 }));
     expect(
