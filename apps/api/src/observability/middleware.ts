@@ -59,6 +59,10 @@ export function withoutUrlSecrets(raw: string): URL {
     /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,
     "$1:claim",
   );
+  url.pathname = url.pathname.replace(
+    /^(\/api\/_jira\/(?:webhook|attachments)\/)[^/]+/,
+    "$1:secret",
+  );
   if (url.searchParams.has("claim")) url.searchParams.set("claim", ":claim");
   if (url.searchParams.has("password")) {
     url.searchParams.set("password", ":password");
