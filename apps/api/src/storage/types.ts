@@ -439,8 +439,9 @@ export interface ChannelAccountProvisionalUserTable {
 }
 
 /**
- * The hash of a code sent to a channel account before a claim hands its org
- * over (migration 294).
+ * The hash of a code sent to a channel account before a claim handed its org
+ * over (migration 294). Nothing uses it since the link alone does that; the
+ * table is dropped once no running release writes to it.
  */
 export interface ChannelAccountTakeoverCodeTable {
   id: string;

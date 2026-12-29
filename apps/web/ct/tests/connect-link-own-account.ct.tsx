@@ -1,7 +1,7 @@
 /**
  * A bot's link that signs in as its WhatsApp number, for a person who would
  * rather use a Studio account of their own: the login, back to the link, and
- * the code that hands them the organization. The API is answered here, at
+ * the button that hands them the organization. The API is answered here, at
  * the network edge.
  */
 import { expect, test } from "@playwright/experimental-ct-react";
@@ -75,8 +75,7 @@ async function serve(
   );
   await page.route(
     (url) => url.pathname === CLAIM,
-    (route) =>
-      route.fulfill({ json: { takeover: true, delivery: true, ...NUMBER } }),
+    (route) => route.fulfill({ json: { takeover: true, ...NUMBER } }),
   );
 }
 
@@ -115,25 +114,23 @@ test("signed in as another number, the same choice signs that number out first",
   await expect(page.getByText(BACK, { exact: true })).toBeVisible();
 });
 
-test("back from that login, the code screen opens by itself", async ({
+test("back from that login, the screen that links the number opens, and only its button does it", async ({
   mount,
   page,
 }) => {
   await serve(page, "signed in");
-  let codes = 0;
+  let accepted = 0;
   await page.route(
-    (url) => url.pathname === `${CLAIM}/code`,
+    (url) => url.pathname === `${CLAIM}/accept`,
     (route) => {
-      codes++;
-      return route.fulfill({ json: { sent: true } });
+      accepted++;
+      return route.fulfill({ status: 409, json: { error: "Already used." } });
     },
   );
   await page.route(
     (url) => url.pathname === CLAIM,
     (route) =>
-      route.fulfill({
-        json: { takeover: true, delivery: true, cleared: true, ...NUMBER },
-      }),
+      route.fulfill({ json: { takeover: true, cleared: true, ...NUMBER } }),
   );
   await mount(<ConnectLinkHarness href={BACK} />);
 
@@ -143,16 +140,14 @@ test("back from that login, the code screen opens by itself", async ({
   await expect(
     page.getByText(/^Connections and automations made in Studio as/),
   ).toBeVisible();
-  // Opening it sends nothing to the number: only the button does.
-  expect(codes).toBe(0);
-  await page
-    .getByRole("button", { name: "Send a code to +55 ••• 1234" })
-    .click();
-  await expect(page.getByRole("button", { name: "Confirm" })).toBeVisible();
-  expect(codes).toBe(1);
+  // Anyone can write that address: opening it changes nothing.
+  expect(accepted).toBe(0);
+  await page.getByRole("button", { name: "Link to my account" }).click();
+  await expect(page.getByText("Already used.")).toBeVisible();
+  expect(accepted).toBe(1);
 });
 
-test("when Studio can't send that code, the link's other way in is one step back", async ({
+test("someone the link can't go to is one step away from its other way in", async ({
   mount,
   page,
 }) => {
@@ -160,10 +155,13 @@ test("when Studio can't send that code, the link's other way in is one step back
   await page.route(
     (url) => url.pathname === CLAIM,
     (route) =>
-      route.fulfill({ json: { takeover: true, delivery: false, ...NUMBER } }),
+      route.fulfill({
+        json: { takeover: true, refused: "It belongs to another.", ...NUMBER },
+      }),
   );
   await mount(<ConnectLinkHarness href={BACK} />);
 
+  await expect(page.getByText("It belongs to another.")).toBeVisible();
   await page.getByRole("button", { name: "Go back" }).click();
   await expect(
     page.getByRole("button", { name: "Continue as +55 ••• 1234" }),

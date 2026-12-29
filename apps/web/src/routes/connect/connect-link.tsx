@@ -2,11 +2,10 @@
  * What the connect links and a permission request's link share: the org the
  * link names (the visitor must be a member), and an optional channel claim
  * (`?claim=`) that links the bot's account (a WhatsApp number) to the
- * person. A claim for an org Studio made
- * for that account signs the browser in as the account's own user, with one
- * tap (`ClaimSignInScreen`), or hands that org to a person with a Studio
- * account of their own, signing in first if they need to, once they confirm
- * with a code sent to the account (`ChannelTakeoverScreen`). Otherwise the
+ * person. A claim for an org Studio made for that account signs the browser
+ * in as the account's own user, with one tap (`ClaimSignInScreen`), or hands
+ * that org to a person with a Studio account of their own, signing in first
+ * if they need to, with one more (`ChannelTakeoverScreen`). Otherwise the
  * standard login comes first, unless the claim is spent: then the link says
  * so, with login second.
  */
@@ -130,8 +129,8 @@ export interface LinkApp {
  * `onSignedIn` (the connection's OAuth); one that had a session lands on
  * the link's page again, without the spent claim, so the person sees who
  * they are now before connecting anything. A person signed in can link the
- * account to themselves instead, with a code (`onLinkToMe`); one signed out
- * goes through the login first and comes back to that code (`onSignInOwn`).
+ * account to themselves instead (`onLinkToMe`); one signed out goes through
+ * the login first and comes back to confirm that (`onSignInOwn`).
  */
 function ClaimSignInScreen({
   org,
@@ -257,8 +256,9 @@ function ClaimSignInScreen({
 const SignInOwnContext = createContext<(() => void) | null>(null);
 
 /** The link, claim and all, as the login returns to it: `takeover` opens the
- *  code screen. */
-function withCodeScreen(next: string): string {
+ *  screen that links the number to them, whose button still has to be
+ *  pressed, since anyone can write this address. */
+function withTakeover(next: string): string {
   const link = new URL(next, window.location.origin);
   link.searchParams.set("takeover", "true");
   return link.pathname + link.search;
@@ -266,11 +266,11 @@ function withCodeScreen(next: string): string {
 
 /**
  * A claim that signs in as the account's own user offers that first, signed
- * in or not; a person may take the org with a code instead
- * (`ChannelTakeoverScreen`), which opens by itself when they come back from
- * the login they chose for it (`?takeover=true`). Otherwise, signed out: the
- * standard login, which comes back to `next` (behind a "link expired" screen
- * when the claim is spent). Then the org, which needs membership.
+ * in or not; a person may take the org instead (`ChannelTakeoverScreen`),
+ * whose screen opens by itself when they come back from the login they chose
+ * for it (`?takeover=true`). Otherwise, signed out: the standard login, which
+ * comes back to `next` (behind a "link expired" screen when the claim is
+ * spent). Then the org, which needs membership.
  */
 export function ConnectOrgGate({
   org,
@@ -331,7 +331,7 @@ export function ConnectOrgGate({
     return session.isPending || session.data ? (
       <CenteredSpinner />
     ) : (
-      <Navigate to="/login" search={{ next: withCodeScreen(next) }} />
+      <Navigate to="/login" search={{ next: withTakeover(next) }} />
     );
   }
   if (
@@ -340,16 +340,13 @@ export function ConnectOrgGate({
   ) {
     return <CenteredSpinner />;
   }
-  // The link can't sign in (another channel, say): the code takeover, as
-  // before links could sign in.
-  const takeoverOnly = claim && !claimSignIn.data?.signIn;
-  if (claim && (linkToMe || takeoverOnly) && takeover.data?.takeover) {
+  if (claim && linkToMe && takeover.data?.takeover) {
     return (
       <ChannelTakeoverScreen
         org={org}
         claimId={claim}
         takeover={takeover.data}
-        onBack={takeoverOnly ? undefined : () => setLinkToMe(false)}
+        onBack={() => setLinkToMe(false)}
         onDone={async () => {
           await queryClient.refetchQueries({
             queryKey: KEYS.activeOrganization(org),

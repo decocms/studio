@@ -18,7 +18,8 @@ import {
 import { getSettings, setGlobalSettings } from "../../settings";
 import {
   ChannelAccountStorage,
-  ChannelClaimNeedsCodeError,
+  ChannelClaimHandsOverError,
+  ChannelClaimNotProvisionalError,
 } from "../../storage/channel-accounts";
 import { ChannelsStorage } from "../../storage/channels";
 import { PermissionRequestStorage } from "../../storage/permission-requests";
@@ -59,8 +60,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
   let worker: ReturnType<typeof Bun.serve>;
   /** What the worker was asked to send. */
   const sent: Sent[] = [];
-  /** The worker refuses sends while true. */
-  let workerDown = false;
   /** Who the browser session belongs to; requests send a cookie to use it. */
   let signedIn: string | null = null;
   /** An admin's id when the session is an impersonation. */
@@ -124,14 +123,8 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         headers: { cookie: "test-session=1" },
       }),
     );
-  const askCode = (claimId: string, org: string, cookie = true) =>
-    post(claimUrl(claimId, "/code"), { org }, cookie);
-  const accept = (claimId: string, org: string, code?: string, cookie = true) =>
-    post(
-      claimUrl(claimId, "/accept"),
-      code === undefined ? { org } : { org, code },
-      cookie,
-    );
+  const accept = (claimId: string, org: string, cookie = true) =>
+    post(claimUrl(claimId, "/accept"), { org }, cookie);
 
   /** A browser of its own per tap, so the endpoint's rate limit stays out. */
   let taps = 0;
@@ -186,12 +179,11 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       session: { activeOrganizationId: null, impersonatedBy: null },
     })) as never);
   };
-  /** The founder takes the org over with the code sent to the account. */
+  /** The founder takes the org over from a link sent to the account. */
   const takeOver = async (p: Provisioned) => {
     const claimId = await openClaim(p.org_id);
     founderSession();
-    const code = await receiveCode(claimId, p.org_slug);
-    return accept(claimId, p.org_slug, code);
+    return accept(claimId, p.org_slug);
   };
   const toolCall = async (res: Response) => {
     const body = (await res.json().catch(() => null)) as {
@@ -219,21 +211,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
         database.db,
       )
     ).rows.length;
-
-  /** The code in the last message the worker was asked to send. */
-  const lastCode = () => {
-    const text = String(sent.at(-1)?.arguments.text ?? "");
-    const code = text.match(/: (\d{6})\b/)?.[1];
-    if (!code) throw new Error("no code was sent");
-    return code;
-  };
-  const wrongCode = (code: string) => (code === "000000" ? "111111" : "000000");
-  /** Ask for a code as the signed-in person and read it off the phone. */
-  const receiveCode = async (claimId: string, org: string) => {
-    const res = await askCode(claimId, org);
-    expect(res.status).toBe(200);
-    return lastCode();
-  };
 
   const membersOf = (orgId: string) =>
     database.db
@@ -299,7 +276,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
 
   beforeEach(async () => {
     sent.length = 0;
-    workerDown = false;
     worker = Bun.serve({
       port: 0,
       async fetch(req) {
@@ -307,16 +283,6 @@ describe("a connect link for an org Studio provisioned for a channel account", (
           id: number;
           params: { name?: string; arguments?: Record<string, unknown> };
         };
-        if (workerDown) {
-          return Response.json({
-            jsonrpc: "2.0",
-            id: body.id,
-            result: {
-              isError: true,
-              content: [{ type: "text", text: "outside the 24h window" }],
-            },
-          });
-        }
         sent.push({
           name: body.params.name ?? "",
           arguments: body.params.arguments ?? {},
@@ -371,8 +337,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     }
 
     // The organization that holds the number's Cloud API connection, with
-    // Dex in it: where the provisioned org's DM channel comes from, and
-    // what codes are sent through.
+    // Dex in it: where the provisioned org's DM channel comes from.
     await addMember(DEX_ID, SOURCE_ORG, BOT_MEMBER_ROLE);
     const channels = new ChannelsStorage(database.db);
     const created = await channels.createConnection({
@@ -526,7 +491,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     ).toBe(true);
   });
 
-  it("signs nobody in from a link of a channel that posts it where others see it", async () => {
+  it("signs nobody in, and hands nothing over, from a link of a channel that posts it where others see it", async () => {
     const res = await service("internal/channel-accounts/provision", {
       channel: "slack",
       account_id: "t1-u1",
@@ -545,11 +510,17 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect((await followLink(claimId, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await sessionsOf(p.user_id)).toBe(0);
-    // A person signed in is still offered the org, with a code.
+    // Having the link doesn't prove who holds that account.
     signedIn = FOUNDER;
-    expect(await (await look(claimId, p.org_slug)).json()).toMatchObject({
-      takeover: true,
+    expect(await (await look(claimId, p.org_slug)).json()).toEqual({
+      takeover: false,
     });
+    expect((await accept(claimId, p.org_slug)).status).toBe(403);
+    await expect(
+      accounts.connect(p.org_id, claimId, FOUNDER, { takeOver: true }),
+    ).rejects.toBeInstanceOf(ChannelClaimNotProvisionalError);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
   });
 
   it("keeps working for a link stored by a pod from before hashed ids", async () => {
@@ -897,13 +868,12 @@ describe("a connect link for an org Studio provisioned for a channel account", (
 
     const claimId = await openClaim(p.org_id);
     founderSession();
-    // The page says so before the code is asked for.
+    // The page says so before its button is pressed.
     expect(await (await look(claimId, p.org_slug)).json()).toMatchObject({
       takeover: true,
       cleared: true,
     });
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
 
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
@@ -1195,7 +1165,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     ).toBe(403);
     expect(
       (
-        await as(`_me/channel-claims/${claimId}/code`, {
+        await as(`_me/channel-claims/${claimId}/accept`, {
           org: other.org_slug,
         })
       ).status,
@@ -1323,8 +1293,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
 
     // Taken over: the account is the founder's, not a placeholder's.
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
     const next = await openClaim(p.org_id);
     expect(await (await canSignIn(next, p.org_slug)).json()).toEqual({
       signIn: false,
@@ -1342,8 +1311,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
 
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
     expect(await userExists(p.user_id)).toBe(false);
     expect(await sessionsOf(p.user_id)).toBe(0);
     expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: FOUNDER });
@@ -1359,7 +1327,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(rows).toHaveLength(1);
   });
 
-  it("hands the org over only once the code sent to the account is typed", async () => {
+  it("hands the org over from the page's button, not from opening the link", async () => {
     const p = await provision();
     await seedOrgData(p);
     const connectionsBefore = await database.db
@@ -1391,39 +1359,11 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       channel: "whatsapp",
       account: "+55 ••• 9999",
       organization: { slug: p.org_slug, name: expect.any(String) },
-      delivery: true,
     });
-    // No code, or no code sent yet: refused, nothing spent.
-    expect((await accept(claimId, p.org_slug)).status).toBe(400);
-    const none = await accept(claimId, p.org_slug, "123456");
-    expect(none.status).toBe(403);
-    expect(((await none.json()) as { code: string }).code).toBe("code_expired");
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
 
-    const asked = await askCode(claimId, p.org_slug);
-    expect(asked.status).toBe(200);
-    const code = lastCode();
-    // The code reaches only the account's direct chat, from the number.
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({
-      name: "send_message",
-      arguments: {
-        group_jid: `${PHONE}@s.whatsapp.net`,
-        bot: NUMBER,
-        _viewer: "dex@deco.bot",
-      },
-    });
-    expect(String(sent[0]?.arguments.text)).toContain("founder@example.com");
-    // Never in an answer, never stored as it is.
-    expect(JSON.stringify(await asked.json())).not.toContain(code);
-    const stored = await database.db
-      .selectFrom("channel_account_takeover_codes")
-      .select("code_hash")
-      .executeTakeFirstOrThrow();
-    expect(stored.code_hash).not.toContain(code);
-
-    const res = await accept(claimId, p.org_slug, code);
+    const res = await accept(claimId, p.org_slug);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       organization: { id: p.org_id, slug: p.org_slug },
@@ -1473,125 +1413,12 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     ).toEqual(dmChannels);
   });
 
-  it("counts every try of a code and ends it after five", async () => {
-    const p = await provision();
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    for (const left of [4, 3, 2, 1, 0]) {
-      const res = await accept(claimId, p.org_slug, wrongCode(code));
-      expect(res.status).toBe(403);
-      expect(await res.json()).toMatchObject({
-        code: "code_wrong",
-        attemptsLeft: left,
-      });
-    }
-    // Out of tries: even the right code is refused now.
-    const late = await accept(claimId, p.org_slug, code);
-    expect(late.status).toBe(403);
-    expect(((await late.json()) as { code: string }).code).toBe("code_expired");
-    expect(await unspent(p.org_id, claimId)).toBe(true);
-    expect(await userExists(p.user_id)).toBe(true);
-  });
-
-  it("only takes the code of the person who asked for it", async () => {
-    const p = await provision();
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    signedIn = STRANGER;
-    const res = await accept(claimId, p.org_slug, code);
-    expect(res.status).toBe(403);
-    expect(await unspent(p.org_id, claimId)).toBe(true);
-    expect(await membersOf(p.org_id)).not.toContainEqual(
-      expect.objectContaining({ userId: STRANGER }),
-    );
-
-    signedIn = FOUNDER;
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
-  });
-
-  it("refuses a code that expired", async () => {
-    const p = await provision();
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    await database.db
-      .updateTable("channel_account_takeover_codes")
-      .set({ expires_at: new Date(Date.now() - 1000) })
-      .execute();
-
-    const res = await accept(claimId, p.org_slug, code);
-    expect(res.status).toBe(403);
-    expect(((await res.json()) as { code: string }).code).toBe("code_expired");
-    expect(await unspent(p.org_id, claimId)).toBe(true);
-    expect(await userExists(p.user_id)).toBe(true);
-  });
-
-  it("refuses to hand the org over when no code can reach the account", async () => {
-    const p = await provision();
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-
-    // The send fails at the channel: the code it stored stops working.
-    workerDown = true;
-    expect((await askCode(claimId, p.org_slug)).status).toBe(502);
-    const discarded = await database.db
-      .selectFrom("channel_account_takeover_codes")
-      .select("expires_at")
-      .executeTakeFirstOrThrow();
-    expect(new Date(discarded.expires_at).getTime()).toBeLessThanOrEqual(
-      Date.now(),
-    );
-
-    // No source connection on this deployment: no code, no takeover.
-    delete process.env[DM_SOURCE_CONNECTION_ENV];
-    const looked = await look(claimId, p.org_slug);
-    expect(await looked.json()).toMatchObject({
-      takeover: true,
-      delivery: false,
-    });
-    expect((await askCode(claimId, p.org_slug)).status).toBe(503);
-    expect(sent).toEqual([]);
-    expect(await unspent(p.org_id, claimId)).toBe(true);
-    expect(await userExists(p.user_id)).toBe(true);
-  });
-
-  it("limits how often codes are sent for a link", async () => {
-    const p = await provision();
-    const claimId = await openClaim(p.org_id);
-    signedIn = FOUNDER;
-    const rewind = () =>
-      database.db
-        .updateTable("channel_account_takeover_codes")
-        .set({ sent_at: new Date(Date.now() - 60_000) })
-        .execute();
-
-    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
-    // Right after one was sent.
-    expect((await askCode(claimId, p.org_slug)).status).toBe(429);
-    await rewind();
-    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
-    await rewind();
-    expect((await askCode(claimId, p.org_slug)).status).toBe(200);
-    await rewind();
-    // Three per person and link.
-    expect((await askCode(claimId, p.org_slug)).status).toBe(429);
-    expect(sent).toHaveLength(3);
-    // A new code replaces the last one.
-    const code = lastCode();
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
-  });
-
   it("can't be spent twice, and a later link no longer hands the org over", async () => {
     const p = await provision();
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(409);
 
     // The account is the founder's now: someone else's fresh link is refused.
     const next = await openClaim(p.org_id);
@@ -1599,7 +1426,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     expect(await (await look(next, p.org_slug)).json()).toEqual({
       takeover: false,
     });
-    expect((await askCode(next, p.org_slug)).status).toBe(403);
+    expect((await accept(next, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, next)).toBe(true);
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
@@ -1612,12 +1439,12 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
     // Another org in the URL: the claim isn't found there.
-    expect((await askCode(claimId, "org_example")).status).toBe(409);
+    expect((await accept(claimId, "org_example")).status).toBe(409);
     expect(await unspent(p.org_id, claimId)).toBe(true);
 
     // A claim opened in another org doesn't reach the provisioned one.
     const elsewhere = await openClaim("org_example");
-    expect((await askCode(elsewhere, "org_example")).status).toBe(403);
+    expect((await accept(elsewhere, "org_example")).status).toBe(403);
     expect(await unspent("org_example", elsewhere)).toBe(true);
     expect(await membersOf("org_example")).toEqual([]);
     expect(await userExists(p.user_id)).toBe(true);
@@ -1637,8 +1464,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       .execute();
     const claimId = await openClaim("org_example");
     signedIn = FOUNDER;
-    expect((await askCode(claimId, "org_example")).status).toBe(403);
-    expect((await accept(claimId, "org_example", "123456")).status).toBe(403);
+    expect((await accept(claimId, "org_example")).status).toBe(403);
     expect(await unspent("org_example", claimId)).toBe(true);
     expect(await membersOf("org_example")).toEqual([]);
     expect(await accounts.get(ACCOUNT)).toMatchObject({ userId: STRANGER });
@@ -1654,9 +1480,8 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       takeover: true,
       refused: "This channel account belongs to another email.",
     });
-    expect((await askCode(bound, p.org_slug)).status).toBe(403);
-    expect((await askCode(bound, p.org_slug, false)).status).toBe(401);
-    expect((await accept(bound, p.org_slug, "123456", false)).status).toBe(401);
+    expect((await accept(bound, p.org_slug)).status).toBe(403);
+    expect((await accept(bound, p.org_slug, false)).status).toBe(401);
     expect(await unspent(p.org_id, bound)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
     expect(sent).toEqual([]);
@@ -1668,8 +1493,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     signedIn = FOUNDER;
     impersonatedBy = STRANGER;
     expect((await look(claimId, p.org_slug)).status).toBe(403);
-    expect((await askCode(claimId, p.org_slug)).status).toBe(403);
-    expect((await accept(claimId, p.org_slug, "123456")).status).toBe(403);
+    expect((await accept(claimId, p.org_slug)).status).toBe(403);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(sent).toEqual([]);
   });
@@ -1678,14 +1502,12 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const p = await provision();
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
     await database.db
       .updateTable("organization")
       .set({ metadata: JSON.stringify({ archived: true }) })
       .where("id", "=", p.org_id)
       .execute();
-    expect((await askCode(claimId, p.org_slug)).status).toBe(409);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
+    expect((await accept(claimId, p.org_slug)).status).toBe(409);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
   });
@@ -1695,7 +1517,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
     const form = await app.fetch(
-      new Request(claimUrl(claimId, "/code"), {
+      new Request(claimUrl(claimId, "/accept"), {
         method: "POST",
         headers: {
           "content-type": "text/plain",
@@ -1706,7 +1528,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     );
     expect(form.status).toBe(415);
     const crossSite = await app.fetch(
-      new Request(claimUrl(claimId, "/code"), {
+      new Request(claimUrl(claimId, "/accept"), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1717,7 +1539,8 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       }),
     );
     expect(crossSite.status).toBe(403);
-    expect(sent).toEqual([]);
+    expect(await unspent(p.org_id, claimId)).toBe(true);
+    expect(await userExists(p.user_id)).toBe(true);
   });
 
   it("stops, changing nothing, when the provisional user is a member elsewhere", async () => {
@@ -1725,9 +1548,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     await addMember(p.user_id, "org_example", "user");
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    const res = await accept(claimId, p.org_slug, code);
+    const res = await accept(claimId, p.org_slug);
     expect(res.status).toBe(409);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
@@ -1748,9 +1569,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     `.execute(database.db);
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(409);
+    expect((await accept(claimId, p.org_slug)).status).toBe(409);
     expect(await unspent(p.org_id, claimId)).toBe(true);
     expect(await userExists(p.user_id)).toBe(true);
     const other = await database.db
@@ -1772,9 +1591,7 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     }
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },
@@ -1795,29 +1612,26 @@ describe("a connect link for an org Studio provisioned for a channel account", (
     `.execute(database.db);
     const claimId = await openClaim(p.org_id);
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
     const { rows } = await sql<{ id: string }>`
       SELECT id FROM apikey WHERE id = 'key_unbound'
     `.execute(database.db);
     expect(rows).toEqual([]);
   });
 
-  it("doesn't hand the org over through CHANNEL_ACCOUNT_CONNECT's path, but does to a member with the code", async () => {
+  it("doesn't hand the org over through CHANNEL_ACCOUNT_CONNECT's path, but does to a member from the page", async () => {
     const p = await provision();
     await addMember(FOUNDER, p.org_id, "user");
     const claimId = await openClaim(p.org_id);
 
-    // The tool's path spends with no code: refused, nothing spent.
+    // The tool's path doesn't ask for the org: refused, nothing spent.
     await expect(
       accounts.connect(p.org_id, claimId, FOUNDER),
-    ).rejects.toBeInstanceOf(ChannelClaimNeedsCodeError);
+    ).rejects.toBeInstanceOf(ChannelClaimHandsOverError);
     expect(await unspent(p.org_id, claimId)).toBe(true);
 
     signedIn = FOUNDER;
-    const code = await receiveCode(claimId, p.org_slug);
-    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
+    expect((await accept(claimId, p.org_slug)).status).toBe(200);
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
       { userId: FOUNDER, role: "owner" },

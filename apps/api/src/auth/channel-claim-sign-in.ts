@@ -7,10 +7,9 @@
  * works once, before it expires, and a forwarded or replayed one doesn't.
  *
  * The session replaces whatever session the browser had, and the account is
- * never linked to that other person: with no proof from them, someone
- * tricked into following another account's link would hand that account
- * their identity. Joining a number to an existing account stays with the
- * takeover code (`/api/_me/channel-claims`).
+ * never linked to that other person: someone who followed another account's
+ * link didn't ask for it. Joining a number to an existing account has a page
+ * and a button of its own, which say so (`/api/_me/channel-claims`).
  *
  * This is the only way a provisional user signs in: the session hook in
  * `index.ts` refuses its sessions made anywhere else. Signed in, it can't
