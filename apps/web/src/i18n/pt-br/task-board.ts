@@ -95,6 +95,9 @@ export const taskBoard = {
   "taskBoard.epics.newEpicTitle": "Épico sem título",
   "taskBoard.epics.empty":
     "Nenhum épico ainda. Um épico agrupa os cards que trabalham por um mesmo objetivo.",
+  "taskBoard.epics.noneMatch": "Nenhum épico corresponde a este filtro.",
+  "taskBoard.epics.epicCountOne": "1 épico",
+  "taskBoard.epics.epicCountMany": "{count} épicos",
   "taskBoard.epics.epicBadge": "Épico",
   "taskBoard.epics.parentLabel": "Item pai",
   "taskBoard.epics.addParent": "Adicionar a um épico",

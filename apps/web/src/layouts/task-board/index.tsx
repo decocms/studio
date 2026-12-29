@@ -198,6 +198,8 @@ import { track } from "@/lib/posthog-client";
 import { useStudioTools } from "@/lib/studio-tools";
 import {
   EMPTY_FILTERS,
+  epicFilters,
+  listedEpics,
   resolveSprintFilter,
   taskMatchesFilters,
   type TaskFilters,
@@ -1206,6 +1208,22 @@ function TaskBoardBody() {
   /** Counted against the org's cards there, so another project's choice
    *  reads its own count rather than this board's zero. */
   const filterCountItems = scopeId ? orgItems : items;
+  /** What the filter button and the chips work on. A project picked on the
+   *  Epics tab leaves the board's other filters as they are. */
+  const filterControls =
+    layout === "epics"
+      ? {
+          epics: true,
+          filters: epicFilters(shownFilters),
+          items: filterCountItems.filter((item) => item.isEpic),
+          onChange: (next: TaskFilters) =>
+            handleFiltersChange({ ...filters, projects: next.projects }),
+        }
+      : {
+          filters: shownFilters,
+          items: filterCountItems,
+          onChange: handleFiltersChange,
+        };
   // Create only: an existing card is addressed by its path, not by state.
   const [dialogOpen, setDialogOpen] = useState(false);
   // Status a newly-created task should start in (set by a lane's "+"); null for
@@ -1578,32 +1596,34 @@ function TaskBoardBody() {
           <Page.Actions
             secondary={
               <>
-                {/* Epics lists every epic; the board's filters don't apply to it. */}
-                {items.length > 0 && layout !== "epics" && (
+                {items.length > 0 && (
                   <>
                     {/* No width swap: these three are ~100px together, so there
                       is no panel narrow enough to be worth trading them for a
                       drawer of the chip pickers they replaced. */}
                     <div className="flex items-center gap-2">
-                      <SearchToggle
-                        value={filters.search}
-                        onChange={(search) =>
-                          handleFiltersChange({ ...filters, search })
-                        }
-                        label={t("taskBoard.taskFilters.searchLabel")}
-                        placeholder={t(
-                          "taskBoard.taskFilters.searchPlaceholder",
-                        )}
-                        clearLabel={t("taskBoard.taskFilters.searchClearLabel")}
-                      />
+                      {/* Epics follow the project alone, so not the search. */}
+                      {layout !== "epics" && (
+                        <SearchToggle
+                          value={filters.search}
+                          onChange={(search) =>
+                            handleFiltersChange({ ...filters, search })
+                          }
+                          label={t("taskBoard.taskFilters.searchLabel")}
+                          placeholder={t(
+                            "taskBoard.taskFilters.searchPlaceholder",
+                          )}
+                          clearLabel={t(
+                            "taskBoard.taskFilters.searchClearLabel",
+                          )}
+                        />
+                      )}
                       <TaskFilterButton
-                        filters={shownFilters}
-                        items={filterCountItems}
+                        {...filterControls}
                         members={members}
                         tags={orgTags}
                         sprints={sprints}
                         index={projectIndex}
-                        onChange={handleFiltersChange}
                         onManageSprints={() => setManagingSprints(true)}
                       />
                       {/* A phone's header fits search, filter and settings; view tuning stays on wider screens. */}
@@ -1666,13 +1686,11 @@ function TaskBoardBody() {
         <TaskBoardAdminBanner />
       </div>
       <AppliedFiltersBar
-        filters={shownFilters}
-        items={filterCountItems}
+        {...filterControls}
         members={members}
         tags={orgTags}
         sprints={sprints}
         index={projectIndex}
-        onChange={handleFiltersChange}
         view={layout === "list" ? { grouping, sorting } : undefined}
       />
 
@@ -1680,6 +1698,15 @@ function TaskBoardBody() {
         <div className="mx-auto w-full max-w-[1680px] px-4 pt-6 sm:px-8">
           <div className="surface px-4 py-12 text-center text-sm text-muted-foreground">
             {t("taskBoard.taskBoard.noTasksYet")}
+          </div>
+        </div>
+      ) : layout === "epics" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-16 px-4 pt-6 sm:px-8">
+          <div className="mx-auto w-full max-w-[960px]">
+            <EpicsView
+              epics={listedEpics(items, filters, projectIndex)}
+              narrowed={firstPicked !== undefined}
+            />
           </div>
         </div>
       ) : visibleItems.length === 0 ? (
@@ -1713,12 +1740,6 @@ function TaskBoardBody() {
           }
           onOpen={openTask}
         />
-      ) : layout === "epics" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-16 px-4 pt-6 sm:px-8">
-          <div className="mx-auto w-full max-w-[960px]">
-            <EpicsView />
-          </div>
-        </div>
       ) : layout === "board" ? (
         <Lanes
           visible={!openItem}

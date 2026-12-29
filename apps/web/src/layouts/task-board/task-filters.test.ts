@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   BACKLOG_SPRINT_FILTER,
+  epicFilters,
+  listedEpics,
   matchesTaskKey,
   resolveSprintFilter,
   taskMatchesFilters,
   EMPTY_FILTERS,
+  type TaskFilters,
 } from "./task-filters-core";
 import { buildProjectIndex, NO_PROJECT_FILTER } from "@/lib/project-index";
 import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
@@ -431,6 +434,67 @@ describe("taskMatchesFilters — sprint", () => {
   test("no sprint filter keeps every card", () => {
     expect(taskMatchesFilters(inSprint, EMPTY_FILTERS, INDEX)).toBe(true);
     expect(taskMatchesFilters(inBacklog, EMPTY_FILTERS, INDEX)).toBe(true);
+  });
+});
+
+describe("listedEpics", () => {
+  const SHOP = {
+    ...SITE,
+    id: "vir_shop",
+    title: "Acme Shop",
+    metadata: {
+      repository: {
+        url: "https://github.com/acme/shop",
+        owner: "acme",
+        name: "shop",
+      },
+    },
+  } as unknown as VirtualMCPEntity;
+  const index = buildProjectIndex([SITE, SHOP]);
+  const items = [
+    item({ id: "site-epic", isEpic: true, virtualMcpId: SITE.id }),
+    item({ id: "shop-epic", isEpic: true, virtualMcpId: SHOP.id }),
+    item({ id: "loose-epic", isEpic: true }),
+    item({ id: "site-card", virtualMcpId: SITE.id, parentId: "shop-epic" }),
+  ];
+  const listed = (filters: Partial<TaskFilters>) =>
+    listedEpics(items, { ...EMPTY_FILTERS, ...filters }, index).map(
+      (epic) => epic.id,
+    );
+
+  test("with no project picked, lists every epic and no other card", () => {
+    expect(listed({})).toEqual(["site-epic", "shop-epic", "loose-epic"]);
+  });
+
+  test("a project lists its own epics, not one that only has its cards", () => {
+    expect(listed({ projects: [SITE.id] })).toEqual(["site-epic"]);
+  });
+
+  test("several projects list the epics of each", () => {
+    expect(listed({ projects: [SITE.id, SHOP.id] })).toEqual([
+      "site-epic",
+      "shop-epic",
+    ]);
+  });
+
+  test("'no project' lists the epics that name none", () => {
+    expect(listed({ projects: [NO_PROJECT_FILTER] })).toEqual(["loose-epic"]);
+  });
+
+  test("the board's other filters hide no epic", () => {
+    const others: Omit<TaskFilters, "projects"> = {
+      assignee: "user-2",
+      priority: "urgent",
+      due: "overdue",
+      tags: ["tag-1"],
+      sprint: "sprint-1",
+      search: "nothing says this",
+    };
+    expect(listed(others)).toHaveLength(3);
+    expect(epicFilters({ ...others, projects: [SITE.id] })).toEqual({
+      ...EMPTY_FILTERS,
+      projects: [SITE.id],
+    });
   });
 });
 
