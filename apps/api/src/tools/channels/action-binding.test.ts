@@ -330,24 +330,24 @@ describe("bindAction", () => {
     }
   });
 
-  test("sends to a Cloud API number's customer chat on that number's connection", () => {
+  test("sends to a Cloud API number's customer chat on that number's connection, also in a template", () => {
     for (const share of [false, true]) {
-      expect(
-        bindAction(
+      for (const args of [{ text: "hi" }, { text: "hi", template: "t" }]) {
+        const chat = "5500000000000@s.whatsapp.net";
+        const bound = bindAction(
           "whatsapp",
           "send_message",
-          { group_jid: "5500000000000@s.whatsapp.net", text: "hi" },
+          { group_jid: chat, ...args },
           ACCOUNT,
           { share, kind: "cloud" },
-        ),
-      ).toMatchObject({
-        conversationId: "5500000000000@s.whatsapp.net",
-        arguments: {
-          group_jid: "5500000000000@s.whatsapp.net",
-          text: "hi",
+        );
+        expect(bound.conversationId).toBe(chat);
+        expect(bound.arguments).toEqual({
+          group_jid: chat,
+          ...args,
           bot: ACCOUNT,
-        },
-      });
+        });
+      }
     }
     for (const group_jid of ["lid@lid", "+55 11@s.whatsapp.net"]) {
       expect(() =>
@@ -1055,6 +1055,10 @@ describe("shareSendResult", () => {
     ).toEqual({ id: 7, status: "queued", eta_seconds: 12 });
     expect(shareSendResult({ ok: true, bot: "account-1" })).toEqual({
       ok: true,
+    });
+    expect(shareSendResult({ status: "sent", clipped: true })).toEqual({
+      status: "sent",
+      clipped: true,
     });
     expect(
       shareSendResult({ invitee: "5521999999999", invites_left: 2 }),
