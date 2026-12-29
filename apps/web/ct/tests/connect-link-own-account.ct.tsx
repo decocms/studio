@@ -21,8 +21,12 @@ const NUMBER = {
   organization: { slug: "acme", name: "Acme" },
 };
 
-async function serve(page: Page, person: "signed out" | "signed in") {
+async function serve(
+  page: Page,
+  person: "signed out" | "signed in" | "another number",
+) {
   const now = "2026-12-01T00:00:00.000Z";
+  let signedOut = person === "signed out";
   // Last registered wins, so the catch-alls go first.
   await page.route("**/api/**", (route) =>
     route.fulfill({ status: 404, json: { error: "not stubbed" } }),
@@ -30,28 +34,34 @@ async function serve(page: Page, person: "signed out" | "signed in") {
   await page.route("**/api/auth/**", (route) => route.fulfill({ json: null }));
   await page.route("**/api/auth/get-session", (route) =>
     route.fulfill({
-      json:
-        person === "signed out"
-          ? null
-          : {
-              session: {
-                id: "ses_1",
-                userId: "user_1",
-                expiresAt: "2099-01-01T00:00:00.000Z",
-                createdAt: now,
-                updatedAt: now,
-              },
-              user: {
-                id: "user_1",
-                email: "ana@example.com",
-                emailVerified: true,
-                name: "Ana",
-                createdAt: now,
-                updatedAt: now,
-              },
+      json: signedOut
+        ? null
+        : {
+            session: {
+              id: "ses_1",
+              userId: "user_1",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+              createdAt: now,
+              updatedAt: now,
             },
+            user: {
+              id: "user_1",
+              email:
+                person === "another number"
+                  ? "whatsapp.5521900005678@channels.deco.bot"
+                  : "ana@example.com",
+              emailVerified: true,
+              name: "Ana",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
     }),
   );
+  await page.route("**/api/auth/sign-out", (route) => {
+    signedOut = true;
+    return route.fulfill({ json: { success: true } });
+  });
   await page.route(
     (url) => url.pathname === `${CLAIM}/sign-in`,
     (route) =>
@@ -89,6 +99,22 @@ test("signed out, the link also offers to sign in with the person's own account"
   await expect(page.getByText(BACK, { exact: true })).toBeVisible();
 });
 
+test("signed in as another number, the same choice signs that number out first", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, "another number");
+  await mount(<ConnectLinkHarness href={LINK} />);
+
+  await expect(
+    page.getByText("This signs you out of +55 ••• 5678."),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Sign in with my Studio account" })
+    .click();
+  await expect(page.getByText(BACK, { exact: true })).toBeVisible();
+});
+
 test("back from that login, the code screen opens by itself", async ({
   mount,
   page,
@@ -101,6 +127,24 @@ test("back from that login, the code screen opens by itself", async ({
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Send a code to +55 ••• 1234" }),
+  ).toBeVisible();
+});
+
+test("when Studio can't send that code, the link's other way in is one step back", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, "signed in");
+  await page.route(
+    (url) => url.pathname === CLAIM,
+    (route) =>
+      route.fulfill({ json: { takeover: true, delivery: false, ...NUMBER } }),
+  );
+  await mount(<ConnectLinkHarness href={BACK} />);
+
+  await page.getByRole("button", { name: "Go back" }).click();
+  await expect(
+    page.getByRole("button", { name: "Continue as +55 ••• 1234" }),
   ).toBeVisible();
 });
 

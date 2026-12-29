@@ -13,8 +13,8 @@
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, Navigate, useNavigate, useSearch } from "@tanstack/react-router";
-import { type ReactNode, useState } from "react";
+import { Link, Navigate, useSearch } from "@tanstack/react-router";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { ConnectScreen } from "@/components/connect-screen";
 import { IntegrationIcon } from "@/components/integration-icon";
 import { useT } from "@/i18n/use-t.ts";
@@ -22,6 +22,7 @@ import { activeOrganizationQueryOptions } from "@/lib/active-organization";
 import { authClient } from "@/lib/auth-client";
 import { channelName } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
+import { clearPersistedQueryCache } from "@/lib/query-persist";
 import { callStudioTool, StudioToolError } from "@/lib/studio-tools";
 import { ProjectContextProvider } from "@/sdk";
 import { ChannelTakeoverScreen, useChannelTakeover } from "./channel-takeover";
@@ -130,7 +131,7 @@ export interface LinkApp {
  * the link's page again, without the spent claim, so the person sees who
  * they are now before connecting anything. A person signed in can link the
  * account to themselves instead, with a code (`onLinkToMe`); one signed out
- * goes through the login first and comes back to that code.
+ * goes through the login first and comes back to that code (`onSignInOwn`).
  */
 function ClaimSignInScreen({
   org,
@@ -140,6 +141,7 @@ function ClaimSignInScreen({
   next,
   onSignedIn,
   onLinkToMe,
+  onSignInOwn,
 }: {
   org: string;
   claim: string;
@@ -148,22 +150,13 @@ function ClaimSignInScreen({
   next: string;
   onSignedIn?: () => Promise<boolean>;
   onLinkToMe?: () => void;
+  onSignInOwn: () => void;
 }) {
   const t = useT();
   const email = authClient.useSession().data?.user.email;
-  const navigate = useNavigate();
+  // Signed out, or in as another number: no account of their own here yet.
+  const hasOwnAccount = !!email && !provisionalAccount(email);
   const name = info.connection?.title ?? app?.name;
-  // The login, which comes back here with the code screen open (`takeover`,
-  // no secret). A button, not a link: an address in the page is recorded by
-  // session replay, and this one holds the claim, which signs in by itself.
-  const signInOwn = () => {
-    const link = new URL(next, window.location.origin);
-    link.searchParams.set("takeover", "true");
-    void navigate({
-      to: "/login",
-      search: { next: link.pathname + link.search },
-    });
-  };
   const signIn = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/auth/channel-claim/sign-in", {
@@ -211,7 +204,9 @@ function ClaimSignInScreen({
         signIn.error
           ? t("common.connectLink.failed", { error: signIn.error.message })
           : email
-            ? t("common.connectLink.signInReplaces", { email })
+            ? t("common.connectLink.signInReplaces", {
+                email: provisionalAccount(email) ?? email,
+              })
             : t("common.connectLink.signInOwnNote", {
                 channel: channelName(info.channel),
               })
@@ -231,7 +226,7 @@ function ClaimSignInScreen({
         {signIn.isPending && <Spinner className="size-4" />}
         {t("common.connectLink.signInTitle", { account: info.account })}
       </Button>
-      {email && !provisionalAccount(email) && onLinkToMe && (
+      {hasOwnAccount && onLinkToMe && (
         <Button
           size="lg"
           variant="outline"
@@ -241,18 +236,32 @@ function ClaimSignInScreen({
           {t("common.connectLink.linkToMe", { email })}
         </Button>
       )}
-      {!email && (
+      {!hasOwnAccount && (
         <Button
           size="lg"
           variant="outline"
           disabled={signIn.isPending}
-          onClick={signInOwn}
+          onClick={onSignInOwn}
         >
           {t("common.connectLink.signInOwn")}
         </Button>
       )}
     </ConnectScreen>
   );
+}
+
+/**
+ * Goes on with a Studio account of one's own, for a page that acts as a
+ * number's user (`SignedInAsNote`); null when the link can't lead to one.
+ */
+const SignInOwnContext = createContext<(() => void) | null>(null);
+
+/** The link as the login returns to it: `takeover`, no secret, opens the
+ *  code screen. */
+function withCodeScreen(next: string): string {
+  const link = new URL(next, window.location.origin);
+  link.searchParams.set("takeover", "true");
+  return link.pathname + link.search;
 }
 
 /**
@@ -296,7 +305,27 @@ export function ConnectOrgGate({
   const takeover = useChannelTakeover(org, claim);
   const search = useSearch({ strict: false }) as { takeover?: boolean };
   const [linkToMe, setLinkToMe] = useState(search.takeover === true);
+  const [signingInOwn, setSigningInOwn] = useState(false);
+  const signInOwn = async () => {
+    setSigningInOwn(true);
+    if (!session.data) return;
+    // In as a number's user: out first, since the login sends anyone who is
+    // signed in straight back. The org is kept as that user sees it.
+    clearPersistedQueryCache();
+    const { error } = await authClient.signOut();
+    if (error) return setSigningInOwn(false);
+    queryClient.removeQueries({ queryKey: KEYS.activeOrganization(org) });
+  };
 
+  if (signingInOwn) {
+    // Not a link to press: session replay records the addresses in a page,
+    // and this one holds the claim, which signs in by itself.
+    return session.isPending || session.data ? (
+      <CenteredSpinner />
+    ) : (
+      <Navigate to="/login" search={{ next: withCodeScreen(next) }} />
+    );
+  }
   if (
     session.isPending ||
     (claim && (claimSignIn.isPending || takeover.isLoading))
@@ -312,6 +341,7 @@ export function ConnectOrgGate({
         org={org}
         claimId={claim}
         takeover={takeover.data}
+        onBack={takeoverOnly ? undefined : () => setLinkToMe(false)}
         onDone={async () => {
           await queryClient.refetchQueries({
             queryKey: KEYS.activeOrganization(org),
@@ -340,6 +370,7 @@ export function ConnectOrgGate({
         next={next}
         onSignedIn={onSignedIn}
         onLinkToMe={canTakeOver ? () => setLinkToMe(true) : undefined}
+        onSignInOwn={signInOwn}
       />
     );
   }
@@ -361,25 +392,31 @@ export function ConnectOrgGate({
       !!claim && claimSignIn.data?.signIn === false && !!claimSignIn.data.spent;
     return <LinkUnavailable notMember={!expired} expired={expired} />;
   }
+  // Already in as the number, by an earlier link: this one's claim, while
+  // nobody spent it, can still give the org to an account of their own.
+  const claimIsLive =
+    claimSignIn.data?.signIn === false && !claimSignIn.data.spent;
 
   return (
-    <ProjectContextProvider
-      org={{
-        id: data.id,
-        name: data.name,
-        slug: data.slug,
-        logo: data.logo ?? null,
-      }}
-      project={{
-        id: data.id,
-        organizationId: data.id,
-        slug: "_org",
-        name: data.name,
-        ui: null,
-      }}
-    >
-      {children}
-    </ProjectContextProvider>
+    <SignInOwnContext value={claimIsLive ? signInOwn : null}>
+      <ProjectContextProvider
+        org={{
+          id: data.id,
+          name: data.name,
+          slug: data.slug,
+          logo: data.logo ?? null,
+        }}
+        project={{
+          id: data.id,
+          organizationId: data.id,
+          slug: "_org",
+          name: data.name,
+          ui: null,
+        }}
+      >
+        {children}
+      </ProjectContextProvider>
+    </SignInOwnContext>
   );
 }
 
@@ -428,15 +465,29 @@ export function provisionalAccount(email: string | null): string | null {
   return id.length <= 4 ? "•••" : `${id.slice(0, 2)}•••${id.slice(-2)}`;
 }
 
-/** Who the page acts as: a provisional user by its account, not its address. */
+/**
+ * Who the page acts as: a provisional user by its account, not its address,
+ * with the way to an account of the person's own, when the link has one.
+ */
 export function SignedInAsNote({ email }: { email: string | null }) {
   const t = useT();
+  const signInOwn = useContext(SignInOwnContext);
   const account = provisionalAccount(email);
   if (!account) return null;
   return (
-    <p className="text-sm text-muted-foreground">
-      {t("common.connectLink.signedInAs", { account })}
-    </p>
+    <div className="flex flex-col items-center gap-1 text-sm text-muted-foreground">
+      <p>{t("common.connectLink.signedInAs", { account })}</p>
+      {signInOwn && (
+        <Button
+          size="sm"
+          variant="link"
+          className="underline underline-offset-4"
+          onClick={signInOwn}
+        >
+          {t("common.connectLink.signInOwn")}
+        </Button>
+      )}
+    </div>
   );
 }
 

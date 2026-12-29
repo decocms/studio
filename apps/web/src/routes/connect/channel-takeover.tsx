@@ -99,11 +99,14 @@ export function ChannelTakeoverScreen({
   org,
   claimId,
   takeover,
+  onBack,
   onDone,
 }: {
   org: string;
   claimId: string;
   takeover: Extract<ChannelTakeover, { takeover: true }>;
+  /** To the link's other ways in, for a person who can't take the org. */
+  onBack?: () => void;
   /** The org is the person's now; `returnUrl` is the channels service's page. */
   onDone: (accepted: { returnUrl: string }) => Promise<void>;
 }) {
@@ -157,7 +160,13 @@ export function ChannelTakeoverScreen({
         title={t("common.channelTakeover.title", names)}
         who={email}
         footer={blocked}
-      />
+      >
+        {onBack && (
+          <Button variant="outline" onClick={onBack}>
+            {t("common.goBack")}
+          </Button>
+        )}
+      </ConnectScreen>
     );
   }
 
