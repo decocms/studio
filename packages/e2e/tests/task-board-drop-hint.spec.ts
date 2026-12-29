@@ -20,6 +20,9 @@ interface TaskBoardItem {
 
 /** Pick up `source` and hold it over `target` without dropping. */
 async function holdOver(page: Page, source: Locator, target: Locator) {
+  // An earlier drag past the right edge leaves the board scrolled and its cards
+  // sliding back. This waits for the card to stop and brings it into view.
+  await source.scrollIntoViewIfNeeded();
   const from = await source.boundingBox();
   const to = await target.boundingBox();
   if (!from || !to) throw new Error("holdOver: element not visible");
@@ -119,11 +122,8 @@ test.describe("task board drop hint", () => {
     // A person's card is never taken over, nor one of a project that turned
     // the agent's own pickup off.
     for (const title of ["Someone owns this", "Only recorded here"]) {
-      await holdOver(
-        page,
-        page.locator(`button:has-text("${title}")`),
-        inProgress,
-      );
+      const card = page.locator(`button:has-text("${title}")`);
+      await holdOver(page, card, inProgress);
       await expect(inProgress).toHaveAttribute("data-drop-target", "true");
       await expect(hint).toHaveCount(0);
       await page.keyboard.press("Escape");
