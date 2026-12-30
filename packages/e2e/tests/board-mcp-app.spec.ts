@@ -28,6 +28,13 @@ async function newBoard(playwright: PlaywrightWorkerArgs["playwright"]) {
   return {
     orgSlug,
     call,
+    newProject: async (title: string) => {
+      const { item } = await call<{ item: { id: string } }>(
+        "COLLECTION_VIRTUAL_MCP_CREATE",
+        { data: { title, connections: [] } },
+      );
+      return item.id;
+    },
     find: async (title: string) => {
       const { items } = await call<{ items: Card[] }>(
         "TASK_BOARD_ITEM_LIST",
@@ -70,7 +77,11 @@ test.describe("the task board in an MCP host", () => {
     const image = `/api/${board.orgSlug}/fs/home/read?path=shot.png`;
     await board.call("TASK_BOARD_ITEM_CREATE", {
       title: "Fix the checkout",
-      description: `See [the guide](https://example.com/guide).\n\n![shot.png](${image})`,
+      description: [
+        "See [the guide](https://example.com/guide).",
+        "Don't [click here](javascript:document.body.id='ran').",
+        `![shot.png](${image})`,
+      ].join("\n\n"),
     });
 
     const { app, opened, close } = await board.open(page);
@@ -103,14 +114,18 @@ test.describe("the task board in an MCP host", () => {
     });
     // An image needs Studio's session: it is a link, not a broken picture.
     await expect(description.locator("img")).toHaveCount(0);
+    await description.getByText("click here").click();
     await description.getByRole("link", { name: "shot.png" }).click();
     await description.getByRole("link", { name: "the guide" }).click();
     await expect
       .poll(() => opened)
       .toEqual([`${getE2EAppOrigin()}${image}`, "https://example.com/guide"]);
+    await expect(app.locator("#ran")).toHaveCount(0);
 
     const composer = app.getByTestId("new-comment-composer");
-    await composer.click();
+    const comment = composer.locator('[contenteditable="true"]');
+    await comment.click();
+    await expect(comment).toBeFocused();
     await page.keyboard.type("Looking at it", { delay: 15 });
     await composer.getByRole("button", { name: "Send" }).click();
     const { id } = (await board.find("Fix the checkout")) as Card;
@@ -134,17 +149,14 @@ test.describe("the task board in an MCP host", () => {
     playwright,
   }) => {
     const board = await newBoard(playwright);
-    const { item: project } = await board.call<{ item: { id: string } }>(
-      "COLLECTION_VIRTUAL_MCP_CREATE",
-      { data: { title: "Storefront", connections: [] } },
-    );
+    const project = await board.newProject("Storefront");
     await board.call("TASK_BOARD_ITEM_CREATE", { title: "Unfiled work" });
     await board.call("TASK_BOARD_ITEM_CREATE", {
       title: "Store work",
-      virtualMcpId: project.id,
+      virtualMcpId: project,
     });
 
-    const { app, close } = await board.open(page, `/${project.id}`);
+    const { app, close } = await board.open(page, `/${project}`);
     await expect(app.locator('button:has-text("Store work")')).toBeVisible({
       timeout: 30_000,
     });
@@ -159,7 +171,63 @@ test.describe("the task board in an MCP host", () => {
       .poll(async () => (await board.find("New store work"))?.virtualMcpId, {
         timeout: 20_000,
       })
-      .toBe(project.id);
+      .toBe(project);
+    await close();
+  });
+
+  test("keeps what people wrote when a call fails", async ({
+    page,
+    playwright,
+  }) => {
+    const board = await newBoard(playwright);
+    const store = await board.newProject("Storefront");
+    const blog = await board.newProject("Blog");
+    const { app, failNext, close } = await board.open(
+      page,
+      `/${blog},${store}`,
+    );
+    // The page spaces its calls out once it has made a few.
+    const soon = { timeout: 20_000 };
+    const dialog = app.getByRole("dialog");
+    const create = async (title: string) => {
+      await app.getByRole("button", { name: "New task", exact: true }).click();
+      // The address's first project.
+      await expect(dialog.getByRole("button", { name: "Blog" })).toBeVisible();
+      await dialog.getByPlaceholder("Task title...").fill(title);
+      await dialog.getByRole("button", { name: "Create task" }).click();
+    };
+    const card = app.locator('button:has-text("Write a post")');
+
+    failNext("TASK_BOARD_APP_WRITE");
+    await create("Write a post");
+    await expect(
+      app.getByText("Couldn't do that. Please try again."),
+    ).toBeVisible();
+    await expect(dialog.getByPlaceholder("Task title...")).toHaveValue(
+      "Write a post",
+    );
+    await dialog.getByRole("button", { name: "Create task" }).click();
+    await expect(card).toBeVisible(soon);
+    const { id, virtualMcpId } = (await board.find("Write a post")) as Card;
+    expect(virtualMcpId).toBe(blog);
+
+    await card.click();
+    await expect(app.getByTestId("new-comment-composer")).toBeVisible(soon);
+    await page.keyboard.press("Escape");
+    await board.call("TASK_BOARD_ITEM_UPDATE", { id, description: "Newer" });
+    // Reads the board again, and with it that the card changed.
+    await create("Another post");
+    await expect(app.locator('button:has-text("Another post")')).toBeVisible(
+      soon,
+    );
+    // A read is tried twice.
+    failNext("TASK_BOARD_APP_READ", 2);
+    await card.click();
+    await app.getByRole("button", { name: "Try again" }).click(soon);
+    await expect(app.getByTestId("task-description")).toContainText(
+      "Newer",
+      soon,
+    );
     await close();
   });
 });

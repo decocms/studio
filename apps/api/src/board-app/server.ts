@@ -13,11 +13,17 @@ import {
   type RegistrableTool,
 } from "@/tools/management-registration";
 import pkg from "../../package.json" with { type: "json" };
-import { BOARD_PAGE_URI, TASK_BOARD_APP_CALL, TASK_BOARD_OPEN } from "./tools";
+import {
+  BOARD_PAGE_URI,
+  TASK_BOARD_APP_READ,
+  TASK_BOARD_APP_WRITE,
+  TASK_BOARD_OPEN,
+} from "./tools";
 
 const TOOLS = [
   TASK_BOARD_OPEN,
-  TASK_BOARD_APP_CALL,
+  TASK_BOARD_APP_READ,
+  TASK_BOARD_APP_WRITE,
 ] as unknown as RegistrableTool[];
 
 const PAGE_MIME_TYPE = "text/html;profile=mcp-app";

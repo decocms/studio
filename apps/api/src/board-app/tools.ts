@@ -1,26 +1,51 @@
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { mapBounded } from "@decocms/shared/std";
 import {
-  BOARD_APP_CALL_TOOL,
   BOARD_APP_MAX_CALLS,
   BOARD_APP_OPEN_TOOL,
-  type BoardAppAnswers,
+  BOARD_APP_READ_TOOL,
+  BOARD_APP_READS,
+  BOARD_APP_WRITE_TOOL,
+  BOARD_APP_WRITES,
+  type BoardAppSession,
 } from "@decocms/shared/task-board-app";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireAuth, requireOrganization } from "@/core/studio-context";
-import { runBoardCall } from "./calls";
+import { runBoardCalls } from "./calls";
 import { readBoardSession } from "./session";
 
 export const BOARD_PAGE_URI = "ui://studio/task-board";
 
-const PARALLEL_CALLS = 8;
+/** The board's own permission: whoever can't list its cards sees none of it. */
+const BOARD_PERMISSION = "TASK_BOARD_ITEM_LIST";
+
+/** Hidden from the model. Without a `resourceUri`: some hosts take a tool that
+ *  has one for a page. */
+const PAGE_ONLY = { ui: { visibility: ["app"] } };
+
+const CallsSchema = z
+  .array(
+    z.object({ tool: z.string(), input: z.record(z.string(), z.unknown()) }),
+  )
+  .max(BOARD_APP_MAX_CALLS);
+
+/**
+ * `BoardAppAnswers` as gzipped JSON in base64: a host may cut a tool's answer
+ * at 4 MB, and a board of 3,000 cards is 7 MB of JSON.
+ */
+const AnswersSchema = z.object({ gzip: z.string() });
 
 const compress = promisify(gzip);
 
-/** The board's own permission: whoever can't list its cards sees none of it. */
-const BOARD_PERMISSION = "TASK_BOARD_ITEM_LIST";
+async function pack(
+  results: string[],
+  session?: BoardAppSession,
+): Promise<z.infer<typeof AnswersSchema>> {
+  const about = session ? `"session":${JSON.stringify(session)},` : "";
+  const packed = await compress(`{${about}"results":[${results.join(",")}]}`);
+  return { gzip: packed.toString("base64") };
+}
 
 export const TASK_BOARD_OPEN = defineTool({
   name: BOARD_APP_OPEN_TOOL,
@@ -44,46 +69,51 @@ export const TASK_BOARD_OPEN = defineTool({
   },
 });
 
-export const TASK_BOARD_APP_CALL = defineTool({
-  name: BOARD_APP_CALL_TOOL,
-  description: "Runs the task board page's own calls.",
+export const TASK_BOARD_APP_READ = defineTool({
+  name: BOARD_APP_READ_TOOL,
+  description: "Runs what the task board's page reads.",
   annotations: {
     title: "Task board page",
-    readOnlyHint: false,
-    destructiveHint: true,
-    idempotentHint: false,
-    openWorldHint: false,
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
   },
-  // Without a `resourceUri`: some hosts take a tool that has one for a page.
-  _meta: { ui: { visibility: ["app"] } },
+  _meta: PAGE_ONLY,
   inputSchema: z.object({
     session: z.boolean().optional(),
-    calls: z
-      .array(
-        z.object({
-          tool: z.string(),
-          input: z.record(z.string(), z.unknown()),
-        }),
-      )
-      .max(BOARD_APP_MAX_CALLS),
+    calls: CallsSchema,
   }),
-  /**
-   * `BoardAppAnswers` as gzipped JSON in base64: a host may cut a tool's
-   * answer at 4 MB, and a board of 3,000 cards is 6 MB of JSON.
-   */
-  outputSchema: z.object({ gzip: z.string() }),
+  outputSchema: AnswersSchema,
   modelSummary: () => "Done.",
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check(BOARD_PERMISSION);
-    const [session, results] = await Promise.all([
+    const [results, session] = await Promise.all([
+      runBoardCalls(ctx, BOARD_APP_READS, input.calls),
       input.session ? readBoardSession(ctx) : undefined,
-      mapBounded(input.calls, PARALLEL_CALLS, (call) =>
-        runBoardCall(ctx, call),
-      ),
     ]);
-    const answers: BoardAppAnswers = { session, results };
-    const packed = await compress(JSON.stringify(answers));
-    return { gzip: packed.toString("base64") };
+    return pack(results, session);
+  },
+});
+
+export const TASK_BOARD_APP_WRITE = defineTool({
+  name: BOARD_APP_WRITE_TOOL,
+  description: "Runs what the person changes on the task board's page.",
+  annotations: {
+    title: "Task board page: changes",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  _meta: PAGE_ONLY,
+  inputSchema: z.object({ calls: CallsSchema }),
+  outputSchema: AnswersSchema,
+  modelSummary: () => "Done.",
+  handler: async (input, ctx) => {
+    requireAuth(ctx);
+    await ctx.access.check(BOARD_PERMISSION);
+    return pack(await runBoardCalls(ctx, BOARD_APP_WRITES, input.calls));
   },
 });

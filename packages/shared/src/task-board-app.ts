@@ -9,8 +9,10 @@ import type { StudioToolName } from "./tools/tool-io";
 
 /** Opens the board. The only one of the server's tools a model sees. */
 export const BOARD_APP_OPEN_TOOL = "TASK_BOARD_OPEN";
-/** Runs the page's calls to Studio's tools, several at once. */
-export const BOARD_APP_CALL_TOOL = "TASK_BOARD_APP_CALL";
+/** Run the page's calls to Studio's tools, several at once: the ones that only
+ *  read, which a host may run without asking, and the others. */
+export const BOARD_APP_READ_TOOL = "TASK_BOARD_APP_READ";
+export const BOARD_APP_WRITE_TOOL = "TASK_BOARD_APP_WRITE";
 export const BOARD_APP_MAX_CALLS = 100;
 
 /**
@@ -23,43 +25,63 @@ export const BOARD_APP_ASSET = "/studio-modules/v1/board-app";
  * The Studio tools the page may call: what the board uses, less what it opens
  * in Studio instead (chats, connecting a repository, editing a lane's rules).
  */
-export const BOARD_APP_STUDIO_TOOLS = [
+export const BOARD_APP_READS = [
   "AI_PLAN_ENTITLEMENTS",
   "AUTOMATION_LIST",
   "COLLECTION_CONNECTIONS_LIST",
   "COLLECTION_VIRTUAL_MCP_GET",
   "COLLECTION_VIRTUAL_MCP_LIST",
-  "DEMO_BOARD_RESET",
   "NOTIFICATION_SUBSCRIPTION_LIST",
-  "NOTIFICATION_SUBSCRIPTION_SET",
   "ORGANIZATION_SETTINGS_GET",
   "REPOSITORY_LIST",
-  "TAGS_CREATE",
-  "TAGS_DELETE",
   "TAGS_LIST",
   "TASK_BOARD_ACTIVITY_LIST",
+  "TASK_BOARD_COMMENT_LIST",
+  "TASK_BOARD_ITEM_LIST",
+  "TASK_BOARD_PREVIEW_PROBE",
+  "TASK_BOARD_PROMPT_LIST",
+  "TASK_BOARD_SPRINT_LIST",
+] as const satisfies readonly StudioToolName[];
+
+export const BOARD_APP_WRITES = [
+  "DEMO_BOARD_RESET",
+  "NOTIFICATION_SUBSCRIPTION_SET",
+  "TAGS_CREATE",
+  "TAGS_DELETE",
   "TASK_BOARD_COMMENT_CREATE",
   "TASK_BOARD_COMMENT_DELETE",
-  "TASK_BOARD_COMMENT_LIST",
   "TASK_BOARD_COMMENT_UPDATE",
   "TASK_BOARD_ITEM_CREATE",
   "TASK_BOARD_ITEM_DELETE",
-  "TASK_BOARD_ITEM_LIST",
+  // Moves a card whose pull request it finds merged.
   "TASK_BOARD_ITEM_PRS_GET",
   "TASK_BOARD_ITEM_RERUN",
   "TASK_BOARD_ITEM_UPDATE",
-  "TASK_BOARD_PREVIEW_PROBE",
   "TASK_BOARD_PROMOTE_TO_PRODUCTION",
-  "TASK_BOARD_PROMPT_LIST",
   "TASK_BOARD_RESOLVE_CONFLICT",
   "TASK_BOARD_RUN_REVIEWER",
   "TASK_BOARD_SPRINT_COMPLETE",
   "TASK_BOARD_SPRINT_CREATE",
   "TASK_BOARD_SPRINT_DELETE",
-  "TASK_BOARD_SPRINT_LIST",
   "TASK_BOARD_SPRINT_START",
   "TASK_BOARD_SPRINT_UPDATE",
 ] as const satisfies readonly StudioToolName[];
+
+export interface BoardAppCall {
+  tool: string;
+  input: Record<string, unknown>;
+}
+
+const WRITES: ReadonlySet<string> = new Set(BOARD_APP_WRITES);
+
+/**
+ * The card a call changes. The board saves a card whole, so the changes of one
+ * card run one after the other, in the order made.
+ */
+export function changedCard({ tool, input }: BoardAppCall): string | undefined {
+  const id = input.taskBoardItemId ?? input.id;
+  return WRITES.has(tool) && typeof id === "string" ? id : undefined;
+}
 
 /** Who is looking, and at which board. */
 export interface BoardAppSession {
@@ -68,15 +90,16 @@ export interface BoardAppSession {
   role: string | null;
   capabilities: Record<string, boolean>;
   members: { userId: string; name: string; image: string | null }[];
-  /** The projects the address names; null for the organization's board. */
+  /** The projects the address names, in its order; null for the organization's
+   *  board. */
   projects: { id: string; title: string }[] | null;
   config: PublicConfig;
 }
 
 export interface BoardAppCalls {
-  /** Also answer the session. */
+  /** Also answer the session. The read tool only. */
   session?: boolean;
-  calls: { tool: string; input: Record<string, unknown> }[];
+  calls: BoardAppCall[];
 }
 
 export interface BoardAppAnswers {

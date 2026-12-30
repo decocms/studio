@@ -7,15 +7,18 @@ import { translate } from "@/i18n/use-t";
 import type { TaskBoardItem } from "@/layouts/task-board/config";
 import { findTaskByKeyOrId } from "@/layouts/task-board/task-route";
 import {
-  BOARD_APP_MAX_CALLS,
-  BOARD_APP_STUDIO_TOOLS,
+  BOARD_APP_READ_TOOL,
+  BOARD_APP_READS,
+  BOARD_APP_WRITES,
   type BoardAppAnswers,
-  type BoardAppCalls,
+  type BoardAppCall,
   type BoardAppSession,
 } from "@decocms/shared/task-board-app";
+import type { StudioToolInput } from "@decocms/shared/tools/tool-io";
+import { createCallQueue } from "./call-queue";
 import { callBoard, openLink, studioOrigin } from "./host";
+import { keepUnsavedCard } from "./unsaved-cards";
 
-type Call = BoardAppCalls["calls"][number];
 type Answer = BoardAppAnswers["results"][number];
 
 let session: BoardAppSession;
@@ -23,74 +26,28 @@ let session: BoardAppSession;
 export const boardSession = () => session;
 
 export async function loadSession(): Promise<void> {
-  const answers = await callBoard({ session: true, calls: [] });
+  const answers = await callBoard(BOARD_APP_READ_TOOL, {
+    session: true,
+    calls: [],
+  });
   if (!answers.session) throw new Error("No session");
   session = answers.session;
 }
 
-/** Calls of the same moment travel together. */
-const GATHER_MS = 10;
-/**
- * Hosts limit how often a page may call them, some to 30 times a minute.
- * After a burst of 8, one call leaves every 3 seconds, with all that gathered.
- */
-const BURST = 8;
-const MS_PER_CALL = 3_000;
-/** These wait on another service, and the calls beside them would too. */
-const SLOW_TOOLS = ["TASK_BOARD_ITEM_PRS_GET", "TASK_BOARD_PREVIEW_PROBE"];
+const queueCall = createCallQueue(callBoard);
 
-let queue: { call: Call; resolve: (answer: Answer) => void }[] = [];
-let timer: ReturnType<typeof setTimeout> | undefined;
-let allowance = BURST;
-let allowanceAt = Date.now();
-
-function runTool(call: Call): Promise<Answer> {
-  const answer = new Promise<Answer>((resolve) => {
-    queue.push({ call, resolve });
-  });
-  scheduleSend();
-  return answer;
-}
-
-function scheduleSend(): void {
-  if (timer || queue.length === 0) return;
-  const now = Date.now();
-  allowance = Math.min(BURST, allowance + (now - allowanceAt) / MS_PER_CALL);
-  allowanceAt = now;
-  const wait = Math.max(GATHER_MS, (1 - allowance) * MS_PER_CALL);
-  timer = setTimeout(send, wait);
-}
-
-async function send(): Promise<void> {
-  const isSlow = ({ call }: (typeof queue)[number]) =>
-    SLOW_TOOLS.includes(call.tool);
-  const slow = queue.every(isSlow);
-  const batch = queue
-    .filter((queued) => isSlow(queued) === slow)
-    .slice(0, BOARD_APP_MAX_CALLS);
-  queue = queue.filter((queued) => !batch.includes(queued));
-  timer = undefined;
-  allowance -= 1;
-  scheduleSend();
-
-  let results: Answer[] = [];
-  let error = "";
-  try {
-    const calls = batch.map(({ call }) => call);
-    ({ results } = await callBoard({ calls }));
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-  }
-  batch.forEach(({ resolve }, i) =>
-    resolve(results[i] ?? { status: 502, body: { error } }),
-  );
-}
+/** What the host didn't bring to Studio, or back, is a failed call too. */
+const runTool = (call: BoardAppCall): Promise<Answer> =>
+  queueCall(call).catch(() => ({
+    status: 502,
+    body: { error: translate("taskBoard.taskBoard.actionError") },
+  }));
 
 /** The web asks again every 2 seconds while GitHub hasn't answered. */
 const PRS_REUSE_MS = 10_000;
 const prsAnswers = new Map<string, { at: number; answer: Promise<Answer> }>();
 
-function readPrs(call: Call): Promise<Answer> {
+function readPrs(call: BoardAppCall): Promise<Answer> {
   const key = JSON.stringify(call.input);
   const last = prsAnswers.get(key);
   if (last && Date.now() - last.at < PRS_REUSE_MS) return last.answer;
@@ -130,11 +87,16 @@ export function withBody(
   };
 }
 
-async function answerTool(call: Call): Promise<Answer> {
+async function answerTool(call: BoardAppCall): Promise<Answer> {
   const { tool, input } = call;
   if (tool === "TASK_BOARD_ITEM_PRS_GET") return readPrs(call);
   const answer = await runTool(call);
-  if (answer.status !== 200) return answer;
+  if (answer.status !== 200) {
+    if (tool === "TASK_BOARD_ITEM_CREATE") {
+      keepUnsavedCard(input as StudioToolInput<"TASK_BOARD_ITEM_CREATE">);
+    }
+    return answer;
+  }
   if (tool === "TASK_BOARD_ITEM_LIST") {
     const items = answer.body.items as TaskBoardItem[];
     if (input.ids) {
@@ -152,7 +114,10 @@ async function answerTool(call: Call): Promise<Answer> {
 }
 
 /** The server refuses any other, so asking would only spend a call. */
-const TOOLS: ReadonlySet<string> = new Set(BOARD_APP_STUDIO_TOOLS);
+const TOOLS: ReadonlySet<string> = new Set([
+  ...BOARD_APP_READS,
+  ...BOARD_APP_WRITES,
+]);
 
 async function answerRequest(path: string, body: unknown): Promise<Answer> {
   const tool = /^\/api\/[^/]+\/tools\/([^/]+)$/.exec(path)?.[1];

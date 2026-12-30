@@ -2,10 +2,11 @@
  * The product this page is open in. It makes the page's tool calls for the
  * person and opens its links.
  */
-import {
-  BOARD_APP_CALL_TOOL,
-  type BoardAppAnswers,
-  type BoardAppCalls,
+import type {
+  BOARD_APP_READ_TOOL,
+  BOARD_APP_WRITE_TOOL,
+  BoardAppAnswers,
+  BoardAppCalls,
 } from "@decocms/shared/task-board-app";
 import { App } from "@modelcontextprotocol/ext-apps";
 
@@ -33,10 +34,11 @@ export async function connectHost(): Promise<void> {
 }
 
 export async function callBoard(
+  tool: typeof BOARD_APP_READ_TOOL | typeof BOARD_APP_WRITE_TOOL,
   calls: BoardAppCalls,
 ): Promise<BoardAppAnswers> {
   const answer = await host.callServerTool({
-    name: BOARD_APP_CALL_TOOL,
+    name: tool,
     arguments: { ...calls },
   });
   if (answer.isError) throw new Error("Studio refused the call");

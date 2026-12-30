@@ -19,6 +19,8 @@ export interface AppHost {
   app: FrameLocator;
   /** The addresses the page asked to open. */
   opened: string[];
+  /** Fails the page's next calls of a tool, as a host that limits them does. */
+  failNext: (tool: string, calls?: number) => void;
   close: () => Promise<void>;
 }
 
@@ -96,9 +98,10 @@ export async function openMcpApp(
   await new Promise<void>((resolve) => server.listen(0, resolve));
 
   const opened: string[] = [];
+  const failing: string[] = [];
   await page.exposeFunction(
     "answerApp",
-    async (method: string, params: { url?: string }) => {
+    async (method: string, params: { url?: string; name?: string }) => {
       switch (method) {
         case "ui/initialize":
           return {
@@ -111,8 +114,15 @@ export async function openMcpApp(
               containerDimensions: { ...page.viewportSize() },
             },
           };
-        case "tools/call":
-          return ask(method, params);
+        case "tools/call": {
+          const failure = failing.indexOf(params.name ?? "");
+          if (failure < 0) return ask(method, params);
+          failing.splice(failure, 1);
+          return {
+            isError: true,
+            content: [{ type: "text", text: "Too many calls" }],
+          };
+        }
         case "ui/open-link":
           opened.push(params.url ?? "");
           return {};
@@ -126,6 +136,9 @@ export async function openMcpApp(
   return {
     app: page.frameLocator("iframe"),
     opened,
+    failNext: (tool, calls = 1) => {
+      failing.push(...Array<string>(calls).fill(tool));
+    },
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections();

@@ -58,11 +58,12 @@ export const createBoardMcpRoutes = () => {
       resolveCallerProjectScope(ctx),
       ctx.storage.virtualMcps.list(requireOrganization(ctx).id),
     ]);
-    const projects = orgProjects.filter(
+    const reachable = orgProjects.filter(
       (project) =>
-        ids.includes(project.id) &&
-        isScopableProject(project) &&
-        isProjectAllowed(scope, project.id),
+        isScopableProject(project) && isProjectAllowed(scope, project.id),
+    );
+    const projects = ids.flatMap(
+      (id) => reachable.find((project) => project.id === id) ?? [],
     );
     if (projects.length < ids.length) {
       return c.json({ error: "Project not found" }, 404);

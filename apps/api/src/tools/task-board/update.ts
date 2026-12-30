@@ -325,6 +325,11 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       if (!thread || thread.created_by !== getUserId(ctx)) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
+      // A card that names no project is in its newest chat's.
+      await assertCardInAddress(ctx, {
+        ...card,
+        threads: [{ virtualMcpId: thread.virtual_mcp_id }, ...card.threads],
+      });
       await ctx.storage.taskBoard.linkThread(
         input.id,
         input.linkThreadId,

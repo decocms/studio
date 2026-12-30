@@ -107,7 +107,7 @@ function followLinks(navigate: (href: string) => void): void {
     // The editor's own links are text until they are opened from its toolbar.
     if (link.isContentEditable || href.startsWith("#")) return;
     event.preventDefault();
-    if (!URL.canParse(href, studioOrigin)) return;
+    if (!href || !URL.canParse(href, studioOrigin)) return;
     const { origin, pathname, search } = new URL(href, studioOrigin);
     const here = origin === studioOrigin ? matchBoard(pathname) : null;
     if (here && (!here.card || isOnBoard(decodeURIComponent(here.card)))) {

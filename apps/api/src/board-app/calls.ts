@@ -3,7 +3,8 @@
  * with the person's own permissions, and answers for itself: a refused call
  * leaves the others alone.
  */
-import { BOARD_APP_STUDIO_TOOLS } from "@decocms/shared/task-board-app";
+import { mapBounded } from "@decocms/shared/std";
+import { type BoardAppCall, changedCard } from "@decocms/shared/task-board-app";
 import {
   callTool,
   findCallableTool,
@@ -13,14 +14,45 @@ import { resolveCardFilter } from "@/core/project-scope";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 
-const TOOLS: ReadonlySet<string> = new Set(BOARD_APP_STUDIO_TOOLS);
+const PARALLEL_CALLS = 8;
+
+/** What the answers of one request may add up to before the calls left are
+ *  refused. A board of 3,000 cards is 7 MB. */
+const MAX_ANSWERS_LENGTH = 32_000_000;
 
 /** What a card shows of a run's last message; the card's own read has it all. */
 const LAST_MESSAGE_LENGTH = 300;
 
-export async function runBoardCall(
+/** The answer to each call, as JSON. Only `tools` can be called. */
+export async function runBoardCalls(
   ctx: StudioContext,
-  { tool, input }: { tool: string; input: Record<string, unknown> },
+  tools: readonly string[],
+  calls: BoardAppCall[],
+): Promise<string[]> {
+  const answers: string[] = [];
+  let length = 0;
+  const queues = Map.groupBy(
+    calls.entries(),
+    ([index, call]) => changedCard(call) ?? index,
+  );
+  await mapBounded([...queues.values()], PARALLEL_CALLS, async (queue) => {
+    for (const [index, call] of queue) {
+      const answer =
+        length < MAX_ANSWERS_LENGTH
+          ? await runBoardCall(ctx, tools, call)
+          : { status: 413, body: { error: "Too much at once." } };
+      const json = JSON.stringify(answer);
+      answers[index] = json;
+      length += json.length;
+    }
+  });
+  return answers;
+}
+
+async function runBoardCall(
+  ctx: StudioContext,
+  tools: readonly string[],
+  { tool, input }: BoardAppCall,
 ): Promise<ToolAnswer> {
   const callCtx: StudioContext = {
     ...ctx,
@@ -30,7 +62,7 @@ export async function runBoardCall(
     // The request's timings take a tool's name once.
     timings: { measure: (_name, run) => run() },
   };
-  const callable = TOOLS.has(tool)
+  const callable = tools.includes(tool)
     ? await findCallableTool(callCtx, tool)
     : null;
   if (!callable) {
@@ -52,7 +84,8 @@ export async function runBoardCall(
 /**
  * A whole board's cards go without what only an open card shows, or the
  * largest boards would not fit in one tool answer. A board of some projects
- * names no other repository of the organization.
+ * names no other repository of the organization, nor what runs on another
+ * project.
  */
 async function trimmed(
   ctx: StudioContext,
@@ -78,6 +111,23 @@ async function trimmed(
           (repository) => repository.path,
         ),
       };
+    case "AUTOMATION_LIST": {
+      const { addressedProjects } = ctx;
+      const automations = body.automations as {
+        system_key: string | null;
+        virtual_mcp_id: string;
+      }[];
+      return addressedProjects
+        ? {
+            ...body,
+            automations: automations.filter(
+              ({ system_key, virtual_mcp_id }) =>
+                system_key !== null ||
+                addressedProjects.includes(virtual_mcp_id),
+            ),
+          }
+        : body;
+    }
     case "COLLECTION_CONNECTIONS_LIST":
       return ctx.addressedProjects
         ? { ...body, items: [], totalCount: 0, hasMore: false }
