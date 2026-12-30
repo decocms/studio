@@ -1,13 +1,15 @@
 /**
  * Where a coding session ends on a path Studio sees: its sandbox stopped
  * (`SANDBOX_DELETE`), its chat archived or deleted. Each clears the session's
- * draft preview (`clearCodingSessionDraft`) as the sandbox's owner, without
- * the caller waiting: these never throw and are not awaited. A sandbox reaped
- * while idle is the sweep's (`dbos-coding-session-draft-sweep.ts`).
+ * draft preview (`clearCodingSessionDraft`) when the caller is the sandbox's
+ * owner, with the caller's own credential (`callerEditorOpener`); anyone
+ * else's action leaves it. Never awaited by the caller, never throws. A
+ * sandbox reaped while idle is cleared by its owner's own browser the next
+ * time they open the Site Editor (apps/web `useStaleSessionDraftCleanup`).
  */
 
 import { readThreadRuntime } from "@decocms/shared/thread/session-runtime";
-import type { StudioContext } from "@/core/studio-context";
+import { getUserId, type StudioContext } from "@/core/studio-context";
 import type { Thread } from "@/storage/types";
 import { readSandboxMap, resolveVm } from "@/tools/sandbox/sandbox-map";
 import {
@@ -16,7 +18,7 @@ import {
   codingSessionDraftTarget,
   type OpenOwnerEditor,
 } from "./coding-session-draft-cleanup";
-import { ownerEditorOpener } from "./owner-editor";
+import { callerEditorOpener } from "./caller-editor";
 
 function log(where: string, error: unknown) {
   console.warn(
@@ -26,18 +28,18 @@ function log(where: string, error: unknown) {
 
 /** A stopped sandbox's draft; `previewUrl` read before its entry was removed. */
 export async function clearStoppedSandboxDraft(
-  ctx: Pick<StudioContext, "db" | "organization">,
+  ctx: StudioContext,
   input: {
     projectMetadata: unknown;
     ownerId: string;
     branch: string;
     previewUrl: string | null | undefined;
   },
-  openEditor: OpenOwnerEditor = ownerEditorOpener(ctx.db),
+  openEditor: OpenOwnerEditor = callerEditorOpener(ctx),
 ): Promise<void> {
   try {
     const organization = ctx.organization;
-    if (!organization?.slug) return;
+    if (!organization?.slug || getUserId(ctx) !== input.ownerId) return;
     const target = codingSessionDraftTarget({
       organizationId: organization.id,
       orgSlug: organization.slug,
@@ -120,13 +122,14 @@ export function threadSessionDraftTarget(input: {
 
 /** An archived or deleted chat's draft, when it was a coding session. */
 export async function clearThreadSessionDraft(
-  ctx: Pick<StudioContext, "db" | "organization" | "storage">,
+  ctx: StudioContext,
   thread: SessionThread,
-  openEditor: OpenOwnerEditor = ownerEditorOpener(ctx.db),
+  openEditor: OpenOwnerEditor = callerEditorOpener(ctx),
 ): Promise<void> {
   try {
     const organization = ctx.organization;
-    if (!organization) return;
+    // Only the chat's owner clears its draft, as themselves.
+    if (!organization || getUserId(ctx) !== thread.created_by) return;
     const project = await ctx.storage.virtualMcps.findById(
       thread.virtual_mcp_id,
     );

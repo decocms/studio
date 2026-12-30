@@ -5,10 +5,10 @@
  * In a project whose Site Editor is the deco Editor app, the web points a
  * hosted-CMS draft named after the session's branch at the session's sandbox
  * (`update_draft { previewServerUrl: <sandbox origin>, trustHost: false }`,
- * apps/web `useCodingSessionDraft`). When the session is abandoned (the
- * sandbox stopped or reaped, the chat archived or deleted), the draft would
- * keep previewing that dead origin. This clears it with
- * `update_draft { previewServerUrl: null }`, as the sandbox's owner, and only
+ * apps/web `useCodingSessionDraft`). When the session ends (the sandbox
+ * stopped, the chat archived or deleted), the draft would keep previewing
+ * that dead origin. This clears it with `update_draft { previewServerUrl:
+ * null }`, called by the sandbox's owner with their own credential, and only
  * while the draft still points at that sandbox: a newer session on the same
  * branch keeps its own address.
  *
@@ -83,14 +83,14 @@ export function codingSessionDraftTarget(input: {
   };
 }
 
-/** An MCP client on the deco Editor acting as the sandbox's owner. */
+/** An MCP client on the deco Editor, as the sandbox's owner calling it. */
 export interface OwnerEditor {
   client: Pick<Client, "callTool">;
-  /** Releases the client and the owner's short-lived credential. */
+  /** Releases the client. */
   close(): Promise<void>;
 }
 
-/** Null when the org has no editor connection, or the owner may not use it. */
+/** Null when the org has no editor connection, or the caller is not the owner. */
 export type OpenOwnerEditor = (
   target: CodingSessionDraftTarget,
 ) => Promise<OwnerEditor | null>;

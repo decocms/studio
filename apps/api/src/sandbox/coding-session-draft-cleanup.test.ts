@@ -13,17 +13,12 @@ import {
   codingSessionDraftTarget,
   type OpenOwnerEditor,
 } from "./coding-session-draft-cleanup";
+import type { StudioContext } from "@/core/studio-context";
 import {
   clearStoppedSandboxDraft,
+  clearThreadSessionDraft,
   threadSessionDraftTarget,
 } from "./coding-session-draft-hooks";
-import {
-  createSweepMemory,
-  nextProbes,
-  type SweepProject,
-  sweepCandidates,
-  sweepCodingSessionDrafts,
-} from "./coding-session-draft-sweep";
 
 const SANDBOX = "https://sandbox-1.sandbox.example";
 const FAST = { minTimeout: 0, maxTimeout: 1 };
@@ -265,39 +260,48 @@ describe("clearCodingSessionDraft", () => {
   });
 });
 
-describe("stop and delete", () => {
+describe("stop, archive and delete", () => {
   const organization = { id: "org_1", slug: "acme", name: "Acme" };
+  const project = {
+    id: "vmcp_1",
+    organization_id: "org_1",
+    metadata: projectMetadata(),
+  };
+  /**
+   * The request's context as these read it: who calls, in which org, and the
+   * project row (the branch-in-use query never runs in these unit tests: a
+   * non-owner returns before it, and the owner cases call the pure target).
+   */
+  const ctxFor = (userId: string) =>
+    ({
+      auth: { user: { id: userId } },
+      organization,
+      storage: { virtualMcps: { findById: async () => project } },
+    }) as unknown as StudioContext;
+  const stopped = {
+    projectMetadata: projectMetadata(),
+    ownerId: "user_1",
+    branch: "dev-abc123",
+    previewUrl: `${SANDBOX}/`,
+  };
 
-  test("a stopped sandbox clears its draft", async () => {
-    await clearStoppedSandboxDraft(
-      { db: undefined as never, organization },
-      {
-        projectMetadata: projectMetadata(),
-        ownerId: "user_1",
-        branch: "dev-abc123",
-        previewUrl: `${SANDBOX}/`,
-      },
-      openEditor,
-    );
+  test("the owner stopping their sandbox clears its draft", async () => {
+    await clearStoppedSandboxDraft(ctxFor("user_1"), stopped, openEditor);
     expect(updates()).toHaveLength(1);
   });
 
+  test("a teammate stopping it leaves the draft, and calls nothing", async () => {
+    await clearStoppedSandboxDraft(ctxFor("user_2"), stopped, openEditor);
+    expect(opened).toHaveLength(0);
+    expect(editor.state.calls).toHaveLength(0);
+  });
+
   test("a failing editor never fails the stop", async () => {
-    editor.state.fail = () => "throw";
     const broken: OpenOwnerEditor = async () => {
       throw new Error("down");
     };
     await expect(
-      clearStoppedSandboxDraft(
-        { db: undefined as never, organization },
-        {
-          projectMetadata: projectMetadata(),
-          ownerId: "user_1",
-          branch: "dev-abc123",
-          previewUrl: `${SANDBOX}/`,
-        },
-        broken,
-      ),
+      clearStoppedSandboxDraft(ctxFor("user_1"), stopped, broken),
     ).resolves.toBeUndefined();
   });
 
@@ -307,11 +311,16 @@ describe("stop and delete", () => {
     virtual_mcp_id: "vmcp_1",
     branch: "dev-abc123",
     created_by: "user_1",
-    metadata: { runtime: "sandbox" },
-  } as const;
-  const project = { organization_id: "org_1", metadata: projectMetadata() };
+    metadata: { runtime: "sandbox" as const },
+  };
 
-  test("a deleted coding session's draft is cleared", async () => {
+  test("a teammate archiving or deleting the chat calls nothing", async () => {
+    await clearThreadSessionDraft(ctxFor("user_2"), thread, openEditor);
+    expect(opened).toHaveLength(0);
+    expect(editor.state.calls).toHaveLength(0);
+  });
+
+  test("the owner's deleted coding session's draft is cleared", async () => {
     const found = threadSessionDraftTarget({ organization, thread, project });
     expect(found).toEqual(target);
     if (!found) throw new Error("expected a target");
@@ -333,117 +342,5 @@ describe("stop and delete", () => {
         threadSessionDraftTarget({ organization, thread, project, ...args }),
       ).toBeNull();
     }
-  });
-});
-
-describe("the reap sweep", () => {
-  const projects: SweepProject[] = [
-    { organizationId: "org_1", orgSlug: "acme", metadata: projectMetadata() },
-    {
-      organizationId: "org_1",
-      orgSlug: "acme",
-      metadata: { ...projectMetadata(), editorV8: false },
-    },
-  ];
-
-  test("finds the sandboxes of Editor v8 projects only", () => {
-    expect(sweepCandidates(projects)).toEqual([{ handle: "handle-1", target }]);
-  });
-
-  test("a reaped sandbox's draft is cleared once", async () => {
-    const memory = createSweepMemory();
-    const run = () =>
-      sweepCodingSessionDrafts({
-        projects: async () => projects,
-        alive: async () => false,
-        openEditor,
-        memory,
-        clearOptions: FAST,
-      });
-    expect(await run()).toEqual({ probed: 1, gone: 1, cleared: 1, failed: 0 });
-    expect(await run()).toEqual({ probed: 0, gone: 0, cleared: 0, failed: 0 });
-    expect(updates()).toHaveLength(1);
-  });
-
-  test("a live sandbox is left, and probed again only after a while", async () => {
-    const memory = createSweepMemory();
-    const run = (now: number) =>
-      sweepCodingSessionDrafts({
-        projects: async () => projects,
-        alive: async () => true,
-        openEditor,
-        memory,
-        now,
-        recheckMs: 1000,
-      });
-    expect((await run(0)).probed).toBe(1);
-    expect((await run(500)).probed).toBe(0);
-    expect((await run(1500)).probed).toBe(1);
-    expect(editor.state.calls).toHaveLength(0);
-  });
-
-  test("a provider that fails to answer counts as alive", async () => {
-    const outcome = await sweepCodingSessionDrafts({
-      projects: async () => projects,
-      alive: async () => {
-        throw new Error("provider down");
-      },
-      openEditor,
-      memory: createSweepMemory(),
-    });
-    expect(outcome.gone).toBe(0);
-    expect(editor.state.calls).toHaveLength(0);
-  });
-
-  test("a failed clear is tried again on the next run", async () => {
-    const memory = createSweepMemory();
-    editor.state.fail = () => "throw";
-    const run = () =>
-      sweepCodingSessionDrafts({
-        projects: async () => projects,
-        alive: async () => false,
-        openEditor,
-        memory,
-        clearOptions: { ...FAST, maxAttempts: 1 },
-      });
-    expect((await run()).failed).toBe(1);
-    editor.state.fail = null;
-    expect((await run()).cleared).toBe(1);
-  });
-
-  test("without the editor, the sandbox is settled and nothing is called", async () => {
-    const memory = createSweepMemory();
-    await sweepCodingSessionDrafts({
-      projects: async () => projects,
-      alive: async () => false,
-      openEditor: noEditor,
-      memory,
-    });
-    expect(memory.settled.has("handle-1")).toBe(true);
-    expect(editor.state.calls).toHaveLength(0);
-  });
-
-  test("probes the never-seen first, at most `limit` a run", () => {
-    const candidate = (handle: string) => ({ handle, target });
-    const memory = createSweepMemory();
-    memory.checkedAt.set("old", 0);
-    memory.settled.add("done");
-    expect(
-      nextProbes(
-        [
-          candidate("old"),
-          candidate("done"),
-          candidate("new"),
-          candidate("new"),
-        ],
-        memory,
-        10_000,
-        5,
-        1000,
-      ).map((c) => c.handle),
-    ).toEqual(["new", "old"]);
-    expect(
-      nextProbes([candidate("a"), candidate("b")], memory, 0, 1, 1000),
-    ).toHaveLength(1);
   });
 });

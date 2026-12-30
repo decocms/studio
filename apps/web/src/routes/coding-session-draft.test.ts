@@ -5,6 +5,11 @@ import {
   codingSession,
   codingSessionClearCall,
   codingSessionDraftCalls,
+  codingSessionServing,
+  draftAddressCleared,
+  readListedDrafts,
+  recordedSandboxOrigins,
+  staleSessionDrafts,
   codingSessionStopped,
   codingSessionWiring,
   listedToolName,
@@ -280,5 +285,133 @@ describe("an editor that rejects trustHost", () => {
       kind: "failed",
       permanent: true,
     });
+  });
+});
+
+describe("codingSessionServing", () => {
+  test("only the session's own running, unstopped sandbox", () => {
+    const session = codingSession(input);
+    expect(codingSessionServing(session, input)).toBe(true);
+    for (const over of [
+      { devServerRunning: false },
+      { userStopped: true },
+      { lifecycleBranch: "dev-previous" },
+    ]) {
+      expect(codingSessionServing(session, { ...input, ...over })).toBe(false);
+    }
+    expect(codingSessionServing(null, input)).toBe(false);
+  });
+});
+
+describe("stale coding-session drafts", () => {
+  const metadata = {
+    sandboxMap: {
+      "user-1": {
+        "dev-live": {
+          "agent-sandbox": {
+            sandboxHandle: "h1",
+            previewUrl: "https://live.example/x",
+          },
+        },
+        "dev-nourl": {
+          "agent-sandbox": { sandboxHandle: "h2", previewUrl: null },
+        },
+      },
+      "user-2": {
+        "dev-mate": {
+          "agent-sandbox": {
+            sandboxHandle: "h3",
+            previewUrl: "https://mate.example",
+          },
+        },
+      },
+    },
+  };
+
+  test("recorded origins are every user's, plus the open session's", () => {
+    expect(
+      [
+        ...recordedSandboxOrigins(metadata, ["https://open.example/a", null]),
+      ].sort(),
+    ).toEqual([
+      "https://live.example",
+      "https://mate.example",
+      "https://open.example",
+    ]);
+    expect(recordedSandboxOrigins(null).size).toBe(0);
+    expect(recordedSandboxOrigins({ sandboxMap: "nope" }).size).toBe(0);
+  });
+
+  const mine = (name: string, previewServerUrl: unknown, over = {}) => ({
+    name,
+    createdBy: "user-1",
+    trustHost: false,
+    previewServerUrl,
+    ...over,
+  });
+  const stale = (drafts: Parameters<typeof staleSessionDrafts>[0]["drafts"]) =>
+    staleSessionDrafts({
+      drafts,
+      userId: "user-1",
+      liveOrigins: recordedSandboxOrigins(metadata),
+      activeDraft: "dev-open",
+      limit: 2,
+    });
+
+  test("my coding-session drafts on an origin no sandbox has", () => {
+    expect(stale([mine("dev-gone", "https://gone.example")])).toEqual([
+      "dev-gone",
+    ]);
+  });
+
+  test("never a live, unknown, foreign, trusted, address-less or open draft", () => {
+    expect(
+      stale([
+        mine("dev-live", "https://live.example"),
+        mine("dev-mate-origin", "https://mate.example"),
+        mine("dev-theirs", "https://gone.example", { createdBy: "user-2" }),
+        mine("pr", "https://gone.example", { trustHost: true }),
+        mine("old-editor", "https://gone.example", { trustHost: undefined }),
+        mine("dev-none", null),
+        mine("dev-bad", "javascript:alert(1)"),
+        mine("dev-open", "https://gone.example"),
+      ]),
+    ).toEqual([]);
+  });
+
+  test("at most `limit`", () => {
+    expect(
+      stale([
+        mine("a", "https://a.example"),
+        mine("b", "https://b.example"),
+        mine("c", "https://c.example"),
+      ]),
+    ).toEqual(["a", "b"]);
+  });
+
+  test("reads list_drafts, structured or as text, and nothing else", () => {
+    const body = { drafts: [{ name: "a" }, { nope: true }, null] };
+    expect(readListedDrafts({ content: [], structuredContent: body })).toEqual([
+      { name: "a" },
+    ]);
+    expect(
+      readListedDrafts({
+        content: [{ type: "text", text: JSON.stringify(body) }],
+      }),
+    ).toEqual([{ name: "a" }]);
+    expect(readListedDrafts({ content: [], isError: true })).toEqual([]);
+    expect(readListedDrafts({ content: [], structuredContent: {} })).toEqual(
+      [],
+    );
+  });
+
+  test("a listed draft without an address was cleared", () => {
+    const drafts = [
+      { name: "a", previewServerUrl: null },
+      { name: "b", previewServerUrl: "https://b.example" },
+    ];
+    expect(draftAddressCleared(drafts, "a")).toBe(true);
+    expect(draftAddressCleared(drafts, "b")).toBe(false);
+    expect(draftAddressCleared(drafts, "missing")).toBe(false);
   });
 });

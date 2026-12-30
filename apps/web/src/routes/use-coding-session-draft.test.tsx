@@ -16,13 +16,15 @@ import { createCodingSessionDraftStore } from "./coding-session-draft-store.ts";
 import { useCodingSessionDraftWith } from "./use-coding-session-draft.ts";
 
 /**
- * A local stand-in for the deco Editor's MCP server: the two draft tools,
- * recording every call. `answer` decides each `update_draft` reply.
+ * A local stand-in for the deco Editor's MCP server: the draft tools,
+ * recording every call. `answer` decides each `update_draft` reply, `drafts`
+ * is what `list_drafts` lists.
  */
 function editorFixture() {
   const calls: { name: string; arguments: Record<string, unknown> }[] = [];
   const fixture = {
     calls,
+    drafts: [] as Record<string, unknown>[],
     answer: (): CallToolResult => ({
       content: [{ type: "text", text: "{}" }],
       structuredContent: { previewHosts: { ok: true, state: "trusted" } },
@@ -33,7 +35,7 @@ function editorFixture() {
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: ["create_draft", "update_draft"].map((name) => ({
+    tools: ["list_drafts", "create_draft", "update_draft"].map((name) => ({
       name,
       inputSchema: { type: "object" as const },
     })),
@@ -45,6 +47,13 @@ function editorFixture() {
     });
     if (request.params.name === "create_draft") {
       return { content: [{ type: "text", text: "{}" }] };
+    }
+    if (request.params.name === "list_drafts") {
+      const body = { drafts: fixture.drafts };
+      return {
+        content: [{ type: "text", text: JSON.stringify(body) }],
+        structuredContent: body,
+      };
     }
     return fixture.answer();
   });
@@ -71,7 +80,14 @@ const base: CodingSessionDraftInput = {
   site: "store",
 };
 
-const TOOLS = [{ name: "create_draft" }, { name: "update_draft" }];
+const TOOLS = [
+  { name: "list_drafts" },
+  { name: "create_draft" },
+  { name: "update_draft" },
+];
+
+type Owner = { userId: string | null; projectMetadata: unknown };
+const NO_OWNER: Owner = { userId: null, projectMetadata: undefined };
 
 let client: Client;
 let editor: ReturnType<typeof editorFixture>;
@@ -95,21 +111,27 @@ afterEach(async () => {
   await editor.server.close();
 });
 
-function renderDraft(input: CodingSessionDraftInput) {
+function renderDraft(input: CodingSessionDraftInput, owner: Owner = NO_OWNER) {
   const store = createCodingSessionDraftStore({
     maxEntries: 10,
     retry: { minTimeout: 0, maxTimeout: 1, jitter: 0 },
   });
   return renderHook(
-    (props: { input: CodingSessionDraftInput }) =>
+    (props: { input: CodingSessionDraftInput; owner?: Owner }) =>
       useCodingSessionDraftWith({
         store,
         client,
         tools: TOOLS,
         input: props.input,
+        owner: props.owner ?? owner,
         messages: MESSAGES,
       }),
-    { initialProps: { input } },
+    {
+      initialProps: { input } as {
+        input: CodingSessionDraftInput;
+        owner?: Owner;
+      },
+    },
   );
 }
 
@@ -184,7 +206,25 @@ describe("useCodingSessionDraftWith", () => {
     }
     rerender({ input: base });
     expect(result.current).toBe("dev-a");
-    expect(updates()).toHaveLength(1);
+  });
+
+  // A sandbox reaped and booted again may come back on the same origin, with
+  // the draft's address cleared meanwhile: serving again wires again.
+  test("wires again when the sandbox serves again on the same origin", async () => {
+    const { result, rerender } = renderDraft(base);
+    await waitFor(() => expect(updates()).toHaveLength(1));
+    rerender({ input: { ...base, devServerRunning: false } });
+    rerender({ input: base });
+    await waitFor(() => expect(updates()).toHaveLength(2));
+    expect(updates()[1]?.arguments).toMatchObject({
+      draft: "dev-a",
+      previewServerUrl: "https://sandbox-a.example",
+    });
+    expect(result.current).toBe("dev-a");
+    // Staying up wires nothing more.
+    rerender({ input: { ...base } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates()).toHaveLength(2);
   });
 
   test("drops the draft once the thread is known not to be a coding session", async () => {
@@ -286,5 +326,119 @@ describe("useCodingSessionDraftWith", () => {
       true,
     );
     expect(result.current).toBeUndefined();
+  });
+});
+
+describe("clearing the person's stale drafts on open", () => {
+  const me: Owner = {
+    userId: "user-1",
+    projectMetadata: {
+      sandboxMap: {
+        "user-1": {
+          "dev-live": {
+            "agent-sandbox": {
+              sandboxHandle: "h-live",
+              previewUrl: "https://sandbox-live.example/",
+            },
+          },
+        },
+      },
+    },
+  };
+  const draft = (over: Record<string, unknown>) => ({
+    createdBy: "user-1",
+    trustHost: false,
+    ...over,
+  });
+  const notCoding = { ...base, runtime: "cms" as const };
+  const clears = () =>
+    updates().filter((call) => call.arguments.previewServerUrl === null);
+
+  test("clears my drafts whose sandbox Studio no longer records, once per page", async () => {
+    editor.fixture.drafts = [
+      draft({
+        name: "dev-gone",
+        previewServerUrl: "https://sandbox-gone.example",
+      }),
+    ];
+    const { rerender } = renderDraft(notCoding, me);
+    await waitFor(() => expect(clears()).toHaveLength(1));
+    expect(clears()[0]?.arguments).toEqual({
+      org: "acme",
+      site: "store",
+      draft: "dev-gone",
+      previewServerUrl: null,
+    });
+    rerender({ input: { ...notCoding }, owner: me });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      editor.fixture.calls.filter((call) => call.name === "list_drafts"),
+    ).toHaveLength(1);
+  });
+
+  // The web knows no status for a session other than the open one: a sandbox
+  // Studio still records is alive.
+  test("an unknown status is alive: a recorded sandbox's draft stays", async () => {
+    editor.fixture.drafts = [
+      draft({
+        name: "dev-live",
+        previewServerUrl: "https://sandbox-live.example",
+      }),
+    ];
+    renderDraft(notCoding, me);
+    await waitFor(() =>
+      expect(
+        editor.fixture.calls.some((call) => call.name === "list_drafts"),
+      ).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(clears()).toHaveLength(0);
+  });
+
+  test("leaves a teammate's drafts, address-trusting drafts, and the open session's draft", async () => {
+    editor.fixture.drafts = [
+      draft({
+        name: "dev-theirs",
+        createdBy: "user-2",
+        previewServerUrl: "https://sandbox-x.example",
+      }),
+      draft({
+        name: "pr-preview",
+        trustHost: true,
+        previewServerUrl: "https://deploy-preview.example",
+      }),
+      draft({ name: "dev-a", previewServerUrl: "https://sandbox-old.example" }),
+    ];
+    renderDraft({ ...base, devServerRunning: false }, me);
+    await waitFor(() =>
+      expect(
+        editor.fixture.calls.some((call) => call.name === "list_drafts"),
+      ).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(clears()).toHaveLength(0);
+  });
+
+  test("clears at most a few per open", async () => {
+    editor.fixture.drafts = Array.from({ length: 5 }, (_, i) =>
+      draft({
+        name: `dev-${i}`,
+        previewServerUrl: `https://gone-${i}.example`,
+      }),
+    );
+    renderDraft(notCoding, me);
+    await waitFor(() => expect(clears()).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(clears()).toHaveLength(3);
+  });
+
+  test("waits for the project row and the person", async () => {
+    editor.fixture.drafts = [
+      draft({ name: "dev-gone", previewServerUrl: "https://gone.example" }),
+    ];
+    renderDraft(notCoding, { userId: "user-1", projectMetadata: undefined });
+    renderDraft(notCoding, { userId: null, projectMetadata: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(editor.fixture.calls).toHaveLength(0);
   });
 });

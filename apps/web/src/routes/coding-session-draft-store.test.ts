@@ -222,4 +222,74 @@ describe("createCodingSessionDraftStore", () => {
     expect(runs).toBe(1);
     expect(done).toEqual(["unsupported"]);
   });
+
+  test("serving again after a stop wires again; staying up does not", async () => {
+    const store = newStore();
+    let runs = 0;
+    const one = wiring("https://one.example");
+    const run = async () => {
+      runs += 1;
+      return wired;
+    };
+    store.observeServing(one.sessionKey, true);
+    store.claim(one, run);
+    await settle();
+    store.observeServing(one.sessionKey, true);
+    store.claim(one, run);
+    await settle();
+    expect(runs).toBe(1);
+    store.observeServing(one.sessionKey, false);
+    store.observeServing(one.sessionKey, true);
+    store.claim(one, run);
+    await settle();
+    expect(runs).toBe(2);
+    expect(store.wiredDraft(one.sessionKey)).toBe("dev-abc123");
+  });
+
+  test("a wiring still running is not dropped by a flap", async () => {
+    const store = newStore();
+    let runs = 0;
+    const one = wiring("https://one.example");
+    store.claim(one, async () => {
+      runs += 1;
+      return wired;
+    });
+    store.observeServing(one.sessionKey, false);
+    store.observeServing(one.sessionKey, true);
+    await settle();
+    expect(runs).toBe(1);
+    expect(store.wiredDraft(one.sessionKey)).toBe("dev-abc123");
+  });
+
+  test("rearm lets a finished wiring run again", async () => {
+    const store = newStore();
+    let runs = 0;
+    const one = wiring("https://one.example");
+    const run = async () => {
+      runs += 1;
+      return wired;
+    };
+    store.claim(one, run);
+    await settle();
+    store.rearm(one.sessionKey);
+    store.claim(one, run);
+    await settle();
+    expect(runs).toBe(2);
+  });
+
+  test("sweeps once per key in a page session", async () => {
+    const store = newStore();
+    let runs = 0;
+    store.sweepOnce("acme/store/user-1", async () => {
+      runs += 1;
+    });
+    store.sweepOnce("acme/store/user-1", async () => {
+      runs += 1;
+    });
+    store.sweepOnce("acme/other/user-1", async () => {
+      runs += 1;
+    });
+    await settle();
+    expect(runs).toBe(2);
+  });
 });
