@@ -461,19 +461,15 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
   await expect(
     page.getByRole("button", { name: `Continue as ${masked}` }),
   ).toBeVisible();
-  // Or take the org with a code sent to the number. This stack has no
-  // channel connection to send one through: the page says so and offers no
-  // way to take the org.
+  // Or take the org, which the next screen explains and only its own button
+  // does.
   await page.getByRole("button", { name: /Link to my account/ }).click();
   await expect(
     page.getByRole("heading", { name: `Link ${masked} to your account` }),
   ).toBeVisible();
   await expect(
-    page.getByText("Studio can't send a code to this number"),
+    page.getByRole("button", { name: "Link to my account", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: /Send a code/ })).toHaveCount(
-    0,
-  );
 
   const check = await connectDevDb();
   try {
@@ -498,14 +494,14 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
   await service.dispose();
 });
 
-test("signed out, a person signs up with an account of their own and comes back to the code screen", async ({
+test("signed out, a person signs up with an account of their own, comes back and links the number to it", async ({
   page,
   playwright,
 }) => {
   const service = await newApiContext(playwright);
   const { org, phone, claim } = await provisionedClaim(service);
   const masked = `+55 ••• ${phone.slice(-4)}`;
-  const link = `/connect-app/${org.org_slug}/conn_example?claim=${claim}`;
+  const link = `/connect-repo/${org.org_slug}/github?claim=${claim}`;
 
   await page.goto(link);
   await expect(
@@ -521,14 +517,42 @@ test("signed out, a person signs up with an account of their own and comes back 
   );
   // Their first time in Studio: nothing comes between the sign-up and the
   // link, which opens where they left it.
-  await signUp(page, { fromCurrentPage: true });
+  const user = await signUp(page, { fromCurrentPage: true });
   await expect(
     page.getByRole("heading", { name: `Link ${masked} to your account` }),
   ).toBeVisible();
-  // This stack has no channel connection to send a code through.
-  await expect(
-    page.getByText("Studio can't send a code to this number"),
-  ).toBeVisible();
+
+  const db = await connectDevDb();
+  try {
+    /** Who owns the org, and whose the number is. */
+    const holders = async () =>
+      (
+        await db.query(
+          `SELECT o.email AS owner, a.email AS account
+           FROM member m JOIN "user" o ON o.id = m."userId",
+             channel_accounts c JOIN "user" a ON a.id = c.user_id
+           WHERE m."organizationId" = $1 AND m.role = 'owner'
+             AND c.organization_id = $1 AND c.account_id = $2`,
+          [org.org_id, phone],
+        )
+      ).rows;
+    // Coming back links nothing by itself.
+    expect(await holders()).not.toContainEqual(
+      expect.objectContaining({ owner: user.email }),
+    );
+    await page
+      .getByRole("button", { name: "Link to my account", exact: true })
+      .click();
+    // The link goes on where it was, in the organization that is theirs now.
+    await expect(
+      page.getByRole("heading", { name: "Connect GitHub" }),
+    ).toBeVisible();
+    expect(await holders()).toEqual([
+      { owner: user.email, account: user.email },
+    ]);
+  } finally {
+    await db.end();
+  }
   await service.dispose();
 });
 

@@ -6,12 +6,12 @@
  * account's provisional user (`/:id/sign-in` says whether the link can;
  * `auth/channel-claim-sign-in.ts` does it).
  *
- * The person sees what the link does, asks for a code, and types the code
- * Studio sent to the account's direct chat. Only then is the claim spent and
- * the org handed over, in one transaction with the code's use. The link
- * alone moves nothing: a person who opens someone else's link has no code,
- * and a person tricked into opening an attacker's link must still type a
- * code that reached the attacker's phone.
+ * The link is the proof that whoever has it holds the account: the bot sends
+ * it only to the account's own direct chat (`signsIn`), it works once and for
+ * 15 minutes, and it already signs in as the account's user. Opening it moves
+ * nothing: the page says what linking does and to which Studio account, and
+ * only its button spends the claim. The account then hears in its chat who has
+ * the org now (`tellTakenOver`), also when the link was forwarded.
  */
 
 import { Hono, type Context } from "hono";
@@ -24,35 +24,21 @@ import {
   ChannelTakeoverBlockedError,
   isProvisionalUserId,
 } from "@/storage/channel-account-takeover";
-import { TAKEOVER_CODE_MAX_ATTEMPTS } from "@/storage/channel-account-codes";
 import {
   signsIn,
   type ChannelAccountClaim,
+  type ChannelAccountRef,
   ChannelClaimNotProvisionalError,
 } from "@/storage/channel-accounts";
 import { checkClaimant, USED } from "@/tools/channel-accounts";
-import {
-  hashTakeoverCode,
-  isTakeoverCodeShape,
-  maskedAccount,
-  newTakeoverCode,
-  takeoverCodeMatches,
-  takeoverCodeMessage,
-  takeoverCodeSender,
-} from "@/tools/channel-accounts/takeover-code";
+import { tellTakenOver } from "@/tools/channel-accounts/takeover-notice";
 
 type Env = { Variables: { studioContext: StudioContext } };
 
 const orgSchema = z.string().trim().min(1).max(200);
-const codeBodySchema = z.object({ org: orgSchema });
-const acceptBodySchema = z.object({
-  org: orgSchema,
-  code: z.string().trim().refine(isTakeoverCodeShape),
-});
+const acceptBodySchema = z.object({ org: orgSchema });
 
 const NOT_HANDED_OVER = new ChannelClaimNotProvisionalError().message;
-const NO_DELIVERY =
-  "Studio can't send a code to this account, so this link can't hand the organization over. Ask for help in the chat.";
 
 interface Prepared {
   ctx: StudioContext;
@@ -138,6 +124,17 @@ async function linkClaim(
 const isRefusal = <T extends object>(p: T | Refusal): p is Refusal =>
   "error" in p;
 
+/**
+ * The account as a person can recognize it without the page showing it
+ * whole: a phone's country code and last four digits.
+ */
+function maskedAccount(ref: ChannelAccountRef): string {
+  const id = ref.accountId;
+  if (/^\d{8,}$/.test(id)) return `+${id.slice(0, 2)} ••• ${id.slice(-4)}`;
+  if (id.length <= 4) return "•••";
+  return `${id.slice(0, 2)}•••${id.slice(-2)}`;
+}
+
 /** The claim's email binding, when the channel gave one (`checkClaimant`). */
 async function claimantRefusal(p: Prepared): Promise<Refusal | null> {
   try {
@@ -149,18 +146,6 @@ async function claimantRefusal(p: Prepared): Promise<Refusal | null> {
     throw error;
   }
   return null;
-}
-
-/** The claim hands over the org, and the person is one it may go to. */
-async function requireHandover(p: Prepared): Promise<Refusal | null> {
-  if (!(await p.ctx.storage.channelAccounts.handsOverOrg(p.claim, p.userId))) {
-    return { status: 403, error: NOT_HANDED_OVER };
-  }
-  return claimantRefusal(p);
-}
-
-async function readBody(c: Context<Env>): Promise<unknown> {
-  return c.req.json().catch(() => null);
 }
 
 export const createChannelClaimRoutes = () => {
@@ -210,9 +195,9 @@ export const createChannelClaimRoutes = () => {
   /**
    * `GET /:id?org=<slug>` What the link does for the caller: `takeover:
    * false` when it hands no org over (the connect screen goes on as usual);
-   * otherwise the account, masked, the org, whether Studio can send a code
-   * to the account, whether what was made as the account is turned off
-   * (`cleared`), and why the caller can't take it (`refused`), if so.
+   * otherwise the account, masked, the org, whether what was made as the
+   * account is turned off (`cleared`), and why the caller can't take it
+   * (`refused`), if so.
    */
   app.get("/:id", async (c) => {
     const p = await prepare(c, c.req.query("org"), false);
@@ -223,150 +208,46 @@ export const createChannelClaimRoutes = () => {
       return c.json({ takeover: false });
     }
     const refused = await claimantRefusal(p);
-    const sender = await takeoverCodeSender(p.ctx.db, p.claim);
     const cleared = await p.ctx.storage.channelAccounts.handsOverClean(p.claim);
     return c.json({
       takeover: true,
       channel: p.claim.channel,
       account: maskedAccount(p.claim),
       organization: { slug: p.org.slug, name: p.org.name },
-      delivery: !!sender,
       ...(cleared ? { cleared } : {}),
       ...(refused ? { refused: refused.error } : {}),
     });
   });
 
   /**
-   * `POST /:id/code` `{ org }` Send a new code to the claim's account,
-   * replacing the caller's previous one. Refused, with the claim left as it
-   * is, when the claim hands nothing over, when Studio can't reach the
-   * account, and past the send limits.
-   */
-  app.post("/:id/code", async (c) => {
-    const body = codeBodySchema.safeParse(await readBody(c));
-    const p = await prepare(c, body.data?.org, true);
-    if (isRefusal(p)) return c.json({ error: p.error }, p.status);
-    const refused = await requireHandover(p);
-    if (refused) return c.json({ error: refused.error }, refused.status);
-    const sender = await takeoverCodeSender(p.ctx.db, p.claim);
-    if (!sender) return c.json({ error: NO_DELIVERY }, 503);
-
-    const owner = {
-      claimId: p.claim.id,
-      userId: p.userId,
-      organizationId: p.org.id,
-    };
-    const code = newTakeoverCode();
-    const issued = await p.ctx.storage.channelAccounts.takeoverCodes.issue(
-      p.claim,
-      owner,
-      hashTakeoverCode({ ...owner, code }),
-    );
-    if ("refused" in issued) {
-      return c.json(
-        {
-          error:
-            issued.refused === "too_soon"
-              ? "A code was just sent. Wait a few seconds before asking for another."
-              : "Too many codes were sent for this link. Ask for a new link in the chat.",
-        },
-        429,
-      );
-    }
-    const minutes = Math.max(
-      1,
-      Math.round((issued.expiresAt.getTime() - Date.now()) / 60_000),
-    );
-    try {
-      await sender.send(
-        takeoverCodeMessage({
-          code,
-          email: p.email,
-          organizationName: p.org.name,
-          minutes,
-        }),
-      );
-    } catch (error) {
-      await p.ctx.storage.channelAccounts.takeoverCodes.discard(issued.id);
-      console.warn(
-        JSON.stringify({
-          event: "channel_takeover_code_failed",
-          channel: p.claim.channel,
-          organizationId: p.org.id,
-          error: (error instanceof Error ? error.message : String(error)).slice(
-            0,
-            300,
-          ),
-        }),
-      );
-      return c.json(
-        { error: "The code couldn't be sent. Try again in a minute." },
-        502,
-      );
-    }
-    return c.json({
-      sent: true,
-      to: maskedAccount(p.claim),
-      expiresIn: Math.round((issued.expiresAt.getTime() - Date.now()) / 1000),
-      maxAttempts: TAKEOVER_CODE_MAX_ATTEMPTS,
-    });
-  });
-
-  /**
-   * `POST /:id/accept` `{ org, code }` Spend the claim with the code the
-   * account received: the caller becomes the org's owner and the account is
-   * linked to them. A wrong code spends one of its tries; past them, or
-   * after it expires, a new code is needed. Anything refused leaves the
-   * claim unspent.
+   * `POST /:id/accept` `{ org }` Spend the claim: the caller becomes the
+   * org's owner and the account is linked to them. Anything refused leaves
+   * the claim unspent.
    */
   app.post("/:id/accept", async (c) => {
-    const raw = await readBody(c);
-    const body = acceptBodySchema.safeParse(raw);
-    const p = await prepare(c, codeBodySchema.safeParse(raw).data?.org, true);
+    const body = acceptBodySchema.safeParse(
+      await c.req.json().catch(() => null),
+    );
+    const p = await prepare(c, body.data?.org, true);
     if (isRefusal(p)) return c.json({ error: p.error }, p.status);
-    if (!body.success) {
-      return c.json({ error: "Enter the code sent to the account." }, 400);
-    }
-    const refused = await requireHandover(p);
-    if (refused) return c.json({ error: refused.error }, refused.status);
-
-    const owner = {
-      claimId: p.claim.id,
-      userId: p.userId,
-      organizationId: p.org.id,
-    };
-    const accounts = p.ctx.storage.channelAccounts;
-    const attempt = await accounts.takeoverCodes.attempt(owner);
-    if (!attempt) {
-      return c.json(
-        {
-          error:
-            "There's no code to check: it expired or was tried too many times. Ask for a new one.",
-          code: "code_expired",
-        },
-        403,
-      );
-    }
     if (
-      !takeoverCodeMatches(attempt.codeHash, { ...owner, code: body.data.code })
+      !(await p.ctx.storage.channelAccounts.handsOverOrg(p.claim, p.userId))
     ) {
-      return c.json(
-        {
-          error: "That code isn't right.",
-          code: "code_wrong",
-          attemptsLeft: attempt.attemptsLeft,
-        },
-        403,
-      );
+      return c.json({ error: NOT_HANDED_OVER }, 403);
     }
+    const refused = await claimantRefusal(p);
+    if (refused) return c.json({ error: refused.error }, refused.status);
 
     let returnUrl: string;
     let cleanSlate = false;
     let removedMembers: string[] = [];
     try {
-      const connected = await accounts.connect(p.org.id, p.claim.id, p.userId, {
-        takeoverCode: attempt.id,
-      });
+      const connected = await p.ctx.storage.channelAccounts.connect(
+        p.org.id,
+        p.claim.id,
+        p.userId,
+        { takeOver: true },
+      );
       if (!connected) return c.json({ error: USED }, 409);
       returnUrl = connected.returnUrl;
       cleanSlate = connected.cleanSlate;
@@ -403,6 +284,21 @@ export const createChannelClaimRoutes = () => {
         ),
       );
     }
+    console.info(
+      JSON.stringify({
+        event: "channel_takeover_done",
+        channel: p.claim.channel,
+        organizationId: p.org.id,
+        userId: p.userId,
+        cleanSlate,
+      }),
+    );
+    // Not waited for: the person's page doesn't depend on it.
+    void tellTakenOver(p.ctx.db, p.claim, {
+      email: p.email,
+      organizationId: p.org.id,
+      organizationName: p.org.name,
+    });
     return c.json({
       organization: { id: p.org.id, slug: p.org.slug },
       returnUrl,

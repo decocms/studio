@@ -272,7 +272,7 @@ export const common = {
   "common.connectLink.linkToMe": "Vincular à minha conta ({email})",
   "common.connectLink.signInOwn": "Entrar com a minha conta do Studio",
   "common.connectLink.signInOwnNote":
-    "Com a sua conta do Studio, um código no {channel} confirma que o número é seu, e a organização passa a ser sua.",
+    "Com a sua conta do Studio, este número e a organização dele passam a ser seus.",
   "common.connectLink.signedInAs": "Você está conectado como {account}.",
   "common.connectLink.unavailableTitle": "Link indisponível",
   "common.connectLink.unavailable":
@@ -334,23 +334,16 @@ export const common = {
   "common.connectWp.error.failed":
     "Algo deu errado ao salvar a conexão. Tente de novo.",
   "common.channelTakeover.title": "Vincular {account} à sua conta",
-  "common.channelTakeover.actsAsYou":
-    "Quando {account} escrever para o bot no {channel}, ele age como você ({email}) em todas as suas organizações.",
   "common.channelTakeover.becomeOwner":
     "Você passa a ser dono de {org}, a organização que o Studio criou para este número.",
+  "common.channelTakeover.botAnswers":
+    "O bot continua respondendo {account} no {channel}, com o que existe em {org}.",
   "common.channelTakeover.cleared":
     "As conexões e automações criadas no Studio como {account} são desligadas, e os outros membros são removidos da organização.",
   "common.channelTakeover.warning":
     "Só continue se este número for seu. Se alguém te mandou este link, feche esta página.",
-  "common.channelTakeover.sendCode": "Enviar um código para {account}",
-  "common.channelTakeover.codeSent":
-    "Digite o código que enviamos para {account} no {channel}.",
-  "common.channelTakeover.codeLabel": "Código",
-  "common.channelTakeover.confirm": "Confirmar",
-  "common.channelTakeover.resend": "Enviar outro código",
+  "common.channelTakeover.accept": "Vincular à minha conta",
   "common.channelTakeover.notMine": "Este número não é meu",
-  "common.channelTakeover.noDelivery":
-    "O Studio não consegue enviar um código para este número, então este link não pode passar a organização para você. Peça ajuda na conversa.",
   "common.connectChannelScreen.title": "Conectar {channel} ao Studio",
   "common.connectChannelScreen.description":
     "Os bots do {channel} vão falar com o Studio como você ({email}), com as suas permissões, quando esta conta escrever para eles.",
