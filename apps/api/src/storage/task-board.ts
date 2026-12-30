@@ -359,6 +359,7 @@ export class TaskBoardStorage {
   async list(
     organizationId: string,
     filter: {
+      ids?: readonly string[];
       /** Only the cards filed directly under this one. */
       parentId?: string;
       /** Only cards in one of these lanes. */
@@ -374,6 +375,10 @@ export class TaskBoardStorage {
       // So is a Jira run's anchor: the issue lives in Jira, the item only
       // carries the run.
       .where("source", "is", null);
+    if (filter.ids !== undefined) {
+      if (filter.ids.length === 0) return [];
+      query = query.where("id", "in", filter.ids);
+    }
     if (filter.parentId !== undefined) {
       query = query.where("parent_id", "=", filter.parentId);
     }

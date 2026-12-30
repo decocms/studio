@@ -1,7 +1,8 @@
 /**
- * A custom role can be limited to some projects, and the board's list leaves
- * out the cards of the others. The tools that take a card's id, or a comment's,
- * answer for such a card as for one that doesn't exist, and change nothing.
+ * A custom role can be limited to some projects, and so can the address of a
+ * request (`/api/:org/mcp/board/<id>`): the board's list leaves out the cards
+ * of the others. The tools that take a card's id, or a comment's, answer for
+ * such a card as for one that doesn't exist, and change nothing.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -93,7 +94,7 @@ const refusal = (message: string) => ({
   error: expect.stringContaining(message),
 });
 
-describe("a role limited to some projects, on the card tools", () => {
+describe("a caller limited to some projects, on the card tools", () => {
   let database: StudioDatabase;
   let taskBoard: TaskBoardStorage;
   let threads: SqlThreadStorage;
@@ -115,6 +116,15 @@ describe("a role limited to some projects, on the card tools", () => {
       storage,
       access: { check: async () => {}, getRole: () => role },
     }) as unknown as StudioContext;
+
+  /** Who doesn't see the hidden project. */
+  const limitedBy: Record<string, () => StudioContext> = {
+    "their role": () => as("limited"),
+    "the address": () => ({
+      ...as("unlimited"),
+      addressedProjects: [OPEN],
+    }),
+  };
 
   const newCard = async (
     project: string,
@@ -376,20 +386,24 @@ describe("a role limited to some projects, on the card tools", () => {
   });
 
   for (const [name, { call, missing, found, pr }] of Object.entries(tools)) {
-    it(`${name}: a hidden card answers as a missing one and stays as it was`, async () => {
-      const limited = as("limited");
-      expect(await answer(call(NO_CARD, limited))).toEqual(missing(NO_CARD));
-      for (const by of ["stamp", "repo", "chat"] as const) {
-        const hidden = await newCard(HIDDEN, by, pr);
-        const before = await stateOf(hidden);
-        expect(await answer(call(hidden, limited))).toEqual(missing(hidden));
-        expect(await stateOf(hidden)).toEqual(before);
-      }
-    });
+    for (const [limit, context] of Object.entries(limitedBy)) {
+      it(`${name}: a card hidden by ${limit} answers as a missing one and stays as it was`, async () => {
+        const limited = context();
+        expect(await answer(call(NO_CARD, limited))).toEqual(missing(NO_CARD));
+        for (const by of ["stamp", "repo", "chat"] as const) {
+          const hidden = await newCard(HIDDEN, by, pr);
+          const before = await stateOf(hidden);
+          expect(await answer(call(hidden, limited))).toEqual(missing(hidden));
+          expect(await stateOf(hidden)).toEqual(before);
+        }
+      });
+    }
 
     it(`${name}: works on the cards a member may see`, async () => {
-      const open = await newCard(OPEN, "stamp", pr);
-      expect(await answer(call(open, as("limited")))).toMatchObject(found);
+      for (const context of Object.values(limitedBy)) {
+        const open = await newCard(OPEN, "stamp", pr);
+        expect(await answer(call(open, context()))).toMatchObject(found);
+      }
       for (const project of [OPEN, HIDDEN]) {
         const card = await newCard(project, "stamp", pr);
         expect(await answer(call(card, as("unlimited")))).toMatchObject(found);

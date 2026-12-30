@@ -8,6 +8,7 @@ import pkg from "../api/package.json" with { type: "json" };
 import { createRequire } from "node:module";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
+import { boardApp } from "./src/board-app/vite-plugin";
 import { MONACO_VS_PATH } from "./src/lib/monaco-vs-path";
 import {
   STUDIO_MODULE_NAMES,
@@ -524,6 +525,8 @@ export default defineConfig({
     tailwindcss(),
     tsconfigPaths({ root: "." }),
     serveSelfHostedMonaco,
+    // Before `studioModules`, which answers 404 for what it doesn't know.
+    boardApp(),
     studioModules,
   ],
 });

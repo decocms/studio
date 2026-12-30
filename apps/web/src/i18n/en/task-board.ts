@@ -537,4 +537,12 @@ export const taskBoard = {
   "taskBoard.demoReset.doneWithIssues":
     "Demo board reset, with {count} issue(s). Check the demo board status.",
   "taskBoard.demoReset.failed": "Could not reset the demo board.",
+  "taskBoard.app.unavailable":
+    "This could not be opened. You may not have access to it in Studio.",
+  "taskBoard.app.repositoryNeeded":
+    "The Super Agent works on a connected repository. Connect one in Studio.",
+  "taskBoard.app.stopInStudio":
+    "Stop this run from its chat, now open in Studio.",
+  "taskBoard.app.attachInStudio":
+    "Files can't be attached here yet. Attach them in Studio.",
 } as const;

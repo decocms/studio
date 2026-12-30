@@ -147,7 +147,7 @@ import {
   changeRequestNumberLabel,
   parseChangeRequestUrl,
 } from "@decocms/shared/git-providers";
-import { useConnections, useProjectContext } from "@/sdk";
+import { resolveStudioUrl, useConnections, useProjectContext } from "@/sdk";
 import { NO_TASKS, useProjectIndex } from "@/hooks/use-project-index";
 import {
   entryForFilter,
@@ -809,7 +809,7 @@ function TaskBoardItemEditor({
             label={t("taskBoard.taskDialog.shareAriaLabel")}
             onClick={() => {
               copyLink(
-                `${window.location.origin}${taskSharePath(org.slug, item, agentId)}`,
+                `${resolveStudioUrl({}, window.location.origin)}${taskSharePath(org.slug, item, agentId)}`,
               );
               toast.success(t("taskBoard.taskDialog.linkCopied"));
             }}

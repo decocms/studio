@@ -3,7 +3,7 @@ import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
-import { getVisibleCard } from "@/core/project-scope";
+import { assertCardInAddress, getVisibleCard } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { TaskBoardActivityAction, TaskBoardItem } from "@/storage/types";
 import {
@@ -353,6 +353,15 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       repo: input.repo,
       previousRepo: previous?.repo,
     });
+    if (input.virtualMcpId !== undefined || checkout.repo !== undefined) {
+      await assertCardInAddress(ctx, {
+        ...card,
+        ...(input.virtualMcpId !== undefined && {
+          virtualMcpId: input.virtualMcpId,
+        }),
+        ...(checkout.repo !== undefined && { repo: checkout.repo }),
+      });
+    }
 
     // Read only when the move could close a review, which is the one case
     // the guard below cares who is asking.

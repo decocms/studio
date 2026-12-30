@@ -545,4 +545,12 @@ export const taskBoard = {
   "taskBoard.demoReset.doneWithIssues":
     "Board de demo resetado, com {count} problema(s). Confira o status do board de demo.",
   "taskBoard.demoReset.failed": "Não foi possível resetar o board de demo.",
+  "taskBoard.app.unavailable":
+    "Não foi possível abrir. Talvez você não tenha acesso no Studio.",
+  "taskBoard.app.repositoryNeeded":
+    "O Super Agent trabalha em um repositório conectado. Conecte um no Studio.",
+  "taskBoard.app.stopInStudio":
+    "Pare esta execução pelo chat dela, aberto agora no Studio.",
+  "taskBoard.app.attachInStudio":
+    "Ainda não dá para anexar arquivos aqui. Anexe pelo Studio.",
 } satisfies Record<keyof typeof taskBoardEn, string>;
