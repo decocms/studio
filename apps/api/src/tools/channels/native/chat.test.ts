@@ -621,15 +621,36 @@ describe("the chat provider", () => {
     ]);
   });
 
-  test("binds the room, and a share key sends only text into it", () => {
-    expect(
-      bindAction(
-        "chat",
+  test("binds the room, and a share key answers in it with the owner's arguments", () => {
+    const answers = [
+      [
         "send_message",
-        { conversation_id: ROOM, text: "hi", thread: "main" },
-        "bot-x",
-      ),
-    ).toMatchObject({ conversationId: ROOM, messageId: null });
+        { text: "hi", thread: "main", reply_to: "6", client_id: "abcdefgh" },
+        null,
+      ],
+      // Its line is the bot's own, which Studio doesn't store to check.
+      [
+        "open_thread",
+        {
+          from_message_id: "7",
+          title: "A task",
+          why: "To follow it up",
+          text: "On it",
+          client_id: "abcdefgh",
+        },
+        null,
+      ],
+      // The ack names a line Studio stored: the one sent to the bot.
+      ["ack", { message_id: "42", status: "doing" }, "42"],
+    ] as const;
+    for (const share of [false, true]) {
+      for (const [tool, rest, messageId] of answers) {
+        const args = { conversation_id: ROOM, ...rest };
+        expect(
+          bindAction("chat", tool, args, "bot-x", { share }),
+        ).toMatchObject({ arguments: args, conversationId: ROOM, messageId });
+      }
+    }
     expect(() =>
       bindAction(
         "chat",
@@ -639,49 +660,8 @@ describe("the chat provider", () => {
       ),
     ).toThrow("doesn't reach");
     expect(() =>
-      bindAction(
-        "chat",
-        "send_message",
-        { conversation_id: ROOM, text: "hi", client_id: "abcdefgh" },
-        "bot-x",
-        { share: true },
-      ),
-    ).toThrow("can't set 'client_id'");
-    expect(
-      bindAction(
-        "chat",
-        "open_thread",
-        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
-        "bot-x",
-      ),
-    ).toMatchObject({ conversationId: ROOM, messageId: null });
-    expect(() =>
-      bindAction(
-        "chat",
-        "open_thread",
-        { conversation_id: ROOM, from_message_id: "7", title: "A task" },
-        "bot-x",
-        { share: true },
-      ),
-    ).toThrow("not run 'open_thread'");
-    // The ack names a line Studio stored: the one sent to the bot.
-    expect(
-      bindAction(
-        "chat",
-        "ack",
-        { conversation_id: ROOM, message_id: "42", status: "doing" },
-        "bot-x",
-      ),
-    ).toMatchObject({ conversationId: ROOM, messageId: "42" });
-    expect(() =>
-      bindAction(
-        "chat",
-        "ack",
-        { conversation_id: ROOM, message_id: "42", status: "done" },
-        "bot-x",
-        { share: true },
-      ),
-    ).toThrow();
+      bindAction("chat", "setup_status", {}, "bot-x", { share: true }),
+    ).toThrow("not run 'setup_status'");
   });
 
   test("before the bot is in a room, setup says so and nothing is sent", async () => {

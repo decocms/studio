@@ -594,6 +594,9 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     status,
     eta_seconds,
     ok,
+    repeat,
+    thread,
+    created,
     invites_left,
     link,
   }: Record<string, unknown> = { ...result };
@@ -602,6 +605,11 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // The line was already posted, by a send with the same `client_id`.
+    ...(typeof repeat === "boolean" ? { repeat } : {}),
+    // The thread to answer in (`open_thread`), and whether this call opened it.
+    ...(typeof thread === "string" ? { thread } : {}),
+    ...(typeof created === "boolean" ? { created } : {}),
     // How many invites the founder has left (`invite`); null: no limit.
     ...(typeof invites_left === "number" || invites_left === null
       ? { invites_left }

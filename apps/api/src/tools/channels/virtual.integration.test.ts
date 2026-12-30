@@ -33,6 +33,7 @@ import { OrgFs } from "../../file-storage/org-fs";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
 import { ChannelsStorage } from "../../storage/channels";
+import { CredentialStorage } from "../../storage/credentials";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
@@ -56,6 +57,7 @@ import {
   CHANNELS_SHARE_KEY_CREATE,
 } from "./index";
 import { DM_SOURCE_CONNECTION_ENV } from "../channel-accounts/dm-channel";
+import { __setDecoChatForTesting } from "./native/chat-client";
 import { forgetOpenedShareKeys } from "./virtual";
 import { createBoundAuthClient } from "../../core/context-factory";
 
@@ -103,6 +105,7 @@ type Call = { name: string; arguments: Record<string, unknown> | undefined };
 describe("a channel added with a share key", () => {
   let database: StudioDatabase;
   let channels: ChannelsStorage;
+  let credentials: CredentialStorage;
   let users: UserStorage;
   let worker: ReturnType<typeof Bun.serve>;
   const vault = new CredentialVault("virtual-connections-test");
@@ -184,7 +187,7 @@ describe("a channel added with a share key", () => {
       boundAuth,
       vault,
       db: database.db,
-      storage: { channels, users },
+      storage: { channels, credentials, users },
       orgFs: orgFsOf(orgId),
     } as unknown as StudioContext;
   }
@@ -350,6 +353,7 @@ describe("a channel added with a share key", () => {
              ('mem-receiver', ${RECEIVER_USER}, ${RECEIVER}, 'owner', ${now})
     `.execute(database.db);
     channels = new ChannelsStorage(database.db);
+    credentials = new CredentialStorage(database.db, vault);
     users = new UserStorage(database.db);
 
     const connect = async (org: string, source: string, externalId: string) => {
@@ -1731,6 +1735,156 @@ describe("a channel added with a share key", () => {
             send(sending, "daily_mute", { chat: "client@g.us", muted: true }),
           ).rejects.toThrow("doesn't reach");
           expect(calls).toEqual([]);
+        });
+      });
+
+      describe("in a room of a deco.chat bot", () => {
+        const CHAT_KEY = "share-key-plaintext-chat";
+        const BOT = "0123456789abcdef";
+        const ROOM = "room_client";
+        const OTHER_ROOM = "room_other";
+        const thread = {
+          title: "The report",
+          why: "To follow it up",
+          text: "Starting",
+          client_id: "thread-41",
+        };
+        /** What answers line 41 of `ROOM`. */
+        const ANSWERS = [
+          ["send_message", { text: "On it", client_id: "reply-41" }],
+          ["open_thread", { from_message_id: "9", ...thread }],
+          ["ack", { message_id: "41", status: "doing" }],
+        ] as const;
+        /** What deco.chat was asked to do. */
+        const asked: { path: string; body: unknown }[] = [];
+        let roomValueId: string;
+        let chat: string;
+
+        const setKey = (canSend: boolean) =>
+          keys.set(
+            CHAT_KEY,
+            shareKey("key_chat", { labelValueIds: [roomValueId], canSend }, [
+              ...READ_TOOLS,
+              "CHANNELS_ACTION_SEND",
+            ]),
+          );
+
+        beforeAll(async () => {
+          const { id } = await channels.createNativeConnection(OWNER, {
+            source: "chat",
+            externalId: BOT,
+            name: "Example bot",
+            kind: "bot",
+            createdBy: OWNER_USER,
+          });
+          await credentials.save(
+            { organizationId: OWNER, connectionId: id, purpose: "api" },
+            { type: "token", secret: "bot-token-example", createdBy: null },
+          );
+          // One bot in two customers' rooms, each with a line sent to it.
+          for (const [room, line, account] of [
+            [ROOM, "41", "initech"],
+            [OTHER_ROOM, "42", "globex"],
+          ] as const) {
+            await channels.ingest(OWNER, id, [
+              {
+                type: "conversation.upsert",
+                conversation: {
+                  id: room,
+                  visibility: "external",
+                  labels: [{ key: "account", value: account }],
+                },
+              },
+              {
+                type: "message.upsert",
+                message: {
+                  id: line,
+                  conversation_id: room,
+                  ts: new Date("2026-11-05T10:00:00Z"),
+                  text: "@bot the report, please",
+                },
+              },
+            ]);
+          }
+          roomValueId =
+            (await channels.listLabels(OWNER))
+              .flatMap((k) => k.values)
+              .find((v) => v.value === "initech")?.id ?? "";
+          setKey(true);
+          const { connections } = await receive(CHANNELS_CONNECTION_ADD, {
+            key: CHAT_KEY,
+          });
+          chat = connections[0]?.id ?? "";
+
+          const answers: Record<string, unknown> = {
+            post: { ok: true, id: 9, repeat: true },
+            thread: { ok: true, thread: "t_example", created: true, id: 10 },
+            ack: { ok: true },
+          };
+          __setDecoChatForTesting({
+            fetch: async (url, init) => {
+              const path = new URL(url).pathname;
+              asked.push({ path, body: JSON.parse(String(init?.body)) });
+              return Response.json(answers[path.split("/").at(-1) ?? ""]);
+            },
+          });
+        });
+
+        beforeEach(() => {
+          setKey(true);
+          asked.length = 0;
+        });
+
+        afterAll(() => __setDecoChatForTesting(null));
+
+        it("answers as the owner does: a line, its thread, and the line it works on", async () => {
+          expect(await actions(chat)).toEqual(ANSWERS.map(([tool]) => tool));
+          const results: unknown[] = [];
+          for (const [tool, args] of ANSWERS) {
+            const sent = { conversation_id: ROOM, ...args };
+            results.push((await send(chat, tool, sent)).result);
+          }
+          expect(results).toEqual([
+            { ok: true, id: "9", repeat: true },
+            { ok: true, thread: "t_example", created: true, id: "10" },
+            { ok: true, status: "doing" },
+          ]);
+          const room = `/bot/${BOT}/rooms/${ROOM}`;
+          expect(asked).toEqual([
+            {
+              path: `${room}/post`,
+              body: { text: "On it", client_id: "reply-41" },
+            },
+            { path: `${room}/thread`, body: { from_message_id: 9, ...thread } },
+            { path: `${room}/ack`, body: { message_id: 41, status: "doing" } },
+          ]);
+        });
+
+        it("refuses each of them in a room the key doesn't read, and an ack on that room's line", async () => {
+          for (const [tool, args] of ANSWERS) {
+            await expect(
+              send(chat, tool, { conversation_id: OTHER_ROOM, ...args }),
+            ).rejects.toThrow("That conversation isn't in this channel.");
+          }
+          await expect(
+            send(chat, "ack", {
+              conversation_id: ROOM,
+              message_id: "42",
+              status: "doing",
+            }),
+          ).rejects.toThrow("isn't in that conversation");
+          expect(asked).toEqual([]);
+        });
+
+        it("refuses each of them with a key that only reads", async () => {
+          setKey(false);
+          expect(await actions(chat)).toEqual([]);
+          for (const [tool, args] of ANSWERS) {
+            await expect(
+              send(chat, tool, { conversation_id: ROOM, ...args }),
+            ).rejects.toThrow("This channel can't send messages.");
+          }
+          expect(asked).toEqual([]);
         });
       });
     });

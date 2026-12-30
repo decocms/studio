@@ -1691,7 +1691,7 @@ const ACTIONS: Record<string, ChatAction> = {
     {
       ...inRoom(
         ["text", "thread", "reply_to", "client_id"],
-        ["text", "thread", "reply_to"],
+        ["text", "thread", "reply_to", "client_id"],
       ),
       file: CHAT_IMAGE,
     },
@@ -1751,7 +1751,12 @@ const ACTIONS: Record<string, ChatAction> = {
     },
   ),
   open_thread: action(
-    inRoom(["from_message_id", "title", "why", "text", "client_id"]),
+    // `from_message_id` isn't a checked `message`: it is one of the bot's own
+    // lines, which Studio doesn't store. deco.chat checks it is, in that room.
+    inRoom(
+      ["from_message_id", "title", "why", "text", "client_id"],
+      ["from_message_id", "title", "why", "text", "client_id"],
+    ),
     `Open a thread in the room from one of the bot's own lines in main (\`from_message_id\`, the id \`send_message\` returned), titled \`title\` (up to ${MAX_THREAD_TITLE} characters). A line that already has a thread returns it (\`created: false\`). \`why\`: one line on what the thread is for. \`text\`: the bot's first line in it (markdown). \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry open one thread. Returns the thread id to pass as \`thread\` to \`send_message\`.`,
     z
       .object({
@@ -1787,6 +1792,7 @@ const ACTIONS: Record<string, ChatAction> = {
         shape: ROOM_ID,
       },
       args: ["status"],
+      share: ["status"],
     },
     "Show under a line sent to the bot that it is working on it (`doing`), finished (`done`), or neither (`idle`).",
     z
