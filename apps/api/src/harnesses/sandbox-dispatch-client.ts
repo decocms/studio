@@ -879,12 +879,6 @@ export class SandboxDispatchClient {
     const { ctx, harnessId, virtualMcpId, branch, interactive, streamBuffer } =
       this;
     const credentialProviderId = this.credential.providerId;
-    // The repo the sandbox pushes to, whose token must outlive a long run.
-    const repository =
-      (await getThreadRepository(ctx, input.threadId)) ??
-      (await getCodingAgentProjectMetadata(ctx, virtualMcpId, agent))
-        ?.repository ??
-      null;
 
     // Provisioning is re-done per attempt on purpose. On the continuation path
     // the pod is gone, and `ensureSandbox` + `pushSandboxEnv` are what put a
@@ -980,14 +974,13 @@ export class SandboxDispatchClient {
               .join("\n\n"),
           },
         };
-        const stopGitRotation = repository
-          ? rotateGitCredentialWhileRunning(
-              ctx,
-              provider,
-              sandbox.sandboxHandle,
-              repository,
-            )
-          : () => {};
+        const stopGitRotation = rotateGitCredentialWhileRunning(
+          ctx,
+          provider,
+          sandbox.sandboxHandle,
+          input.threadId,
+          projectMetadata?.repository,
+        );
         try {
           yield* withModelMetadata(
             withRunContext(
