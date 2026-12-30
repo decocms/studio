@@ -7,15 +7,22 @@
  * the overrides; an entry set to null follows the default again.
  */
 
+import { isAddedDexTrigger } from "@decocms/shared/automations/channel-trigger";
 import { z } from "zod";
 import {
+  type DexCatchAll,
   type DexChannelChange,
   dexChangeRefusal,
   dexChannelsView,
   findDexCatchAll,
   setDexOverrides,
 } from "@/automations/dex-channels";
-import { requireAuth, requireOrganization } from "@/core/studio-context";
+import {
+  requireAuth,
+  requireOrganization,
+  type StudioContext,
+} from "@/core/studio-context";
+import type { ChannelConnection } from "@/storage/channels";
 import { defineTool } from "../../core/define-tool";
 
 const DexChannelsSchema = z.object({
@@ -47,7 +54,24 @@ const NO_DEX =
   "This organization has no Dex built-in: Dex isn't a member here.";
 
 const description = (lead: string) =>
-  `${lead} Dex answers a message on a channel connection of the org (a share key's too, by its origin's source) when its event is on: the connection's entry if it has one, else the source and event's override, else the default in code (deco.chat messages and Jira comments). Each \`sources\` row says what is on, the default, and the org's override (null: follows the default); \`connections\` lists the connections the org set on or off by id. Worker channels (WhatsApp, Slack…) still answer their bot's mentions themselves, so turning one on answers twice; \`warnings\` says where. \`active\` false: Dex answers nowhere (AUTOMATION_UPDATE turns it on).`;
+  `${lead} Dex answers a message on a channel connection of the org (a share key's too, by its origin's source) when its event is on: the connection's entry if it has one, else the source and event's override, else the default in code (deco.chat messages and Jira comments). Each \`sources\` row says what is on, the default, and the org's override (null: follows the default); \`connections\` lists the connections the org set on or off by id. Worker channels (WhatsApp, Slack…) still answer their bot's mentions themselves, so turning one on answers twice; \`warnings\` says where. To have Dex answer only in some conversations of a connection, leave the connection off here and add a channel_trigger with \`conversation_ids\` to this automation (AUTOMATION_TRIGGER_ADD); AUTOMATION_GET lists the ones it has. \`active\` false: Dex answers nowhere (AUTOMATION_UPDATE turns it on).`;
+
+const answer = async (
+  ctx: StudioContext,
+  dex: DexCatchAll,
+  connections: readonly ChannelConnection[],
+) => {
+  const triggers = await ctx.storage.automations.listTriggers(dex.automationId);
+  return {
+    automation_id: dex.automationId,
+    active: dex.active,
+    ...dexChannelsView(
+      dex.overrides,
+      connections,
+      triggers.filter(isAddedDexTrigger),
+    ),
+  };
+};
 
 export const AUTOMATION_DEX_CHANNELS_GET = defineTool({
   name: "AUTOMATION_DEX_CHANNELS_GET",
@@ -72,11 +96,7 @@ export const AUTOMATION_DEX_CHANNELS_GET = defineTool({
     const connections = await ctx.storage.channels.listConnections(
       organization.id,
     );
-    return {
-      automation_id: dex.automationId,
-      active: dex.active,
-      ...dexChannelsView(dex.overrides, connections),
-    };
+    return answer(ctx, dex, connections);
   },
 });
 
@@ -148,10 +168,6 @@ export const AUTOMATION_DEX_CHANNELS_SET = defineTool({
       .filter((why): why is string => why !== null);
     if (refusals.length > 0) throw new Error(refusals.join(" "));
     const dex = await setDexOverrides(ctx.db, organization.id, changes);
-    return {
-      automation_id: dex.automationId,
-      active: dex.active,
-      ...dexChannelsView(dex.overrides, connections),
-    };
+    return answer(ctx, dex, connections);
   },
 });

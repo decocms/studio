@@ -165,6 +165,43 @@ export function conversationOn(params: string | null): boolean {
 }
 
 /**
+ * Whether a trigger of the built-in Dex is one people add and remove: run as
+ * a conversation, in the conversations of one connection that it names. A
+ * label doesn't name them, since a rule can put it on any conversation; a
+ * whole connection is turned on in Dex's own trigger (`overrides`). It splits
+ * conversations into chats as Dex's own does (with another `segmentation`, a
+ * message both take would be answered twice), and has no `instruction_files`,
+ * which Dex's screen doesn't show. A direct chat's (`ensureDmAutomation`)
+ * continues a thread (`thread_id`).
+ */
+export function isAddedDexTrigger(trigger: {
+  type: string;
+  connection_id: string | null;
+  params: string | Record<string, unknown> | null;
+}): boolean {
+  if (trigger.type !== CHANNEL_TRIGGER || !trigger.connection_id) return false;
+  const params =
+    typeof trigger.params === "string"
+      ? parseParams(trigger.params)
+      : trigger.params;
+  const {
+    conversation,
+    conversation_ids,
+    thread_id,
+    segmentation,
+    instruction_files,
+  } = (params ?? {}) as Record<string, unknown>;
+  return (
+    conversation === true &&
+    Array.isArray(conversation_ids) &&
+    conversation_ids.length > 0 &&
+    thread_id === undefined &&
+    segmentation === undefined &&
+    instruction_files === undefined
+  );
+}
+
+/**
  * A `channel_trigger` that runs as a conversation, as the message filter
  * reads it: on one of `conversational` (the event types the providers
  * declare conversational), its conversation on, its params with their

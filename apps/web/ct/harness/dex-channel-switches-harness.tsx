@@ -1,6 +1,7 @@
 /**
- * The built-in Dex's settings over the real hooks: where it answers is read
- * and written through `/api/acme/...`, which the spec answers.
+ * The built-in Dex's settings over the real hooks: the automation, its
+ * starters and where it answers are read and written through
+ * `/api/acme/...`, which the spec answers.
  */
 
 import { Suspense } from "react";
@@ -11,52 +12,27 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { Toaster } from "@decocms/ui/components/sonner.tsx";
-import type { AutomationDetail } from "@/hooks/use-automations";
+import { ChannelTriggerDialog } from "@/components/automations/channel-trigger-dialog.tsx";
+import { useAutomation } from "@/hooks/use-automations";
 import { ProjectContextProvider } from "@/sdk";
 import { BuiltinAutomationSettings } from "@/views/automations/builtin-automation-settings.tsx";
 
 const ORG = { id: "org_acme", name: "Acme", slug: "acme", logo: null };
 const PROJECT = { id: "org-admin", slug: "org-admin" };
 
-const DEX: AutomationDetail = {
-  id: "auto_dex_org",
-  name: "Dex",
-  active: true,
-  created_by: "user_dex",
-  created_at: "2026-12-01T00:00:00.000Z",
-  updated_at: "2026-12-01T00:00:00.000Z",
-  virtual_mcp_id: "vir_1",
-  system_key: "dex",
-  messages: [],
-  models: {},
-  tools: null,
-  maxAgentSteps: null,
-  temperature: 0.5,
-  tool_call: null,
-  triggers: [
-    {
-      id: "trig_1",
-      type: "channel_trigger",
-      cron_expression: null,
-      connection_id: null,
-      event_type: "message",
-      params: { conversation: true },
-      last_run_at: null,
-      next_run_at: null,
-      api_key_id: null,
-      column_key: null,
-      from: null,
-      created_at: "2026-12-01T00:00:00.000Z",
-    },
-  ],
-};
+function Settings() {
+  const automation = useAutomation("auto_dex_org");
+  return automation.data ? (
+    <BuiltinAutomationSettings automation={automation.data} />
+  ) : null;
+}
 
 function Shell() {
   return (
     <ProjectContextProvider org={ORG} project={PROJECT}>
       <Suspense fallback={null}>
         <div className="w-160 p-6">
-          <BuiltinAutomationSettings automation={DEX} />
+          <Settings />
         </div>
       </Suspense>
       <Toaster />
@@ -71,4 +47,19 @@ const router = createRouter({
 
 export function DexChannelSwitchesHarness() {
   return <RouterProvider router={router} />;
+}
+
+/** The starter dialog, as any other automation opens it. */
+export function ChannelTriggerDialogHarness() {
+  return (
+    <ProjectContextProvider org={ORG} project={PROJECT}>
+      <Suspense fallback={null}>
+        <ChannelTriggerDialog
+          automationId="auto_1"
+          open
+          onOpenChange={() => {}}
+        />
+      </Suspense>
+    </ProjectContextProvider>
+  );
 }

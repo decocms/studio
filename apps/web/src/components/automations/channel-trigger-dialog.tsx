@@ -71,10 +71,14 @@ export function ChannelTriggerDialog({
   automationId,
   open,
   onOpenChange,
+  dex = false,
 }: {
   automationId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The built-in Dex's: only events that carry a conversation, always run
+   *  as one, in the conversations picked (`isAddedDexTrigger`). */
+  dex?: boolean;
 }) {
   const t = useT();
   const { triggerAdd } = useAutomationActions();
@@ -89,7 +93,7 @@ export function ChannelTriggerDialog({
     DEFAULT_TRANSITION_CHOICE,
   );
 
-  const eventList = events.data ?? [];
+  const eventList = (events.data ?? []).filter((e) => e.conversational || !dex);
   const event =
     eventList.find((e) => e.type === picked) ?? eventList[0] ?? null;
   const conversational = event?.conversational ?? false;
@@ -123,7 +127,11 @@ export function ChannelTriggerDialog({
             ...(rule.from.kind === "any" ? {} : { from: rule.from }),
           }
         : {};
-  const ready = connectionId !== null && event !== null && params !== null;
+  const ready =
+    connectionId !== null &&
+    event !== null &&
+    params !== null &&
+    (!dex || settings.conversationIds.length > 0);
 
   const reset = () => {
     setPicked(null);
@@ -284,6 +292,7 @@ export function ChannelTriggerDialog({
             <ConversationSettings
               connectionId={connectionId}
               optional={event?.conversation_optional ?? false}
+              dex={dex}
               addressedAny={event?.addressed_any ?? false}
               settings={shown}
               set={set}
@@ -321,40 +330,58 @@ export function ChannelTriggerDialog({
 }
 
 /** The connection's conversations a trigger may be narrowed to; none
- *  picked is all of them. Hidden when the connection has none listed. */
+ *  picked is all of them. Hidden when the connection has none listed.
+ *  `required`: some must be picked, so with none listed it says why. */
 function ConversationPicker({
   connectionId,
   value,
   onChange,
+  required = false,
 }: {
   connectionId: string;
   value: string[];
   onChange: (ids: string[]) => void;
+  required?: boolean;
 }) {
   const t = useT();
   const conversations = useChannelTriggerConversations(connectionId);
   const options = (conversations.data ?? []).map((c) => ({
-    label: c.display_title,
+    label:
+      c.visibility === "external"
+        ? `${c.display_title} · ${t("channelsSharing.external")}`
+        : c.display_title,
     value: c.id,
   }));
-  if (options.length === 0) return null;
+  if (options.length === 0 && !required) return null;
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-semibold text-muted-foreground">
         {t("automations.channelTriggerDialog.conversations")}
       </span>
-      <MultiSelect
-        key={connectionId}
-        options={options}
-        defaultValue={value}
-        onValueChange={onChange}
-        placeholder={t(
-          "automations.channelTriggerDialog.conversationsPlaceholder",
-        )}
-        // Inside a modal dialog, a non-modal popover can't be clicked.
-        modalPopover
-        className="max-w-none"
-      />
+      {conversations.isPending ? (
+        <Skeleton className="h-9 w-full" />
+      ) : options.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {conversations.isError
+            ? t("automations.channelTriggerDialog.conversationsFailed")
+            : t("channels.noConversations")}
+        </p>
+      ) : (
+        <MultiSelect
+          key={connectionId}
+          options={options}
+          defaultValue={value}
+          onValueChange={onChange}
+          placeholder={
+            required
+              ? t("channelsSharing.select")
+              : t("automations.channelTriggerDialog.conversationsPlaceholder")
+          }
+          // Inside a modal dialog, a non-modal popover can't be clicked.
+          modalPopover
+          className="max-w-none"
+        />
+      )}
     </div>
   );
 }
@@ -365,17 +392,20 @@ function ConversationPicker({
  * message starts a run of its own, and the wait and the per-minute rate,
  * which are a conversation's, are hidden. Every message but the
  * connection's own is offered only where the event allows it
- * (`addressedAny`).
+ * (`addressedAny`). For the built-in Dex the switch is always on, so it isn't
+ * shown, and some conversations must be picked.
  */
 function ConversationSettings({
   connectionId,
   optional,
+  dex,
   addressedAny,
   settings,
   set,
 }: {
   connectionId: string;
   optional: boolean;
+  dex: boolean;
   addressedAny: boolean;
   settings: ChannelTriggerSettings;
   set: <K extends keyof ChannelTriggerSettings>(
@@ -388,29 +418,31 @@ function ConversationSettings({
 
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-border p-3">
-      <div className="flex items-start gap-3">
-        <div className="flex flex-1 flex-col gap-0.5">
-          <span className="text-sm font-medium">
-            {t("automations.channelTriggerDialog.conversation")}
-          </span>
-          <span className="text-xs text-muted-foreground">
-            {on
-              ? t("automations.channelTriggerDialog.conversationHelp")
-              : t("automations.channelTriggerDialog.conversationOffHelp")}
-          </span>
-          {!optional && (
-            <span className="text-xs text-muted-foreground/70">
-              {t("automations.channelTriggerDialog.conversationAlwaysOn")}
+      {!dex && (
+        <div className="flex items-start gap-3">
+          <div className="flex flex-1 flex-col gap-0.5">
+            <span className="text-sm font-medium">
+              {t("automations.channelTriggerDialog.conversation")}
             </span>
-          )}
+            <span className="text-xs text-muted-foreground">
+              {on
+                ? t("automations.channelTriggerDialog.conversationHelp")
+                : t("automations.channelTriggerDialog.conversationOffHelp")}
+            </span>
+            {!optional && (
+              <span className="text-xs text-muted-foreground/70">
+                {t("automations.channelTriggerDialog.conversationAlwaysOn")}
+              </span>
+            )}
+          </div>
+          <Switch
+            checked={on}
+            disabled={!optional}
+            onCheckedChange={(checked) => set("conversation", checked)}
+            aria-label={t("automations.channelTriggerDialog.conversation")}
+          />
         </div>
-        <Switch
-          checked={on}
-          disabled={!optional}
-          onCheckedChange={(checked) => set("conversation", checked)}
-          aria-label={t("automations.channelTriggerDialog.conversation")}
-        />
-      </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-semibold text-muted-foreground">
@@ -445,6 +477,7 @@ function ConversationSettings({
         connectionId={connectionId}
         value={settings.conversationIds}
         onChange={(ids) => set("conversationIds", ids)}
+        required={dex}
       />
 
       <div className="flex flex-col gap-2">

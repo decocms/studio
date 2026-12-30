@@ -30,10 +30,19 @@
  *   `issue_transitioned` runs on the issue once it settles in a status
  *   (`jira/trigger.ts`); a move answers one trigger, so two on a status
  *   (or two on any status) may not claim the same origin.
+ * - A built-in automation takes none, except Dex, which takes a channel
+ *   trigger that names its conversations (`isAddedDexTrigger`): how an org
+ *   has it answer in some conversations of a connection only.
  */
 
-import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
-import { builtinOwningStarter } from "../../automations/builtin";
+import {
+  CHANNEL_TRIGGER,
+  isAddedDexTrigger,
+} from "@decocms/shared/automations/channel-trigger";
+import {
+  builtinOwningStarter,
+  DEX_SYSTEM_KEY,
+} from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
 import { Cron } from "croner";
@@ -337,7 +346,9 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
-    "per_conversation_per_minute (6).",
+    "per_conversation_per_minute (6). A built-in automation takes no " +
+    "trigger, except Dex: a channel_trigger with conversation_ids, to answer " +
+    "only in those conversations of a connection.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -393,7 +404,10 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     if (!automation) {
       throw new Error("Automation not found");
     }
-    if (automation.system_key) {
+    const dex =
+      automation.system_key === DEX_SYSTEM_KEY &&
+      input.type === CHANNEL_TRIGGER;
+    if (automation.system_key && !dex) {
       throw new Error("A built-in automation's starters can't be changed.");
     }
 
@@ -411,6 +425,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         input,
         automation,
       );
+      if (dex && !isAddedDexTrigger({ type: input.type, ...row })) {
+        throw new Error(
+          "Pick the conversations where Dex answers (conversation_ids), or turn the whole connection on in Dex's settings (AUTOMATION_DEX_CHANNELS_SET); its starters run as a conversation, without a thread_id, segmentation or instruction_files.",
+        );
+      }
       const added = await ctx.storage.automations.addTrigger({
         automation_id: input.automation_id,
         type: CHANNEL_TRIGGER,

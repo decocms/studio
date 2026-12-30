@@ -1,10 +1,13 @@
 /**
- * Where the built-in Dex answers, set from its starter. The API is answered
+ * Where the built-in Dex answers, set from its starters. The API is answered
  * here, at the network edge, keeping the org's entries as the server does.
  */
 import { expect, test } from "@playwright/experimental-ct-react";
 import type { Page } from "@playwright/test";
-import { DexChannelSwitchesHarness } from "../harness/dex-channel-switches-harness";
+import {
+  ChannelTriggerDialogHarness,
+  DexChannelSwitchesHarness,
+} from "../harness/dex-channel-switches-harness";
 
 test.use({ locale: "en-US" });
 
@@ -20,6 +23,18 @@ interface World {
   /** Every change the page sent, in order. */
   changes: Change[];
   refuse: boolean;
+  /** Dex's starters beside its own. */
+  starters: Starter[];
+  /** Each connection's conversations; null: they can't be read. */
+  conversations:
+    | { id: string; display_title: string; visibility: string }[]
+    | null;
+}
+
+interface Starter {
+  id: string;
+  connection_id: string;
+  params: Record<string, unknown>;
 }
 
 const SOURCES = [
@@ -38,7 +53,45 @@ const world = (over: Partial<World> = {}): World => ({
   entries: new Map(),
   changes: [],
   refuse: false,
+  starters: [],
+  conversations: [
+    { id: "group-1", display_title: "Team", visibility: "internal" },
+    { id: "group-2", display_title: "Acme store", visibility: "external" },
+  ],
   ...over,
+});
+
+const CREATED = "2026-12-01T00:00:00.000Z";
+
+const automation = (w: World) => ({
+  id: "auto_dex_org",
+  name: "Dex",
+  active: true,
+  created_by: "user_dex",
+  created_at: CREATED,
+  updated_at: CREATED,
+  virtual_mcp_id: "vir_1",
+  system_key: "dex",
+  messages: [],
+  models: {},
+  tools: null,
+  maxAgentSteps: null,
+  temperature: 0.5,
+  tool_call: null,
+  triggers: [
+    { id: "trg_own", connection_id: null, params: { conversation: true } },
+    ...w.starters,
+  ].map((s) => ({
+    type: "channel_trigger",
+    cron_expression: null,
+    event_type: "message",
+    last_run_at: null,
+    api_key_id: null,
+    column_key: null,
+    from: null,
+    created_at: CREATED,
+    ...s,
+  })),
 });
 
 const view = (w: World) => ({
@@ -57,13 +110,18 @@ const view = (w: World) => ({
       source: c.source,
       virtual: false,
     })),
-  warnings: w.entries.get("whatsapp") ? ["whatsapp message is on"] : [],
+  warnings: [
+    ...(w.entries.get("whatsapp") ? ["whatsapp message is on"] : []),
+    ...w.starters
+      .filter((s) => s.connection_id === "chan_wpp")
+      .map((s) => `${s.id} is on whatsapp`),
+  ],
 });
 
 async function serve(page: Page, w: World) {
-  const tool = (name: string, answer: (input: Change) => unknown) =>
+  const tool = <T,>(name: string, answer: (input: T) => unknown) =>
     page.route(`**/api/acme/tools/${name}`, async (route) => {
-      const json = answer((route.request().postDataJSON() ?? {}) as Change);
+      const json = answer((route.request().postDataJSON() ?? {}) as T);
       await route.fulfill(
         json ? { json } : { status: 500, json: { error: "refused" } },
       );
@@ -85,8 +143,46 @@ async function serve(page: Page, w: World) {
       virtual: false,
     })),
   }));
+  await tool("CHANNELS_EVENT_LIST", () => ({
+    events: [
+      {
+        type: "message",
+        label: "Message",
+        description: "A message in a conversation.",
+        conversational: true,
+        conversation_optional: true,
+        addressed_any: false,
+        params_schema: {},
+      },
+    ],
+  }));
+  await tool(
+    "CHANNELS_CONVERSATION_LIST",
+    () =>
+      w.conversations && { conversations: w.conversations, next_cursor: null },
+  );
+  await tool("AUTOMATION_GET", () => ({ automation: automation(w) }));
+  await tool<Omit<Starter, "id">>("AUTOMATION_TRIGGER_ADD", (added) => {
+    const id = `trg_${w.starters.length + 1}`;
+    w.starters.push({
+      id,
+      connection_id: added.connection_id,
+      params: added.params,
+    });
+    return {
+      id,
+      automation_id: "auto_dex_org",
+      type: "channel_trigger",
+      created_at: CREATED,
+      webhook: null,
+    };
+  });
+  await tool<{ trigger_id: string }>("AUTOMATION_TRIGGER_REMOVE", (removed) => {
+    w.starters = w.starters.filter((s) => s.id !== removed.trigger_id);
+    return { success: true };
+  });
   await tool("AUTOMATION_DEX_CHANNELS_GET", () => view(w));
-  await tool("AUTOMATION_DEX_CHANNELS_SET", (change) => {
+  await tool<Change>("AUTOMATION_DEX_CHANNELS_SET", (change) => {
     w.changes.push(change);
     if (w.refuse) return null;
     for (const [id, on] of [
@@ -166,4 +262,119 @@ test("a refused change leaves the switch where it was", async ({
   await expect(page.getByText("Couldn't save where Dex answers")).toBeVisible();
   await expect(jira).toBeChecked();
   await expect(jira).toBeEnabled();
+});
+
+test("Dex is set to answer only in some groups of a connection, and that is removed", async ({
+  mount,
+  page,
+}) => {
+  const w = world();
+  await serve(page, w);
+  await mount(<DexChannelSwitchesHarness />);
+
+  await page.getByRole("button", { name: "Add Starter" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Support" }).click();
+  // Always a conversation: nothing to switch.
+  await expect(dialog.getByRole("switch")).toHaveCount(0);
+  // None picked isn't all of them: it must name some.
+  const pick = dialog.getByRole("button", { name: "Select conversations" });
+  const add = dialog.getByRole("button", { name: "Add starter" });
+  await expect(pick).toBeVisible();
+  await expect(add).toBeDisabled();
+  await pick.click();
+  await expect(
+    page.getByRole("option", { name: "Acme store · External" }),
+  ).toBeVisible();
+  await page.getByRole("option", { name: "Team" }).click();
+  await page.keyboard.press("Escape");
+  await add.click();
+
+  const card = page.getByText("Message · Support");
+  await expect(card).toBeVisible();
+  await expect(page.getByText("1 conversation")).toBeVisible();
+  expect(w.starters).toEqual([
+    {
+      id: "trg_1",
+      connection_id: "chan_wpp",
+      params: { conversation: true, conversation_ids: ["group-1"] },
+    },
+  ]);
+  // WhatsApp's own bot still answers there.
+  await expect(page.getByText("get two answers")).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "WhatsApp" }),
+  ).not.toBeChecked();
+
+  await page.getByRole("button", { name: "Remove starter" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByText("get two answers")).toHaveCount(0);
+  expect(w.starters).toEqual([]);
+});
+
+test("a starter of Dex isn't added when the conversations can't be read", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, world({ conversations: null }));
+  await mount(<DexChannelSwitchesHarness />);
+
+  await page.getByRole("button", { name: "Add Starter" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Support" }).click();
+  await expect(
+    dialog.getByText("Couldn't load the conversations"),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Add starter" }),
+  ).toBeDisabled();
+});
+
+test("any other automation's starter may take every conversation", async ({
+  mount,
+  page,
+}) => {
+  await serve(page, world());
+  await mount(<ChannelTriggerDialogHarness />);
+
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "Support" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "All conversations" }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Add starter" }),
+  ).toBeEnabled();
+});
+
+test("a direct chat's starter is shown and can't be removed", async ({
+  mount,
+  page,
+}) => {
+  await serve(
+    page,
+    world({
+      starters: [
+        {
+          id: "trg_dm",
+          connection_id: "chan_wpp",
+          params: {
+            conversation: true,
+            conversation_ids: ["dm-1"],
+            thread_id: "thrd_1",
+          },
+        },
+      ],
+    }),
+  );
+  await mount(<DexChannelSwitchesHarness />);
+
+  await expect(page.getByText("Message · Support")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove starter" }),
+  ).toHaveCount(0);
 });

@@ -5,7 +5,9 @@
  * disables the trigger on the MCP connection (best-effort).
  */
 
+import { isAddedDexTrigger } from "@decocms/shared/automations/channel-trigger";
 import { z } from "zod";
+import { DEX_SYSTEM_KEY } from "../../automations/builtin";
 import { syncTriggerDeleted } from "../../automations/dbos-sync";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
@@ -50,7 +52,10 @@ export const AUTOMATION_TRIGGER_REMOVE = defineTool({
     if (!automation) {
       throw new Error("Automation not found");
     }
-    if (automation.system_key) {
+    if (
+      automation.system_key &&
+      !(automation.system_key === DEX_SYSTEM_KEY && isAddedDexTrigger(trigger))
+    ) {
       throw new Error("A built-in automation's starters can't be changed.");
     }
 

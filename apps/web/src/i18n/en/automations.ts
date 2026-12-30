@@ -303,6 +303,8 @@ export const automations = {
   "automations.channelTriggerDialog.conversations": "Conversations",
   "automations.channelTriggerDialog.conversationsPlaceholder":
     "All conversations",
+  "automations.channelTriggerDialog.conversationsFailed":
+    "Couldn't load the conversations. Close and try again.",
   "automations.channelTriggerDialog.quiet": "Wait after the last message",
   "automations.channelTriggerDialog.perMinute":
     "Messages per conversation per minute",
