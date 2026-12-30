@@ -150,6 +150,32 @@ describe("resolveOrgFromPath", () => {
     expect(res.status).toBe(403);
   });
 
+  it("lets a non-member reach only the share and upload links", async () => {
+    await db.db
+      .insertInto("organization")
+      .values({
+        id: "org-2",
+        slug: "other",
+        name: "Other",
+        createdAt: new Date().toISOString(),
+      })
+      .execute();
+    const app = buildApp(db, { user: { id: "user-1" } });
+    app.all("/api/:org/*", (c) => c.json({ reached: true }));
+    for (const [method, link] of [
+      ["GET", "fs/home/read"],
+      ["POST", "fs/home/unlock"],
+      ["PUT", "fs/home/upload/token"],
+    ] as const) {
+      const real = await app.request(`/api/other/${link}`, { method });
+      expect(real.status).toBe(200);
+      const deeper = await app.request(`/api/other/mcp/conn_x/${link}`, {
+        method,
+      });
+      expect(deeper.status).toBe(403);
+    }
+  });
+
   it("sets ctx.organization on success", async () => {
     const app = buildApp(db, { user: { id: "user-1" } });
     const res = await app.request("/api/acme/probe");

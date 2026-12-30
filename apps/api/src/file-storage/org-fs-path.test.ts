@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { buildS3Key } from "../object-storage/key-utils";
 import {
   ancestorsOf,
   fsObjectKey,
@@ -56,6 +57,20 @@ describe("key helpers", () => {
   test("object key and volume prefix are namespaced", () => {
     expect(fsObjectKey("skills", "a/b.md")).toBe("_fs/skills/a/b.md");
     expect(fsVolumePrefix("skills")).toBe("_fs/skills/");
+  });
+
+  test("an object key names the same file as its path, whatever the name", () => {
+    for (const path of [
+      "a/b.md",
+      "100% linen.png",
+      "a%20b.json",
+      "a%2Fb.md",
+      "a%2520b.json",
+    ]) {
+      const key = fsObjectKey("home", path);
+      expect(buildS3Key("org", key)).toBe(`org/_fs/home/${path}`);
+      expect(parseOrgFsKey(key)).toEqual({ volume: "home", path });
+    }
   });
 });
 
