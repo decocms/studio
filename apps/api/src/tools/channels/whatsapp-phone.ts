@@ -10,3 +10,10 @@ export function whatsappPhone(id: string | null): string | null {
     );
   return match?.[1] ?? match?.[2] ?? null;
 }
+
+/**
+ * A simulated founder's direct chat, and its phone: 5500 and 8 or 9 digits,
+ * as the WhatsApp worker takes them. Brazil has no area code 00, so no person
+ * has such a number.
+ */
+export const SIMULATED_CHAT = /^(5500\d{8,9})@s\.whatsapp\.net$/;

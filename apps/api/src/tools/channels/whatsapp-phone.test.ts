@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { whatsappPhone } from "./whatsapp-phone";
+import { SIMULATED_CHAT, whatsappPhone } from "./whatsapp-phone";
 
 describe("the phone in a WhatsApp id", () => {
   test("from an account id or a user's jid, with or without a device", () => {
@@ -27,6 +27,30 @@ describe("the phone in a WhatsApp id", () => {
       "123",
     ]) {
       expect(whatsappPhone(id), String(id)).toBeNull();
+    }
+  });
+});
+
+describe("a simulated founder's chat", () => {
+  test("is a phone nobody has: 5500 and 8 or 9 digits", () => {
+    for (const phone of ["550000000001", "5500900000001"]) {
+      expect(SIMULATED_CHAT.exec(`${phone}@s.whatsapp.net`)?.[1]).toBe(phone);
+    }
+  });
+
+  test("is no other phone, and no other kind of chat", () => {
+    for (const id of [
+      "15550000001@s.whatsapp.net",
+      "5511000000001@s.whatsapp.net",
+      "55000000001@s.whatsapp.net",
+      "55000000000001@s.whatsapp.net",
+      "+550000000001@s.whatsapp.net",
+      "550000000001:12@s.whatsapp.net",
+      "550000000001@g.us",
+      "550000000001@lid",
+      "550000000001",
+    ]) {
+      expect(SIMULATED_CHAT.test(id), id).toBe(false);
     }
   });
 });
