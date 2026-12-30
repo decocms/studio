@@ -102,7 +102,7 @@ export const channels = {
     "You didn't allow Studio in deco.chat: sign in again and allow it.",
   "channels.chat.signInFailed":
     "deco.chat didn't finish the sign-in: try again in a few minutes.",
-  "channels.chat.pickTitle": "Pick the bot's room",
+  "channels.chat.pickTitle": "Pick a room for {name}",
   "channels.chat.searchRooms": "Search your rooms",
   "channels.chat.pickHint": "Direct messages and private rooms aren't listed.",
   "channels.chat.alreadyHere":

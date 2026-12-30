@@ -41,6 +41,7 @@ import { cn } from "@decocms/ui/lib/utils.ts";
 import type { OrgMemberRow } from "@/components/sections-editor/conflict-author";
 import { useMembersQuery } from "@/hooks/use-members.ts";
 import { useT } from "@/i18n/use-t.ts";
+import { channelConnectionLabel } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -383,6 +384,7 @@ function Connect({
           <Skeleton className="h-40 w-full" />
         ) : (
           <RoomPicker
+            bot={channelConnectionLabel(connection)}
             rooms={rooms.data}
             here={setup.rooms ?? []}
             adding={add.isPending ? add.variables : null}
@@ -423,12 +425,15 @@ const plain = (text: string) =>
 
 /** The person's rooms; a click on one puts the bot there. */
 function RoomPicker({
+  bot,
   rooms,
   here,
   adding,
   onPick,
   onCheckAgain,
 }: {
+  /** The channel's name, which is the bot's. */
+  bot: string;
   rooms: Room[];
   /** The ones the bot is already in. */
   here: Room[];
@@ -462,7 +467,7 @@ function RoomPicker({
     <div className="flex flex-col rounded-xl border">
       <div className="flex flex-col gap-2 border-b p-3">
         <h4 className="px-1 text-sm font-medium text-foreground">
-          {t("channels.chat.pickTitle")}
+          {t("channels.chat.pickTitle", { name: bot })}
         </h4>
         <SearchInput
           value={search}

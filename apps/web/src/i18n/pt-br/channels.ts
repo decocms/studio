@@ -103,7 +103,7 @@ export const channels = {
     "Você não autorizou o Studio no deco.chat: entre de novo e autorize.",
   "channels.chat.signInFailed":
     "O deco.chat não concluiu o login: tente de novo em alguns minutos.",
-  "channels.chat.pickTitle": "Escolha a sala do bot",
+  "channels.chat.pickTitle": "Escolha uma sala para {name}",
   "channels.chat.searchRooms": "Buscar nas suas salas",
   "channels.chat.pickHint":
     "Mensagens diretas e salas privadas não aparecem aqui.",

@@ -270,6 +270,11 @@ describe("ChatPanel", () => {
         }),
       ).toHaveTextContent("Example room"),
     );
+    const title = en["channels.chat.pickTitle"].replace(
+      "{name}",
+      "Example bot",
+    );
+    expect(view.getByText(title)).toBeInTheDocument();
     const search = view.getByPlaceholderText(en["channels.chat.searchRooms"]);
     type(search, "nothing like it");
     expect(
