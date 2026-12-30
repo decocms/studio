@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { builtinActive, PR_MERGED_SYSTEM_KEY } from "@/automations/builtin";
 import { defineTool } from "@/core/define-tool";
+import { isCardHidden } from "@/core/project-scope";
 import { requireAuth } from "@/core/studio-context";
 import type { StudioContext } from "@/core/studio-context";
 import {
@@ -17,7 +18,7 @@ import {
   changeRequestPreviewUrl,
   isTrustedPreviewHost,
 } from "@/git-providers/preview-url";
-import type { TaskBoardItemPrRef } from "@/storage/types";
+import type { TaskBoardItem, TaskBoardItemPrRef } from "@/storage/types";
 import {
   isCardNotReady,
   LANES,
@@ -626,23 +627,20 @@ function assemblePrCards(
 export async function refreshItemPrCards(
   ctx: StudioContext,
   orgId: string,
-  taskBoardItemId: string,
+  item: TaskBoardItem,
 ): Promise<TaskBoardItemPrCard[] | null> {
   try {
-    const linked = await ctx.storage.taskBoard.listPrs(taskBoardItemId, orgId);
+    const linked = await ctx.storage.taskBoard.listPrs(item.id, orgId);
     if (linked.length === 0) return null;
     const prs = await getPrCardCache().refresh({
       namespace: orgId,
-      key: taskBoardItemId,
+      key: item.id,
       fetchLive: () => assemblePrCards(ctx, orgId, linked, true),
     });
-    emitTaskBoardPrsUpdated(orgId, taskBoardItemId, prs);
+    emitTaskBoardPrsUpdated(orgId, item, prs);
     return prs;
   } catch (err) {
-    console.error(
-      `[task-board] pr card refresh failed for ${taskBoardItemId}:`,
-      err,
-    );
+    console.error(`[task-board] pr card refresh failed for ${item.id}:`, err);
     return null;
   }
 }
@@ -674,6 +672,9 @@ const TASK_BOARD_ITEM_PRS_GET_TOOL = defineTool({
       throw new Error(
         "Organization ID required (no active organization in context)",
       );
+    }
+    if (await isCardHidden(ctx, taskBoardItemId, organizationId)) {
+      return { prs: [] };
     }
     // A demo's frozen card shows its pull requests as they were captured, and
     // nothing below may move it.

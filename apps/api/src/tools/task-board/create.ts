@@ -19,6 +19,7 @@ import {
   TaskBoardItemStatusSchema,
 } from "./schema";
 import { assertValidAssignee } from "./validate-assignee";
+import { assertVisibleParent } from "./validate-parent";
 import { assertValidTagIds } from "./validate-tags";
 import { cardCheckout, resolveCardProject } from "./validate-project";
 import { reactToSuperAgentDelegation } from "@/automations/fire-implementer";
@@ -206,6 +207,11 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
 
     if (input.harnessId === "codex") {
       await resolveTaskRunModel(ctx, organizationId, getUserId(ctx)!, "codex");
+    }
+
+    // Storage refuses an epic with a parent whichever card it is.
+    if (input.parentId && !input.isEpic) {
+      await assertVisibleParent(ctx, organizationId, input.parentId);
     }
 
     let item = await ctx.storage.taskBoard.create({

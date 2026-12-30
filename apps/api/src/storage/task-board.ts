@@ -431,6 +431,29 @@ export class TaskBoardStorage {
     return rows.map((row) => this.itemFromDbRow(row));
   }
 
+  /** The project of each chat linked to these cards, by card id. */
+  async linkedThreadProjects(
+    ids: readonly string[],
+    organizationId: string,
+  ): Promise<Map<string, { virtualMcpId: string | null }[]>> {
+    const byCard = new Map<string, { virtualMcpId: string | null }[]>();
+    if (ids.length === 0) return byCard;
+    const rows = await this.db
+      .selectFrom("task_board_item_threads as link")
+      .innerJoin("threads as t", "t.id", "link.thread_id")
+      .select([
+        "link.task_board_item_id as cardId",
+        "t.virtual_mcp_id as virtualMcpId",
+      ])
+      .where("link.organization_id", "=", organizationId)
+      .where("link.task_board_item_id", "in", ids)
+      .execute();
+    for (const { cardId, virtualMcpId } of rows) {
+      byCard.set(cardId, [...(byCard.get(cardId) ?? []), { virtualMcpId }]);
+    }
+    return byCard;
+  }
+
   async getById(
     id: string,
     organizationId: string,

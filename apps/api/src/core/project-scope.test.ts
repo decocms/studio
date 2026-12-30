@@ -1,5 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import { callerMayReachProject, isCardInVisibleProject } from "./project-scope";
+import {
+  TASK_BOARD_ITEM_DELETED_EVENT,
+  TASK_BOARD_ITEM_PRS_UPDATED_EVENT,
+  TASK_BOARD_ITEM_UPDATED_EVENT,
+} from "@decocms/shared/task-board";
+import {
+  boardEventForListener,
+  callerMayReachProject,
+  isCardHidden,
+  isCardInVisibleProject,
+  isCommentHidden,
+} from "./project-scope";
 import type { StudioContext } from "./studio-context";
 import { getDecopilotId } from "@decocms/shared/sdk";
 
@@ -52,19 +63,19 @@ describe("isCardInVisibleProject", () => {
   });
 });
 
-describe("callerMayReachProject", () => {
-  const ctx = (role: string, projects?: string[]) =>
-    ({
-      auth: {
-        user: { id: "u", role },
-        ...(projects
-          ? { permissions: { projects }, permissionsOrganizationId: "org" }
-          : {}),
-      },
-      organization: { id: "org", role },
-      access: { getRole: () => role },
-    }) as unknown as StudioContext;
+const ctx = (role: string, projects?: string[]) =>
+  ({
+    auth: {
+      user: { id: "u", role },
+      ...(projects
+        ? { permissions: { projects }, permissionsOrganizationId: "org" }
+        : {}),
+    },
+    organization: { id: "org", role },
+    access: { getRole: () => role },
+  }) as unknown as StudioContext;
 
+describe("callerMayReachProject", () => {
   it("admits every project for an unscoped or admin caller", async () => {
     expect(await callerMayReachProject(ctx("owner"), "p2")).toBe(true);
     expect(await callerMayReachProject(ctx("admin", ["p1"]), "p2")).toBe(true);
@@ -86,5 +97,61 @@ describe("callerMayReachProject", () => {
     expect(await callerMayReachProject(ctx("editor", []), decopilot)).toBe(
       true,
     );
+  });
+});
+
+describe("isCardHidden and isCommentHidden", () => {
+  it("load nothing for a role that hides nothing", async () => {
+    // A load would throw: these callers have no storage.
+    for (const caller of [ctx("owner"), ctx("editor", ["*"])]) {
+      expect(
+        await isCardHidden(
+          { ...caller, storage: {} } as StudioContext,
+          "card",
+          "org",
+        ),
+      ).toBe(false);
+      expect(
+        await isCommentHidden(
+          { ...caller, storage: {} } as StudioContext,
+          "comment",
+          "org",
+        ),
+      ).toBe(false);
+    }
+  });
+});
+
+describe("boardEventForListener", () => {
+  const event = (type: string, data: unknown) => ({
+    id: "evt",
+    type,
+    source: "task-board",
+    subject: "card",
+    data,
+    time: "2026-01-01T00:00:00.000Z",
+  });
+
+  it("removes a card whose projects the event doesn't say", () => {
+    const update = event(TASK_BOARD_ITEM_UPDATED_EVENT, { title: "a card" });
+    expect(boardEventForListener(hidden, update)).toEqual({
+      ...update,
+      type: TASK_BOARD_ITEM_DELETED_EVENT,
+      data: { id: "card" },
+    });
+    expect(boardEventForListener(new Set(), update)).toBe(update);
+  });
+
+  it("drops pull requests whose card the event doesn't say", () => {
+    for (const data of [{ prs: [] }, undefined]) {
+      const update = event(TASK_BOARD_ITEM_PRS_UPDATED_EVENT, data);
+      expect(boardEventForListener(hidden, update)).toBeNull();
+      expect(boardEventForListener(new Set(), update)).toBe(update);
+    }
+  });
+
+  it("leaves other events alone", () => {
+    const other = event("task-board.sprints.updated", undefined);
+    expect(boardEventForListener(hidden, other)).toBe(other);
   });
 });

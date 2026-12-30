@@ -23,6 +23,14 @@ import {
 } from "@decocms/shared/auth/project-scope";
 import { isScopableProject } from "@decocms/shared/sdk";
 import { hasAdminRole, rolesOf } from "@decocms/shared/auth/roles";
+import {
+  TASK_BOARD_ITEM_DELETED_EVENT,
+  TASK_BOARD_ITEM_PRS_UPDATED_EVENT,
+  TASK_BOARD_ITEM_UPDATED_EVENT,
+} from "@decocms/shared/task-board";
+import { z } from "zod";
+import type { SSEEvent } from "../event-bus";
+import type { TaskBoardItem } from "../storage/types";
 import { fetchRolePermissions } from "./context-factory";
 import type { StudioContext } from "./studio-context";
 
@@ -104,11 +112,12 @@ export async function resolveHiddenProjectIds(
 }
 
 /** The fields the board attributes a card to a project by. */
-interface ProjectAttributedCard {
-  virtualMcpId: string | null;
-  repo: string | null;
-  threads: readonly { virtualMcpId: string | null }[];
-}
+const ProjectAttributedCardSchema = z.object({
+  virtualMcpId: z.string().nullable(),
+  repo: z.string().nullable(),
+  threads: z.array(z.object({ virtualMcpId: z.string().nullable() })),
+});
+type ProjectAttributedCard = z.infer<typeof ProjectAttributedCardSchema>;
 
 /**
  * Whether a card is visible when `hidden` projects are not. The board
@@ -127,4 +136,92 @@ export function isCardInVisibleProject(
     ...card.threads.map((thread) => thread.virtualMcpId),
   ];
   return !named.some((id) => id && hidden.has(id));
+}
+
+/**
+ * The card, or null when the organization has none by this id or the caller's
+ * role hides it: a tool answers both as a card that doesn't exist.
+ */
+export async function getVisibleCard(
+  ctx: StudioContext,
+  id: string,
+  organizationId: string,
+): Promise<TaskBoardItem | null> {
+  const [card, hidden] = await Promise.all([
+    ctx.storage.taskBoard.getById(id, organizationId),
+    resolveHiddenProjectIds(ctx),
+  ]);
+  return card && isCardInVisibleProject(hidden, card) ? card : null;
+}
+
+/**
+ * Whether the caller's role hides a card, for a tool that has no other use for
+ * the card itself. Nothing is loaded for a role that hides nothing, and a card
+ * that doesn't exist isn't hidden: the tool's own query finds nothing for it.
+ */
+export function isCardHidden(
+  ctx: StudioContext,
+  id: string,
+  organizationId: string,
+): Promise<boolean> {
+  return roleHides(ctx, () =>
+    ctx.storage.taskBoard.getById(id, organizationId),
+  );
+}
+
+/** `isCardHidden`, for the card a comment is on. */
+export function isCommentHidden(
+  ctx: StudioContext,
+  commentId: string,
+  organizationId: string,
+): Promise<boolean> {
+  const { taskBoard } = ctx.storage;
+  return roleHides(ctx, async () => {
+    const comment = await taskBoard.getComment(commentId, organizationId);
+    return comment
+      ? taskBoard.getById(comment.taskBoardItemId, organizationId)
+      : null;
+  });
+}
+
+async function roleHides(
+  ctx: StudioContext,
+  load: () => Promise<TaskBoardItem | null>,
+): Promise<boolean> {
+  const hidden = await resolveHiddenProjectIds(ctx);
+  if (hidden.size === 0) return false;
+  const card = await load();
+  return card !== null && !isCardInVisibleProject(hidden, card);
+}
+
+/**
+ * What a listener whose role hides `hidden` receives for a live event, or null
+ * for nothing. A hidden card's update arrives as its removal, so a card moved
+ * into a hidden project leaves an open board.
+ */
+export function boardEventForListener(
+  hidden: ReadonlySet<string>,
+  event: SSEEvent,
+): SSEEvent | null {
+  if (hidden.size === 0) return event;
+  const isVisible = (card: unknown) => {
+    const parsed = ProjectAttributedCardSchema.safeParse(card);
+    return parsed.success && isCardInVisibleProject(hidden, parsed.data);
+  };
+  switch (event.type) {
+    case TASK_BOARD_ITEM_UPDATED_EVENT:
+      return isVisible(event.data)
+        ? event
+        : {
+            ...event,
+            type: TASK_BOARD_ITEM_DELETED_EVENT,
+            data: { id: event.subject },
+          };
+    case TASK_BOARD_ITEM_PRS_UPDATED_EVENT:
+      return isVisible((event.data as { card?: unknown } | null)?.card)
+        ? event
+        : null;
+    default:
+      return event;
+  }
 }
