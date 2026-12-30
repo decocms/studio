@@ -4,8 +4,8 @@
  * draft preview (`clearCodingSessionDraft`) when the caller is the sandbox's
  * owner, with the caller's own credential (`callerEditorOpener`); anyone
  * else's action leaves it. Never awaited by the caller, never throws. A
- * sandbox reaped while idle is cleared by its owner's own browser the next
- * time they open the Site Editor (apps/web `useStaleSessionDraftCleanup`).
+ * sandbox reaped while idle is not cleared: nobody acts as its owner then,
+ * and its address was never published (`trustHost: false`).
  */
 
 import { readThreadRuntime } from "@decocms/shared/thread/session-runtime";

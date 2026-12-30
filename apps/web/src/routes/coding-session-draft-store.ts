@@ -33,8 +33,8 @@ function cap<K, V>(map: Map<K, V> | Set<K>, max: number): void {
  * - Once any wiring of a session succeeds, the session's draft stays named
  *   whatever the sandbox does next (a restart, a reconnect), until
  *   {@link release} or another session. When the sandbox serves again after
- *   it stopped, or the draft's address was cleared elsewhere, the wiring runs
- *   again (`observeServing`, `rearm`).
+ *   it stopped (a reap, a crash), the wiring runs again (`observeServing`):
+ *   the draft's address may have been cleared meanwhile.
  * - A refusal (`forbidden`, or `unsupported`: an editor that rejects
  *   `trustHost`) is remembered per thread and never retried: the person is
  *   told once per thread, not once per sandbox handle.
@@ -55,17 +55,7 @@ export function createCodingSessionDraftStore({
   const released = new Set<string>();
   const refusedThreads = new Set<string>();
   const serving = new Map<string, boolean>();
-  const swept = new Set<string>();
   const listeners = new Set<() => void>();
-
-  /** Forgets a session's finished wirings, so its next claim runs again. */
-  const rearm = (sessionKey: string) => {
-    for (const [key, outcome] of [...wirings]) {
-      if (outcome !== null && key.startsWith(`${sessionKey}::`)) {
-        wirings.delete(key);
-      }
-    }
-  };
 
   const notify = () => {
     for (const listener of listeners) listener();
@@ -143,33 +133,20 @@ export function createCodingSessionDraftStore({
     /**
      * Whether the session's own sandbox serves, every render. Coming back
      * (stopped, crashed or reaped, then `running` again, even on the same
-     * origin) wires again: the sandbox may have lost the draft's address.
+     * origin) forgets the session's finished wirings, so the next claim wires
+     * again. A wiring still running is kept.
      */
     observeServing(sessionKey: string, isServing: boolean): void {
       const was = serving.get(sessionKey);
       serving.delete(sessionKey);
       serving.set(sessionKey, isServing);
       cap(serving, maxEntries);
-      if (was === false && isServing) rearm(sessionKey);
-    },
-    /** The session's draft lost its address elsewhere: wire it again. */
-    rearm,
-    /**
-     * Runs `run` once per page session for `key` (a person on a site). Safe
-     * to call during render: the work starts on a microtask.
-     */
-    sweepOnce(key: string, run: () => Promise<void>): void {
-      if (swept.has(key)) return;
-      swept.add(key);
-      cap(swept, maxEntries);
-      queueMicrotask(() => {
-        void run().catch((error: unknown) => {
-          console.warn(
-            "[coding session] could not clear stale drafts:",
-            error instanceof Error ? error.message : error,
-          );
-        });
-      });
+      if (was !== false || !isServing) return;
+      for (const [key, outcome] of [...wirings]) {
+        if (outcome !== null && key.startsWith(`${sessionKey}::`)) {
+          wirings.delete(key);
+        }
+      }
     },
     /**
      * The session's sandbox is gone: runs `run` (clearing the draft's preview)

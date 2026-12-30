@@ -18,12 +18,10 @@ import {
   stripToolNamespace,
 } from "@decocms/mcp-utils/aggregate";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { parseBranchMap } from "@decocms/shared/sdk/types";
 import { siteEditorDraftName } from "@decocms/shared/site-editor-draft";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import { EDITOR_APP_TOOL } from "@/components/sidebar/editor-app-routes";
 
-const LIST_DRAFTS_TOOL = "list_drafts";
 const CREATE_DRAFT_TOOL = "create_draft";
 const UPDATE_DRAFT_TOOL = "update_draft";
 
@@ -69,8 +67,8 @@ export interface CodingSessionDraft extends CodingSession {
 }
 
 /** An http(s) URL's origin, or null. */
-function httpOrigin(url: unknown): string | null {
-  if (typeof url !== "string" || !url) return null;
+function httpOrigin(url: string | null | undefined): string | null {
+  if (!url) return null;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
@@ -183,9 +181,7 @@ export function codingSessionDraftCalls(
 }
 
 /** `update_draft` clearing the draft's preview, once its sandbox is gone. */
-export function codingSessionClearCall(
-  session: Pick<CodingSession, "org" | "site" | "draft">,
-): EditorToolCall {
+export function codingSessionClearCall(session: CodingSession): EditorToolCall {
   return {
     name: UPDATE_DRAFT_TOOL,
     arguments: {
@@ -310,101 +306,4 @@ export function readUpdateDraftResult(
     };
   }
   return { kind: "wired" };
-}
-
-/** A draft as `list_drafts` lists it; only the fields read here. */
-export interface ListedDraft {
-  name: string;
-  createdBy?: unknown;
-  previewServerUrl?: unknown;
-  trustHost?: unknown;
-}
-
-/** `list_drafts`'s drafts, or none when the answer is not a list. */
-export function readListedDrafts(result: CallToolResult): ListedDraft[] {
-  if (result.isError) return [];
-  const drafts = resultObject(result)?.drafts;
-  if (!Array.isArray(drafts)) return [];
-  return drafts.flatMap((draft) =>
-    draft && typeof draft === "object" && typeof draft.name === "string"
-      ? [draft as ListedDraft]
-      : [],
-  );
-}
-
-/**
- * The preview origins of the sandboxes the project records
- * (`metadata.sandboxMap[user][branch]["agent-sandbox"].previewUrl`), for
- * anyone: a sandbox Studio still records counts as alive, since the web knows
- * no status for a session other than the open one.
- */
-export function recordedSandboxOrigins(
-  projectMetadata: unknown,
-  /** Sandboxes the page knows of besides (the open session's). */
-  alsoLive: readonly (string | null)[] = [],
-): Set<string> {
-  const origins = new Set<string>();
-  for (const url of alsoLive) {
-    const origin = httpOrigin(url);
-    if (origin) origins.add(origin);
-  }
-  const map =
-    projectMetadata && typeof projectMetadata === "object"
-      ? (projectMetadata as Record<string, unknown>).sandboxMap
-      : null;
-  if (!map || typeof map !== "object") return origins;
-  for (const branches of Object.values(map)) {
-    if (!branches || typeof branches !== "object") continue;
-    for (const cell of Object.values(branches)) {
-      const origin = httpOrigin(
-        parseBranchMap(cell)["agent-sandbox"]?.previewUrl,
-      );
-      if (origin) origins.add(origin);
-    }
-  }
-  return origins;
-}
-
-/**
- * The person's own coding-session drafts whose sandbox is gone, at most
- * `limit`: drafts they created whose address keeps its host out of the public
- * release (`trustHost: false`, which only a coding session sets) and points at
- * an origin no recorded sandbox has (`liveOrigins`). The open session's draft
- * is never one of them: its own wiring owns it.
- */
-export function staleSessionDrafts(input: {
-  drafts: readonly ListedDraft[];
-  userId: string;
-  liveOrigins: ReadonlySet<string>;
-  activeDraft: string | null;
-  limit: number;
-}): string[] {
-  return input.drafts
-    .filter((draft) => {
-      if (draft.name === input.activeDraft) return false;
-      if (draft.createdBy !== input.userId || draft.trustHost !== false) {
-        return false;
-      }
-      const origin = httpOrigin(draft.previewServerUrl);
-      return !!origin && !input.liveOrigins.has(origin);
-    })
-    .slice(0, input.limit)
-    .map((draft) => draft.name);
-}
-
-/** The draft is listed without an address: someone cleared it. */
-export function draftAddressCleared(
-  drafts: readonly ListedDraft[],
-  name: string,
-): boolean {
-  const draft = drafts.find((d) => d.name === name);
-  return !!draft && !httpOrigin(draft.previewServerUrl);
-}
-
-/** `list_drafts` for the site. */
-export function listDraftsCall(at: {
-  org: string;
-  site: string;
-}): EditorToolCall {
-  return { name: LIST_DRAFTS_TOOL, arguments: { org: at.org, site: at.site } };
 }

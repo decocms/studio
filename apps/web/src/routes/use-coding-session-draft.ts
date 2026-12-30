@@ -7,10 +7,6 @@ import { useSandboxLifecycle } from "@/components/sandbox/hooks/sandbox-lifecycl
 import { useSandboxEvents } from "@/components/sandbox/hooks/use-sandbox-events";
 import { useSessionRuntime } from "@/hooks/use-session-runtime";
 import { useT } from "@/i18n/use-t.ts";
-import { EDITOR_APP_TOOL } from "@/components/sidebar/editor-app-routes";
-import { useScopeId } from "@/hooks/use-project-scope";
-import { authClient } from "@/lib/auth-client";
-import { useVirtualMCPNonBlocking } from "@/sdk";
 import {
   type CodingSession,
   type CodingSessionDraft,
@@ -21,11 +17,6 @@ import {
   codingSessionDraftCalls,
   codingSessionServing,
   codingSessionStopped,
-  draftAddressCleared,
-  listDraftsCall,
-  readListedDrafts,
-  recordedSandboxOrigins,
-  staleSessionDrafts,
   codingSessionWiring,
   listedToolName,
   readCreateDraftResult,
@@ -73,64 +64,6 @@ async function wireCodingSessionDraft(
   );
 }
 
-/** How many stale drafts one opening of the Site Editor clears. */
-const STALE_DRAFTS_PER_OPEN = 3;
-
-/**
- * Clears the person's own coding-session drafts whose sandbox is gone
- * (`staleSessionDrafts`), with their own session, and reports whether the
- * open session's draft was cleared elsewhere.
- */
-async function clearStaleSessionDrafts(
-  client: Client,
-  tools: ListedTools,
-  at: {
-    org: string;
-    site: string;
-    userId: string;
-    projectMetadata: unknown;
-    activeDraft: string | null;
-    activePreviewUrl: string | null;
-  },
-): Promise<{ activeCleared: boolean }> {
-  const list = listDraftsCall(at);
-  const listName = listedToolName(tools, list.name);
-  const updateName = listedToolName(tools, "update_draft");
-  if (!listName || !updateName) return { activeCleared: false };
-  const drafts = readListedDrafts(
-    (await client.callTool({
-      name: listName,
-      arguments: list.arguments,
-    })) as CallToolResult,
-  );
-  const stale = staleSessionDrafts({
-    drafts,
-    userId: at.userId,
-    liveOrigins: recordedSandboxOrigins(at.projectMetadata, [
-      at.activePreviewUrl,
-    ]),
-    activeDraft: at.activeDraft,
-    limit: STALE_DRAFTS_PER_OPEN,
-  });
-  for (const draft of stale) {
-    const call = codingSessionClearCall({ org: at.org, site: at.site, draft });
-    const result = (await client.callTool({
-      name: updateName,
-      arguments: call.arguments,
-    })) as CallToolResult;
-    if (result.isError) {
-      console.warn(
-        "[coding session] could not clear a stale draft's preview:",
-        draft,
-      );
-    }
-  }
-  return {
-    activeCleared:
-      !!at.activeDraft && draftAddressCleared(drafts, at.activeDraft),
-  };
-}
-
 async function clearCodingSessionDraft(
   client: Client,
   tools: ListedTools,
@@ -151,23 +84,19 @@ async function clearCodingSessionDraft(
  * Wires once the session's own sandbox serves; once wired, keeps returning the
  * draft until the thread, its branch, or its runtime changes; wires again
  * when the sandbox serves again after it stopped; clears the draft's preview
- * when the person stops the sandbox. Once per page session, also clears the
- * person's own drafts whose sandbox is gone.
+ * when the person stops the sandbox.
  */
 export function useCodingSessionDraftWith({
   store,
   client,
   tools,
   input,
-  owner,
   messages,
 }: {
   store: CodingSessionDraftStore;
   client: Client;
   tools: ListedTools;
   input: CodingSessionDraftInput;
-  /** Who is looking, and the project's row (undefined while it loads). */
-  owner: { userId: string | null; projectMetadata: unknown };
   messages: { forbidden: string; unsupported: string; failed: string };
 }): string | undefined {
   const session = codingSession(input);
@@ -176,27 +105,6 @@ export function useCodingSessionDraftWith({
       session.sessionKey,
       codingSessionServing(session, input),
     );
-  }
-  const { userId, projectMetadata } = owner;
-  const site = input.site;
-  if (
-    input.editorV8 &&
-    input.appToolName === EDITOR_APP_TOOL &&
-    site &&
-    userId &&
-    projectMetadata !== undefined
-  ) {
-    store.sweepOnce(`${input.org}/${site}/${userId}`, async () => {
-      const { activeCleared } = await clearStaleSessionDrafts(client, tools, {
-        org: input.org,
-        site,
-        userId,
-        projectMetadata,
-        activeDraft: session?.draft ?? null,
-        activePreviewUrl: input.previewUrl,
-      });
-      if (activeCleared && session) store.rearm(session.sessionKey);
-    });
   }
   const draft = useSyncExternalStore(store.subscribe, () =>
     session ? store.wiredDraft(session.sessionKey) : null,
@@ -250,8 +158,6 @@ export function useCodingSessionDraft({
   const session = useSessionRuntime(task?.virtualMcpId);
   const lifecycle = useSandboxLifecycle();
   const events = useSandboxEvents();
-  const { data: auth } = authClient.useSession();
-  const project = useVirtualMCPNonBlocking(useScopeId());
   return useCodingSessionDraftWith({
     store,
     client,
@@ -268,10 +174,6 @@ export function useCodingSessionDraft({
       userStopped: lifecycle.userStopped,
       org,
       site,
-    },
-    owner: {
-      userId: auth?.user?.id ?? null,
-      projectMetadata: project ? (project.metadata ?? null) : undefined,
     },
     messages: {
       forbidden: t("siteEditor.codingSession.forbidden"),
