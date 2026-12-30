@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/decocms/studio/sandbox-daemon/internal/activity"
@@ -160,6 +161,9 @@ type Deps struct {
 	// without memory. Bounded like BeforeRun, and called after it. Optional; nil
 	// turns memory off for every run that asks for a folder.
 	MemoryDir func(directory string) string
+	// OfflineCheck: a quiet run checks the sandbox's outbound network and
+	// ends when it is gone (offline.go).
+	OfflineCheck bool
 }
 
 // RunInfo is what the daemon needs from a dispatched run's input to prepare the
@@ -952,8 +956,17 @@ func (reg *Registry) runHarness(
 	// identical in the pod log (both are silence until "dispatch done"), which is
 	// exactly the question you ask this log to answer.
 	seq := 0
+	var lastFrame atomic.Int64
+	lastFrame.Store(time.Now().UnixNano())
+	offline := &offlineState{}
+	if deps.OfflineCheck {
+		stopWatch := watchOffline(ctx, entry, runId, modelHost(runEnv),
+			func() time.Time { return time.Unix(0, lastFrame.Load()) }, offline)
+		defer stopWatch()
+	}
 	emitFrame := func(frame []byte) bool {
 		seq++
+		lastFrame.Store(time.Now().UnixNano())
 		// A streaming run is working, so it counts as activity: the idle
 		// reaper polls `/idle`, and without this a run that streams for
 		// longer than the idle TTL reports as untouched since the dispatch
@@ -1007,6 +1020,12 @@ func (reg *Registry) runHarness(
 		if reg.tombstoned(runId) {
 			slog.Info("dispatch cancelled", "harness", entry.harness, "run_id", runId, "elapsed_s", elapsed)
 			entry.emit(terminalFrame("cancelled", "run cancelled"))
+			return
+		}
+		// The daemon's own check ended it (offline.go): say why, so Studio
+		// fails the turn with that instead of treating it as a dropped pod.
+		if reason := offline.get(); reason != "" {
+			entry.emit(terminalFrame(offlineCode, reason))
 			return
 		}
 		// Nobody asked. The ctx died because this daemon is going away

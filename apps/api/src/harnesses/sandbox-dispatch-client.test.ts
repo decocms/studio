@@ -29,6 +29,7 @@ import {
   RunDetachedError,
   RunSupersededError,
   SandboxUnreachableError,
+  reattachBackoffMs,
   streamSilence,
 } from "./sandbox-dispatch-client";
 import { runAccessFor } from "./run-access";
@@ -1739,6 +1740,16 @@ describe("errorForTerminal", () => {
     expect(errorForTerminal("detached", "")).toBeInstanceOf(RunDetachedError);
   });
 
+  // The daemon's own check found no outbound network: a replacement sandbox
+  // would not be the fix, and the message says why the turn failed.
+  test("a sandbox that lost its network fails the run, with its reason", () => {
+    const reason =
+      "[SANDBOX_UNREACHABLE] the sandbox lost its internet access: api.example.test:443 did not answer for 60s";
+    const err = errorForTerminal("sandbox_offline", reason);
+    expect(err).not.toBeInstanceOf(SandboxUnreachableError);
+    expect(err.message).toBe(reason);
+  });
+
   test("a real terminal fails the run", () => {
     for (const code of ["cancelled", "harness_crashed", "bad_input"]) {
       const err = errorForTerminal(code, "why");
@@ -2136,12 +2147,18 @@ describe("sandboxContextInstruction", () => {
 });
 
 describe("a sandbox that goes silent, by the keepalive its daemon advertises", () => {
-  test("2s keepalives: silent after 6s, and the run gives up 10s after the last byte", () => {
+  test("2s keepalives: silent after 6s, and the run gives up a minute after the last byte", () => {
     const headers = new Headers({ "x-sandbox-keepalive-ms": "2000" });
     expect(streamSilence(headers)).toEqual({
       silenceMs: 6_000,
-      giveUpAfterMs: 10_000,
+      giveUpAfterMs: 60_000,
     });
+  });
+
+  test("re-attaches back off: at once, then 2s, 4s, 8s, 16s, and 16s from there", () => {
+    expect([0, 1, 2, 3, 4, 5, 6].map(reattachBackoffMs)).toEqual([
+      0, 2_000, 4_000, 8_000, 16_000, 16_000, 16_000,
+    ]);
   });
 
   test("a daemon that advertises nothing, or nonsense, keeps the 90s and the continuation", () => {
@@ -2268,6 +2285,47 @@ describe("a sandbox that goes silent, by the keepalive its daemon advertises", (
     );
     expect(attempts).toBe(1);
     expect(cancelled).toBe(1);
+  });
+
+  // A network blip: the daemon cannot be reached for a moment, then can. The
+  // run stays on the same sandbox, uncommitted work and all.
+  test("a daemon that answers a later detach gets the run back on the same sandbox", async () => {
+    let detaches = 0;
+    let attempts = 0;
+    let cancelled = 0;
+    const startedAt = Date.now();
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => ++detaches > 1,
+        cancelRun: async () => {
+          cancelled++;
+        },
+        dispatchOnce: (_resume, _revalidate, recover, reattach) => {
+          attempts++;
+          if (attempts === 1) {
+            return dispatch(
+              [chunk("start")],
+              silentFast(Date.now() + 10_000),
+            )();
+          }
+          expect(reattach).toBe(true);
+          expect(recover).toBeUndefined();
+          return dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(detaches).toBe(2);
+    // The second detach waited out the first backoff step.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_900);
+    expect(cancelled).toBe(0);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "finish",
+    ]);
   });
 
   // A stream that stalled in the proxy path while the run kept going.

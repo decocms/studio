@@ -38,7 +38,12 @@ import { codexEnvFromCredential } from "./codex-env";
 import { createHash } from "node:crypto";
 import type { UIMessageChunk } from "ai";
 import { SANDBOX_ORG_ROOT } from "@decocms/shared/organization/home-mount";
-import { RetryError, retry, sleep } from "@decocms/shared/std";
+import {
+  exponentialBackoffWithJitter,
+  RetryError,
+  retry,
+  sleep,
+} from "@decocms/shared/std";
 import {
   harnessRunContextRejection,
   harnessRunResultSchema,
@@ -48,6 +53,7 @@ import {
 import {
   DETACHED_TERMINAL_CODE,
   SANDBOX_GONE_TERMINAL_CODE,
+  SANDBOX_OFFLINE_TERMINAL_CODE,
   SANDBOX_UNREACHABLE_PREFIX,
   SUPERSEDED_TERMINAL_CODE,
 } from "@decocms/sandbox/dispatch/error-codes";
@@ -211,10 +217,10 @@ const DAEMON_SILENCE_TIMEOUT_MS = 90_000;
 /**
  * Response header in which the daemon names its keepalive interval, in ms. A
  * daemon that sends it is held to a few missed keepalives instead of
- * `DAEMON_SILENCE_TIMEOUT_MS`, so a sandbox that lost its network fails its run
- * in seconds rather than after the long ensure chain. Older daemons do not send
- * it and keep the 90s and the continuation. Go half: `keepaliveHeader` in
- * daemon-go/internal/dispatch.
+ * `DAEMON_SILENCE_TIMEOUT_MS`, so the chat hears that a sandbox stopped answering
+ * within seconds, and the run fails within `SILENT_BUDGET_MS` rather than after
+ * the long ensure chain. Older daemons do not send it and keep the 90s and the
+ * continuation. Go half: `keepaliveHeader` in daemon-go/internal/dispatch.
  */
 const KEEPALIVE_HEADER = "x-sandbox-keepalive-ms";
 
@@ -222,12 +228,29 @@ const KEEPALIVE_HEADER = "x-sandbox-keepalive-ms";
 const MISSED_KEEPALIVES = 3;
 
 /**
- * After an advertised-keepalive stream goes silent, the time for ONE re-attach
- * to show the sandbox is alive: the detach, the re-dispatch and its first byte.
- * A stream that stalled in the proxy path comes back within it. Past it the run
- * fails: 2s keepalives give 6s of silence plus this, 10s from the last byte.
+ * How long after its last byte an advertised-keepalive stream may stay lost
+ * before the run fails. Meanwhile the run re-attaches to the same sandbox,
+ * which keeps its uncommitted work, backing off between tries
+ * (`REATTACH_BACKOFF_*`): a stream that stalled in the proxy path, or a network
+ * blip, comes back within it. The daemon gives a sandbox without outbound
+ * network the same minute (`offlineBudget` in daemon-go).
  */
-const QUICK_REATTACH_MS = 4_000;
+const SILENT_BUDGET_MS = 60_000;
+const REATTACH_BACKOFF_BASE_MS = 2_000;
+const REATTACH_BACKOFF_CAP_MS = 16_000;
+
+/** The wait before re-attach `n` (0-based) after a silence: 0, then 2s, 4s, 8s, 16s, 16s… */
+export function reattachBackoffMs(n: number): number {
+  return n === 0
+    ? 0
+    : exponentialBackoffWithJitter(
+        REATTACH_BACKOFF_CAP_MS,
+        REATTACH_BACKOFF_BASE_MS,
+        n - 1,
+        2,
+        0,
+      );
+}
 
 /**
  * How long a stream may go without a byte, and for a daemon that advertised
@@ -245,7 +268,7 @@ export function streamSilence(headers: Headers): {
     keepaliveMs * MISSED_KEEPALIVES,
     DAEMON_SILENCE_TIMEOUT_MS,
   );
-  return { silenceMs, giveUpAfterMs: silenceMs + QUICK_REATTACH_MS };
+  return { silenceMs, giveUpAfterMs: Math.max(silenceMs, SILENT_BUDGET_MS) };
 }
 
 /**
@@ -1080,6 +1103,13 @@ export class SandboxDispatchClient {
           lastHandle
             ? cancelDaemonRun(provider, lastHandle, runId)
             : Promise.resolve(),
+        onUnreachable: () =>
+          void publishRunStatusStage({
+            streamBuffer,
+            harnessId,
+            taskId: runId,
+            stage: "sandbox-offline",
+          }),
       });
     } catch (err) {
       detached = err instanceof RunDetachedError;
@@ -1200,6 +1230,8 @@ export async function* dispatchWithContinuation(args: {
    * comes back does not keep working on a turn that already failed.
    */
   cancelRun?: () => Promise<void>;
+  /** The sandbox stopped answering and the run is waiting for it. Best-effort. */
+  onUnreachable?: () => void;
 }): AsyncIterable<UIMessageChunk> {
   const maxAttempts = args.maxAttempts ?? MAX_DISPATCH_ATTEMPTS;
   const maxTotalAttempts = args.maxTotalAttempts ?? MAX_TOTAL_DISPATCH_ATTEMPTS;
@@ -1214,9 +1246,10 @@ export async function* dispatchWithContinuation(args: {
   let reattachesInARow = 0;
   let reattaches = 0;
   let reattach = false;
-  /** While the quick re-attach runs: when the run gives up on the sandbox. */
+  /** After a silence, while the run re-attaches: when it gives up on the sandbox. */
   let giveUpBy: number | null = null;
   let silence = "";
+  let silentTries = 0;
 
   // `attempt` counts provisioning dispatches only; a re-attach is not one.
   for (let attempt = 1; ; ) {
@@ -1224,12 +1257,19 @@ export async function* dispatchWithContinuation(args: {
     const startedAt = Date.now();
     const giveUp = new AbortController();
     const read = Promise.withResolvers<void>();
+    let heard = false;
     const chunks = args.dispatchOnce(
       resume,
       !reattach && (attempt > 1 || args.resume !== null),
       reattach ? undefined : recover,
       reattach,
-      { signal: giveUp.signal, onRead: () => read.resolve() },
+      {
+        signal: giveUp.signal,
+        onRead: () => {
+          heard = true;
+          read.resolve();
+        },
+      },
     );
     try {
       for await (const chunk of giveUpBy === null
@@ -1245,33 +1285,47 @@ export async function* dispatchWithContinuation(args: {
       return;
     } catch (err) {
       if (args.aborted()) throw err;
-      if (progressed) {
-        reattachesInARow = 0;
-        giveUpBy = null;
-      }
-      // Silence from a daemon that advertised its keepalive: one quick
-      // re-attach, and no restart or replacement after it — the run fails.
+      if (progressed) reattachesInARow = 0;
+      // The re-attach reached the sandbox: whatever comes next is a new loss.
+      if (progressed || heard) giveUpBy = null;
+      // Silence from a daemon that advertised its keepalive: re-attach to the
+      // same sandbox with backoff, and no restart or replacement after it — past
+      // `SILENT_BUDGET_MS` the run fails.
       if (
         err instanceof SandboxUnreachableError &&
         (giveUpBy !== null || err.giveUpBy !== undefined)
       ) {
-        if (giveUpBy === null && err.giveUpBy !== undefined) {
+        if (giveUpBy === null) {
+          giveUpBy = err.giveUpBy ?? Date.now();
           silence = err.reason;
-          if (
-            args.releaseLostStream &&
-            (await within(err.giveUpBy - Date.now(), args.releaseLostStream()))
-          ) {
-            giveUpBy = err.giveUpBy;
-            console.warn(
-              "[sandbox-dispatch] stream silent but the daemon answers; re-attaching",
-              { runId: args.runId, attempt, reason: err.message },
-            );
-            if (forwardedStart) {
-              resume = { reason: resumeReason(err.message, null) };
-            }
-            reattach = true;
-            continue;
+          silentTries = 0;
+          args.onUnreachable?.();
+        }
+        let released = false;
+        while (!released && Date.now() < giveUpBy) {
+          await sleep(
+            Math.min(reattachBackoffMs(silentTries++), giveUpBy - Date.now()),
+          );
+          if (args.aborted()) throw err;
+          released =
+            args.releaseLostStream !== undefined &&
+            (await within(giveUpBy - Date.now(), args.releaseLostStream()));
+        }
+        if (released && Date.now() < giveUpBy) {
+          console.warn(
+            "[sandbox-dispatch] stream silent but the daemon answers; re-attaching",
+            {
+              runId: args.runId,
+              attempt,
+              tries: silentTries,
+              reason: err.message,
+            },
+          );
+          if (forwardedStart) {
+            resume = { reason: resumeReason(err.message, null) };
           }
+          reattach = true;
+          continue;
         }
         // Not awaited: an unreachable daemon would hold the failure for the
         // DELETE's whole timeout. It never throws.
@@ -2038,6 +2092,9 @@ export function errorForTerminal(code: string, message: string): Error {
   if (code === SANDBOX_GONE_TERMINAL_CODE) {
     return new SandboxUnreachableError(message);
   }
+  // Carries the `[SANDBOX_UNREACHABLE]` marker in its own message, and is not
+  // continued: a new sandbox would not have brought the network back.
+  if (code === SANDBOX_OFFLINE_TERMINAL_CODE) return new Error(message);
   return new Error(`${code}: ${message}`);
 }
 
