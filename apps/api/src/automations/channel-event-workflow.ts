@@ -639,8 +639,10 @@ export function neverStores(err: unknown): boolean {
  * get an org before the offer. Runs only for a batch on the number's
  * connection with a recent DM from a phone (`dmFoundersOf`), which the input
  * and the recorded outputs of `store` and `policy` decide, so a replay runs
- * the same steps. Tried 5 times, or once on a failure no retry passes; then
- * logged, and the offer goes on without it.
+ * the same steps. Tried 3 times (1s + 2s of waits: a hand-over is answered
+ * only after the offer, and the worker waits `HANDOVER_WAIT_MS` for it), or
+ * once on a failure no retry passes; then logged, and the offer goes on
+ * without it.
  */
 async function provision(
   input: ChannelEventInput,
@@ -662,7 +664,7 @@ async function provision(
       {
         name: "provision",
         retriesAllowed: true,
-        maxAttempts: 5,
+        maxAttempts: 3,
         intervalSeconds: 1,
         backoffRate: 2,
         shouldRetry: (err) => !provisionNeverPasses(err),

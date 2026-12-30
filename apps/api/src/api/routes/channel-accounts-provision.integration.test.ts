@@ -36,6 +36,7 @@ import {
   provisionDmFounders,
 } from "../../tools/channel-accounts/dm-provision";
 import {
+  DexUserMissingError,
   type ProvisionChannelAccountInput,
   provisionChannelAccount,
 } from "../../tools/channel-accounts/provision";
@@ -1003,6 +1004,183 @@ describe("provisioning gives the account's org its direct chat as a channel", ()
     // Mapped now: nothing more is provisioned.
     await provisionDmFounders(deps, founders);
     expect(provisions).toBe(1);
+  });
+
+  /** The founders of one DM each, sent now. */
+  const writing = async (...phones: string[]) => {
+    const { inserted } = await channels.ingest(
+      SOURCE_ORG,
+      source,
+      phones.map((phone) => ({
+        type: "message.upsert" as const,
+        message: {
+          id: `m-${phone}`,
+          conversation_id: `${phone}@s.whatsapp.net`,
+          ts: new Date(),
+          text: "oi",
+          addressed: true,
+        },
+      })),
+    );
+    return dmFoundersOf("whatsapp", inserted, Date.now());
+  };
+
+  it("a founder's org is given what answers them there, on a later message, when it is missing", async () => {
+    const founders = await writing(PHONE);
+    let keys = false;
+    let provisions = 0;
+    const deps = {
+      db: database.db,
+      provision: (input: ProvisionChannelAccountInput) => {
+        provisions++;
+        return provisionChannelAccount(
+          {
+            db: database.db,
+            authApi: authOrganizationApi,
+            dm: {
+              vault: new CredentialVault(getSettings().encryptionKey),
+              issuer: {
+                createApiKey: (body) =>
+                  keys
+                    ? auth.api.createApiKey(body)
+                    : Promise.reject(new Error("no keys now")),
+              },
+            },
+          },
+          input,
+        );
+      },
+    };
+    await expect(provisionDmFounders(deps, founders)).rejects.toThrow(
+      "was not shared",
+    );
+    const { organization_id: org } = await database.db
+      .selectFrom("channel_accounts")
+      .select("organization_id")
+      .executeTakeFirstOrThrow();
+    founderOrgs.push(org);
+    expect(await virtualConnections(org)).toEqual([]);
+
+    // The channel is stored with all that answers it, or not at all.
+    keys = true;
+    await sql`ALTER TABLE channel_follow_ups RENAME TO away`.execute(
+      database.db,
+    );
+    try {
+      await expect(provisionDmFounders(deps, founders)).rejects.toThrow(
+        "was not shared",
+      );
+    } finally {
+      await sql`ALTER TABLE away RENAME TO channel_follow_ups`.execute(
+        database.db,
+      );
+    }
+    expect(await virtualConnections(org)).toEqual([]);
+    expect(await dexKeys()).toBe(0);
+
+    await provisionDmFounders(deps, founders);
+    const [channel, ...others] = await virtualConnections(org);
+    expect(others).toEqual([]);
+    expect(channel?.virtual_origin_id).toBe(source);
+    expect(
+      (await automations(org)).filter((a) => a.connection_id === channel?.id),
+    ).toHaveLength(1);
+
+    // Nothing is missing.
+    await provisionDmFounders(deps, founders);
+    expect(provisions).toBe(3);
+
+    // Dex taken out of the org.
+    const dex = () =>
+      database.db
+        .selectFrom("member")
+        .select("role")
+        .where("organizationId", "=", org)
+        .where("userId", "=", DEX_ID)
+        .execute();
+    const roles = await dex();
+    await sql`
+      DELETE FROM member WHERE "organizationId" = ${org} AND "userId" = ${DEX_ID}
+    `.execute(database.db);
+    await provisionDmFounders(deps, founders);
+    expect(await dex()).toEqual(roles);
+    expect(provisions).toBe(4);
+
+    // A person signed in and took the chat out: theirs to decide.
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO account (id, "accountId", "providerId", "userId", "createdAt", "updatedAt")
+      SELECT 'acc_ana', user_id, 'google', user_id, ${now}, ${now} FROM channel_accounts
+    `.execute(database.db);
+    await database.db
+      .deleteFrom("channels.connections")
+      .where("organization_id", "=", org)
+      .execute();
+    await provisionDmFounders(deps, founders);
+    expect(provisions).toBe(4);
+  });
+
+  it("a founder's org with no plan is put on Channel on a later message", async () => {
+    const founder = await provision();
+    const placed = Promise.withResolvers<{ orgId: string; planId: string }>();
+    setGlobalSettings({
+      ...getSettings(),
+      plansEnabled: true,
+      aiGatewayEnabled: true,
+      aiGatewayUrl: "https://gateway.test",
+      aiGatewayAdminToken: "admin-token",
+      studioJwtSecret: "jwt-secret",
+      studioProvisionSecretKey: "provision-key",
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation((async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      if (new URL(String(url)).pathname === "/api/admin/plans") {
+        placed.resolve(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      }
+      const plan = { id: "free", name: "free" };
+      return Response.json({ plan, features: {}, usage: null });
+    }) as unknown as typeof fetch);
+    await provisionDmFounders(
+      {
+        db: database.db,
+        provision: () => Promise.reject(new Error("nothing else is missing")),
+      },
+      await writing(PHONE),
+    );
+    expect(await placed.promise).toMatchObject({
+      orgId: founder.org_id,
+      planId: "channel",
+    });
+  });
+
+  it("a founder who can't be provisioned doesn't stop the others", async () => {
+    const [none, later, fine] = [PHONE, "5511999999998", "5511999999997"];
+    const asked: string[] = [];
+    await expect(
+      provisionDmFounders(
+        {
+          db: database.db,
+          provision: async ({ accountId }) => {
+            asked.push(accountId);
+            if (accountId === none) throw new DexUserMissingError();
+            if (accountId === later) throw new Error("connection reset");
+            return {
+              userId: "user_ana",
+              organizationId: "org_ana",
+              organizationSlug: "ana",
+              created: false,
+              chatFailed: false,
+            };
+          },
+        },
+        await writing(none, later, fine),
+      ),
+      // What another try may get past, so there is one.
+    ).rejects.toThrow("connection reset");
+    expect(asked.toSorted()).toEqual([none, later, fine].toSorted());
   });
 
   it("gives an org provisioned before it was configured the channel on its next call", async () => {
