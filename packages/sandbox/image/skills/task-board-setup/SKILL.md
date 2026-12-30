@@ -15,7 +15,7 @@ below. Every write shows on their open board immediately.
 - `TASK_BOARD_PROMPT_LIST` / `AUTOMATION_LIST` — read what is set now. Call both first; `AUTOMATION_GET` shows an automation's starters.
 - `TASK_BOARD_PROMPT_UPSERT` — a scope's standing instructions and skills. `columnKey` null (omitted) = every column; a key = that column only. `skills` replaces the list; omit it to keep the current one.
 - `TASK_BOARD_PROMPT_DELETE` — clear a scope.
-- `AUTOMATION_CREATE` then `AUTOMATION_TRIGGER_ADD` with `type: "board_column_transition"` and a `column_key` — run an agent on every unassigned card that settles in that column. The automation's message is what to do with the card there; `virtual_mcp_id` is the agent (the Super Agent is `decopilot_<org id>`). `from` narrows it by where the card came from (`any`, `earlier`, `later`, or `statuses`).
+- `AUTOMATION_CREATE` then `AUTOMATION_TRIGGER_ADD` with `type: "board_column_transition"` and a `column_key` — run an agent on every unassigned card that settles in that column. The automation's message is what to do with the card there; `virtual_mcp_id` is the agent (Dex is `decopilot_<org id>`). `from` narrows it by where the card came from (`any`, `earlier`, `later`, or `statuses`).
 - `AUTOMATION_UPDATE` with `active: false`, or `AUTOMATION_DELETE` — stop one.
 
 Column keys, in board order: `triage` (Backlog), `todo`, `in_progress`, `in_review`,
@@ -26,7 +26,7 @@ What the board already does in each, so you don't set a rule that fights it:
 
 - To Do: ready to start; nothing runs there on its own.
 - In Progress: the built-in Implementer automation (on by default) runs the
-  Super Agent on each unassigned card that lands here, and a card delegated to
+  Dex on each unassigned card that lands here, and a card delegated to
   the agent runs right away. Its column instructions are the implementer's
   working rules. A built-in can be turned off, not edited.
 - In Review: opening a pull request moves the card here and the reviewer runs

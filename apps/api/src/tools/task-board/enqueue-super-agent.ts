@@ -241,7 +241,7 @@ export async function enqueueSuperAgentForTask(
     opts?.source?.title ??
     (opts?.automation
       ? `${opts.automation.name}: ${task.title}`
-      : `Super Agent: ${task.title}`);
+      : `Dex: ${task.title}`);
   const runMetadata = opts?.source
     ? {
         source: opts.source.kind,

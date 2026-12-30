@@ -201,7 +201,7 @@ export const automations = {
   "automations.triggerCard.alertOpened": "Um alerta do Monitor abre",
   "automations.builtin.badge": "Nativa",
   "automations.builtin.implementerDescription":
-    "Pega cada card sem dono que chega em In Progress e trabalha nele como o projeto do card, com as instruções e conexões desse projeto, ou como o Super Agent quando o card não tem projeto ou a pessoa em nome de quem a run roda não tem acesso a ele. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",
+    "Pega cada card sem dono que chega em In Progress e trabalha nele como o projeto do card, com as instruções e conexões desse projeto, ou como o Dex quando o card não tem projeto ou a pessoa em nome de quem a run roda não tem acesso a ele. É também o que roda quando alguém clica em Run ou Re-run num card, delega um card ao agente, ou o board tenta uma run de novo. Desligar faz ele parar de pegar cards sozinho; o Run num card continua funcionando. A run segue as instruções e skills da coluna In Progress no board; mude lá.",
   "automations.builtin.reviewerDescription":
     "Revisa o pull request de um card quando ele fica pronto para review (aberto, checks terminados, preview no último commit) e registra um veredito: aprovar manda o card para QA, pedir mudanças passa o card para uma pessoa. Desligar aqui é o mesmo que desligar o Reviewer em Settings → Review. A revisão segue as instruções e skills da coluna In Review no board; mude lá.",
   "automations.builtin.linkedChatsDescription":
@@ -209,9 +209,9 @@ export const automations = {
   "automations.builtin.prMergedDescription":
     "Move um card em review para Post-deploy Validation quando o pull request dele é mergeado, onde quer que o merge aconteça (botão de merge do GitHub, auto-merge da branch protection). Desligada, um pull request mergeado deixa o card onde está. Não roda agente.",
   "automations.builtin.chatPrDescription":
-    "Quando um chat sem card abre um pull request por uma tool do provedor, coloca ele no board: escolhe o card aberto a que o trabalho pertence, ou cria um, linka o pull request e o chat, e passa o card ao Super Agent para o Reviewer pegar. Desligada, o pull request fica fora do board. Um chat já linkado a um card nunca é tocado.",
+    "Quando um chat sem card abre um pull request por uma tool do provedor, coloca ele no board: escolhe o card aberto a que o trabalho pertence, ou cria um, linka o pull request e o chat, e passa o card ao Dex para o Reviewer pegar. Desligada, o pull request fica fora do board. Um chat já linkado a um card nunca é tocado.",
   "automations.builtin.mentionsDescription":
-    "Mencione o Super Agent nos comentários de um card para rodá-lo ali. Sem run no card, o comentário começa um, como o projeto do card quando ele tem um, e o agente responde na thread desse comentário; com um run em andamento, o comentário vai para esse run. Uma resposta na thread de um run vai para esse run, e retoma um que já terminou. Um run por vez em cada card. Desligada, uma menção é um comentário comum.",
+    "Mencione o Dex nos comentários de um card para rodá-lo ali. Sem run no card, o comentário começa um, como o projeto do card quando ele tem um, e o agente responde na thread desse comentário; com um run em andamento, o comentário vai para esse run. Uma resposta na thread de um run vai para esse run, e retoma um que já terminou. Um run por vez em cada card. Desligada, uma menção é um comentário comum.",
   "automations.builtin.dexAlertsDescription":
     "Quando um alerta do Monitor abre, o Dex investiga a causa com os dados da organização, dá o ack com uma nota do que encontrou e posta nos grupos de WhatsApp da organização (ou onde a skill de alertas dela disser). Roda como o Dex, com o papel dele nesta organização, e só enquanto o Dex for membro dela. Desligada, os alertas esperam alguém dar o ack.",
   "automations.builtin.dexDescription":
@@ -269,7 +269,7 @@ export const automations = {
   "automations.triggerCard.prMerged":
     "Quando o pull request de um card é mergeado",
   "automations.triggerCard.cardMention":
-    "Quando um comentário menciona o Super Agent, ou responde a um run",
+    "Quando um comentário menciona o Dex, ou responde a um run",
   "automations.triggerCard.chatPrOpened":
     "Quando um chat sem card abre um pull request",
   "automations.triggerCard.unownedOnly": "Só cards sem dono",

@@ -39,7 +39,7 @@ Steps:
 Checks:
 - Do not ask clarifying questions unless the message is too vague to title.
 - Never invent assignee ids or due dates. Use the assignee id \`super-agent\`
-  only if the message explicitly asks to delegate the work to the Super Agent.
+  only if the message explicitly asks to delegate the work to Dex.
 `,
   },
 ];

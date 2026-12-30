@@ -176,7 +176,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
   name: "TASK_BOARD_ITEM_UPDATE",
   description:
     "Update a task board item's fields (title, description, status, priority, assignee), and/or link a chat thread to it. " +
-    `Setting assigneeId to "${SUPER_AGENT_ASSIGNEE_ID}" starts a Super Agent run.`,
+    `Setting assigneeId to "${SUPER_AGENT_ASSIGNEE_ID}" starts a Dex run.`,
   annotations: {
     title: "Update Task Board Item",
     readOnlyHint: false,
@@ -204,8 +204,8 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       .optional()
       .describe(
         `A member's user id, "${SUPER_AGENT_ASSIGNEE_ID}" to hand the card to ` +
-          "the Super Agent, which puts it In Progress and starts a run, or " +
-          "null to unassign. On a card the Super Agent already has, use " +
+          "Dex, which puts it In Progress and starts a run, or " +
+          "null to unassign. On a card Dex already has, use " +
           "TASK_BOARD_ITEM_RERUN to run it again.",
       ),
     repo: z.string().max(MAX_TASK_REPO_LENGTH).nullable().optional(),

@@ -72,7 +72,7 @@ describe("taskMatchesFilters — assignee", () => {
    * avatar beside the capybara, so it reads as assigned to both — and used to
    * vanish the moment you filtered by yourself.
    */
-  test("a member filter keeps the cards they handed to the Super Agent", () => {
+  test("a member filter keeps the cards they handed to Dex", () => {
     expect(
       taskMatchesFilters(
         item({ assigneeId: SUPER_AGENT, assignedBy: "user-2" }),
@@ -82,7 +82,7 @@ describe("taskMatchesFilters — assignee", () => {
     ).toBe(true);
   });
 
-  test("a member filter excludes a Super Agent card someone else delegated", () => {
+  test("a member filter excludes a Dex card someone else delegated", () => {
     expect(
       taskMatchesFilters(
         item({ assigneeId: SUPER_AGENT, assignedBy: "user-3" }),
@@ -106,7 +106,7 @@ describe("taskMatchesFilters — assignee", () => {
     ).toBe(false);
   });
 
-  test("the Super Agent filter keeps every card it holds, whoever delegated", () => {
+  test("Dex filter keeps every card it holds, whoever delegated", () => {
     expect(
       taskMatchesFilters(
         item({ assigneeId: SUPER_AGENT, assignedBy: "user-2" }),
@@ -116,7 +116,7 @@ describe("taskMatchesFilters — assignee", () => {
     ).toBe(true);
   });
 
-  test("'unassigned' excludes a card the Super Agent holds", () => {
+  test("'unassigned' excludes a card Dex holds", () => {
     expect(
       taskMatchesFilters(
         item({ assigneeId: SUPER_AGENT, assignedBy: "user-2" }),

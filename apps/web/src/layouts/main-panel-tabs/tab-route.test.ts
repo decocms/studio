@@ -321,7 +321,7 @@ describe("canonicalThreadRouteTarget", () => {
     });
   });
 
-  test("keeps an explicit Super Agent view on its agent route", () => {
+  test("keeps an explicit Dex view on its agent route", () => {
     expect(
       canonicalThreadRouteTarget({
         ...base,
@@ -335,7 +335,7 @@ describe("canonicalThreadRouteTarget", () => {
     });
   });
 
-  test("keeps shared Super Agent destinations at organization scope", () => {
+  test("keeps shared Dex destinations at organization scope", () => {
     expect(
       canonicalThreadRouteTarget({
         ...base,

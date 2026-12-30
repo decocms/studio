@@ -781,8 +781,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   },
   {
     name: "ANALYTICS_INSTALL",
-    description:
-      "Delegate adding Deco Analytics to a site's code to the Super Agent",
+    description: "Delegate adding Deco Analytics to a site's code to Dex",
     category: "Monitoring",
   },
   {
@@ -1158,8 +1157,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   },
   {
     name: "EXPERIMENT_IMPLEMENT",
-    description:
-      "Delegate an experiment's frontend implementation to the Super Agent",
+    description: "Delegate an experiment's frontend implementation to Dex",
     category: "Experiments",
   },
   {
@@ -1834,7 +1832,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "TASK_BOARD_ITEM_RERUN",
     description:
-      "Re-run a task with the Super Agent, failing any run still holding it open",
+      "Re-run a task with Dex, failing any run still holding it open",
     category: "Task Board",
     dangerous: true,
   },
@@ -1848,7 +1846,7 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   {
     name: "TASK_BOARD_RESOLVE_CONFLICT",
     description:
-      "Hand a task's conflicting pull request back to the Super Agent to resolve the merge conflict",
+      "Hand a task's conflicting pull request back to Dex to resolve the merge conflict",
     category: "Task Board",
     dangerous: true,
   },

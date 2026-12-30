@@ -67,7 +67,7 @@ describe("isConflictResolutionCandidate", () => {
     assigneeId: SUPER_AGENT_ASSIGNEE_ID,
   };
 
-  it("is true for a Super Agent task in Ready for Deployment with a detected conflict", () => {
+  it("is true for a Dex task in Ready for Deployment with a detected conflict", () => {
     expect(isConflictResolutionCandidate(item, true)).toBe(true);
   });
 

@@ -56,7 +56,7 @@ describe("resolveRunMemory", () => {
   test("a board run gets none, whoever types into its thread", () => {
     const thread = {
       ...chat,
-      title: "Super Agent: Fix the header",
+      title: "Dex: Fix the header",
       metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
     };
     expect(resolveRunMemory({ ...base, thread })).toEqual(OFF);

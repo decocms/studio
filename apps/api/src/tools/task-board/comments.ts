@@ -149,7 +149,7 @@ export const TASK_BOARD_COMMENT_CREATE = defineTool({
     "Post a comment (its text in `body`) on a task board item, or a reply to one. " +
     'Inside a task run a new comment is `internal` by default: handoff for other agents, hidden from the people reading the task. Pass `audience: "human"` for the note written for them. A reply takes the audience of the comment it answers unless you pass one. ' +
     "Inside a run, a comment with no `parentId` is a reply in the run's comment thread on the card: under the person's comment that started or wrote to the run (and then for them), or under the note that opened a board run's thread (still `internal` by default). " +
-    "A person's comment that mentions the Super Agent, or replies in a run's comment thread, goes to that run (or starts one); it is refused while another run is working the card.",
+    "A person's comment that mentions Dex, or replies in a run's comment thread, goes to that run (or starts one); it is refused while another run is working the card.",
   annotations: {
     title: "Create Task Comment",
     readOnlyHint: false,

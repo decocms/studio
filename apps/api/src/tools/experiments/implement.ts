@@ -94,7 +94,7 @@ Steps:
 export const EXPERIMENT_IMPLEMENT = defineTool({
   name: "EXPERIMENT_IMPLEMENT",
   description:
-    "Delegate an already-created experiment's frontend implementation to the Super Agent: it finds the affected element and wires each arm to the deco-ab-testing SDK's assignment — a CSS rule keyed on the `data-ab-<key>` root attribute, or `__ab.ready()` when CSS can't express it — then opens a PR. Requires the site to have a linked GitHub repository; the operator confirms this action explicitly (it is not triggered by EXPERIMENT_CREATE).",
+    "Delegate an already-created experiment's frontend implementation to Dex: it finds the affected element and wires each arm to the deco-ab-testing SDK's assignment — a CSS rule keyed on the `data-ab-<key>` root attribute, or `__ab.ready()` when CSS can't express it — then opens a PR. Requires the site to have a linked GitHub repository; the operator confirms this action explicitly (it is not triggered by EXPERIMENT_CREATE).",
   annotations: {
     title: "Implement Experiment In Frontend",
     readOnlyHint: false,

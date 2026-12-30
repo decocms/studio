@@ -352,7 +352,7 @@ export function getWellKnownDecopilotVirtualMCP(
   return defineWellKnownAgentVMCP({
     id: getDecopilotId(organizationId),
     organizationId,
-    title: "Super Agent",
+    title: "Dex",
     description: "Default agent that aggregates all organization connections",
     icon: SUPER_AGENT_ICON_URL,
     // The org landing IS the Super Agent — it opens on the built-in Overview

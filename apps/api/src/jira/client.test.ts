@@ -790,7 +790,7 @@ describe("JiraClient", () => {
         "token",
       );
       await client.addComment("ISSUE-1", "**done** in `Footer.json`", {
-        header: "Super Agent *no* markup · via Studio:",
+        header: "Dex *no* markup · via Studio:",
       });
       expect(bodies[0]).toEqual({
         type: "doc",
@@ -798,9 +798,7 @@ describe("JiraClient", () => {
         content: [
           {
             type: "paragraph",
-            content: [
-              { type: "text", text: "Super Agent *no* markup · via Studio:" },
-            ],
+            content: [{ type: "text", text: "Dex *no* markup · via Studio:" }],
           },
           {
             type: "paragraph",
@@ -838,14 +836,12 @@ describe("JiraClient", () => {
         "token",
       );
       const created = await client.addComment("ISSUE-1", "**done**", {
-        header: "Super Agent · via Studio:",
+        header: "Dex · via Studio:",
       });
       expect(created).toEqual({ id: "10002" });
       // The mirror survives the rejection, carrying the header and the body.
       expect(bodies).toHaveLength(2);
-      expect(bodies[1]).toEqual(
-        textToAdf("Super Agent · via Studio:\n**done**"),
-      );
+      expect(bodies[1]).toEqual(textToAdf("Dex · via Studio:\n**done**"));
     } finally {
       globalThis.fetch = originalFetch;
     }

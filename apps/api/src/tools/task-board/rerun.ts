@@ -322,7 +322,7 @@ export async function supersedeLiveRuns(
 export const TASK_BOARD_ITEM_RERUN = defineTool({
   name: "TASK_BOARD_ITEM_RERUN",
   description:
-    "Re-run a task board item already assigned to the Super Agent, whatever " +
+    "Re-run a task board item already assigned to Dex, whatever " +
     "lane it is in — e.g. one that stalled or finished without doing the job. " +
     "Fails any run still holding the task open, moves it to In Progress, and " +
     "queues a fresh run. Any other task: set its assigneeId to " +
@@ -371,8 +371,8 @@ export const TASK_BOARD_ITEM_RERUN = defineTool({
     // (and that transition dispatches on its own).
     if (item.assigneeId !== SUPER_AGENT_ASSIGNEE_ID) {
       throw new ConflictError(
-        "Only a task assigned to the Super Agent can be re-run. Assign it to " +
-          `the Super Agent instead (assigneeId "${SUPER_AGENT_ASSIGNEE_ID}" ` +
+        "Only a task assigned to Dex can be re-run. Assign it to " +
+          `Dex instead (assigneeId "${SUPER_AGENT_ASSIGNEE_ID}" ` +
           "with TASK_BOARD_ITEM_UPDATE) — that queues a run by itself.",
       );
     }

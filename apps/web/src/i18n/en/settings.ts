@@ -630,7 +630,7 @@ export const settings = {
   "settings.planUsage.changePlan": "Change plan",
   "settings.planUsage.changeFailed": "Couldn't change plan: {message}",
   "settings.planUsage.feature.cms": "CMS",
-  "settings.planUsage.feature.chat": "Superagent chat",
+  "settings.planUsage.feature.chat": "Dex chat",
   "settings.planUsage.feature.monitoring": "Site analytics",
   "settings.planUsage.feature.kanban": "Agentic Kanban",
   "settings.planUsage.feature.model_choice": "Choose your model",
@@ -780,17 +780,17 @@ export const settings = {
     "Reviews the code with the repo's own review skills, fixes what it finds and tests the change on the deploy preview. An approval moves the card to QA; anything it can't settle comes back to you.",
   "settings.review.cheapReviewerModelTitle": "Run reviewers on a cheaper model",
   "settings.review.cheapReviewerModelDescription":
-    "Uses a smaller model than the Super Agent. Cheaper, possibly less thorough.",
+    "Uses a smaller model than Dex. Cheaper, possibly less thorough.",
   "settings.review.autoMergeTitle": "Auto-merge",
   "settings.review.autoMergeDescription":
     "Merge the pull request when its card reaches Ready for Deployment, without waiting for Ship.",
   "settings.review.autoResolveConflictsTitle": "Auto-resolve merge conflicts",
   "settings.review.autoResolveConflictsDescription":
-    "When a pull request in Ready for Deployment conflicts with its base, the Super Agent merges the base and pushes. Follows Auto-merge unless set here.",
+    "When a pull request in Ready for Deployment conflicts with its base, Dex merges the base and pushes. Follows Auto-merge unless set here.",
   "settings.review.autoAssignReportTasksTitle":
-    "Assign Deco Score tasks to the Super Agent",
+    "Assign Deco Score tasks to Dex",
   "settings.review.autoAssignReportTasksDescription":
-    "Tasks created from the Deco Score go to the Super Agent instead of staying unassigned.",
+    "Tasks created from the Deco Score go to Dex instead of staying unassigned.",
   "settings.review.updateError": "Couldn't update the setting",
   "settings.taskPrompt.title": "System prompt",
   "settings.taskPrompt.fieldLabel": "Instructions",
@@ -805,7 +805,7 @@ export const settings = {
     "What coding-agent runs can reach beyond their repository.",
   "settings.agentTools.orgMcpsTitle": "Give runs this org's MCP connections",
   "settings.agentTools.orgMcpsDescription":
-    "The Super Agent and reviewers get every connected MCP. Tools load only when needed, so more connections don't crowd the context.",
+    "Dex and reviewers get every connected MCP. Tools load only when needed, so more connections don't crowd the context.",
   "settings.agentTools.orgMcpsPickTitle": "Connections runs can reach",
   "settings.agentTools.orgMcpsPickDescription":
     "Turn one off to keep it out of runs, for example an MCP for the tracker a run already reports to. New connections start on.",

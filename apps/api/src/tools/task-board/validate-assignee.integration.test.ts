@@ -61,7 +61,7 @@ describe("assertValidAssignee (real Postgres)", () => {
     ).rejects.toThrow("assigneeId is not a member of the organization");
   });
 
-  it("accepts the Super Agent sentinel, which has no member row", async () => {
+  it("accepts Dex sentinel, which has no member row", async () => {
     await expect(
       assertValidAssignee({ db: database.db }, ORG_ID, SUPER_AGENT_ASSIGNEE_ID),
     ).resolves.toBeUndefined();

@@ -78,7 +78,7 @@ describe("buildAgentSystemPrompt", () => {
       isDecopilot: true,
     });
     const joined = JSON.stringify(out);
-    expect(joined).toContain("Super Agent");
+    expect(joined).toContain("Dex");
   });
 
   test("includes shared coding workspace prompt while preserving Decopilot-only blocks", async () => {
@@ -115,7 +115,7 @@ describe("buildAgentSystemPrompt", () => {
       isDecopilot: false,
     });
     const joined = JSON.stringify(out);
-    expect(joined).not.toContain("Super Agent");
+    expect(joined).not.toContain("Dex");
   });
 
   test("planMode is ignored for kind: 'subagent'", async () => {

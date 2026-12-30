@@ -58,7 +58,7 @@ describe("advanceFromProgress (real Postgres)", () => {
     });
     const thread = await threads.create({
       organization_id: ORG,
-      title: "Super Agent: run",
+      title: "Dex: run",
       status: "completed",
       message_storage_version: 2,
       created_by: USER,
@@ -601,7 +601,7 @@ describe("failed runs never reach In Review (real Postgres)", () => {
     });
     const thread = await threads.create({
       organization_id: ORG2,
-      title: "Super Agent: run",
+      title: "Dex: run",
       status: status as "completed" | "failed",
       message_storage_version: 2,
       created_by: USER2,
@@ -820,7 +820,7 @@ describe("failed runs never reach In Review (real Postgres)", () => {
       .execute();
     const live = await threads.create({
       organization_id: ORG2,
-      title: "Super Agent: retry",
+      title: "Dex: retry",
       status: "in_progress",
       message_storage_version: 2,
       created_by: USER2,

@@ -192,7 +192,7 @@ export function useImplementExperiment(
       // No key means no card address to open — say where it went instead.
       if (!openCard || !result.taskKey) {
         toast.success(
-          "Sent to the Super Agent — it's writing the code and will open a PR.",
+          "Sent to Dex — it's writing the code and will open a PR.",
         );
         return;
       }

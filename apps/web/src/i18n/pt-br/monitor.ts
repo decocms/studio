@@ -525,7 +525,7 @@ export const monitor = {
   "monitor.analyticsGuide.domainInvalid":
     "Isso não é um domínio. Tente algo como www.exemplo.com.br.",
   "monitor.analyticsGuide.installSent":
-    "Enviado ao Super Agente — ele vai abrir um pull request.",
+    "Enviado ao Dex — ele vai abrir um pull request.",
   "monitor.analyticsGuide.manual":
     "Prefere adicionar você mesmo? A aba Analytics de cada site mostra a tag dele.",
   "monitor.analyticsGuide.add": "Adicionar seu site",

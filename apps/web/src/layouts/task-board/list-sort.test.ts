@@ -27,7 +27,7 @@ const CONTEXT: SortContext = {
     ["user-a", "Ana"],
     ["user-b", "bruno"],
   ]),
-  superAgentName: "Super Agent",
+  superAgentName: "Dex",
   index: buildProjectIndex([SITE], ["acme/other"]),
 };
 

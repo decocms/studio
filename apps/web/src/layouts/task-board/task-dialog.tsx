@@ -1309,7 +1309,7 @@ function TaskBoardItemEditor({
                     >
                       {isSuperAgent && assignedBy ? (
                         <>
-                          {/* Desktop: the assigner; the Super Agent doing the
+                          {/* Desktop: the assigner; Dex doing the
                               work is the nested elbow row below. */}
                           <span className="hidden items-center gap-2 sm:flex">
                             <Avatar
@@ -1325,7 +1325,7 @@ function TaskBoardItemEditor({
                           </span>
                           {/* Mobile: no room for the elbow tree — fold the
                               delegation into one chip, the assigner eclipsed by
-                              the Super Agent. */}
+                              Dex. */}
                           <span className="flex items-center gap-2 sm:hidden">
                             <span className="inline-flex items-center">
                               <Avatar
@@ -1396,7 +1396,7 @@ function TaskBoardItemEditor({
                   </PopoverContent>
                 </Popover>
 
-                {/* Delegation: the Super Agent doing the work, nested under
+                {/* Delegation: Dex doing the work, nested under
                     the human who handed it off. Desktop only — on mobile the
                     assignee chip folds this in (see above). */}
                 {isSuperAgent && assignedBy && (

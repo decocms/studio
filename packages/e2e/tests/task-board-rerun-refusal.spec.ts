@@ -2,7 +2,7 @@ import { SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
 import { expect, test } from "../fixtures/test";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 
-test("re-running a card the Super Agent doesn't have is a 409 naming the assignee id", async ({
+test("re-running a card Dex doesn't have is a 409 naming the assignee id", async ({
   authedPage,
 }) => {
   const { page, orgSlug } = authedPage;

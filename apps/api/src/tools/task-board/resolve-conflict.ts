@@ -44,7 +44,7 @@ import { fetchPrConflict } from "./prs-get";
 export const TASK_BOARD_RESOLVE_CONFLICT = defineTool({
   name: "TASK_BOARD_RESOLVE_CONFLICT",
   description:
-    "Hand a task's pull request back to the Super Agent to resolve a merge " +
+    "Hand a task's pull request back to Dex to resolve a merge " +
     "conflict with its base branch. Use when a task in Ready for Deployment " +
     "can't be shipped because its PR conflicts. Bounces the task to In " +
     "Progress (it goes through review and QA again) and queues a run " +

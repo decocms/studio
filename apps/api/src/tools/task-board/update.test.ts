@@ -171,7 +171,7 @@ describe("updatesAnyField", () => {
 });
 
 describe("delegatesToSuperAgent", () => {
-  it("delegates when the assignee changes to the Super Agent", () => {
+  it("delegates when the assignee changes to Dex", () => {
     expect(
       delegatesToSuperAgent(
         SUPER_AGENT_ASSIGNEE_ID,
@@ -180,7 +180,7 @@ describe("delegatesToSuperAgent", () => {
     ).toBe(true);
   });
 
-  it("re-delegates a card parked in Backlog already assigned to the Super Agent", () => {
+  it("re-delegates a card parked in Backlog already assigned to Dex", () => {
     // A run that failed out of its retry budget returns the card to Backlog
     // WITHOUT clearing the assignee; gating on "the assignee changed" would
     // make the Auto fix click a silent no-op.
@@ -192,7 +192,7 @@ describe("delegatesToSuperAgent", () => {
     ).toBe(true);
   });
 
-  it("does not re-delegate a Super Agent card outside Backlog", () => {
+  it("does not re-delegate a Dex card outside Backlog", () => {
     for (const status of ["in_progress", "in_review", "qa", "done"] as const) {
       expect(
         delegatesToSuperAgent(

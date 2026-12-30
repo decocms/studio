@@ -12,7 +12,7 @@ export function SuperAgentIcon({
   return (
     <img
       src={SUPER_AGENT_ICON_URL}
-      alt="Super Agent"
+      alt="Dex"
       width={size}
       height={size}
       style={{ width: size, height: size }}

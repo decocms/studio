@@ -375,7 +375,7 @@ describe("project stamp on task board cards", () => {
     });
   });
 
-  it("runs a built-in as the Super Agent when the card has no usable project", async () => {
+  it("runs a built-in as Dex when the card has no usable project", async () => {
     await insertProject("vir_paused", ORG, SHARED_REPO, "inactive");
     const card = await cardIn(null);
     for (const virtualMcpId of [

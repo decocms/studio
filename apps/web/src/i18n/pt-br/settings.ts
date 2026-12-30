@@ -646,7 +646,7 @@ export const settings = {
   "settings.planUsage.changeFailed":
     "Não foi possível trocar o plano: {message}",
   "settings.planUsage.feature.cms": "CMS",
-  "settings.planUsage.feature.chat": "Chat superagent",
+  "settings.planUsage.feature.chat": "Chat do Dex",
   "settings.planUsage.feature.monitoring": "Analytics do site",
   "settings.planUsage.feature.kanban": "Kanban agêntico",
   "settings.planUsage.feature.model_choice": "Escolher o modelo",
@@ -798,18 +798,18 @@ export const settings = {
   "settings.review.cheapReviewerModelTitle":
     "Rodar os revisores em um modelo mais barato",
   "settings.review.cheapReviewerModelDescription":
-    "Usa um modelo menor que o do Super Agent. Mais barato, talvez menos profundo.",
+    "Usa um modelo menor que o do Dex. Mais barato, talvez menos profundo.",
   "settings.review.autoMergeTitle": "Auto-merge",
   "settings.review.autoMergeDescription":
     "Mescla o pull request quando o card chega em Pronto para Deploy, sem esperar alguém clicar em Subir para produção.",
   "settings.review.autoResolveConflictsTitle":
     "Resolver conflitos de merge automaticamente",
   "settings.review.autoResolveConflictsDescription":
-    "Quando um pull request em Pronto para Deploy conflita com a base, o Super Agent mescla a base e dá push. Segue o Auto-merge, a menos que você ajuste aqui.",
+    "Quando um pull request em Pronto para Deploy conflita com a base, o Dex mescla a base e dá push. Segue o Auto-merge, a menos que você ajuste aqui.",
   "settings.review.autoAssignReportTasksTitle":
-    "Atribuir tarefas do Deco Score ao Super Agent",
+    "Atribuir tarefas do Deco Score ao Dex",
   "settings.review.autoAssignReportTasksDescription":
-    "Tarefas criadas pelo Deco Score vão para o Super Agent em vez de ficarem sem responsável.",
+    "Tarefas criadas pelo Deco Score vão para o Dex em vez de ficarem sem responsável.",
   "settings.review.updateError":
     "N\u00e3o foi poss\u00edvel atualizar a configura\u00e7\u00e3o",
   "settings.taskPrompt.title": "System prompt",
@@ -827,7 +827,7 @@ export const settings = {
   "settings.agentTools.orgMcpsTitle":
     "Dar aos runs as conexões MCP desta organização",
   "settings.agentTools.orgMcpsDescription":
-    "O Super Agent e os revisores recebem todo MCP conectado. As ferramentas só carregam quando necessário, então mais conexões não ocupam o contexto.",
+    "O Dex e os revisores recebem todo MCP conectado. As ferramentas só carregam quando necessário, então mais conexões não ocupam o contexto.",
   "settings.agentTools.orgMcpsPickTitle":
     "Conex\u00f5es que os runs alcan\u00e7am",
   "settings.agentTools.orgMcpsPickDescription":

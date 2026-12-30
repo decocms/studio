@@ -30,7 +30,7 @@ const MODULES = ["core", "commerce", "vitals"];
 export const ANALYTICS_INSTALL = defineTool({
   name: "ANALYTICS_INSTALL",
   description:
-    "Delegate adding Deco Analytics to a site's code to the Super Agent: it puts the collector's tag in the site's <head>, tracks purchases where the repo renders the order confirmation, and opens a PR. Registers the site with the collector by key first when it can't collect yet, and links it to the organization's data lake, so its traffic reaches CUSTOMER_LAKE_QUERY. Works for sites deco doesn't host too, registered by the domain they're live on. Requires a linked GitHub repository. Answers needs_domain when no domain is known for the site; call again with the domain it is live on.",
+    "Delegate adding Deco Analytics to a site's code to Dex: it puts the collector's tag in the site's <head>, tracks purchases where the repo renders the order confirmation, and opens a PR. Registers the site with the collector by key first when it can't collect yet, and links it to the organization's data lake, so its traffic reaches CUSTOMER_LAKE_QUERY. Works for sites deco doesn't host too, registered by the domain they're live on. Requires a linked GitHub repository. Answers needs_domain when no domain is known for the site; call again with the domain it is live on.",
   annotations: {
     title: "Install Analytics On Site",
     readOnlyHint: false,

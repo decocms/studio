@@ -205,7 +205,7 @@ describe("board column transition trigger (real Postgres)", () => {
       taskBoardItemId: item.id,
       organizationId: ORG,
       authorId: USER,
-      body: "[@Super Agent](mention:super-agent) take it",
+      body: "[@Dex](mention:super-agent) take it",
     });
 
     const outcome = await runOnCardStep(automation!, builtin!.triggerId, {

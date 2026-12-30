@@ -30,7 +30,7 @@ export const TASK_BOARD_RUN_REVIEWER = defineTool({
   name: "TASK_BOARD_RUN_REVIEWER",
   description:
     "Run the Reviewer on a task board item even when the organization has " +
-    "automated review turned off. Use this for a task whose Super Agent run " +
+    "automated review turned off. Use this for a task whose Dex run " +
     "finished and whose pull request nobody reviewed. Does nothing if a " +
     "reviewer is already working this review cycle.",
   annotations: {
@@ -77,7 +77,7 @@ export const TASK_BOARD_RUN_REVIEWER = defineTool({
     }
     if (authorRunLive(item, Date.now())) {
       throw new Error(
-        "The Super Agent is still working this task — wait for its run to " +
+        "Dex is still working this task — wait for its run to " +
           "finish before asking for a review.",
       );
     }

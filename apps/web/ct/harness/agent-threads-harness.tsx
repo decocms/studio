@@ -10,7 +10,7 @@ import {
 const ME: CommentAuthor = { id: "u1", name: "valls" };
 const AGENT: CommentAuthor = {
   id: "super-agent",
-  name: "Super Agent",
+  name: "Dex",
   isAgent: true,
 };
 
@@ -20,7 +20,7 @@ const at = (minute: number) =>
 const FINISHED: TaskComment = {
   id: "t1",
   author: ME,
-  body: "[@Super Agent](mention:super-agent) implement the badge precedence from the description and open a PR.",
+  body: "[@Dex](mention:super-agent) implement the badge precedence from the description and open a PR.",
   createdAt: at(0),
   run: { status: "done", onOpen: () => {} },
   replies: [
@@ -37,7 +37,7 @@ const FINISHED: TaskComment = {
 const RUNNING: TaskComment = {
   id: "t2",
   author: ME,
-  body: "[@Super Agent](mention:super-agent) the cart test is flaky on the PR, take a look.",
+  body: "[@Dex](mention:super-agent) the cart test is flaky on the PR, take a look.",
   createdAt: at(20),
   run: { status: "running", onOpen: () => {} },
   replies: [

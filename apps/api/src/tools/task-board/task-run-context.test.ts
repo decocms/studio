@@ -44,8 +44,8 @@ describe("resolveThreadToolNames", () => {
 
   // The invariant the narrow list exists for: the worker must not be able to
   // approve or bounce its own work.
-  test("a Super Agent run cannot record a review decision", () => {
-    const names = resolveThreadToolNames({ title: "Super Agent: Add an H1" });
+  test("a Dex run cannot record a review decision", () => {
+    const names = resolveThreadToolNames({ title: "Dex: Add an H1" });
     expect(names).toEqual(THREAD_TOOL_NAMES);
     expect(names).not.toContain("TASK_BOARD_REVIEW_DECISION");
     expect(names).not.toContain("TASK_BOARD_PROMOTE_TO_PRODUCTION");
@@ -126,7 +126,7 @@ describe("resolveThreadToolNames", () => {
   test("every run's key carries TASK_ADD_REPO, whatever the dispatcher's role", () => {
     for (const thread of [
       { title: "Some chat" },
-      { title: "Super Agent: Add an H1" },
+      { title: "Dex: Add an H1" },
       { title: "Reviewer: Add an H1" },
       { title: "Jira EX-12: x", metadata: { source: "jira" } },
       null,
@@ -201,7 +201,7 @@ describe("resolveThreadToolNames", () => {
  */
 describe("a run's key covers the surface its endpoint serves", () => {
   const threads = {
-    worker: { title: "Super Agent: Add an H1" },
+    worker: { title: "Dex: Add an H1" },
     chat: { title: "Some chat" },
     reviewer: { title: "Reviewer: Add an H1" },
     jira: { title: "Jira ABC-1: x", metadata: { source: "jira" as const } },
@@ -237,10 +237,10 @@ describe("a run's key covers the surface its endpoint serves", () => {
 });
 
 describe("resolveRunCmsKeys", () => {
-  test("a chat or Super Agent run asks for CMS read and write, the member editor permissions and settings, never publish", () => {
+  test("a chat or Dex run asks for CMS read and write, the member editor permissions and settings, never publish", () => {
     for (const thread of [
       { title: "Some chat" },
-      { title: "Super Agent: Add an H1" },
+      { title: "Dex: Add an H1" },
       null,
     ]) {
       const keys = resolveRunCmsKeys(thread);
@@ -290,10 +290,10 @@ describe("resolveRunCmsKeys", () => {
 });
 
 describe("resolveRunOrgFsKeys", () => {
-  test("a chat or Super Agent run asks for org-fs read and write", () => {
+  test("a chat or Dex run asks for org-fs read and write", () => {
     for (const thread of [
       { title: "Some chat" },
-      { title: "Super Agent: Add an H1" },
+      { title: "Dex: Add an H1" },
       null,
     ]) {
       expect(resolveRunOrgFsKeys(thread)).toEqual([

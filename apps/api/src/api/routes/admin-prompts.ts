@@ -53,7 +53,7 @@ const PROMPTS = [
   },
   {
     id: "super-agent-sandbox",
-    label: "Super Agent (sandbox)",
+    label: "Dex (sandbox)",
     path: "apps/api/src/tools/task-board/claude-code-task-run.ts",
   },
 ] as const;

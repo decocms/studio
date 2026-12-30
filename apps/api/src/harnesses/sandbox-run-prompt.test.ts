@@ -360,7 +360,7 @@ describe("resolveRunIdentity", () => {
   const homeRun: Args = {
     ...projectRun,
     agentId: getDecopilotId(organization.id),
-    agent: { title: "Super Agent", description: "Default agent" },
+    agent: { title: "Dex", description: "Default agent" },
     homeChat: true,
     ownIds: new Set(),
   };
@@ -470,7 +470,7 @@ describe("resolveRunIdentity", () => {
     }
   });
 
-  test("a card's run as the Super Agent, and a Jira issue's run, get no paragraph", () => {
+  test("a card's run as Dex, and a Jira issue's run, get no paragraph", () => {
     const metadata = { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." };
     expect(
       resolveRunIdentity({

@@ -254,7 +254,7 @@ describe("built-in automations (real Postgres)", () => {
     expect(builtinOwningStarter("chat_pr_opened")).toBe(
       "Track chat pull requests",
     );
-    expect(builtinOwningStarter("card_mention")).toBe("Super Agent mentions");
+    expect(builtinOwningStarter("card_mention")).toBe("Dex mentions");
     expect(builtinOwningStarter("board_column_transition")).toBeUndefined();
     expect(builtinOwningStarter("alert_opened")).toBeUndefined();
   });

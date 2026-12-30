@@ -87,7 +87,7 @@ export const TASK_BOARD_REVIEW_DECISION = defineTool({
     "pull request approved by that reviewer and, once EVERY enabled reviewer " +
     "has approved, moves the task to QA, where a person checks it; " +
     "`request_changes` records your notes and hands the task to a person — " +
-    "review is single-pass, so it is not sent back to the Super Agent.",
+    "review is single-pass, so it is not sent back to Dex.",
   annotations: {
     title: "Review Decision",
     readOnlyHint: false,
@@ -120,7 +120,7 @@ export const TASK_BOARD_REVIEW_DECISION = defineTool({
       .max(MAX_REVIEW_NOTES_LENGTH)
       .describe(
         "For approve: a short summary of what you verified. For " +
-          "request_changes: specific, actionable feedback the Super Agent " +
+          "request_changes: specific, actionable feedback Dex " +
           "must address.",
       ),
   }),

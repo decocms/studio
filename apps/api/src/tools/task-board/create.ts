@@ -38,7 +38,7 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
   name: "TASK_BOARD_ITEM_CREATE",
   description:
     "Create a new task board item for the organization. With assigneeId " +
-    `"${SUPER_AGENT_ASSIGNEE_ID}" this one call also starts a Super Agent run on it.`,
+    `"${SUPER_AGENT_ASSIGNEE_ID}" this one call also starts a Dex run on it.`,
   annotations: {
     title: "Create Task Board Item",
     readOnlyHint: false,
@@ -65,7 +65,7 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
       .optional()
       .describe(
         `A member's user id, or "${SUPER_AGENT_ASSIGNEE_ID}" to hand the card ` +
-          "to the Super Agent, which puts it In Progress and starts a run.",
+          "to Dex, which puts it In Progress and starts a run.",
       ),
     repo: z.string().max(MAX_TASK_REPO_LENGTH).nullable().optional(),
     virtualMcpId: z

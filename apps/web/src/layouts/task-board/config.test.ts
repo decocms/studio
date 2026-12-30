@@ -152,7 +152,7 @@ describe("isTaskHandedToHuman", () => {
     expect(isTaskHandedToHuman(inReview(null))).toBe(true);
   });
 
-  test("a card the Super Agent or a human still owns is not", () => {
+  test("a card Dex or a human still owns is not", () => {
     expect(isTaskHandedToHuman(inReview(SUPER_AGENT_ASSIGNEE_ID))).toBe(false);
     expect(isTaskHandedToHuman(inReview("user-1"))).toBe(false);
   });
