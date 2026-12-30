@@ -91,6 +91,10 @@ import {
   ContextFactory,
   createStudioContextFactory,
 } from "../core/context-factory";
+import {
+  boardEventForListener,
+  resolveHiddenProjectIds,
+} from "../core/project-scope";
 import type { StudioContext } from "../core/studio-context";
 import { startSSEHub } from "../event-bus";
 import {
@@ -1037,6 +1041,11 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   const listenerId = crypto.randomUUID();
+  // Read again with each keepalive: the role's projects can change, and a new
+  // project is hidden from a role that names the ones it sees.
+  let hiddenProjects: ReadonlySet<string> = allOrgs
+    ? new Set()
+    : await resolveHiddenProjectIds(studioContext);
 
   return streamSSE(c, async (stream) => {
     // Send initial connection event
@@ -1055,7 +1064,9 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
       id: listenerId,
       organizationId: listenerKey,
       typePatterns: typePatterns?.length ? typePatterns : null,
-      push: (event: SSEEvent, eventOrgId: string) => {
+      push: (emitted: SSEEvent, eventOrgId: string) => {
+        const event = boardEventForListener(hiddenProjects, emitted);
+        if (!event) return;
         // Write to the SSE stream — fire-and-forget
         stream
           .writeSSE({
@@ -1086,6 +1097,15 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
 
     // Send periodic keepalive comments to detect dead connections
     const keepaliveInterval = setInterval(() => {
+      if (!allOrgs) {
+        resolveHiddenProjectIds(studioContext)
+          .then((hidden) => {
+            hiddenProjects = hidden;
+          })
+          .catch((err) => {
+            console.error("[watch] reading the role's projects failed:", err);
+          });
+      }
       stream.writeSSE({ event: "keepalive", data: "" }).catch(() => {
         // Don't wait for onAbort, which may never fire for a half-closed socket.
         clearInterval(keepaliveInterval);

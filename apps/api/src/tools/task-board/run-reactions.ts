@@ -81,18 +81,27 @@ export function emitTaskBoardUpdated(orgId: string, item: TaskBoardItem): void {
   });
 }
 
-/** Push a task's freshly re-read PR cards to every SSE listener on its org. */
+/** Push a task's freshly re-read PR cards to every SSE listener on its org.
+ *  `card` is what `boardEventForListener` tells the task's projects by. */
 export function emitTaskBoardPrsUpdated(
   orgId: string,
-  itemId: string,
+  item: TaskBoardItem,
   prs: unknown[],
 ): void {
   sseHub.emit(orgId, {
     id: crypto.randomUUID(),
     type: TASK_BOARD_ITEM_PRS_UPDATED_EVENT,
     source: "task-board",
-    subject: itemId,
-    data: { id: itemId, prs },
+    subject: item.id,
+    data: {
+      id: item.id,
+      prs,
+      card: {
+        virtualMcpId: item.virtualMcpId,
+        repo: item.repo,
+        threads: item.threads.map(({ virtualMcpId }) => ({ virtualMcpId })),
+      },
+    },
     time: new Date().toISOString(),
   });
 }

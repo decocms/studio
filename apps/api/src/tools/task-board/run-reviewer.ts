@@ -21,6 +21,7 @@
 
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { getVisibleCard } from "@/core/project-scope";
 import { requireAuth } from "@/core/studio-context";
 import { REVIEWER_KINDS } from "@decocms/shared/task-board";
 import { authorRunLive, enqueueEnabledReviewers } from "./enqueue-reviewer";
@@ -63,7 +64,7 @@ export const TASK_BOARD_RUN_REVIEWER = defineTool({
       );
     }
 
-    const item = await ctx.storage.taskBoard.getById(id, organizationId);
+    const item = await getVisibleCard(ctx, id, organizationId);
     if (!item) throw new Error(`Task board item not found: ${id}`);
 
     // A review is a verdict on a pull request; with none linked the run is spent discovering that.
