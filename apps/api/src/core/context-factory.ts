@@ -10,7 +10,12 @@ import { CodexSubscriptionStorage } from "../storage/codex-subscriptions";
  * - Base URL derivation
  */
 
-import { SpanStatusCode, type Meter, type Tracer } from "@opentelemetry/api";
+import {
+  SpanStatusCode,
+  type Meter,
+  type Span,
+  type Tracer,
+} from "@opentelemetry/api";
 import type { Kysely } from "kysely";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
@@ -752,7 +757,7 @@ import { GitProviderAccountCredentialStorage } from "@/storage/git-provider-acco
 import { RepositoryStorage } from "@/storage/repositories";
 import { GithubConnectFlowStorage } from "@/storage/github-connect-flows";
 import { GitProviderOAuthStateStorage } from "@/storage/git-provider-oauth-states";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { TaskBoardPromptStorage } from "@/storage/task-board-prompts";
 import { TaskBoardAnalyticsStorage } from "@/storage/task-board-analytics";
 import { ThreadAnalyticsStorage } from "@/storage/thread-analytics";
@@ -761,9 +766,9 @@ import { DemoBoardStorage } from "@/storage/demo-board";
 import { NotificationStorage } from "@/storage/notifications";
 import { AlertStorage } from "@/storage/alerts";
 import { ChannelAccountStorage } from "@/storage/channel-accounts";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { PermissionRequestStorage } from "@/storage/permission-requests";
 import { OrganizationRoleStorage } from "@/storage/organization-roles";
 import { OrgFsEntryStorage } from "@/storage/org-fs";
@@ -1066,6 +1071,7 @@ async function authenticateRequest(
   impersonatedBy?: string;
   credentialExpiresAt?: Date;
   oauthClientId?: string;
+  boundThreadId?: string;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -1291,7 +1297,9 @@ async function authenticateRequest(
           permissions:
             studioTokenPayload.aud === CHANNELS_TOKEN_AUDIENCE
               ? role && organizationId
-                ? await fetchRolePermissions(db, organizationId, role)
+                ? await timings.measure("auth_fetch_role_permissions", () =>
+                    fetchRolePermissions(db, organizationId, role),
+                  )
                 : {}
               : studioTokenPayload.permissions,
           tokenOrganizationId: organizationId,
@@ -1335,6 +1343,29 @@ async function authenticateRequest(
             "auth_query_org_for_api_key",
           ))
         ) {
+          return { user: undefined };
+        }
+
+        // A run's key ends with the run. It can't be deleted then: a harness
+        // kept for the thread's next run still holds the key it started with.
+        const boundThreadId = threadIdFromApiKey(
+          result.key.metadata,
+          orgMetadata?.id,
+        );
+        if (
+          boundThreadId &&
+          orgMetadata?.id &&
+          !(await timings.measure("auth_query_active_run", () =>
+            new SqlThreadStorage(db).hasActiveRun(
+              boundThreadId,
+              orgMetadata.id,
+            ),
+          ))
+        ) {
+          console.warn("[Auth] run key refused: its thread has no active run", {
+            path: new URL(req.url).pathname,
+            threadId: boundThreadId,
+          });
           return { user: undefined };
         }
 
@@ -1390,6 +1421,7 @@ async function authenticateRequest(
               | Record<string, unknown>
               | undefined,
           },
+          ...(boundThreadId ? { boundThreadId } : {}),
           tokenOrganizationId: orgMetadata?.id,
           organization: orgMetadata
             ? {
@@ -1641,6 +1673,25 @@ const DEFAULT_TIMINGS = {
   },
 };
 
+/**
+ * Also keeps each step's time, in ms, as an attribute of `span`. Not a span per
+ * step: every request authenticates, and each has several steps.
+ */
+function withStepTimes(timings: Timings, span: Span): Timings {
+  const ms: Record<string, number> = {};
+  return {
+    measure: async (name, cb) => {
+      const start = performance.now();
+      try {
+        return await timings.measure(name, cb);
+      } finally {
+        ms[name] = (ms[name] ?? 0) + performance.now() - start;
+        span.setAttribute(`studio.${name}_ms`, Number(ms[name].toFixed(2)));
+      }
+    },
+  };
+}
+
 const wellKnownForwardableHeaders = ["x-hub-signature-256"];
 /**
  * Create a context factory function
@@ -1824,7 +1875,7 @@ export async function createStudioContextFactory(
     gitProviderOAuthStates: new GitProviderOAuthStateStorage(config.db),
     githubConnectFlows: new GithubConnectFlowStorage(config.db),
     repositories: new RepositoryStorage(config.db),
-    jiraIntegrations: new JiraIntegrationStorage(config.db, vault),
+    jiraConnections: new JiraConnectionStorage(config.db, vault),
     taskBoard: new TaskBoardStorage(config.db),
     demoBoard: new DemoBoardStorage(config.db),
     taskBoardPrompts: new TaskBoardPromptStorage(config.db),
@@ -1834,7 +1885,7 @@ export async function createStudioContextFactory(
     alerts: new AlertStorage(config.db),
     channelAccounts: new ChannelAccountStorage(config.db),
     channels: new ChannelsStorage(config.db),
-    channelCredentials: new ChannelCredentialStorage(config.db, vault),
+    credentials: new CredentialStorage(config.db, vault),
     channelWebhooks: new ChannelWebhookStorage(config.db),
     permissionRequests: new PermissionRequestStorage(config.db),
     organizationRoles: new OrganizationRoleStorage(config.db),
@@ -1889,7 +1940,7 @@ export async function createStudioContextFactory(
                 req,
                 config.auth,
                 config.db,
-                timings,
+                withStepTimes(timings, span),
                 config.memberRoleCache,
               );
               span.setStatus({ code: SpanStatusCode.OK });
@@ -1944,15 +1995,13 @@ export async function createStudioContextFactory(
       ...(authResult.oauthClientId
         ? { oauthClientId: authResult.oauthClientId }
         : {}),
+      ...(authResult.boundThreadId
+        ? { boundThreadId: authResult.boundThreadId }
+        : {}),
     };
 
     if (authResult.apiKey) {
       studioAuth.apiKey = authResult.apiKey;
-      const boundThreadId = threadIdFromApiKey(
-        authResult.apiKey.metadata,
-        authResult.organization?.id,
-      );
-      if (boundThreadId) studioAuth.boundThreadId = boundThreadId;
     }
 
     // Organization from Better Auth (OAuth session or API key metadata)

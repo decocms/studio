@@ -92,14 +92,15 @@ const SANDBOX_RECORD_WAIT_MAX_MS = 2_000;
 /**
  * The run's sandbox record, waiting out the provisioning write if it has not
  * landed yet. `null` once the budget is spent — the caller reports that as the
- * hard failure it is.
+ * hard failure it is. The agent's map counts too: a run pinned to a pull
+ * request's branch reuses the sandbox its project recorded for that branch.
  */
 async function waitForSandboxRecord(
   ctx: StudioContext,
   threadId: string,
   sandboxUserId: string,
   branch: string,
-  projectId?: string | null,
+  agentId: string,
 ): Promise<ReturnType<typeof resolveVm>> {
   return retry(
     async () => {
@@ -110,15 +111,11 @@ async function waitForSandboxRecord(
       );
       const record =
         threadRecord ??
-        (projectId
-          ? resolveVm(
-              readSandboxMap(
-                await getCodingAgentProjectMetadata(ctx, projectId),
-              ),
-              sandboxUserId,
-              branch,
-            )
-          : null);
+        resolveVm(
+          readSandboxMap(await getCodingAgentProjectMetadata(ctx, agentId)),
+          sandboxUserId,
+          branch,
+        );
       if (!record) throw new Error("sandbox record not written yet");
       return record;
     },
@@ -489,8 +486,9 @@ export const TASK_ADD_REPO = defineTool({
   name: "TASK_ADD_REPO",
   description:
     "Clone one of this organization's repositories into your working directory. " +
-    "If your workspace already names a repository, use that checkout directly. " +
-    "For a workspace without a repository, call this once with the " +
+    "If your workspace already names a repository, use that checkout directly, and " +
+    "call this for any other repository the task needs: it is cloned beside the first. " +
+    "For a workspace without a repository, call this with the " +
     "repository the task is about; it waits for the checkout and returns the " +
     "repository root listing, so you can start reading files immediately after. " +
     "`git` and the repository's CLI (`gh` for GitHub, `glab` for GitLab; Bitbucket has " +
@@ -584,7 +582,7 @@ export const TASK_ADD_REPO = defineTool({
       threadId,
       sandboxUserId,
       branch,
-      project?.repository ? thread.virtual_mcp_id : null,
+      thread.virtual_mcp_id,
     );
     if (!record) {
       throw new Error(

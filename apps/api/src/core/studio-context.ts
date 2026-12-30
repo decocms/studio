@@ -405,7 +405,7 @@ import type { GitProviderAccountCredentialStorage } from "@/storage/git-provider
 import type { RepositoryStorage } from "@/storage/repositories";
 import type { GithubConnectFlowStorage } from "@/storage/github-connect-flows";
 import type { GitProviderOAuthStateStorage } from "@/storage/git-provider-oauth-states";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { TaskBoardPromptStorage } from "@/storage/task-board-prompts";
 import type { TaskBoardAnalyticsStorage } from "@/storage/task-board-analytics";
 import type { ThreadAnalyticsStorage } from "@/storage/thread-analytics";
@@ -414,9 +414,9 @@ import type { DemoBoardStorage } from "@/storage/demo-board";
 import type { NotificationStorage } from "@/storage/notifications";
 import type { AlertStorage } from "@/storage/alerts";
 import type { ChannelAccountStorage } from "@/storage/channel-accounts";
-import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import type { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import type { ChannelsStorage } from "@/storage/channels";
+import type { CredentialStorage } from "@/storage/credentials";
 import type { PermissionRequestStorage } from "@/storage/permission-requests";
 import type { OrganizationRoleStorage } from "@/storage/organization-roles";
 import type { OrgFsEntryStorage } from "@/storage/org-fs";
@@ -478,7 +478,7 @@ export interface StudioStorage {
   gitProviderOAuthStates: GitProviderOAuthStateStorage;
   githubConnectFlows: GithubConnectFlowStorage;
   repositories: RepositoryStorage;
-  jiraIntegrations: JiraIntegrationStorage;
+  jiraConnections: JiraConnectionStorage;
   taskBoard: TaskBoardStorage;
   demoBoard: DemoBoardStorage;
   taskBoardPrompts: TaskBoardPromptStorage;
@@ -488,8 +488,8 @@ export interface StudioStorage {
   alerts: AlertStorage;
   channelAccounts: ChannelAccountStorage;
   channels: ChannelsStorage;
-  /** A native connection's own credential, never shown by a tool. */
-  channelCredentials: ChannelCredentialStorage;
+  /** Channel connections' secrets, never shown by a tool. */
+  credentials: CredentialStorage;
   /** The native webhook route's connections and delivery ids. */
   channelWebhooks: ChannelWebhookStorage;
   permissionRequests: PermissionRequestStorage;
@@ -538,6 +538,10 @@ export interface StudioContext {
 
   // Organization scope (from Better Auth organization plugin)
   organization?: OrganizationScope;
+
+  // The only projects this request may reach, when its address names some
+  // (`/api/:org/mcp/board/<id>,<id>`). See core/project-scope.ts.
+  addressedProjects?: readonly string[];
 
   // Storage interfaces (database-agnostic)
   storage: StudioStorage;

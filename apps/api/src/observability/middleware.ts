@@ -47,20 +47,26 @@ const durationHistogram = (): Histogram =>
   ));
 
 /**
- * The URL with the secrets a browser carries in it taken out, so spans don't
- * hold them: a connect link's claim token, which signs a browser in
+ * The URL with the secrets a browser carries in it taken out, so spans and
+ * logs don't hold them: a connect link's claim token, which signs a browser in
  * (`auth/channel-claim-sign-in.ts`), in `?claim=` on the link's page, in the
- * claim API's path and in the login's `?next=`, which returns to the link;
- * and the application password WordPress appends to the connect-wp callback
- * (`?password=`, `api/routes/wordpress-connect.ts`).
+ * claim API's path and in the login's `?next=`, which returns to the link; the
+ * application password WordPress appends to the connect-wp callback
+ * (`?password=`, `api/routes/wordpress-connect.ts`); and the token that alone
+ * opens one file's upload or image (`routes/org-fs.ts`).
  */
 export function withoutUrlSecrets(raw: string): URL {
-  // A token by its shape, however deep in the URL it is.
+  // A claim token by its shape, however deep in the URL it is.
   const url = new URL(raw.replace(/chc_[\w-]+/g, ":claim"));
-  url.pathname = url.pathname.replace(
-    /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,
-    "$1:claim",
-  );
+  url.pathname = url.pathname
+    .replace(
+      /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,
+      "$1:claim",
+    )
+    .replace(
+      /^(\/api\/[^/]+\/fs\/[^/]+\/(?:upload|image)\/)[^/]+$/,
+      "$1:token",
+    );
   if (url.searchParams.has("claim")) url.searchParams.set("claim", ":claim");
   if (url.searchParams.has("password")) {
     url.searchParams.set("password", ":password");

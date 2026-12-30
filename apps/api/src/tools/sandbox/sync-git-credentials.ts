@@ -5,6 +5,7 @@ import { RECONNECT_ERROR } from "../../oauth/token-refresh";
 import { coAuthorFromStudioContext } from "../../lib/co-author-identity";
 import { readBoundedText } from "../../lib/bounded-text";
 import { decodeSandboxStartError } from "@decocms/shared/sandbox-start-errors";
+import { secondaryRepoDirNames } from "@decocms/shared/secondary-repo-dirs";
 import {
   buildCloneInfo,
   ensureGithubCloneToken,
@@ -14,6 +15,10 @@ import {
   findRepositoryForBinding,
   repositoryUsesStudioCredentials,
 } from "@/git-providers";
+import {
+  getThreadAdditionalRepositories,
+  getThreadRepository,
+} from "./thread-repo";
 
 /** Matches the cap `sandbox-proxy.ts` applies to `/_sandbox/config` responses. */
 const CONFIG_RESPONSE_MAX_BYTES = 10 * 1024 * 1024;
@@ -81,41 +86,69 @@ export async function refreshSandboxGitCredentials(
 }
 
 /**
- * Hands a sandbox that is being reused a clone URL with a live token. Only
- * `provider.ensure` bakes a fresh one, and reuse skips it, so without this a
- * long-lived VM keeps the token it was created with and every push fails once
- * that expires. The daemon ignores an unchanged URL, so a token still cached
- * costs one config request.
+ * Gives every checkout of a sandbox that is being reused a clone URL with a
+ * live token. Only `provider.ensure` bakes a fresh one, and reuse skips it, so
+ * without this a long-lived VM keeps the tokens it cloned with and every push
+ * fails once those expire. A token still cached costs one request per checkout,
+ * which changes nothing.
+ *
+ * The thread is read on every call because `TASK_ADD_REPO` adds repositories
+ * during a run. A checkout that fails never stops the others: the first one's
+ * error is thrown, theirs are logged.
  */
 export async function rotateReusedSandboxGitCredential(
   ctx: StudioContext,
   runner: Pick<SandboxProvider, "proxyDaemonRequest">,
   handle: string,
-  repository: RepositoryBinding,
+  threadId: string | undefined,
+  /** The first checkout of a thread that has no repository of its own. */
+  projectRepository: RepositoryBinding | null | undefined,
 ): Promise<void> {
-  const { cloneUrl } = await resolveSandboxCloneInfo(ctx, repository, {
-    bufferMs: REUSE_TOKEN_BUFFER_MS,
-  });
-  await putSandboxConfig(runner, handle, {
-    git: { repository: { cloneUrl } },
-  });
+  const primary =
+    (await getThreadRepository(ctx, threadId)) ?? projectRepository;
+  const secondaries = await getThreadAdditionalRepositories(ctx, threadId);
+  const dirNames = secondaryRepoDirNames(secondaries);
+  const freshness = { bufferMs: REUSE_TOKEN_BUFFER_MS };
+
+  const others = Promise.all(
+    secondaries.map(async (repository, i) => {
+      try {
+        const info = await resolveSandboxCloneInfo(ctx, repository, freshness);
+        await setSecondaryOrigin(runner, handle, dirNames[i]!, info.cloneUrl);
+      } catch (err) {
+        console.warn(
+          `[sandbox] git credential rotation for ${handle} failed in repos/${dirNames[i]}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }),
+  );
+  try {
+    if (!primary) return;
+    const { cloneUrl } = await resolveSandboxCloneInfo(ctx, primary, freshness);
+    await putSandboxConfig(runner, handle, {
+      git: { repository: { cloneUrl } },
+    });
+  } finally {
+    await others;
+  }
 }
 
-/** Under the reuse buffer, so a running sandbox's token always has 20+ minutes left. */
+/** Under the reuse buffer, so a running sandbox's tokens always have 20+ minutes left. */
 const RUN_TOKEN_CHECK_MS = 10 * 60_000;
 
 /**
- * Rotates a sandbox's git token on an interval for as long as a run streams,
- * returning the stop. The token is minted once per sandbox start and lives an
- * hour, so a longer run's checkpoints and pushes failed once it lapsed. A
- * rotation re-mints only inside the reuse buffer; otherwise it is one config
- * request the daemon ignores. Best-effort: a failed one waits for the next.
+ * Rotates a sandbox's git tokens on an interval for as long as a run streams,
+ * returning the stop. A token is minted when its repository is cloned and lives
+ * an hour, so a longer run's checkpoints and pushes failed once it lapsed. A
+ * rotation re-mints only inside the reuse buffer. Best-effort: a failed one
+ * waits for the next.
  */
 export function rotateGitCredentialWhileRunning(
   ctx: StudioContext,
   runner: Pick<SandboxProvider, "proxyDaemonRequest">,
   handle: string,
-  repository: RepositoryBinding,
+  threadId: string,
+  projectRepository: RepositoryBinding | null | undefined,
   everyMs = RUN_TOKEN_CHECK_MS,
 ): () => void {
   const timer = setInterval(
@@ -124,7 +157,8 @@ export function rotateGitCredentialWhileRunning(
         ctx,
         runner,
         handle,
-        repository,
+        threadId,
+        projectRepository,
       ).catch((err) =>
         console.warn(
           `[sandbox] git credential rotation for ${handle} failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -223,4 +257,33 @@ async function putSandboxConfig(
       `Failed to refresh sandbox git credentials (${res.status}): ${body}`,
     );
   }
+}
+
+/**
+ * Sets a secondary checkout's `origin`. Not through the config: the daemon
+ * applies a new token there to the first checkout only. A clone writes `index`
+ * last, so one without it is still being cloned and is skipped: it brings its
+ * own token, and would fail if this held the lock on its config.
+ */
+async function setSecondaryOrigin(
+  runner: Pick<SandboxProvider, "proxyDaemonRequest">,
+  handle: string,
+  dirName: string,
+  cloneUrl: string,
+): Promise<void> {
+  const dir = `../repos/${dirName}`;
+  const res = await runner.proxyDaemonRequest(handle, "/_sandbox/bash", {
+    method: "POST",
+    // No `x-thread-id`: it would point the org-fs links of another run in this
+    // sandbox at this one.
+    headers: new Headers({ "content-type": "application/json" }),
+    body: JSON.stringify({
+      command: `[ ! -e ${dir}/.git/index ] || git -C ${dir} remote set-url origin "$ORIGIN_URL"`,
+      // Not in the command, whose text the daemon shows and logs.
+      env: { ORIGIN_URL: cloneUrl },
+    }),
+  });
+  if (!res.ok) throw new Error(`sandbox bash failed (${res.status})`);
+  const { exitCode } = (await res.json()) as { exitCode?: number };
+  if (exitCode !== 0) throw new Error(`git exited with ${exitCode}`);
 }

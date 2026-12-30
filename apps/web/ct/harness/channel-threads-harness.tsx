@@ -36,6 +36,7 @@ function shell(source: string, conversationId: string) {
                   created_at: "2026-11-01T00:00:00.000Z",
                   updated_at: "2026-11-01T00:00:00.000Z",
                   last_event_at: null,
+                  webhook_verified_at: null,
                   // Not shared: the sharing panel stays out of the way.
                   virtual: true,
                   credential: "connection-token",

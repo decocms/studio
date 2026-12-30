@@ -11,6 +11,7 @@ import {
   resolveVm,
 } from "./sandbox-map";
 import { threadIdFromBranch } from "./thread-repo";
+import { clearStoppedSandboxDraft } from "../../sandbox/coding-session-draft-hooks";
 
 export const SANDBOX_DELETE = defineTool({
   name: "SANDBOX_DELETE",
@@ -56,7 +57,7 @@ export const SANDBOX_DELETE = defineTool({
     // `sandboxUserId` is the sandbox's owner (the thread's creator on a
     // thread-scoped branch), `userId` the caller — so stopping a thread's
     // sandbox reaches the one sandbox it has, from either side.
-    const { entry, userId, sandboxUserId } = vmEntry;
+    const { entry, userId, sandboxUserId, metadata } = vmEntry;
 
     if (!entry) {
       return { success: true };
@@ -72,6 +73,13 @@ export const SANDBOX_DELETE = defineTool({
       sandboxUserId,
       input.branch,
     );
+    // Not awaited: the editor's answer must not hold up the stop.
+    void clearStoppedSandboxDraft(ctx, {
+      projectMetadata: metadata,
+      ownerId: sandboxUserId,
+      branch: input.branch,
+      previewUrl: entry.previewUrl,
+    });
 
     await runner
       .delete(entry.sandboxHandle)

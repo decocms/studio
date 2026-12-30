@@ -29,4 +29,17 @@ describe("migrations index", () => {
     const orphaned = registered.filter((r) => !fileNames.includes(r));
     expect(orphaned).toEqual([]);
   });
+
+  /**
+   * Kysely refuses to run anything once a migration sorts before one that is
+   * already applied. Two PRs that both took the next number can do that, by
+   * the letters after it: the second to land must take a new number.
+   */
+  it("gives every migration its own number", () => {
+    const numbers = fileNames.map((f) => f.split("-")[0]);
+    const taken = fileNames.filter(
+      (f) => numbers.filter((n) => n === f.split("-")[0]).length > 1,
+    );
+    expect(taken).toEqual([]);
+  });
 });

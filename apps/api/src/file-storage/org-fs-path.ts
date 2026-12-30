@@ -54,9 +54,13 @@ export function ancestorsOf(path: string): string[] {
   return out;
 }
 
-/** Object-storage key (within the org prefix) for a volume path. */
+/**
+ * Object-storage key (within the org prefix) for a volume path. Whoever reads
+ * a key decodes it, and the path is decoded already: its `%` goes in escaped,
+ * so that the key names the same file.
+ */
 export function fsObjectKey(volume: string, path: string): string {
-  return `${FS_KEY_NAMESPACE}/${volume}/${path}`;
+  return `${FS_KEY_NAMESPACE}/${volume}/${path.replaceAll("%", "%25")}`;
 }
 
 /**

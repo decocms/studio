@@ -359,6 +359,7 @@ export class TaskBoardStorage {
   async list(
     organizationId: string,
     filter: {
+      ids?: readonly string[];
       /** Only the cards filed directly under this one. */
       parentId?: string;
       /** Only cards in one of these lanes. */
@@ -374,6 +375,10 @@ export class TaskBoardStorage {
       // So is a Jira run's anchor: the issue lives in Jira, the item only
       // carries the run.
       .where("source", "is", null);
+    if (filter.ids !== undefined) {
+      if (filter.ids.length === 0) return [];
+      query = query.where("id", "in", filter.ids);
+    }
     if (filter.parentId !== undefined) {
       query = query.where("parent_id", "=", filter.parentId);
     }
@@ -429,6 +434,29 @@ export class TaskBoardStorage {
       .execute();
 
     return rows.map((row) => this.itemFromDbRow(row));
+  }
+
+  /** The project of each chat linked to these cards, by card id. */
+  async linkedThreadProjects(
+    ids: readonly string[],
+    organizationId: string,
+  ): Promise<Map<string, { virtualMcpId: string | null }[]>> {
+    const byCard = new Map<string, { virtualMcpId: string | null }[]>();
+    if (ids.length === 0) return byCard;
+    const rows = await this.db
+      .selectFrom("task_board_item_threads as link")
+      .innerJoin("threads as t", "t.id", "link.thread_id")
+      .select([
+        "link.task_board_item_id as cardId",
+        "t.virtual_mcp_id as virtualMcpId",
+      ])
+      .where("link.organization_id", "=", organizationId)
+      .where("link.task_board_item_id", "in", ids)
+      .execute();
+    for (const { cardId, virtualMcpId } of rows) {
+      byCard.set(cardId, [...(byCard.get(cardId) ?? []), { virtualMcpId }]);
+    }
+    return byCard;
   }
 
   async getById(
@@ -1315,6 +1343,10 @@ export class TaskBoardStorage {
    * A same-lane entry (a retry is logged as `in_progress → in_progress`) is
    * neither a move nor a reason to call an earlier move stale.
    *
+   * Epics are left out: an epic groups cards and has no work of its own, and
+   * the board shows it in the lane its cards put it in, not the one it is
+   * saved in.
+   *
    * `activityId` narrows it to one move: empty when that move was superseded.
    */
   async listSettledTransitions(params: {
@@ -1357,6 +1389,7 @@ export class TaskBoardStorage {
       .where("i.dismissed_at", "is", null)
       .where(sql<boolean>`NOT ${isFrozenDemoCard("i.id")}`)
       .where("i.source", "is", null)
+      .where("i.is_epic", "=", false)
       .where(sql<boolean>`i.status = a.data->>'to'`)
       .where((eb) =>
         eb.not(
@@ -2200,6 +2233,23 @@ export class TaskBoardStorage {
       .executeTakeFirst();
     if (!row?.triggerId) return false;
     return row.systemKey !== IMPLEMENTER_SYSTEM_KEY;
+  }
+
+  /** The thread is a run one of the built-in automations started. */
+  async isBuiltinRun(
+    threadId: string,
+    organizationId: string,
+  ): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("threads as t")
+      .innerJoin("automation_triggers as tr", "tr.id", "t.trigger_id")
+      .innerJoin("automations as a", "a.id", "tr.automation_id")
+      .select("t.id")
+      .where("t.id", "=", threadId)
+      .where("t.organization_id", "=", organizationId)
+      .where("a.system_key", "is not", null)
+      .executeTakeFirst();
+    return row !== undefined;
   }
 
   /**

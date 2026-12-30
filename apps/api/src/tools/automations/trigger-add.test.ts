@@ -147,7 +147,7 @@ function channelContext(
     channelsScope?: unknown;
     /** The params of the issue_transitioned triggers already there. */
     transitions?: object[];
-    /** The org's Jira integration's channel connection. */
+    /** The org's Jira connection. */
     jiraConnection?: string | null;
   } = {},
 ) {
@@ -194,7 +194,7 @@ function channelContext(
             params: JSON.stringify(params),
           })),
       },
-      jiraIntegrations: {
+      jiraConnections: {
         getByConnection: async (_org: string, connectionId: string) =>
           opts.jiraConnection && opts.jiraConnection === connectionId
             ? { connectionId }
@@ -455,7 +455,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
           event_type: "issue_transitioned",
           params: { to_status: "Doing" },
         }),
-      ).rejects.toThrow(/is not this organization's Jira integration/);
+      ).rejects.toThrow(/is not this organization's Jira site/);
       expect(added).toHaveLength(0);
     }
   });

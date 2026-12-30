@@ -188,5 +188,27 @@
  * its user and org there. A v25 run replayed on v26 would find `offer`
  * recorded where `provision` now runs. v25 runs are started again under v26
  * by the segment sweep, as for v22.
+ *
+ * Version 27 makes a run wait for the files of the channel messages it
+ * answers. `channelSegmentTurnWorkflow`'s `takeSegmentTurn` step may record
+ * that files are on their way instead of a turn; the run then sleeps and
+ * takes again. A `fireAutomationWorkflow` whose input has `channelMessage`
+ * runs `channelFilesOnTheWay` steps, with sleeps between them, and a
+ * `channelMessageFiles` step before `buildDispatchRequest`. A v26 pod would
+ * read the new answer as a turn, or find the new steps recorded where it
+ * dispatches, so the bump keeps the runs v27 pods started off v26 ones. The
+ * segment sweep cancels the v26 turns left behind and debounces their
+ * messages again under v27. A fire has no version until a pod takes it: a
+ * v26 pod runs one without the files, and one enqueued by a v26 pod has no
+ * `channelMessage`, and the same steps as before.
+ *
+ * Version 28 removes Jira's three scheduled sweeps. `jiraSettleWorkflow` and
+ * `jiraChannelBackfillWorkflow` take the organization and the connection
+ * instead of the integration's id, and `jiraTransition` and `settleJiraMove`
+ * are tried again as `parse` is. After each failed try, a `nextTry` step
+ * records whether and when the next one comes. A v27 settle wait or backfill
+ * still running strands: the move starts nothing, the backfill is asked for
+ * again. v27 `channelEventWorkflow` runs are started again under v28 by the
+ * segment sweep, as for v22.
  */
-export const DBOS_WORKFLOW_VERSION = "26";
+export const DBOS_WORKFLOW_VERSION = "28";

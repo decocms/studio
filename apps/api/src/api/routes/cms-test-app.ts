@@ -40,8 +40,6 @@ export function cmsTestApp(
     blocked?: string[];
     /** The project `org_sites` links each site to (default: acme to p1). */
     siteProjects?: Record<string, string>;
-    /** How the sites were claimed (`org_sites.source`). */
-    siteSource?: string;
     /** Whether p1's "Blocks v8 site" switch is on (default: on). */
     blocksV8?: boolean;
     /** Called as the plan and block gates start and finish (`start:plan`, `end:blocked`, ...). */
@@ -118,7 +116,10 @@ export function cmsTestApp(
                   slug,
                   organizationId: sites[slug],
                   projectId: siteProjects[slug] ?? null,
-                  source: options.siteSource ?? "deco-import",
+                  source: "deco-import",
+                  linkedAt: siteProjects[slug]
+                    ? "2026-05-01T00:00:00.000Z"
+                    : null,
                   createdAt: "2026-05-01T00:00:00.000Z",
                 }
               : null,

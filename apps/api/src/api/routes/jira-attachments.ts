@@ -14,14 +14,14 @@ import type { Kysely } from "kysely";
 import { CredentialVault } from "@/encryption/credential-vault";
 import { verifyAttachmentToken } from "@/jira/attachment-token";
 import { JiraClient } from "@/jira/client";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import type { Database } from "@/storage/types";
 
 export function createJiraAttachmentRoutes(deps: {
   db: Kysely<Database>;
   encryptionKey: string;
 }): Hono {
-  const storage = new JiraIntegrationStorage(
+  const storage = new JiraConnectionStorage(
     deps.db,
     new CredentialVault(deps.encryptionKey),
   );
@@ -29,12 +29,12 @@ export function createJiraAttachmentRoutes(deps: {
   app.get("/attachments/:token", async (c) => {
     const grant = verifyAttachmentToken(c.req.param("token"));
     if (!grant) return c.json({ error: "Invalid or expired link" }, 404);
-    const integration = await storage.getByOrg(grant.organizationId);
-    if (!integration) return c.json({ error: "Jira is not connected" }, 404);
+    const connection = await storage.getByOrg(grant.organizationId);
+    if (!connection) return c.json({ error: "Jira is not connected" }, 404);
     const client = new JiraClient(
-      integration.siteUrl,
-      integration.email,
-      integration.apiToken,
+      connection.siteUrl,
+      connection.email,
+      connection.apiToken,
     );
     const upstream = await client.downloadAttachment(grant.attachmentId);
     if (!upstream.ok || !upstream.body) {

@@ -1,4 +1,8 @@
-import { describe, expect, mock, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { sleep } from "@decocms/shared/std";
 import {
   encodeSandboxStartError,
@@ -43,12 +47,27 @@ const legacyRepoCtx = {
   vault: {},
 } as unknown as StudioContext;
 
-const legacyRepo = {
-  url: "https://github.com/acme/site",
+const bindingOf = (name: string) => ({
+  url: `https://github.com/acme/${name}`,
   owner: "acme",
-  name: "site",
+  name,
   connectionId: "conn_1",
-};
+});
+
+const legacyRepo = bindingOf("site");
+
+const ctxOnThread = (metadata: Record<string, unknown>) =>
+  ({
+    ...legacyRepoCtx,
+    storage: {
+      ...legacyRepoCtx.storage,
+      connections: { findById: async () => ({ metadata: null }) },
+      threads: {
+        get: async () => ({ metadata }),
+        getOrganizationId: () => "org_1",
+      },
+    },
+  }) as unknown as StudioContext;
 
 describe("parseRepositoryBinding", () => {
   test("returns public-clone repo without connectionId", () => {
@@ -146,6 +165,7 @@ describe("rotateReusedSandboxGitCredential", () => {
       legacyRepoCtx,
       runner,
       "handle_1",
+      undefined,
       legacyRepo,
     );
 
@@ -177,6 +197,7 @@ describe("rotateReusedSandboxGitCredential", () => {
         legacyRepoCtx,
         runner,
         "handle_1",
+        undefined,
         legacyRepo,
       ),
     ).rejects.toThrow("(410)");
@@ -199,9 +220,10 @@ describe("rotateGitCredentialWhileRunning", () => {
     } as unknown as Parameters<typeof rotateGitCredentialWhileRunning>[1];
 
     const stop = rotateGitCredentialWhileRunning(
-      legacyRepoCtx,
+      ctxOnThread({}),
       runner,
       "handle_1",
+      "thread_1",
       legacyRepo,
       5,
     );
@@ -213,5 +235,140 @@ describe("rotateGitCredentialWhileRunning", () => {
     expect(atStop).toBeGreaterThanOrEqual(2);
     expect(puts).toBe(atStop);
     buildCloneInfo.mockReset();
+  });
+});
+
+describe("a run with several checkouts", () => {
+  const urlOf = (name: string, token: string) =>
+    `https://x-access-token:${token}@github.com/acme/${name}.git`;
+  const git = (args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8" }).trim();
+
+  let root: string;
+  let configs: unknown[];
+  let commands: string[];
+  let broken: string[];
+  let onRequest: () => void;
+
+  /** Runs a command as the daemon runs one that brings `env`: from the first
+   *  checkout, with nothing else in its environment. */
+  const runner = {
+    proxyDaemonRequest: async (
+      _handle: string,
+      path: string,
+      init: RequestInit,
+    ) => {
+      const body = JSON.parse(String(init.body));
+      let exitCode: number | null = null;
+      if (path === "/_sandbox/config") {
+        configs.push(body);
+      } else {
+        commands.push(body.command);
+        exitCode = spawnSync("/bin/bash", ["-c", body.command], {
+          cwd: join(root, "repo"),
+          env: body.env,
+        }).status;
+      }
+      onRequest();
+      return Response.json({ exitCode });
+    },
+  } as unknown as Parameters<typeof rotateReusedSandboxGitCredential>[1];
+
+  const originOf = (name: string) =>
+    git(["-C", join(root, "repos", name), "remote", "get-url", "origin"]);
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "git-rotation-"));
+    configs = [];
+    commands = [];
+    broken = [];
+    onRequest = () => {};
+    git(["init", "-q", join(root, "repo")]);
+    for (const name of ["api", "docs", "cloning"]) {
+      const dir = join(root, "repos", name);
+      git(["init", "-q", dir]);
+      git(["-C", dir, "remote", "add", "origin", urlOf(name, "old")]);
+      if (name !== "cloning") git(["-C", dir, "read-tree", "--empty"]);
+    }
+    buildCloneInfo.mockImplementation(async (_connectionId, _owner, name) => {
+      if (broken.includes(String(name))) throw new Error(`no token: ${name}`);
+      return { cloneUrl: urlOf(String(name), `new-${name}`) };
+    });
+  });
+
+  afterEach(() => {
+    buildCloneInfo.mockReset();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("gives each one its own token, and leaves alone one still being cloned", async () => {
+    await rotateReusedSandboxGitCredential(
+      ctxOnThread({
+        additionalRepositories: ["api", "docs", "cloning"].map(bindingOf),
+      }),
+      runner,
+      "handle_1",
+      "thread_1",
+      legacyRepo,
+    );
+
+    expect(configs).toEqual([
+      { git: { repository: { cloneUrl: urlOf("site", "new-site") } } },
+    ]);
+    expect(originOf("api")).toBe(urlOf("api", "new-api"));
+    expect(originOf("docs")).toBe(urlOf("docs", "new-docs"));
+    expect(originOf("cloning")).toBe(urlOf("cloning", "old"));
+    // The daemon shows and logs a command's text.
+    expect(commands.join("\n")).not.toContain("new-");
+  });
+
+  test("renews the others when one has no token", async () => {
+    const rotate = () =>
+      rotateReusedSandboxGitCredential(
+        ctxOnThread({ additionalRepositories: ["api", "docs"].map(bindingOf) }),
+        runner,
+        "handle_1",
+        "thread_1",
+        legacyRepo,
+      );
+
+    broken = ["api"];
+    await rotate();
+    expect(configs).toHaveLength(1);
+    expect(originOf("api")).toBe(urlOf("api", "old"));
+    expect(originOf("docs")).toBe(urlOf("docs", "new-docs"));
+
+    broken = ["site"];
+    await expect(rotate()).rejects.toThrow("no token: site");
+    expect(originOf("api")).toBe(urlOf("api", "new-api"));
+  });
+
+  test("renews the ones added after the run started", async () => {
+    const metadata: Record<string, unknown> = {};
+    const renewed = new Promise<void>((resolve) => {
+      onRequest = () => {
+        if (configs.length > 0 && commands.length > 0) resolve();
+      };
+    });
+    const stop = rotateGitCredentialWhileRunning(
+      ctxOnThread(metadata),
+      runner,
+      "handle_1",
+      "thread_1",
+      null,
+      5,
+    );
+    // What TASK_ADD_REPO writes on the thread.
+    Object.assign(metadata, {
+      repository: legacyRepo,
+      additionalRepositories: [bindingOf("api")],
+    });
+    await renewed;
+    stop();
+
+    expect(configs[0]).toEqual({
+      git: { repository: { cloneUrl: urlOf("site", "new-site") } },
+    });
+    expect(originOf("api")).toBe(urlOf("api", "new-api"));
   });
 });

@@ -232,14 +232,14 @@ async function checkChannelTrigger(
       );
     }
     if (event.type === ISSUE_TRANSITIONED_EVENT) {
-      // The transition path reads the integration's connection only.
-      const integration = await ctx.storage.jiraIntegrations.getByConnection(
+      // The transition path reads the org's Jira connection only.
+      const site = await ctx.storage.jiraConnections.getByConnection(
         organizationId,
         input.connection_id,
       );
-      if (!integration) {
+      if (!site) {
         throw new Error(
-          `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
+          `Channel connection ${input.connection_id} is not this organization's Jira site: its status changes start nothing`,
         );
       }
       const parsed = IssueTransitionParamsSchema.safeParse(written);
@@ -304,7 +304,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
-    "a few seconds), with the card as the run's task. A " +
+    "a few seconds; never on an epic), with the card as the run's task. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
     ".ready_for_review, .closed or .merged) of the repository in " +

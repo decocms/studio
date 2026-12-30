@@ -20,6 +20,7 @@ import {
   GITHUB_READS_QUEUE,
   HOSTED_HARNESS_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
   THREAD_GATE_QUEUE,
@@ -104,6 +105,8 @@ const RUN_QUEUES = [
   CHANNEL_EVENTS_QUEUE,
   // A native delivery about one item at its source (a Jira issue).
   CHANNEL_EVENTS_SERIAL_QUEUE,
+  // A Jira board's history.
+  JIRA_BACKFILL_QUEUE,
   // The order monitor's model forecasts: outbound calls to the forecasting service.
   ORDER_FORECAST_QUEUE,
   // Every role takes these (see "api" above).
@@ -218,6 +221,16 @@ if (process.env.STUDIO_SANDBOX_TENANT_POOLS?.trim()) {
 // import chain). Launch DBOS afterwards so the registry is sealed before
 // the executor starts dequeueing workflows.
 const app = await createApp({ clientDir });
+// Temporary: before a request or a workflow reads what it copies.
+const { copyChatCredentials } = await import(
+  "./tools/channels/native/copy-chat-credentials"
+);
+const { getDb } = await import("./database");
+const { CredentialVault } = await import("./encryption/credential-vault");
+await copyChatCredentials(
+  getDb().db,
+  new CredentialVault(settings.encryptionKey),
+);
 // Conductor opt-in via env (SDK defaults conductorURL to wss://cloud.dbos.dev/...).
 const conductorKey = process.env.DBOS_CONDUCTOR_KEY?.trim();
 const conductorURL = process.env.DBOS_CONDUCTOR_URL?.trim();
@@ -373,7 +386,7 @@ if (settings.localMode) {
 let shuttingDown = false;
 
 /** The queues whose in-flight runs are handed off: thread gates, channel
- *  events a shutdown stopped mid-retry (`stopChannelEventRetries`), channel
+ *  events and Jira backfills a shutdown stopped (`dbos/pause.ts`), channel
  *  segment turns, and sandbox runs that left after `handOffSandboxRuns` had
  *  looked. */
 const HANDED_OFF_QUEUES = [
@@ -381,12 +394,13 @@ const HANDED_OFF_QUEUES = [
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_EVENTS_SERIAL_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   HOSTED_HARNESS_SANDBOXED_QUEUE,
 ];
 
 /** What `handOffInFlightWorkflows` re-enqueues, and onto which queue (none:
  *  DBOS's internal queue): the queues above, and the debouncers of channel
- *  segment turns, found by name. */
+ *  segment turns and Jira's settle waits, found by name. */
 const HANDED_OFF: {
   what: string;
   filter: { queueName: string } | { workflowName: string[] };
@@ -405,6 +419,10 @@ const HANDED_OFF: {
         "_dbos_debouncer_workflow",
       ],
     },
+  },
+  {
+    what: "Jira settle wait",
+    filter: { workflowName: ["jiraSettleWorkflow"] },
   },
 ];
 

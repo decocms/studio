@@ -16,6 +16,7 @@ import {
   isStudioOwnedConnection,
   orgOutputFallbackInstruction,
   runConnectionCandidates,
+  sandboxContextInstruction,
   sandboxStateInstruction,
   selectRunConnections,
   runKeyRequest,
@@ -679,6 +680,29 @@ describe("harnessSessionKey", () => {
     expect(
       harnessSessionKey(turn({ studioCli: { org: "example-org" } })),
     ).not.toBe(harnessSessionKey(turn()));
+  });
+
+  test("a renewed token of a server the sandbox signs in to directly gets a new session, a new run key on the others doesn't", () => {
+    const key = (tokens: { direct: string; run: string }) =>
+      harnessSessionKey(
+        turn({
+          orgMcps: [
+            {
+              name: "figma",
+              url: "https://mcp.figma.com/mcp",
+              headers: { Authorization: `Bearer ${tokens.direct}` },
+            },
+            {
+              name: "tracker",
+              url: "https://studio.test/api/example-org/mcp/conn_tracker",
+              headers: { Authorization: `Bearer ${tokens.run}` },
+            },
+          ],
+        }),
+      );
+    const first = key({ direct: "token_first", run: "key_first" });
+    expect(key({ direct: "token_first", run: "key_second" })).toBe(first);
+    expect(key({ direct: "token_second", run: "key_first" })).not.toBe(first);
   });
 
   test("anything that shapes the session gets a new one", () => {
@@ -2055,5 +2079,57 @@ describe("studioCliForRun", () => {
       org: "acme",
       connectionApps: true,
     });
+  });
+});
+
+describe("sandboxContextInstruction", () => {
+  const workspace = {
+    cwd: "/repo",
+    repo: { owner: "acme", name: "web", linked: true },
+    branch: "dev-abc123",
+  } as const;
+  const editorV8 = { editorV8: true };
+
+  test("a watched coding session in an Editor v8 project gets the Site Editor text", () => {
+    const text = sandboxContextInstruction({
+      warmPoolAdopted: false,
+      workspace,
+      interactive: true,
+      projectMetadata: editorV8,
+    });
+    expect(text).toContain("npx deco schema push --draft dev-abc123");
+    expect(text).toContain("Do not start another dev server");
+    expect(text).not.toContain("bare CHECKOUT");
+  });
+
+  test("anything else keeps the sandbox state text", () => {
+    const cases: Omit<
+      Parameters<typeof sandboxContextInstruction>[0],
+      "warmPoolAdopted"
+    >[] = [
+      { interactive: false, projectMetadata: editorV8, workspace },
+      { interactive: true, projectMetadata: {}, workspace },
+      { interactive: true, projectMetadata: null, workspace },
+      {
+        interactive: true,
+        projectMetadata: editorV8,
+        workspace: { cwd: "/repo", branch: "dev-abc123" },
+      },
+      {
+        interactive: true,
+        projectMetadata: editorV8,
+        workspace: { cwd: null },
+      },
+      {
+        interactive: true,
+        projectMetadata: editorV8,
+        workspace: { ...workspace, branch: "sandbox/thread-thrd_1-conn_1" },
+      },
+    ];
+    for (const args of cases) {
+      expect(
+        sandboxContextInstruction({ warmPoolAdopted: false, ...args }),
+      ).toBe(sandboxStateInstruction(false, args.workspace));
+    }
   });
 });

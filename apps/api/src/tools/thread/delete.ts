@@ -18,6 +18,7 @@ import {
 } from "../../core/studio-context";
 import { normalizeThreadForResponse } from "./helpers";
 import { deleteThreadSandboxes } from "../sandbox/delete";
+import { clearThreadSessionDraft } from "@/sandbox/coding-session-draft-hooks";
 import { broadcastRunCancel } from "@/api/routes/decopilot/cancel-registry";
 import { cancelHostedHarness } from "@/dispatch-queue";
 import { cancelThreadGateHead } from "@/dispatch-queue/thread-gate-queue";
@@ -73,6 +74,7 @@ export const COLLECTION_THREADS_DELETE = defineTool({
     await ctx.storage.threads.delete(input.id);
     // Not awaited: Freestyle teardown can take a minute; a lost one idles out.
     void deleteThreadSandboxes(ctx, thread);
+    void clearThreadSessionDraft(ctx, thread);
 
     const userId = getUserId(ctx);
     if (userId) {

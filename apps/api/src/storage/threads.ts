@@ -15,6 +15,7 @@ import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { ThreadRuntime } from "@decocms/shared/thread/session-runtime";
 import type { RepositoryBinding } from "@decocms/shared/sdk";
 import { DEFAULT_THREAD_TITLE } from "@/api/routes/decopilot/constants";
+import { isThreadRunStale } from "@/tools/thread/helpers";
 import type {
   ThreadCreateData,
   ThreadRuntimePin,
@@ -1201,6 +1202,28 @@ export class SqlThreadStorage implements ThreadStoragePort {
       lastProgressAt: toMs(row.last_progress_at),
       runStartedAt: toMs(row.run_started_at),
     };
+  }
+
+  /**
+   * Whether the thread has a run in progress. One whose end was never written
+   * (its pod died) stops counting once it is stale.
+   */
+  async hasActiveRun(id: string, organizationId: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("threads")
+      .select(["status", "updated_at", "last_progress_at"])
+      .where("id", "=", id)
+      .where("organization_id", "=", organizationId)
+      .executeTakeFirst();
+    return (
+      row?.status === "in_progress" &&
+      !isThreadRunStale({
+        updated_at: toIsoString(row.updated_at),
+        last_progress_at: row.last_progress_at
+          ? toIsoString(row.last_progress_at)
+          : null,
+      })
+    );
   }
 
   /** Current fence token for a run (thread id == run id today). */

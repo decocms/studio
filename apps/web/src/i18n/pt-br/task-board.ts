@@ -95,6 +95,9 @@ export const taskBoard = {
   "taskBoard.epics.newEpicTitle": "Épico sem título",
   "taskBoard.epics.empty":
     "Nenhum épico ainda. Um épico agrupa os cards que trabalham por um mesmo objetivo.",
+  "taskBoard.epics.noneMatch": "Nenhum épico corresponde a este filtro.",
+  "taskBoard.epics.epicCountOne": "1 épico",
+  "taskBoard.epics.epicCountMany": "{count} épicos",
   "taskBoard.epics.epicBadge": "Épico",
   "taskBoard.epics.parentLabel": "Item pai",
   "taskBoard.epics.addParent": "Adicionar a um épico",
@@ -409,6 +412,7 @@ export const taskBoard = {
   "taskBoard.viewControls.is": "é",
   "taskBoard.viewControls.isAnyOf": "é algum de",
   "taskBoard.viewControls.matchCount": "{count} tarefas",
+  "taskBoard.viewControls.matchCountOne": "1 tarefa",
   "taskBoard.viewControls.noMatches": "Nenhum filtro encontrado.",
   "taskBoard.viewControls.removeFilter": "Remover filtro {field}",
   "taskBoard.taskFilters.assigneeLabel": "Responsável",
@@ -425,6 +429,7 @@ export const taskBoard = {
   "taskBoard.taskFilters.boardSettingsLabel": "Configurações do quadro",
   "taskBoard.taskFilters.projectSettingsLabel": "Configurações do projeto",
   "taskBoard.taskFilters.projectNone": "Sem projeto",
+  "taskBoard.taskFilters.projectsSelectedCount": "{count} projetos",
   "taskBoard.taskFilters.searchLabel": "Buscar tarefas",
   "taskBoard.taskFilters.searchPlaceholder": "Buscar tarefas…",
   "taskBoard.taskFilters.searchClearLabel": "Limpar busca",
@@ -540,4 +545,10 @@ export const taskBoard = {
   "taskBoard.demoReset.doneWithIssues":
     "Board de demo resetado, com {count} problema(s). Confira o status do board de demo.",
   "taskBoard.demoReset.failed": "Não foi possível resetar o board de demo.",
+  "taskBoard.app.unavailable":
+    "Não foi possível abrir. Talvez você não tenha acesso no Studio.",
+  "taskBoard.app.repositoryNeeded":
+    "O Super Agent trabalha em um repositório conectado. Conecte um no Studio.",
+  "taskBoard.app.stopInStudio":
+    "Pare esta execução pelo chat dela, aberto agora no Studio.",
 } satisfies Record<keyof typeof taskBoardEn, string>;

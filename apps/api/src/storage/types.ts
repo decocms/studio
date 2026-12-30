@@ -510,6 +510,8 @@ export interface ChannelsConnectionTable {
   source_kind: ChannelsOptional<string>;
   /** Migration 288: who connected the account at its worker, as the hub has it. */
   source_owner_email: ChannelsOptional<string>;
+  /** Migration 338: when the source first proved it calls Studio's webhook. */
+  webhook_verified_at: ChannelsOptionalStamp;
 }
 
 export interface ChannelsConversationTable {
@@ -539,6 +541,8 @@ export interface ChannelsConversationTable {
   dispatched_through_id: ChannelsOptional<string>;
   /** Migration 331: when the connected account stopped receiving it; null while it does. */
   not_receiving_since: ChannelsOptionalStamp;
+  /** Migration 337: who decided the visibility; null when nobody did since it was stored. */
+  visibility_source: ChannelsOptional<"manual" | "rule">;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -565,9 +569,45 @@ export interface ChannelsConversationLabelTable {
   organization_id: string;
   source: "ingest" | "manual";
   created_at: ChannelsStamp;
+  /** Migration 337: a rule gives it: alone (`made`), or besides `source` (`matched`). */
+  rule_state: ChannelsOptional<"made" | "matched">;
 }
 
-/** Migration 312: a native connection's credential, vault-encrypted. */
+export type ChannelLabelRuleKind = "email_domain" | "email";
+
+/** Migration 337: a connection's rule (`storage/channel-label-rules.ts`). */
+export interface ChannelsLabelRuleTable {
+  id: string;
+  organization_id: string;
+  connection_id: string;
+  kind: ChannelLabelRuleKind;
+  value: string;
+  label_value_id: string;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 337: one time a rule opened a conversation to a label's readers. */
+export interface ChannelsLabelRuleShareTable {
+  id: ColumnType<string, never, never>;
+  organization_id: string;
+  connection_id: string;
+  conversation_id: string;
+  rule_id: string;
+  rule_value: string;
+  label_value_id: string;
+  label: string;
+  shared_at: ChannelsStamp;
+}
+
+/** Migration 337: who the source last said takes part in a conversation. */
+export interface ChannelsConversationParticipantTable {
+  connection_id: string;
+  conversation_id: string;
+  email: string;
+}
+
+/** Migration 312: read only by `tools/channels/native/copy-chat-credentials.ts`. */
 export interface ChannelsConnectionCredentialTable {
   connection_id: string;
   organization_id: string;
@@ -581,6 +621,13 @@ export interface ChannelsCredentialLinkTable {
   connection_id: string;
   purpose: string;
   credential_id: string;
+}
+
+/** Migration 338: what a Jira connection reads, and as whom. */
+export interface ChannelsJiraConnectionTable {
+  connection_id: string;
+  site_url: string;
+  email: string;
 }
 
 /** Migration 326: a connection's policy (`tools/channels/policy.ts`); no row until set. */
@@ -3068,9 +3115,9 @@ export interface TaskBoardItem {
    * cannot. Null for a card that names only a name, or none at all.
    */
   repositoryId: string | null;
-  /** The project this card belongs to. Attribution only: a run still checks
-   *  out `repo`/`repositoryId`. Null leaves the card attributed by its
-   *  repository and runs, as before migration 249. */
+  /** The project this card belongs to, and the agent a built-in works on it as;
+   *  a run still checks out `repo`/`repositoryId`. Null leaves the card
+   *  attributed by its repository and runs, as before migration 249. */
   virtualMcpId: string | null;
   /** The sprint this card is planned into; null = backlog. */
   sprintId: string | null;
@@ -3144,43 +3191,14 @@ export interface TaskBoardActivity {
   occurredAt: string;
 }
 
-/** Per-org Jira Cloud integration config. */
-export interface OrgJiraIntegrationTable {
-  id: ColumnType<string, string | undefined, never>;
-  organization_id: string;
-  site_url: string;
-  email: string;
-  /** Vault-encrypted Jira API token (Basic auth pairs it with `email`). */
-  api_token: string;
-  created_by: string;
-  created_at: ColumnType<Date, Date | string | undefined, never>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  /** Migration 301: the site's native channel connection. */
-  connection_id: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
-  /** Migration 302: vault-encrypted secret Jira signs deliveries with. */
-  webhook_signing_secret: ColumnType<
-    string | null,
-    string | null | undefined,
-    string | null
-  >;
-}
-
-export interface OrgJiraIntegration {
-  id: string;
+export interface JiraConnection {
   organizationId: string;
   siteUrl: string;
   email: string;
   /** Decrypted — never include in tool outputs. */
   apiToken: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-  /** The site's channel connection; null until the next save recreates it. */
-  connectionId: string | null;
+  connectionId: string;
+  webhookVerified: boolean;
 }
 
 /** Board card ↔ Jira issue link: the issue a card stands for. */
@@ -3193,7 +3211,7 @@ export interface TaskBoardItemJiraLinkTable {
 }
 
 /** One row per Jira transition a run was dispatched for — the fence between
- *  a redelivered webhook, the safety-net poll, and a second paid run. */
+ *  a redelivered webhook and a second paid run. */
 export interface JiraTriggerClaimTable {
   organization_id: string;
   jira_issue_id: string;
@@ -3494,8 +3512,12 @@ export interface Database {
   "channels.label_keys": ChannelsLabelKeyTable;
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
+  "channels.label_rules": ChannelsLabelRuleTable;
+  "channels.label_rule_shares": ChannelsLabelRuleShareTable;
+  "channels.conversation_participants": ChannelsConversationParticipantTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
   "channels.credential_links": ChannelsCredentialLinkTable;
+  "channels.jira_connections": ChannelsJiraConnectionTable;
   "channels.connection_policies": ChannelsConnectionPolicyTable;
   "channels.connection_policy_entries": ChannelsConnectionPolicyEntryTable;
   "channels.webhook_deliveries": ChannelsWebhookDeliveryTable;
@@ -3584,7 +3606,6 @@ export interface Database {
   demo_board_snapshots: DemoBoardSnapshotTable;
 
   // Jira integration
-  org_jira_integrations: OrgJiraIntegrationTable;
   task_board_item_jira_links: TaskBoardItemJiraLinkTable;
   jira_trigger_claims: JiraTriggerClaimTable;
 
