@@ -6,10 +6,11 @@ import { assertExperimentsV2 } from "./v2-gate";
 import { resolveRepositoryForProject } from "./resolve-site-repository";
 import { LANES, SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
 import { taskKey } from "@decocms/shared/task-key";
+import { isBlocksV8Project } from "@decocms/shared/blocks-major";
 import { emitTaskBoardUpdated } from "../task-board/run-reactions";
 import { reactToSuperAgentDelegation } from "@/automations/fire-implementer";
 
-function buildInstruction(experiment: {
+interface ExperimentToImplement {
   key: string;
   name: string;
   variants: Array<{
@@ -18,7 +19,85 @@ function buildInstruction(experiment: {
     role?: "control" | "treatment" | null;
     description?: string | null;
   }>;
-}): string {
+}
+
+/** How a Blocks v8 site splits traffic: the `experiments` block of
+ *  @decocms/blocks (`packages/blocks/src/v8/builtins/experiments.ts`). */
+function experimentsBlockSplit(key: string): string {
+  return `This is a Blocks v8 site. @decocms/blocks decides which visitors are in
+the test, from content. Nothing in this pull request may decide it again: no
+assignment script, no cookie of your own, no hashing, no \`Math.random()\`.
+
+How that split works:
+- The saved block \`experiments\` (built-in type \`split-traffic\`) maps each
+  test's name to the whole percentage of visitors in it, 0 to 100. This test's
+  name is \`${key}\`. A test is on or off for a visitor. With two arms, the
+  visitors in \`${key}\` get the treatment and everyone else gets the control.
+  With more arms, each extra arm is a nested test, \`${key}/<arm-id>\`, which is
+  drawn only among the visitors already in \`${key}\`. Its percentage is a share
+  of those visitors, not of all traffic.
+- The visitor is the \`deco_vid\` cookie, which the site's binding reads. The
+  decision reaches the page through its content client.
+- This site's content, including the \`experiments\` block and its pages, is on
+  the hosted CMS, not in this repository. Do not create or edit files under
+  \`.deco/blocks/\`. The operator adds the test, starting at 0%, in Studio's
+  Experiments tab and publishes it there.
+
+Read the decision through one of these two surfaces, and no other way:
+
+1. PREFERRED: content, with no code. When an arm only shows different content in
+   a section or block, the content becomes a \`multivariate\`. Its variant has
+   the rule \`{ "__resolveType": "experiment", "name": "${key}" }\`, and the
+   control comes last, under \`{ "__resolveType": "always" }\`. That is set in
+   the site editor, not in code. If every arm is like this, the code needs no
+   change: open no pull request, and report which blocks need that
+   \`multivariate\` and what each variant holds.
+
+2. FALLBACK: only when an arm changes logic or data that content cannot express.
+   Give the section a prop typed \`Assignments\` from
+   \`@decocms/blocks/experiments\` (\`Record<string, boolean>\`). Content fills
+   that prop with \`{ "__resolveType": "experiments" }\`. Branch on
+   \`props.<prop>?.["${key}"] === true\`. Server code that already holds the
+   page's content client can instead read
+   \`const [tests] = await client.resolve("experiments")\`. Treat a missing or
+   \`false\` entry as the control.
+
+HARD RULES:
+- Never read \`deco_vid\` or call \`assign\` from page code. The page's
+  decision has already been made, and making it a second time can disagree
+  with the first.
+- The control must render when the test is absent, at 0%, or off.`;
+}
+
+/** Any other site: Studio assigns nobody there, so the site's split is the
+ *  only one there is. */
+function siteOwnSplit(key: string): string {
+  return `Studio does not assign visitors on this site. Assignment is the site's
+own split. Find how this repository already splits traffic for A/B tests, for
+example an existing test, a matcher or flag helper, or a cookie-based split.
+Reuse that mechanism for \`${key}\` and match its shape exactly. It already
+encodes the site's rules for stickiness and hydration.
+
+HARD RULES:
+- Do not add an A/B testing script or SDK to the site. The deco-ab-testing
+  SDK (\`/_ab/s.js\`, \`window.__ab\`, \`data-ab-*\` attributes) is frozen. Never
+  use it.
+- If the repository has no split at all, do not invent one. Stop, and report
+  that instead of building one.
+- A visitor keeps their arm. Never draw it again on each render or page view.
+- In React, the first client render must agree with the server's HTML.
+  Otherwise the hydration mismatch silently keeps the wrong arm on screen.
+  State must start at the server's value.
+- The control must render when no assignment is available.
+- The arm must reach analytics under the test name \`${key}\` and the arm ids
+  above, the way the site already reports experiments. Otherwise the results
+  never populate.`;
+}
+
+export function buildInstruction(
+  experiment: ExperimentToImplement,
+  { blocksV8 }: { blocksV8: boolean },
+): string {
   const arms = experiment.variants
     .map(
       (v) =>
@@ -28,73 +107,38 @@ function buildInstruction(experiment: {
     )
     .join("\n");
 
-  return `Implement the frontend for the A/B test "${experiment.name}" (key \`${experiment.key}\`), already registered in the Experiments panel — this task is only about the site code, not the experiment record.
+  return `Implement the frontend for the A/B test "${experiment.name}" (key \`${experiment.key}\`). It is already registered in the Experiments panel, so this task is only about the site code, not the experiment record.
 
 Arms, as specified when the test was created:
 ${arms}
 
-This site is instrumented with the deco-ab-testing SDK. The SDK decides which
-arm a visitor gets and hands that over; it does NOT touch the DOM. Read the
-assignment through one of its two surfaces, and no other way:
-
-1. PREFERRED — the root attribute. The SDK sets \`data-ab-${experiment.key}="<arm>"\`
-   on \`<html>\` before first paint, so a plain CSS rule keyed on it applies with
-   no flash and no JavaScript:
-
-   \`\`\`css
-   [data-ab-${experiment.key}="<arm-id>"] <selector for the affected element> { ... }
-   \`\`\`
-
-   Use this whenever the arm is expressible as styling — hiding, showing,
-   reordering, recoloring. It is the only approach with no flash.
-
-2. FALLBACK — only when the arm changes logic or data CSS cannot express.
-   If this repo has an ab-testing directory with per-test hooks, add one more
-   there (a named hook wrapping its \`useExperiment("${experiment.key}")\`,
-   re-exported from that directory's \`index.ts\`) and consume it in the
-   component. Match that existing shape exactly rather than inventing one —
-   it already encodes the hydration rules below. Only if no such directory
-   exists, fall back to \`__ab.ready((ab) => ...)\` directly.
-
-HARD RULES:
-- NEVER read \`window.__ab.assignments\`, \`__ab.id\` or \`ab.variant(...)\` at module
-  scope, during render, or in a \`useState\` initializer. The SDK populates them
-  after an \`await\`, so those reads return \`undefined\` or \`null\` — and in React
-  a first client render that disagrees with the server's HTML is a hydration
-  mismatch that silently keeps the wrong arm on screen. State must start at
-  the server's value and move only inside the \`ready\` callback.
-- \`ready\` always fires, including when no test applied (\`ab.variant\` returns
-  \`null\`). Treat \`null\` as the control arm and make sure the page renders
-  something in that case — never gate the first render on the callback.
-- Do NOT apply the arm by patching the DOM from JavaScript where CSS would do.
+${blocksV8 ? experimentsBlockSplit(experiment.key) : siteOwnSplit(experiment.key)}
 
 Steps:
-1. Find the element the arm descriptions refer to, and decide which of the two
-   surfaces above fits.
+1. Find the element the arm descriptions refer to, and decide how the split
+   above reaches it.
 2. Implement each arm so its rendered behavior matches its description exactly.
-   The arm marked "control" is the baseline and usually needs no rule at all —
-   but check its description says that before assuming it.
-3. Register the test in the site's \`.deco/TestesAB.json\` manifest in the SAME
-   pull request, as \`"${experiment.key}": { "variants": [${experiment.variants
-     .map((v) => `"${v.id}"`)
-     .join(", ")}], "active": true }\` — merging into whatever that file
-   already holds, never replacing it. This is NOT optional bookkeeping: the SDK
-   resolves the \`?__ab=\` override only for a test its manifest lists, so
-   without the entry the forced-arm URLs below silently render the control and
-   the change looks like it did nothing.
-4. Follow this repo's existing conventions for where such code lives; match an
+   The arm marked "control" is the baseline and usually needs no change at all,
+   but check that its description says so before assuming it.
+3. Follow this repo's existing conventions for where such code lives. Match an
    existing pattern rather than inventing a new one.
-5. Don't touch unrelated code, and don't create or edit anything in the
-   Experiments panel itself — the record already exists.
-6. In the PR body, list each arm and the exact
-   \`?__ab=${experiment.key}:<arm-id>\` URL that forces it, so a reviewer can
-   see both arms without waiting for a real assignment.`;
+4. Don't touch unrelated code, and don't create or edit anything in the
+   Experiments panel itself. The record already exists.
+5. In the PR body, list each arm and how a reviewer can see it without
+   waiting for a real assignment. ${
+     blocksV8
+       ? `In the site editor's preview, "Preview as" switches the test on or off
+   (\`__test=${experiment.key}=on|off\` on a Studio preview link), even at 0%.
+   Also give the percentage each test should get in the Experiments tab,
+   computed from the arms' weights.`
+       : `Use the site's own way of forcing an arm, if it has one.`
+   }`;
 }
 
 export const EXPERIMENT_IMPLEMENT = defineTool({
   name: "EXPERIMENT_IMPLEMENT",
   description:
-    "Delegate an already-created experiment's frontend implementation to the Super Agent: it finds the affected element and wires each arm to the deco-ab-testing SDK's assignment — a CSS rule keyed on the `data-ab-<key>` root attribute, or `__ab.ready()` when CSS can't express it — then opens a PR. Requires the site to have a linked GitHub repository; the operator confirms this action explicitly (it is not triggered by EXPERIMENT_CREATE).",
+    "Delegate an already-created experiment's frontend implementation to the Super Agent. It finds the affected element and wires each arm to the split that actually assigns visitors, then opens a PR. On a Blocks v8 site, that split is the `experiments` block of @decocms/blocks, read through an `experiment` rule in content or an `Assignments` prop in code. On any other site, it is the site's own split. Requires the site to have a linked GitHub repository. The operator confirms this action explicitly; EXPERIMENT_CREATE does not trigger it.",
   annotations: {
     title: "Implement Experiment In Frontend",
     readOnlyHint: false,
@@ -174,7 +218,9 @@ export const EXPERIMENT_IMPLEMENT = defineTool({
     const item = await ctx.storage.taskBoard.create({
       organizationId: organization.id,
       title: `Implement experiment: ${experiment.name}`,
-      description: buildInstruction(experiment),
+      description: buildInstruction(experiment, {
+        blocksV8: isBlocksV8Project(project.metadata),
+      }),
       // The run's start doesn't move the card; only In Progress cards get their PR linked.
       status: LANES.progress,
       assigneeId: SUPER_AGENT_ASSIGNEE_ID,

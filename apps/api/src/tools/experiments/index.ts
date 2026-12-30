@@ -1,9 +1,12 @@
 /**
- * Experiment Tools — metadata only; the deco-ab-testing SDK owns assignment.
+ * Experiment Tools — the experiment record and its results. Studio assigns no
+ * visitor: the site does. On a Blocks v8 site that is the saved `experiments`
+ * block (type `split-traffic`) of @decocms/blocks, read by its `experiment`
+ * rule; on any other site, the site's own split. Results come from analytics.
  *
- * Publish (writing the site's `.deco/TestesAB.json` manifest and registering
- * the test with the Worker's admin API) is not yet wired here — these tools
- * only own the metadata record.
+ * The two `*_LOCAL` tools are deprecated: they drive the frozen deco-ab-testing
+ * SDK in one developer's local setup, and stay only while the v2 review screen
+ * still calls them.
  */
 
 export { EXPERIMENT_LIST } from "./list";

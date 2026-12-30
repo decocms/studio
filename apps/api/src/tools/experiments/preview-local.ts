@@ -1,4 +1,8 @@
 /**
+ * DEPRECATED. It drives the deco-ab-testing SDK, which is frozen. It stays
+ * only while the v2 review screen (`ReviewPanel` in experiments-tab.tsx)
+ * still calls it, and goes with that screen's local preview.
+ *
  * LOCAL DEV ONLY — lets the Experiments review screen preview a
  * not-yet-created (or being-edited) test against a real running site.
  *
@@ -31,10 +35,11 @@ const VariantInput = z.object({
   weight: z.number().int().min(0).max(100),
 });
 
+/** @deprecated Drives the frozen deco-ab-testing SDK; see the file header. */
 export const EXPERIMENT_PREVIEW_SYNC_LOCAL = defineTool({
   name: "EXPERIMENT_PREVIEW_SYNC_LOCAL",
   description:
-    "LOCAL DEV ONLY. Writes one entry into a local site's .deco/TestesAB.json on disk, so its dev server can preview a draft experiment via the SDK's `?__ab=` override before it's created. No-ops (returns synced:false) unless AB_TESTING_LOCAL_MANIFEST_PATH is set in this API server's environment. Never call this expecting it to affect anything beyond one developer's local filesystem.",
+    "DEPRECATED: targets the frozen deco-ab-testing SDK. Do not call it for a new experiment. LOCAL DEV ONLY. Writes one entry into a local site's .deco/TestesAB.json on disk, so its dev server can preview a draft experiment via the SDK's `?__ab=` override before it's created. No-ops (returns synced:false) unless AB_TESTING_LOCAL_MANIFEST_PATH is set in this API server's environment. Never call this expecting it to affect anything beyond one developer's local filesystem.",
   annotations: {
     title: "Preview Experiment Locally (dev only)",
     readOnlyHint: false,

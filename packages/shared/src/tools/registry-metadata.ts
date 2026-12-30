@@ -1164,13 +1164,14 @@ export const MANAGEMENT_TOOLS: ToolMetadata[] = [
   },
   {
     name: "EXPERIMENT_PREVIEW_SYNC_LOCAL",
-    description: "[local dev only] Preview a draft experiment on a local site",
+    description:
+      "[deprecated, local dev only] Preview a draft experiment on a local site",
     category: "Experiments",
   },
   {
     name: "EXPERIMENT_IMPLEMENT_LOCAL",
     description:
-      "[local dev only] Write an experiment's hook + gate directly into a local site's source",
+      "[deprecated, local dev only] Write an experiment's arms as CSS into a local site's stylesheet",
     category: "Experiments",
   },
   {
