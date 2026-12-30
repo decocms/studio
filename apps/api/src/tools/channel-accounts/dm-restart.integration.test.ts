@@ -267,8 +267,15 @@ describe("a simulated founder's conversation starting over (real Postgres)", () 
           throw error;
         }
       },
-      /** The founder writes: the chat their message goes to. */
-      writes: async (messageId: string, replyTo: string | null = null) => {
+      /** The founder writes: the chat their message goes to. `workerChat`:
+       *  the one the worker names with it, while it still does. */
+      writes: async (
+        messageId: string,
+        {
+          replyTo = null,
+          workerChat = null,
+        }: { replyTo?: string | null; workerChat?: string | null } = {},
+      ) => {
         const placed = await segments.place(config.segmentation, {
           organizationId,
           automationId: trigger.automation_id,
@@ -282,6 +289,7 @@ describe("a simulated founder's conversation starting over (real Postgres)", () 
           replyTo,
           topLevelThreads: false,
           adoptThreadId: firstChat,
+          agentThreadId: workerChat,
         });
         if (!placed.placed) throw new Error(`not placed: ${placed.why}`);
         const { segmentId } = placed;
@@ -316,9 +324,12 @@ describe("a simulated founder's conversation starting over (real Postgres)", () 
     expect(notes).toMatch(/^dex\/ficha-arquivo-.+\.md$/);
     expect(await one.read(notes ?? "")).toBe("Site: example.com");
 
-    // Also when it replies to one from before.
-    const after = await one.writes("m-2", "m-1");
+    // Also a reply to a message from before, and while the worker still
+    // names the old chat.
+    const after = await one.writes("m-2", { replyTo: "m-1" });
     expect(after.thread).not.toBe(one.firstChat);
+    const named = await one.writes("m-3", { workerChat: one.firstChat });
+    expect(named.thread).toBe(after.thread);
     const done = { status: "completed" as const, created_by: DEX };
     expect(await one.chats()).toEqual([
       { id: one.firstChat, ...done },
@@ -373,6 +384,16 @@ describe("a simulated founder's conversation starting over (real Postgres)", () 
     await one.setStatus("completed");
     await restart(one.chat);
     expect((await one.writes("m-3")).thread).not.toBe(one.firstChat);
+  });
+
+  it("changes nothing when the notes can't be moved", async () => {
+    const one = await founder("550000000006");
+    await one.writes("m-1");
+    // Listed, but gone from the storage.
+    await rm(`./data/assets/${one.organizationId}`, { recursive: true });
+    await expect(restart(one.chat)).rejects.toThrow("ENOENT");
+    expect((await one.writes("m-2")).thread).toBe(one.firstChat);
+    expect(await one.chats()).toHaveLength(1);
   });
 
   it("refuses a person's phone, an organization someone took over, another number, and who doesn't manage the number", async () => {

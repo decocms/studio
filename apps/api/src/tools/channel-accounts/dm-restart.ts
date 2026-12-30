@@ -10,6 +10,7 @@
  */
 import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import { HOME_MOUNT_PATH } from "@decocms/shared/organization/home-mount";
+import type { Kysely } from "kysely";
 import { dexUserId } from "@/auth/bot-role";
 import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { notifyOrgFsChangeFromServer } from "@/file-storage/org-fs-notify";
@@ -17,6 +18,7 @@ import { agentSandboxEnabled } from "@/settings";
 import { createAutomationsStorage } from "@/storage/automations";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
 import { SqlThreadStorage } from "@/storage/threads";
+import type { Database } from "@/storage/types";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import type { ProviderCall } from "@/tools/channels/provider";
 import { CONVERSATIONAL_EVENT_TYPES } from "@/tools/channels/trigger-events";
@@ -47,6 +49,7 @@ export async function restartChat({
   ctx: { db, storage },
   target,
   args,
+  signal,
 }: ProviderCall): Promise<{ notes: string | null }> {
   const chat = String(args.chat);
   const phone = SIMULATED_CHAT.exec(chat)?.[1];
@@ -84,15 +87,19 @@ export async function restartChat({
     throw new Error("Dex doesn't answer that conversation in Studio.");
   }
 
-  await db.transaction().execute(async (trx) => {
+  return await db.transaction().execute(async (trx) => {
     const automations = createAutomationsStorage(trx);
+    const at = new Date().toISOString();
     // The new chat is made now: opened by the next message, it would be the
     // one the trigger names (`thread_id`) again.
     const threadId = await automations.createAutomationRunThread(
       trigger.automation,
       trigger.id,
       agentSandboxEnabled() ? "claude-code" : "decopilot",
-      { channelOrigin: { connection: channel.id, conversation: chat } },
+      {
+        channelOrigin: { connection: channel.id, conversation: chat },
+        title: `${trigger.automation.name}: restarted ${at}`,
+      },
     );
     await automations.markRunCompleted(threadId);
     const left = await new ChannelSegmentsStorage(trx).restart({
@@ -112,17 +119,36 @@ export async function restartChat({
         );
       }
     }
+    // A call cut off by now was answered with a failure: nothing changes.
+    signal.throwIfAborted();
+    // Last, so notes that can't be moved leave the conversation as it was.
+    return {
+      notes: await setNotesAside(db, {
+        organizationId,
+        at,
+        actor: trigger.automation.created_by,
+      }),
+    };
   });
+}
 
-  const notes = `dex/ficha-arquivo-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
+/** Moves Dex's notes to a file of their own; null when there are none. */
+async function setNotesAside(
+  db: Kysely<Database>,
+  of: { organizationId: string; at: string; actor: string },
+): Promise<string | null> {
+  const aside = `dex/ficha-arquivo-${of.at.replace(/[:.]/g, "-")}.md`;
   try {
-    await channelOrgFs(db, organizationId).move(HOME_MOUNT_PATH, NOTES, notes, {
-      actor: trigger.automation.created_by,
-    });
+    await channelOrgFs(db, of.organizationId).move(
+      HOME_MOUNT_PATH,
+      NOTES,
+      aside,
+      { actor: of.actor },
+    );
   } catch (error) {
-    if (error instanceof OrgFsNotFoundError) return { notes: null };
+    if (error instanceof OrgFsNotFoundError) return null;
     throw error;
   }
-  await notifyOrgFsChangeFromServer(organizationId, HOME_MOUNT_PATH);
-  return { notes };
+  await notifyOrgFsChangeFromServer(of.organizationId, HOME_MOUNT_PATH);
+  return aside;
 }

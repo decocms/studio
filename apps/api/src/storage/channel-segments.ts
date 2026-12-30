@@ -488,10 +488,11 @@ export class ChannelSegmentsStorage {
             closed_why: null,
             // The source agent's thread when it names one; else one left
             // without a thread (none to take then, or its thread deleted)
-            // takes the trigger's when it can now.
+            // takes the trigger's when it can now. One Studio started over
+            // (`restart`) keeps its own, which anchors it.
             thread_id: sql<
               string | null
-            >`coalesce(${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
+            >`coalesce(CASE WHEN channel_segments.anchor_message_id = channel_segments.thread_id THEN channel_segments.thread_id END, ${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")
@@ -546,9 +547,9 @@ export class ChannelSegmentsStorage {
 
   /**
    * An automation's conversation starts over on `threadId`: the next message
-   * joins the segment opened here. The segments it had go, and with them any
-   * turn not delivered yet; their threads, returned, stay. In the caller's
-   * transaction.
+   * joins the segment opened here, whatever thread the source's agent names.
+   * The segments it had go, and with them any turn not delivered yet; their
+   * threads, returned, stay. In the caller's transaction.
    */
   async restart(
     of: Pick<
