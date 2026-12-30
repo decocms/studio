@@ -375,15 +375,6 @@ describe("createStudioContextFactory", () => {
       let threads: SqlThreadStorage;
 
       beforeAll(async () => {
-        const now = new Date().toISOString();
-        await sql`
-          INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
-          VALUES ('user_1', 'user_1@test.com', true, 'Run Owner', ${now}, ${now})
-        `.execute(database.db);
-        await sql`
-          INSERT INTO "organization" (id, name, slug, "createdAt")
-          VALUES ('org_a', 'A', 'org-a', ${now})
-        `.execute(database.db);
         threads = new SqlThreadStorage(database.db);
         await threads.create({
           id: "thrd_1",
