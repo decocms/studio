@@ -2230,6 +2230,23 @@ export class TaskBoardStorage {
     return row.systemKey !== IMPLEMENTER_SYSTEM_KEY;
   }
 
+  /** The thread is a run one of the built-in automations started. */
+  async isBuiltinRun(
+    threadId: string,
+    organizationId: string,
+  ): Promise<boolean> {
+    const row = await this.db
+      .selectFrom("threads as t")
+      .innerJoin("automation_triggers as tr", "tr.id", "t.trigger_id")
+      .innerJoin("automations as a", "a.id", "tr.automation_id")
+      .select("t.id")
+      .where("t.id", "=", threadId)
+      .where("t.organization_id", "=", organizationId)
+      .where("a.system_key", "is not", null)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
   /**
    * The thread is a run of the built-in Implementer: its trigger is the
    * Implementer's, or it is a trigger-less board run from before every card

@@ -3,7 +3,7 @@
  * own run (`enqueueSuperAgentForTask`), linked to the card, on its repository
  * and pull request, with the board's prompts and tools. The fire workflow
  * takes this branch for any fire with a card target; the trigger only decides
- * when and on which card.
+ * when and on which card, and `agentForCard` says as which agent.
  */
 
 import {
@@ -32,6 +32,7 @@ import {
   MENTIONS_SYSTEM_KEY,
   REVIEWER_SYSTEM_KEY,
 } from "./builtin";
+import { agentForCard } from "./card-agent";
 import {
   type CommentForRun,
   mentionInstruction,
@@ -180,12 +181,14 @@ export async function runAutomationOnCard(
 
   const fence = cardFireFence(triggerId, target.eventKey);
   try {
-    await enqueueSuperAgentForTask(ctx, card, {
+    const run = await agentForCard(ctx, automation, card);
+    await enqueueSuperAgentForTask(ctx, run.card, {
       instruction: automationInstruction(automation.messages) || undefined,
       column: target.columnKey,
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence,
         announce: true,
@@ -220,13 +223,15 @@ async function runManuallyOnCard(
 ): Promise<CardRunOutcome> {
   const fence = cardFireFence(triggerId, target.eventKey);
   try {
-    await enqueueSuperAgentForTask(ctx, item, {
+    const run = await agentForCard(ctx, automation, item);
+    await enqueueSuperAgentForTask(ctx, run.card, {
       ...target.manual,
       instruction: automationInstruction(automation.messages) || undefined,
       column: target.columnKey,
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence,
         announce: true,
@@ -253,7 +258,8 @@ async function runMentionOnCard(
   mention: CommentForRun & { tieId: string },
 ): Promise<CardRunOutcome> {
   try {
-    const dispatched = await enqueueSuperAgentForTask(ctx, item, {
+    const run = await agentForCard(ctx, automation, item);
+    const dispatched = await enqueueSuperAgentForTask(ctx, run.card, {
       column: item.status,
       instruction: mentionInstruction(item, {
         ...mention,
@@ -261,7 +267,8 @@ async function runMentionOnCard(
       }),
       automation: {
         name: automation.name,
-        agentId: automation.virtual_mcp_id,
+        agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence: cardFireFence(triggerId, eventKey),
       },

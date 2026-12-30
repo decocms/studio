@@ -441,6 +441,7 @@ export class SandboxDispatchClient {
      *
      * A task run is the other case: one headless loop, nobody watching, so it
      * stays checkout-only and its pod is dropped as soon as the run settles.
+     * `isPreviewWatched` decides, exceptions included.
      */
     interactive?: boolean;
   }) {
@@ -559,8 +560,12 @@ export class SandboxDispatchClient {
         settingsRead,
       ]);
     // A Blocks v8 project's run also reaches the editor's `edit_open_draft`
-    // (see blocksV8EditorConnection), only as far as the dispatcher may.
-    const editor = await this.blocksV8Editor(ownAgent, organization.id);
+    // (see blocksV8EditorConnection), only as far as the dispatcher may. Not on
+    // a turn the board started: the tool leaves the change to the editor open
+    // beside the chat, and with none there the change would be lost.
+    const editor = this.ctx.metadata?.runMetadata?.taskBoardItemId
+      ? null
+      : await this.blocksV8Editor(ownAgent, organization.id);
     const runCandidates =
       editor && !candidates.some((c) => c.id === editor.id)
         ? [...candidates, editor]

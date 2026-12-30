@@ -8,6 +8,7 @@ for (const scenario of [
   "legacy-disabled",
   "other-user",
   "other-branch",
+  "card-run",
 ] as const) {
   test(`project checkout lookup: ${scenario}`, async ({ authedPage }) => {
     const { page, orgSlug, user } = authedPage;
@@ -63,6 +64,11 @@ for (const scenario of [
         },
       },
     );
+    const { item: thread } = await callSelfMcpTool<{
+      item: { id: string; metadata: Record<string, unknown> };
+    }>(api, orgSlug, "COLLECTION_THREADS_CREATE", {
+      data: { virtual_mcp_id: agent.id, branch: "feature/preview" },
+    });
     const seedDb = await connectDevDb();
     try {
       if (scenario === "legacy-enabled" || scenario === "legacy-disabled") {
@@ -100,14 +106,26 @@ for (const scenario of [
           orgId,
         ],
       );
+      if (scenario === "card-run") {
+        // A card's run on an open pull request: its thread has a repository of
+        // its own and is pinned to the branch, so this call adds a second one.
+        thread.metadata = {
+          ...thread.metadata,
+          repository: {
+            owner: "example-owner",
+            name: "api",
+            url: "https://github.com/example-owner/api",
+          },
+          pinnedRef: "feature/preview",
+        };
+        await seedDb.query(
+          "UPDATE threads SET metadata = $1::jsonb WHERE id = $2 AND organization_id = $3",
+          [JSON.stringify(thread.metadata), thread.id, orgId],
+        );
+      }
     } finally {
       await seedDb.end();
     }
-    const { item: thread } = await callSelfMcpTool<{
-      item: { id: string; metadata: Record<string, unknown> };
-    }>(api, orgSlug, "COLLECTION_THREADS_CREATE", {
-      data: { virtual_mcp_id: agent.id, branch: "feature/preview" },
-    });
     const response = await api.post(`/api/${orgSlug}/mcp/thread/${thread.id}`, {
       headers: { Accept: "application/json, text/event-stream" },
       data: {
