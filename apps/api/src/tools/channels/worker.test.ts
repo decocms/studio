@@ -1,4 +1,11 @@
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { getSettings, type Settings, setGlobalSettings } from "@/settings";
 import { ChannelRefusal, redacted } from "./refusal";
 import {
@@ -7,6 +14,7 @@ import {
   notifyConnected,
   payloadOf,
   rpcMessageOf,
+  showWhatsappSeen,
   workerOf,
 } from "./worker";
 
@@ -192,6 +200,79 @@ describe("redacted", () => {
         "Owner is owner@example.com",
       );
     }
+  });
+});
+
+describe("showWhatsappSeen", () => {
+  const original = getSettings();
+  let calls: { name: string; arguments: Record<string, unknown> }[] = [];
+  let refused: string | null = null;
+  const worker = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const { params } = (await req.json()) as {
+        params: (typeof calls)[number];
+      };
+      calls.push(params);
+      return Response.json({
+        jsonrpc: "2.0",
+        id: 1,
+        result:
+          params.name === refused
+            ? { isError: true, content: [{ type: "text", text: "offline" }] }
+            : { structuredContent: { ok: true } },
+      });
+    },
+  });
+  beforeEach(() => {
+    setGlobalSettings({
+      ...original,
+      channelsWorkers: {
+        whatsapp: { url: worker.url.origin, token: "wa-token" },
+      },
+    });
+    calls = [];
+    refused = null;
+  });
+  afterEach(() => setGlobalSettings(original));
+  afterAll(() => worker.stop(true));
+
+  const DM = "5511999990001@s.whatsapp.net";
+  const GROUP = "120363000000000001@g.us";
+  const show = async (kind: string | null, conversationId: string) => {
+    calls = [];
+    await showWhatsappSeen(
+      { externalId: "n_1", kind },
+      { conversationId, externalId: "m-1" },
+    );
+    return calls.map((c) => c.name).sort();
+  };
+
+  test("a bot number shows it read or reacts, and types; a person's number shows nothing", async () => {
+    expect(await show("cloud", DM)).toEqual(["typing"]);
+    expect(calls[0]?.arguments).toEqual({
+      bot: "n_1",
+      chat: DM,
+      message_id: "m-1",
+      _viewer: "dex@deco.bot",
+    });
+    expect(await show("bot", DM)).toEqual(["mark_read", "typing"]);
+    expect(await show("bot", GROUP)).toEqual(["react_message", "typing"]);
+    expect(
+      calls.find((c) => c.name === "react_message")?.arguments,
+    ).toMatchObject({ chat: GROUP, message_id: "m-1", emoji: "👀" });
+    for (const kind of ["indexer", null]) {
+      expect(await show(kind, GROUP)).toEqual([]);
+    }
+  });
+
+  test("one refused doesn't stop the other, and is told", async () => {
+    refused = "react_message";
+    await expect(show("bot", GROUP)).rejects.toThrow("offline");
+    expect(calls.map((c) => c.name).sort()).toEqual([
+      "react_message",
+      "typing",
+    ]);
   });
 });
 
