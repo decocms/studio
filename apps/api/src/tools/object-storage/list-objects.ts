@@ -1,3 +1,4 @@
+import { hasKeyAccess } from "../../api/utils/storage-key-access";
 import { defineTool } from "../../core/define-tool";
 import { requireAuth, requireOrganization } from "../../core/studio-context";
 import {
@@ -33,8 +34,12 @@ export const LIST_OBJECTS = defineTool({
       delimiter: input.delimiter,
     });
 
+    // Only what the caller may open: a page can have fewer items than asked.
+    const mayRead = (key: string) => hasKeyAccess(ctx, key, "read");
+    const objects = result.objects.filter((obj) => mayRead(obj.key));
+
     return {
-      objects: result.objects.map((obj) => ({
+      objects: objects.map((obj) => ({
         key: obj.key,
         size: obj.size,
         lastModified:
@@ -46,7 +51,7 @@ export const LIST_OBJECTS = defineTool({
       })),
       isTruncated: result.isTruncated,
       nextContinuationToken: result.nextContinuationToken,
-      commonPrefixes: result.commonPrefixes,
+      commonPrefixes: result.commonPrefixes?.filter(mayRead),
     };
   },
 });
