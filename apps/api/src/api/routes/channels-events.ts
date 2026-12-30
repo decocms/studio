@@ -197,11 +197,7 @@ async function recordEvents(
   start: ChannelEventStarter,
 ) {
   // Only the paths: whether each file is there yet is the workflow's.
-  const files = await resolveEventFiles(
-    owner.source,
-    events,
-    async () => new Set(),
-  );
+  const files = await resolveEventFiles(owner, events, async () => new Set());
   if (!files.ok) {
     return c.json({ error: "Invalid body", details: files.issues }, 400);
   }

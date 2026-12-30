@@ -201,7 +201,10 @@ describe("labels and visibility", () => {
 });
 
 describe("resolveBatchFiles", () => {
+  const WHATSAPP = { id: "chan_Aa1", source: "whatsapp" };
   const DIR = "channels/media/whatsapp/a";
+  /** The same conversation's folder under the connection itself. */
+  const OWN = "channels/media/chan_Aa1/a";
   /** An org's `home` volume holding `entries`, noting what it is asked. */
   const volume = (entries: Record<string, "file" | "dir"> = {}) => {
     const asked: string[][] = [];
@@ -235,7 +238,7 @@ describe("resolveBatchFiles", () => {
       [conversation("a", T1)],
       [message("a", "m1", T2), message("a", "m2", T2, { attachments: [] })],
     );
-    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home);
     expect(home.asked).toEqual([]);
     expect(resolved).toEqual({
       batch,
@@ -249,7 +252,7 @@ describe("resolveBatchFiles", () => {
       [],
       [message("a", "m1", T1, { attachments: [{ mimetype: "image/png" }] })],
     );
-    expect(await resolveBatchFiles("whatsapp", batch, undefined)).toEqual({
+    expect(await resolveBatchFiles(WHATSAPP, batch, undefined)).toEqual({
       batch,
       events: toEvents("whatsapp", batch),
       remove: [],
@@ -278,7 +281,7 @@ describe("resolveBatchFiles", () => {
         }),
       ],
     );
-    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home);
     expect(home.asked).toHaveLength(1);
     expect(home.asked[0]?.[0]).toBe("home");
     expect(attachmentsOf(resolved.events)).toEqual([
@@ -305,13 +308,47 @@ describe("resolveBatchFiles", () => {
     expect(resolved.batch).toBe(batch);
   });
 
+  test("finds a file in the connection's own folder, and removes both folders of a message that has two", async () => {
+    const gone = { text: null, withheld: true };
+    const home = volume({
+      [`${OWN}/m1/0.png`]: "file",
+      [`${OWN}/m2`]: "dir",
+      [`${DIR}/m2`]: "dir",
+      [`${OWN}/m3`]: "dir",
+    });
+    const batch = batchOf(
+      [],
+      [
+        message("a", "m1", stamp(1), {
+          attachments: [{ mimetype: "image/png" }],
+        }),
+        message("a", "m2", stamp(2), gone),
+        message("a", "m3", stamp(3), gone),
+      ],
+    );
+    // The limit falls between the two folders of m2: the message goes whole.
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home, 1);
+    expect(attachmentsOf(resolved.events)[0]).toEqual([
+      {
+        type: "image/png",
+        path: `${OWN}/m1/0.png`,
+        media: { status: "copied", conversation_id: "a", message_id: "m1" },
+      },
+    ]);
+    expect(resolved.remove).toEqual([`${OWN}/m2`, `${DIR}/m2`]);
+    expect(resolved.batch.messages.map((m) => m.external_id)).toEqual([
+      "m1",
+      "m2",
+    ]);
+  });
+
   test("a folder where a file is looked for is not that file", async () => {
     const home = volume({ [`${DIR}/m1/0.png`]: "dir" });
     const batch = batchOf(
       [],
       [message("a", "m1", T1, { attachments: [{ mimetype: "image/png" }] })],
     );
-    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home);
     expect(attachmentsOf(resolved.events)).toEqual([[{ type: "image/png" }]]);
   });
 
@@ -328,9 +365,12 @@ describe("resolveBatchFiles", () => {
         }),
       ],
     );
-    const resolved = await resolveBatchFiles("whatsapp", batch, home);
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home);
     expect(home.asked).toEqual([
-      ["home", `${DIR}/m1`, `${DIR}/m2`, `${DIR}/m3`],
+      [
+        "home",
+        ...["m1", "m2", "m3"].flatMap((m) => [`${OWN}/${m}`, `${DIR}/${m}`]),
+      ],
     ]);
     expect(resolved.remove).toEqual([`${DIR}/m1`, `${DIR}/m3`]);
     expect(resolved.batch).toBe(batch);
@@ -353,7 +393,7 @@ describe("resolveBatchFiles", () => {
         message("a", "m5", stamp(6), gone),
       ],
     );
-    const resolved = await resolveBatchFiles("whatsapp", batch, home, 2);
+    const resolved = await resolveBatchFiles(WHATSAPP, batch, home, 2);
     expect(home.asked).toHaveLength(1);
     expect(resolved.remove).toEqual([`${DIR}/m1`, `${DIR}/m3`]);
     expect(resolved.batch.messages.map((m) => m.external_id)).toEqual([
@@ -373,7 +413,7 @@ describe("resolveBatchFiles", () => {
 
     // At the limit exactly, nothing is cut.
     const whole = await resolveBatchFiles(
-      "whatsapp",
+      WHATSAPP,
       batch,
       volume(home.entries),
       3,

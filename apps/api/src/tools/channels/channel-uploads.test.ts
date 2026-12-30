@@ -10,6 +10,9 @@ import {
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 const DIR = "channels/media/whatsapp/g1~40g.us/m1";
+/** The connection the events come through, and its own folder of that message. */
+const WHATSAPP = { id: "chan_Aa1", source: "whatsapp" };
+const OWN = "channels/media/chan_Aa1/g1~40g.us/m1";
 
 const plan = (source: string, body: unknown) =>
   planChannelUpload(source, ChannelUploadRequestSchema.parse(body), NOW);
@@ -201,7 +204,11 @@ describe("resolveEventFiles", () => {
   ) => {
     const home = volume(stored);
     return {
-      ...(await resolveEventFiles(source, events(list), home.exist)),
+      ...(await resolveEventFiles(
+        { id: WHATSAPP.id, source },
+        events(list),
+        home.exist,
+      )),
       asked: home.asked,
     };
   };
@@ -262,6 +269,10 @@ describe("resolveEventFiles", () => {
       "channels/media/slack/g1~40g.us/m1/0.jpg",
       "channels/media/whatsapp/g2~40g.us/m1/0.jpg",
       "channels/media/whatsapp/g1~40g.us/m2/0.jpg",
+      // Another connection's folder, also one of the same channel.
+      "channels/media/chan_Bb2/g1~40g.us/m1/0.jpg",
+      "channels/media/chan_Aa1/g1~40g.us/m2/0.jpg",
+      `${OWN}/1.jpg`,
       `${DIR}/1.jpg`,
       `${DIR}/0.png`,
       `${DIR}/other.jpg`,
@@ -283,8 +294,30 @@ describe("resolveEventFiles", () => {
     }
   });
 
+  test("takes a file in the connection's own folder as one in the channel's", async () => {
+    const path = `${OWN}/0.jpg`;
+    const list = [message([{ type: "image/jpeg", path }])];
+    const early = await resolve("whatsapp", list);
+    const there = await resolve("whatsapp", list, [path]);
+    for (const [resolved, status] of [
+      [early, "pending"],
+      [there, "copied"],
+    ] as const) {
+      if (!resolved.ok) throw new Error("expected the batch to pass");
+      expect(attachmentsOf(resolved.files.events[0])).toEqual([
+        {
+          type: "image/jpeg",
+          path,
+          media: { status, conversation_id: "g1@g.us", message_id: "m1" },
+        },
+      ]);
+    }
+  });
+
   test("the schema already refuses a path outside the media folder", () => {
     for (const path of [
+      "channels/media/chan_Aa1/0.jpg",
+      "channels/media/chan_Aa1/../whatsapp/g1/0.jpg",
       "notes/secret.md",
       "users/someone/notes.md",
       `${DIR}/../../../../notes/secret.md`,
@@ -361,7 +394,9 @@ describe("resolveEventFiles", () => {
     );
     if (!resolved.ok) throw new Error("expected the batch to pass");
     expect(resolved.files.removed).toEqual([
+      OWN,
       DIR,
+      "channels/media/chan_Aa1/g1~40g.us/m2",
       "channels/media/whatsapp/g1~40g.us/m2",
     ]);
     expect(attachmentsOf(resolved.files.events[0])).toEqual([
@@ -401,7 +436,7 @@ describe("planEventFiles", () => {
     },
   });
   const located = (list: unknown[], live: string[]) => {
-    const [event] = planEventFiles("whatsapp", events(list)).locate(
+    const [event] = planEventFiles(WHATSAPP, events(list)).locate(
       new Set(live),
     );
     return event?.type === "message.upsert"
@@ -416,7 +451,7 @@ describe("planEventFiles", () => {
 
   test("looks for each attachment under every name a grant may have given it", () => {
     const plan = planEventFiles(
-      "whatsapp",
+      WHATSAPP,
       events([
         message([
           { name: "a.pdf", type: "application/pdf" },
@@ -425,8 +460,11 @@ describe("planEventFiles", () => {
       ]),
     );
     expect(plan.paths).toEqual([
+      `${OWN}/a.pdf`,
+      `${OWN}/0.pdf`,
       `${DIR}/a.pdf`,
       `${DIR}/0.pdf`,
+      `${OWN}/1.jpg`,
       `${DIR}/1.jpg`,
     ]);
     expect(plan.removed).toEqual([]);
@@ -453,6 +491,10 @@ describe("planEventFiles", () => {
       { name: "a.pdf", type: "application/pdf", size: 3 },
       { type: "image/jpeg" },
     ]);
+    // In both folders: the connection's own.
+    expect(
+      located(list, [`${DIR}/a.pdf`, `${OWN}/0.pdf`]).map((a) => a.path),
+    ).toEqual([`${OWN}/0.pdf`, undefined]);
   });
 
   test("two files of one name are told apart: each takes only a path no other attachment owns", () => {
@@ -463,9 +505,13 @@ describe("planEventFiles", () => {
       ]),
     ];
     // The second is never looked for at the first's own name.
-    expect(planEventFiles("whatsapp", events(twins)).paths).toEqual([
+    expect(planEventFiles(WHATSAPP, events(twins)).paths).toEqual([
+      `${OWN}/a.png`,
+      `${OWN}/0.png`,
       `${DIR}/a.png`,
       `${DIR}/0.png`,
+      `${OWN}/1-a.png`,
+      `${OWN}/1.png`,
       `${DIR}/1-a.png`,
       `${DIR}/1.png`,
     ]);
@@ -484,13 +530,13 @@ describe("planEventFiles", () => {
   test("an attachment that already names its path is left alone", () => {
     const path = `${DIR}/0.jpg`;
     const list = [message([{ type: "image/jpeg", path }])];
-    expect(planEventFiles("whatsapp", events(list)).paths).toEqual([]);
+    expect(planEventFiles(WHATSAPP, events(list)).paths).toEqual([]);
     expect(located(list, [path])).toEqual([{ type: "image/jpeg", path }]);
   });
 
-  test("a withheld or deleted message is looked for nowhere, and its folder is to be removed", () => {
+  test("a withheld or deleted message is looked for nowhere, and its folders are to be removed", () => {
     const plan = planEventFiles(
-      "whatsapp",
+      WHATSAPP,
       events([
         message(undefined, { raw: { withheld: true } }),
         message([{ type: "image/jpeg" }], { id: "m2" }),
@@ -501,23 +547,28 @@ describe("planEventFiles", () => {
         message([{ type: "image/jpeg" }], { id: "m3" }),
       ]),
     );
-    expect(plan.removed).toEqual([DIR, "channels/media/whatsapp/g1~40g.us/m2"]);
-    expect(plan.paths).toEqual(["channels/media/whatsapp/g1~40g.us/m3/0.jpg"]);
+    expect(plan.removed).toEqual([
+      OWN,
+      DIR,
+      "channels/media/chan_Aa1/g1~40g.us/m2",
+      "channels/media/whatsapp/g1~40g.us/m2",
+    ]);
+    expect(plan.paths).toEqual([
+      "channels/media/chan_Aa1/g1~40g.us/m3/0.jpg",
+      "channels/media/whatsapp/g1~40g.us/m3/0.jpg",
+    ]);
   });
 
-  test("events without attachments, and a channel that can't name a folder, ask for nothing", () => {
+  test("events without attachments ask for nothing", () => {
     const list = events([
       message(undefined, { text: "hi" }),
       message([]),
       { type: "conversation.upsert", conversation: { id: "g1@g.us" } },
       { type: "person.upsert", person: { id: "p1" } },
     ]);
-    const plan = planEventFiles("whatsapp", list);
+    const plan = planEventFiles(WHATSAPP, list);
     expect(plan).toMatchObject({ paths: [], removed: [] });
     expect(plan.locate(new Set())).toEqual(list);
-    expect(
-      planEventFiles("Not A Channel", events([message([{ name: "a.pdf" }])])),
-    ).toMatchObject({ paths: [], removed: [] });
   });
 });
 

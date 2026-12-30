@@ -168,7 +168,8 @@ export async function removeSharedMedia(
 ): Promise<void> {
   const copies = await new ChannelsStorage(db).sharedMediaDirs(
     connectionId,
-    dirs.map((dir) => dir.split("/").slice(3).join("/")),
+    // One message's folders end the same way.
+    [...new Set(dirs.map((dir) => dir.split("/").slice(3).join("/")))],
   );
   for (const { organizationId, path } of copies) {
     await removeMediaDirs(channelOrgFs(db, organizationId), [path]);

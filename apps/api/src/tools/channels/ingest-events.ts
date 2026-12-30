@@ -151,7 +151,7 @@ export async function storeChannelEvents(
       });
   const { orgFs } = deps;
   const resolved = await resolveEventFiles(
-    connection.source,
+    connection,
     events,
     async (volume, paths) =>
       orgFs ? orgFs.filesExist(volume, paths) : new Set<string>(),

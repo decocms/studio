@@ -5,6 +5,7 @@ import {
   activeContent,
   channelMediaDir,
   mediaFileNames,
+  messageMediaDirs,
   sharedMediaDir,
 } from "./hub-media";
 
@@ -16,6 +17,20 @@ describe("channelMediaDir", () => {
     expect(channelMediaDir("WhatsApp", "g1", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "g1", "")).toBeNull();
+  });
+});
+
+describe("messageMediaDirs", () => {
+  test("is the connection's own folder, then the channel's", () => {
+    const connection = { id: "chan_Aa1", source: "whatsapp" };
+    expect(messageMediaDirs(connection, "g1@g.us", "3EB0/A=")).toEqual([
+      "channels/media/chan_Aa1/g1~40g.us/3EB0~2FA~3D",
+      "channels/media/whatsapp/g1~40g.us/3EB0~2FA~3D",
+    ]);
+    expect(messageMediaDirs(connection, "..", "../../x")[0]).toBe(
+      "channels/media/chan_Aa1/~2E./~2E.~2F..~2Fx",
+    );
+    expect(messageMediaDirs(connection, "g1", "")).toEqual([]);
   });
 });
 

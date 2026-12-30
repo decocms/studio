@@ -5,6 +5,10 @@
  * them through the filesystem's read route. The path is the same every time,
  * so whoever stores a message's file (see `channel-uploads.ts`) and whoever
  * reads the message agree on it without asking.
+ *
+ * Two connections of one channel in an org share that folder. Each is to have
+ * its own, `channels/media/<connection>/…` (`connectionMediaDir`): every
+ * reader takes both already, and a later release writes there.
  */
 
 import { detectContentType } from "@/object-storage/key-utils";
@@ -125,6 +129,37 @@ export function channelMediaDir(
     ? `channels/media/${channel}/${conversation}/${message}`
     : null;
 }
+
+/** The same folder under the connection the message came through, whose id
+ *  Studio made (and no channel is named like). */
+function connectionMediaDir(
+  connectionId: string,
+  conversationId: string,
+  messageId: string,
+): string | null {
+  const conversation = channelPathSegment(conversationId);
+  const message = channelPathSegment(messageId);
+  return conversation && message
+    ? `channels/media/${connectionId}/${conversation}/${message}`
+    : null;
+}
+
+/** A connection, as far as its files' folders go. */
+export interface MediaConnection {
+  id: string;
+  source: string;
+}
+
+/** Every folder a message's files may be in, the connection's own first. */
+export const messageMediaDirs = (
+  connection: MediaConnection,
+  conversationId: string,
+  messageId: string,
+): string[] =>
+  [
+    connectionMediaDir(connection.id, conversationId, messageId),
+    channelMediaDir(connection.source, conversationId, messageId),
+  ].filter((dir): dir is string => dir !== null);
 
 /**
  * The folder of one message's files copied into an organization its channel
