@@ -594,6 +594,7 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     status,
     eta_seconds,
     ok,
+    clipped,
     invites_left,
     link,
   }: Record<string, unknown> = { ...result };
@@ -602,6 +603,8 @@ export function shareSendResult(result: unknown): Record<string, unknown> {
     ...(typeof status === "string" ? { status } : {}),
     ...(typeof eta_seconds === "number" ? { eta_seconds } : {}),
     ...(typeof ok === "boolean" ? { ok } : {}),
+    // Sent as a template, with its text cut to what one takes.
+    ...(clipped === true ? { clipped } : {}),
     // How many invites the founder has left (`invite`); null: no limit.
     ...(typeof invites_left === "number" || invites_left === null
       ? { invites_left }
