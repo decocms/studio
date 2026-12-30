@@ -304,7 +304,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
-    "a few seconds), with the card as the run's task. A " +
+    "a few seconds; never on an epic), with the card as the run's task. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
     ".ready_for_review, .closed or .merged) of the repository in " +

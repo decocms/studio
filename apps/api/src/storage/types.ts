@@ -539,6 +539,8 @@ export interface ChannelsConversationTable {
   dispatched_through_id: ChannelsOptional<string>;
   /** Migration 331: when the connected account stopped receiving it; null while it does. */
   not_receiving_since: ChannelsOptionalStamp;
+  /** Migration 337: who decided the visibility; null when nobody did since it was stored. */
+  visibility_source: ChannelsOptional<"manual" | "rule">;
 }
 
 export type ChannelVisibility = "internal" | "external";
@@ -565,6 +567,42 @@ export interface ChannelsConversationLabelTable {
   organization_id: string;
   source: "ingest" | "manual";
   created_at: ChannelsStamp;
+  /** Migration 337: a rule gives it: alone (`made`), or besides `source` (`matched`). */
+  rule_state: ChannelsOptional<"made" | "matched">;
+}
+
+export type ChannelLabelRuleKind = "email_domain" | "email";
+
+/** Migration 337: a connection's rule (`storage/channel-label-rules.ts`). */
+export interface ChannelsLabelRuleTable {
+  id: string;
+  organization_id: string;
+  connection_id: string;
+  kind: ChannelLabelRuleKind;
+  value: string;
+  label_value_id: string;
+  created_at: ChannelsStamp;
+  updated_at: ChannelsStamp;
+}
+
+/** Migration 337: one time a rule opened a conversation to a label's readers. */
+export interface ChannelsLabelRuleShareTable {
+  id: ColumnType<string, never, never>;
+  organization_id: string;
+  connection_id: string;
+  conversation_id: string;
+  rule_id: string;
+  rule_value: string;
+  label_value_id: string;
+  label: string;
+  shared_at: ChannelsStamp;
+}
+
+/** Migration 337: who the source last said takes part in a conversation. */
+export interface ChannelsConversationParticipantTable {
+  connection_id: string;
+  conversation_id: string;
+  email: string;
 }
 
 /** Migration 312: a native connection's credential, vault-encrypted. */
@@ -3068,9 +3106,9 @@ export interface TaskBoardItem {
    * cannot. Null for a card that names only a name, or none at all.
    */
   repositoryId: string | null;
-  /** The project this card belongs to. Attribution only: a run still checks
-   *  out `repo`/`repositoryId`. Null leaves the card attributed by its
-   *  repository and runs, as before migration 249. */
+  /** The project this card belongs to, and the agent a built-in works on it as;
+   *  a run still checks out `repo`/`repositoryId`. Null leaves the card
+   *  attributed by its repository and runs, as before migration 249. */
   virtualMcpId: string | null;
   /** The sprint this card is planned into; null = backlog. */
   sprintId: string | null;
@@ -3494,6 +3532,9 @@ export interface Database {
   "channels.label_keys": ChannelsLabelKeyTable;
   "channels.label_values": ChannelsLabelValueTable;
   "channels.conversation_labels": ChannelsConversationLabelTable;
+  "channels.label_rules": ChannelsLabelRuleTable;
+  "channels.label_rule_shares": ChannelsLabelRuleShareTable;
+  "channels.conversation_participants": ChannelsConversationParticipantTable;
   "channels.connection_credentials": ChannelsConnectionCredentialTable;
   "channels.credential_links": ChannelsCredentialLinkTable;
   "channels.connection_policies": ChannelsConnectionPolicyTable;

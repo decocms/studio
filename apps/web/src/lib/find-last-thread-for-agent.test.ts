@@ -86,6 +86,19 @@ describe("findLastThreadForAgent", () => {
     expect(result?.id).toBe("live");
   });
 
+  test("skips a run an automation started, even when it is the freshest", () => {
+    const run = task({
+      id: "card-run",
+      trigger_id: "trg-1",
+      updated_at: "2026-04-29T05:00:00.000Z",
+    });
+    const chat = task({ id: "chat", updated_at: "2026-04-29T01:00:00.000Z" });
+    expect(findLastThreadForAgent([run, chat], AGENT_ID, USER_ID)?.id).toBe(
+      "chat",
+    );
+    expect(findLastThreadForAgent([run], AGENT_ID, USER_ID)).toBeNull();
+  });
+
   test("resumes a real conversation, not gated on the New chat marker", () => {
     // Unlike findReusableNewChat, a titled thread with a harness_id still wins.
     const result = findLastThreadForAgent(

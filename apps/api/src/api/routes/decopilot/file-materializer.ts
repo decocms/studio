@@ -23,9 +23,10 @@
  */
 
 import { SANDBOX_ORG_ROOT } from "@decocms/shared/organization/home-mount";
+import { hasKeyAccess } from "@/api/utils/storage-key-access";
 import { isLocalMode } from "@/auth/local-mode";
 import type { StudioContext } from "@/core/studio-context";
-import { fsObjectKey } from "@/file-storage/org-fs-path";
+import { fsVolumePrefix } from "@/file-storage/org-fs-path";
 import { detectContentType, toFilesUrl } from "@/object-storage/key-utils";
 import type { ChatMessage } from "./types";
 import {
@@ -135,13 +136,14 @@ const MAX_DEV_INLINE_BYTES = 20 * 1024 * 1024;
 /**
  * Generate a fresh presigned GET URL for an existing storage key.
  * Used by resolveStorageRefs on every turn.
- * Returns null when ctx.objectStorage is not available.
+ * Returns null when ctx.objectStorage is not available, or for a key the caller
+ * may not read.
  */
 export async function generatePresignedGetUrl(
   key: string,
   ctx: StudioContext,
 ): Promise<string | null> {
-  if (!ctx.objectStorage) return null;
+  if (!ctx.objectStorage || !hasKeyAccess(ctx, key, "read")) return null;
   try {
     return await ctx.objectStorage.presignedGetUrl(
       key,
@@ -244,7 +246,9 @@ async function storeAttachment(
       contentType: mimeType,
     });
     return {
-      key: fsObjectKey("uploads", path),
+      // Not `fsObjectKey`: `path` is as given, and whoever reads the key
+      // decodes it like `write` did.
+      key: `${fsVolumePrefix("uploads")}${path}`,
       // org-fs is mounted into every sandbox, so the upload is always
       // reachable at this in-sandbox path.
       sandboxPath: `${SANDBOX_ORG_ROOT}/upload/${filename}`,

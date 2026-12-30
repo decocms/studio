@@ -6,6 +6,7 @@ import {
 } from "@tiptap/react";
 import { X } from "@untitledui/icons";
 import { cn } from "@decocms/ui/lib/utils.ts";
+import { StoredImage } from "@/components/stored-image";
 import { useT } from "@/i18n/use-t.ts";
 
 /**
@@ -21,7 +22,7 @@ function ImageNodeView({ node, selected, editor, deleteNode }: NodeViewProps) {
 
   return (
     <NodeViewWrapper className="group/image relative my-3 w-fit max-w-full">
-      <img
+      <StoredImage
         src={src}
         alt={alt || t("markdownEditor.imageAltFallback")}
         draggable={false}

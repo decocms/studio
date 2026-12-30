@@ -45,10 +45,13 @@ export const normalizeDomain = (domain: string) =>
 /** Whether `domain`, as stored (`normalizeDomain`), is a domain an email can end with. */
 export const isDomain = (domain: string) => DOMAIN.test(domain);
 
+/** Whether `email`, as stored (`normalizeEmail`), is an address: one `@`, no spaces. */
+export const isEmail = (email: string) => EMAIL.test(email);
+
 /** A phone as stored: its digits, country code first (E.164 without `+`). */
 export const normalizePhone = (phone: string) => phone.replace(/\D/g, "");
 
-const normalizeEmail = (email: string) => email.trim().toLowerCase();
+export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 // Checked as normalized; `tidyPolicy` stores them so.
 const Domain = z
@@ -66,7 +69,7 @@ const Phone = z
 const Email = z
   .string()
   .max(254)
-  .refine((e) => EMAIL.test(normalizeEmail(e)), { message: "Not an email" });
+  .refine((e) => isEmail(normalizeEmail(e)), { message: "Not an email" });
 
 export const POLICY_SCOPES = ["room", "author"] as const;
 export type PolicyScope = (typeof POLICY_SCOPES)[number];

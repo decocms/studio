@@ -538,6 +538,7 @@ export function resolveConfig(
     deliveryPublicOrigin: envVars.DELIVERY_PUBLIC_ORIGIN,
     deliveryKeyPrefix: envVars.DELIVERY_KEY_PREFIX,
     siteTokenSigningKey: envVars.DECO_SITE_TOKEN_SIGNING_KEY,
+    analyticsKeyPairsEnabled: toBool(envVars.DECO_ANALYTICS_KEY_PAIRS_ENABLED),
     cfDeliveryZoneId: envVars.CF_DELIVERY_ZONE_ID,
     cfPurgeApiToken: envVars.CF_PURGE_API_TOKEN,
   };

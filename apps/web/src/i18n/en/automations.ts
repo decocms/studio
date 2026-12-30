@@ -189,7 +189,7 @@ export const automations = {
   "automations.triggerCard.alertOpened": "A Monitor alert opens",
   "automations.builtin.badge": "Built-in",
   "automations.builtin.implementerDescription":
-    "Picks up each unassigned card that lands in In Progress and works on it as the Super Agent. It is also what runs when someone clicks Run or Re-run on a card, delegates one to the agent, or the board retries a run. Turning it off stops it picking cards up on its own; Run on a card still works. The run follows the In Progress column's instructions and skills on the board; change them there.",
+    "Picks up each unassigned card that lands in In Progress and works on it as the card's project, with that project's instructions and connections, or as the Super Agent when the card has no project or the member the run acts as has no access to it. It is also what runs when someone clicks Run or Re-run on a card, delegates one to the agent, or the board retries a run. Turning it off stops it picking cards up on its own; Run on a card still works. The run follows the In Progress column's instructions and skills on the board; change them there.",
   "automations.builtin.reviewerDescription":
     "Reviews a card's pull request once it is ready for review (open, checks done, preview on its latest commit) and records a verdict: an approval sends the card to QA, a request for changes hands it to a person. Turning it off is the same as turning off the Reviewer in Settings → Review. The review follows the In Review column's instructions and skills on the board; change them there.",
   "automations.builtin.linkedChatsDescription":
@@ -199,11 +199,11 @@ export const automations = {
   "automations.builtin.chatPrDescription":
     "When a chat with no card opens a pull request through a provider tool, puts it on the board: it picks the open card the work belongs to, or creates one, links the pull request and the chat, and hands the card to the Super Agent so the Reviewer picks it up. Off, the pull request stays off the board. A chat already linked to a card is never touched.",
   "automations.builtin.mentionsDescription":
-    "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
+    "Mention the Super Agent in a card's comments to run it there. With no run on the card, the comment starts one, as the card's project when it has one, and the agent answers in that comment's thread; with a run in progress, the comment goes to that run. A reply in a run's thread goes to that run, and picks a finished one up again. One run works a card at a time. Off, a mention is a plain comment.",
   "automations.builtin.dexAlertsDescription":
     "When a Monitor alert opens, Dex looks into what caused it with the organization's data, acknowledges it with a note on what it found, and posts it in the organization's WhatsApp groups (or where its alerts skill says). It runs as Dex, with Dex's role in this organization, and only while Dex is a member here. Off, alerts wait for someone to acknowledge them.",
   "automations.builtin.dexDescription":
-    "Dex answers what is said to it in this organization's channels: a direct message, a mention or a reply, one chat per conversation. It runs as Dex, with Dex's role in this organization. By default it answers on deco.chat and Jira, shared channels included, and not yet on WhatsApp or Slack, whose bots still answer themselves; another automation on the same channel answers beside it; a founder's direct chat with Dex's WhatsApp number is one of its starters too. Off, Dex answers none of them.",
+    "Each conversation is one chat. It runs as Dex, with Dex's role in this organization, shared channels included. When another automation listens to the same channel, both answer. A founder's direct chat with Dex's WhatsApp number starts it too.",
   "automations.builtin.description":
     "Studio runs this automation for the board. It follows the board's column instructions and skills; change them there.",
   "automations.columnTransitionDialog.title": "When a card enters a column",
@@ -217,7 +217,7 @@ export const automations = {
   "automations.columnTransitionDialog.fromColumns": "Specific columns",
   "automations.columnTransitionDialog.columnsPlaceholder": "Pick columns",
   "automations.columnTransitionDialog.help":
-    "It runs on a card nobody owns, or one the agent already owns, once it has stayed in the column for 20 seconds; a card a person owns is left alone. Where it came from is the column it last stayed in, not one it was dragged through.",
+    "It runs on a card nobody owns, or one the agent already owns, once it has stayed in the column for 20 seconds; a card a person owns and an epic are left alone. Where it came from is the column it last stayed in, not one it was dragged through.",
   "automations.columnTransitionDialog.cancel": "Cancel",
   "automations.columnTransitionDialog.add": "Add starter",
   "automations.jiraTransitionDialog.status": "Status",
@@ -321,11 +321,13 @@ export const automations = {
   "automations.triggerCard.channelRunPerEvent": "One run per event",
   "automations.triggerCard.channelEntersStatus": "Into {status}",
   "automations.triggerCard.channelAnyStatus": "Into any status",
-  "automations.triggerCard.channelEveryConnection": "Every channel",
-  "automations.triggerCard.dexEventsOn": "Answers on {list}",
-  "automations.triggerCard.dexEventsOff": "Off on {list}",
-  "automations.triggerCard.dexEventsNone": "Answers on no channel",
-  "automations.triggerCard.dexOff": "Off: answers on no channel",
-  "automations.triggerCard.dexEventOverridden":
-    "{name} (set for this organization)",
+  "automations.dexChannels.title": "Where Dex answers",
+  "automations.dexChannels.help":
+    "It answers a mention of the connected account, a reply to it, or a direct message.",
+  "automations.dexChannels.off": "Off: it answers on no channel.",
+  "automations.dexChannels.unused": "Nothing connected yet",
+  "automations.dexChannels.answersTwice":
+    "Channels with a bot of their own, such as WhatsApp and Slack, get two answers: Dex's and that bot's.",
+  "automations.dexChannels.failedToLoad": "Couldn't load where Dex answers.",
+  "automations.dexChannels.failedToSave": "Couldn't save where Dex answers",
 } as const;

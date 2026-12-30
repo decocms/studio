@@ -93,6 +93,9 @@ export const taskBoard = {
   "taskBoard.epics.newEpicTitle": "Untitled epic",
   "taskBoard.epics.empty":
     "No epics yet. An epic groups the cards that work toward one goal.",
+  "taskBoard.epics.noneMatch": "No epics match this filter.",
+  "taskBoard.epics.epicCountOne": "1 epic",
+  "taskBoard.epics.epicCountMany": "{count} epics",
   "taskBoard.epics.epicBadge": "Epic",
   "taskBoard.epics.parentLabel": "Parent",
   "taskBoard.epics.addParent": "Add to epic",
@@ -398,6 +401,7 @@ export const taskBoard = {
   "taskBoard.viewControls.is": "is",
   "taskBoard.viewControls.isAnyOf": "is any of",
   "taskBoard.viewControls.matchCount": "{count} tasks",
+  "taskBoard.viewControls.matchCountOne": "1 task",
   "taskBoard.viewControls.noMatches": "No filters found.",
   "taskBoard.viewControls.removeFilter": "Remove {field} filter",
   "taskBoard.taskFilters.assigneeLabel": "Assignee",
@@ -414,6 +418,7 @@ export const taskBoard = {
   "taskBoard.taskFilters.boardSettingsLabel": "Board settings",
   "taskBoard.taskFilters.projectSettingsLabel": "Project settings",
   "taskBoard.taskFilters.projectNone": "No project",
+  "taskBoard.taskFilters.projectsSelectedCount": "{count} projects",
   "taskBoard.taskFilters.searchLabel": "Search tasks",
   "taskBoard.taskFilters.searchPlaceholder": "Search tasks…",
   "taskBoard.taskFilters.searchClearLabel": "Clear search",
@@ -532,4 +537,10 @@ export const taskBoard = {
   "taskBoard.demoReset.doneWithIssues":
     "Demo board reset, with {count} issue(s). Check the demo board status.",
   "taskBoard.demoReset.failed": "Could not reset the demo board.",
+  "taskBoard.app.unavailable":
+    "This could not be opened. You may not have access to it in Studio.",
+  "taskBoard.app.repositoryNeeded":
+    "The Super Agent works on a connected repository. Connect one in Studio.",
+  "taskBoard.app.stopInStudio":
+    "Stop this run from its chat, now open in Studio.",
 } as const;

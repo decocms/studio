@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { isCardHidden } from "@/core/project-scope";
 import { requireAuth } from "@/core/studio-context";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardActivityAction } from "@/storage/types";
@@ -76,6 +77,9 @@ const TASK_BOARD_ACTIVITY_LIST_TOOL = defineTool({
       throw new Error(
         "Organization ID required (no active organization in context)",
       );
+    }
+    if (await isCardHidden(ctx, input.taskBoardItemId, organizationId)) {
+      return { activity: [] };
     }
     const activity = await ctx.storage.taskBoard.listActivity(
       input.taskBoardItemId,

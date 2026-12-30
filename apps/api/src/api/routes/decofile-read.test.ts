@@ -5,7 +5,15 @@
  * `decofile-too-large`.
  */
 
-import { afterAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  spyOn,
+} from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +55,14 @@ function useCache(on: boolean) {
 beforeEach(() => {
   // Room for two BLOCKs, not three.
   process.env.FAST_PREVIEW_DECOFILE_MAX_BYTES = String(BLOCK.length * 2);
+});
+
+// `app.request()` has no server to drain or cancel a body, so a 200 a test
+// leaves unread keeps the cached document's FileHandle open until GC closes it,
+// which Bun reports as an uncaught error in whichever test runs then. Collect
+// now so that error lands next to the test that leaked: read every body.
+afterEach(() => {
+  Bun.gc(true);
 });
 
 afterAll(() => {
@@ -256,6 +272,7 @@ for (const cache of [true, false]) {
       expect(pulled.status).toBe(200);
       expect(pulled.headers.get("cache-control")).toBe("no-store");
       expect(pulled.headers.get(DRAFT_TOKEN_HEADER)).toBeNull();
+      expect(await pulled.json()).toEqual({ home: JSON.parse(BLOCK) });
     });
 
     it("sends the document again once a save changed it", async () => {

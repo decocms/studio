@@ -5,6 +5,7 @@
  */
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -14,7 +15,7 @@ import {
 import { generateKeyPairSync } from "node:crypto";
 import { sql } from "kysely";
 import { createLocalJWKSet, jwtVerify } from "jose";
-import { EDITOR_APP } from "@decocms/shared/app-catalog";
+import { ANALYTICS_APP, EDITOR_APP } from "@decocms/shared/app-catalog";
 import { AccessControl } from "@/core/access-control";
 import { createBoundAuthClient } from "@/core/context-factory";
 import type { BetterAuthInstance, StudioContext } from "@/core/studio-context";
@@ -26,8 +27,10 @@ import {
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
 import { OrganizationNoticeStorage } from "../storage/organization-notices";
+import { KyselyKVStorage } from "../storage/kv";
 import { OrgSiteStorage } from "../storage/org-sites";
 import { VirtualMCPStorage } from "../storage/virtual";
+import { getSettings, setGlobalSettings } from "@/settings";
 import { issueAppToken } from "./app-token";
 import type { AppSigner } from "./app-token-key";
 
@@ -182,6 +185,8 @@ describe("issueAppToken", () => {
       access: new AccessControl(USER),
       storage: {
         orgSites: sites,
+        virtualMcps: projects,
+        kv: new KyselyKVStorage(database.db),
         orgSsoConfig: {
           getByOrgId: async (id: string) =>
             ssoEnforced.has(id) ? { enforced: true } : null,
@@ -527,5 +532,100 @@ describe("issueAppToken", () => {
       });
       expect(result).toMatchObject({ status: 503 });
     }
+  });
+
+  describe("the analytics app", () => {
+    const original = getSettings();
+    const enable = (analyticsKeyPairsEnabled: boolean) =>
+      setGlobalSettings({ ...original, analyticsKeyPairsEnabled });
+    beforeEach(() => enable(true));
+    afterEach(() => setGlobalSettings(original));
+
+    const issueAnalytics = async (role: string, siteSlug?: string) => {
+      await member(ORG, role);
+      return issueAppToken(ctx(), ANALYTICS_APP, {
+        org: await orgSlug(ORG),
+        site: siteSlug,
+        signer,
+        cmsPlan,
+      });
+    };
+    const registered = {
+      decoAnalytics: { id: "d-acme-1a2b3c4d", key: "dq_x" },
+    };
+
+    it("gives a member read and an owner write, with the site's analytics id", async () => {
+      const projectId = await site("acme", ORG, registered);
+      for (const [role, perms] of [
+        ["user", ["analytics:settings.read"]],
+        ["owner", ["analytics:settings.read", "analytics:settings.write"]],
+      ] as const) {
+        await sql`DELETE FROM member`.execute(database.db);
+        const result = await issueAnalytics(role, "acme");
+        if (!("token" in result)) throw new Error(JSON.stringify(result));
+        expect(result.claims).toMatchObject({
+          aud: "deco:analytics",
+          sub: USER,
+        });
+        expect(result.claims.exp - result.claims.iat).toBe(300);
+        expect(result.claims.sites).toEqual({
+          acme: {
+            projectId,
+            perms: [...perms],
+            analyticsSiteId: "acme",
+          },
+        });
+      }
+    });
+
+    it("issues none while the switch is off, and the editor's token still works", async () => {
+      enable(false);
+      await site("acme", ORG, null);
+      expect(await issueAnalytics("owner", "acme")).toEqual({
+        status: 503,
+        error: expect.any(String),
+        code: "key_pairs_disabled",
+      });
+      await sql`DELETE FROM member`.execute(database.db);
+      expect(await issueAnalytics("owner", "other")).toMatchObject({
+        code: "site_not_found",
+      });
+      const editor = await issueAppToken(ctx(), EDITOR_APP, {
+        org: await orgSlug(ORG),
+        site: "acme",
+        signer,
+        cmsPlan,
+      });
+      expect(editor).toHaveProperty("token");
+    });
+
+    it("keeps the id of a site registered by its domain while the switch is off", async () => {
+      enable(false);
+      await site("acme", ORG, registered);
+      const off = await issueAnalytics("owner", "acme");
+      if (!("token" in off)) throw new Error(JSON.stringify(off));
+      expect(off.claims.sites.acme?.analyticsSiteId).toBe("d-acme-1a2b3c4d");
+
+      // Not an id ANALYTICS_INSTALL writes.
+      await sql`DELETE FROM member`.execute(database.db);
+      await site("shop", ORG, { decoAnalytics: { id: "s7", key: "dq_x" } });
+      expect(await issueAnalytics("owner", "shop")).toMatchObject({
+        status: 503,
+        code: "key_pairs_disabled",
+      });
+    });
+
+    it("refuses without a site, and when the id isn't proven", async () => {
+      await site("s7", ORG, null);
+      expect(await issueAnalytics("owner")).toMatchObject({
+        status: 422,
+        code: "site_required",
+      });
+      await sql`DELETE FROM member`.execute(database.db);
+      expect(await issueAnalytics("owner", "s7")).toMatchObject({
+        status: 409,
+        code: "analytics_site_unproven",
+      });
+    });
   });
 });

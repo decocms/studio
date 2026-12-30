@@ -389,6 +389,25 @@ describe("fetchLiveMeta", () => {
     ).toBeNull();
   });
 
+  it("a deployed site that never answers is no answer, and keeps its etag", async () => {
+    const support = unknownRuntime();
+    const headers: unknown[] = [];
+    globalThis.fetch = ((_url: string, init?: RequestInit) => {
+      headers.push(init?.headers);
+      return new Promise((_, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+    }) as unknown as typeof fetch;
+    expect(
+      await fetchLiveMeta(PREVIEW_META, undefined, support, 20),
+    ).toBeNull();
+    // Asking again without the etag would only download the whole schema.
+    expect(await fetchLiveMeta(PREVIEW_META, held, support, 20)).toBe(held);
+    expect(headers).toEqual([{}, { "If-None-Match": held.etag }]);
+    expect(support.size).toBe(0);
+  });
+
   it("an HTML 200 (not a deco site) is no answer", async () => {
     stubFetch(async () => new Response("<!doctype html>", { status: 200 }));
     expect(

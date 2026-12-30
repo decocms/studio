@@ -32,6 +32,7 @@ import {
   type NatsConnection,
 } from "@nats-io/nats-core";
 import { retry } from "@decocms/shared/std";
+import { RUN_STREAM_MAX_AGE_MS } from "./constants";
 import { isTransientJsApiError } from "./transient-js-error";
 import { DECOPILOT_STREAM_NAME } from "./projector-stream-messages";
 import type { StreamBuffer } from "./stream-buffer";
@@ -73,9 +74,9 @@ const publishErrorsCounter = lazyInstrument(() =>
 // encode_ms + published_chunks live in ./stream-metrics so instrumentation is
 // defined once instead of being registered by each buffer instance.
 
-// 30 min — projector-lag SLA: the stream is the sole path to the DB (Phase C),
-// so retention must outlast a projector outage long enough to catch up. Tune later.
-const MAX_AGE_NS = 24 * 60 * 60 * 1_000_000_000; // 24h — outlasts day-long runs
+// The stream is the sole path to the DB (Phase C), so retention must outlast a
+// day-long run and a projector outage long enough to catch up.
+const MAX_AGE_NS = RUN_STREAM_MAX_AGE_MS * 1_000_000;
 // Time-based Nats-Msg-Id dedup window (spec §10.2): a republished chunk within
 // this window is dropped by JetStream, so a producer retry can't double-write
 // the same UI part.

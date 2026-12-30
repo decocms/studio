@@ -15,11 +15,14 @@ type Label = {
   value_id: string;
   value: string;
   source: "manual" | "ingest";
+  by_rule?: boolean;
 };
 
 interface World {
   role: "owner" | "user";
   visibility: "internal" | "external";
+  /** Whether a person set the visibility. */
+  byPerson: boolean;
   labels: Label[];
   /** Every tool call the page made, in order. */
   calls: { tool: string; input: Record<string, unknown> }[];
@@ -43,6 +46,7 @@ const OWN_LABEL: Label = {
 const world = (over: Partial<World> = {}): World => ({
   role: "owner",
   visibility: "internal",
+  byPerson: false,
   labels: [HUB_LABEL, OWN_LABEL],
   calls: [],
   ...over,
@@ -86,6 +90,8 @@ async function serve(page: Page, w: World) {
         started_at: null,
         last_message_at: "2026-12-01T00:00:00.000Z",
         visibility: w.visibility,
+        external_by_rule: false,
+        visibility_by_person: w.byPerson,
         labels: w.labels,
       },
     ],
@@ -122,8 +128,14 @@ async function serve(page: Page, w: World) {
   await tool("CHANNELS_CONVERSATION_LABEL", (input) => {
     if (input.visibility === "internal" || input.visibility === "external") {
       w.visibility = input.visibility;
+      w.byPerson = true;
     }
-    return { visibility: w.visibility, labels: w.labels };
+    return {
+      visibility: w.visibility,
+      external_by_rule: false,
+      visibility_by_person: w.byPerson,
+      labels: w.labels,
+    };
   });
 }
 
@@ -169,6 +181,56 @@ test("visibility changes for a selection too", async ({ mount, page }) => {
   await expect(makeExternal).toBeEnabled();
   await makeExternal.click();
   await expect.poll(() => w.visibility).toBe("external");
+});
+
+for (const [where, press] of [
+  [
+    "the panel",
+    (page: Page) =>
+      page
+        .getByRole("complementary", { name: "Sharing" })
+        .getByRole("radio", { name: "Internal" })
+        .click(),
+  ],
+  [
+    "a selection",
+    (page: Page) => page.getByRole("button", { name: "Make internal" }).click(),
+  ],
+] as const) {
+  test(`internal chosen in ${where} is recorded when it already is`, async ({
+    mount,
+    page,
+  }) => {
+    const w = world();
+    await serve(page, w);
+    await mount(<ChannelSharingHarness />);
+
+    const byDefault = page.getByText("a label rule can share it");
+    await expect(byDefault).toBeVisible();
+    await press(page);
+    await expect(byDefault).toHaveCount(0);
+    expect(labelCalls(w).map((c) => c.input.visibility)).toEqual(["internal"]);
+  });
+}
+
+test("a label a person set that a rule gives too can't be taken off", async ({
+  mount,
+  page,
+}) => {
+  const w = world({ labels: [HUB_LABEL, { ...OWN_LABEL, by_rule: true }] });
+  await serve(page, w);
+  await mount(<ChannelSharingHarness />);
+
+  await expect(page.getByText("tier: trial")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove tier: trial" }),
+  ).toHaveCount(0);
+  // For a selection it counts as kept, not as removed.
+  await page.getByRole("button", { name: "Labels", exact: true }).click();
+  await page.getByRole("option", { name: "trial" }).click();
+  await page.getByRole("button", { name: /Apply/ }).click();
+  await expect(page.getByText(/kept/i)).toBeVisible();
+  expect(labelCalls(w)).toEqual([]);
 });
 
 test("without the permission the control is read-only", async ({

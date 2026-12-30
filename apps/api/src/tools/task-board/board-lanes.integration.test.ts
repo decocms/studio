@@ -65,6 +65,7 @@ describe("board lanes (real Postgres)", () => {
       },
       access: {
         granted: () => true,
+        getRole: () => "owner",
         check: async () => {},
         grant: () => {},
         setToolName: () => {},

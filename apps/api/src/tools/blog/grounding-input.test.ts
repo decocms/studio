@@ -63,6 +63,15 @@ describe("takeEvidence", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  test("the prefix is checked on the key the storage reads", async () => {
+    const { ctx, read } = storage();
+    await takeEvidence(ctx, {
+      report: "",
+      evidenceUri: "studio-storage://blog-grounding/../web-search/x.md",
+    });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   test("a uri in another scheme is not a key at all", async () => {
     const { ctx, read } = storage();
     await takeEvidence(ctx, {

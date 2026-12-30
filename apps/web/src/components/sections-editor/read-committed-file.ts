@@ -2,6 +2,7 @@ import { stripLineNumbers } from "@/components/sandbox/preview/file-explorer/uti
 import { buildSandboxUrl } from "@/sdk/sandbox-url";
 import { throwContentResponseError } from "./content-response-error";
 import { classifyCommittedReadStatus } from "./decofile-read-status";
+import { fetchUnlessStalled } from "./fetch-unless-stalled";
 
 export interface RepoFileParams {
   orgSlug: string;
@@ -93,24 +94,26 @@ export async function readCommittedJson<T>(
  * `/live/_meta` fetch that CORS blocks.
  *
  * 404 = the artifact isn't committed on this branch → `absent` (fall through to
- * production). Other non-ok statuses throw so the caller's query retries.
+ * production). Other non-ok statuses throw so the caller's query retries, and
+ * so does a read that receives nothing for `stallMs`.
  */
-export async function readCommittedMetaViaGit<T>(params: {
-  orgSlug: string;
-  virtualMcpId: string;
-  branch: string;
-}): Promise<CommittedRead<T>> {
+export async function readCommittedMetaViaGit<T>(
+  params: { orgSlug: string; virtualMcpId: string; branch: string },
+  stallMs: number,
+): Promise<CommittedRead<T>> {
   const url = `/api/${params.orgSlug}/decofile/${encodeURIComponent(
     params.virtualMcpId,
   )}/${encodeURIComponent(params.branch)}/meta`;
   // The browser keeps the schema and asks whether it changed.
-  const res = await fetch(url, { cache: "no-cache" });
+  const res = await fetchUnlessStalled(url, { cache: "no-cache" }, stallMs);
   if (res.status === 404) return { kind: "absent" };
   if (!res.ok) {
     return throwContentResponseError(res, "Read committed meta");
   }
+  // Throws when the download breaks off, which says nothing about the file.
+  const text = await res.text();
   try {
-    return { kind: "data", data: (await res.json()) as T };
+    return { kind: "data", data: JSON.parse(text) as T };
   } catch {
     return { kind: "unavailable" };
   }

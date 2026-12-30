@@ -5,6 +5,8 @@
  */
 
 import type { ThreadMetadata } from "@decocms/shared/entities";
+import { sameRepositoryBinding } from "@decocms/shared/repository-binding";
+import type { RepositoryBinding } from "@decocms/shared/sdk/types";
 import { AUTOMATION_THREAD_KEY } from "@/storage/automations";
 import {
   isBoardRunThread,
@@ -45,4 +47,39 @@ export function isUnattendedRun(args: {
   const { thread } = args;
   if (args.runClass || !thread || thread.metadata?.source) return true;
   return isUnattendedThread(thread);
+}
+
+type Repository = Pick<RepositoryBinding, "url" | "repositoryId">;
+
+/**
+ * Whether the run's sandbox is set up for the preview beside the chat:
+ * dependencies installed, dev server running, kept after the turn. It is on an
+ * agent with a repository, except for a built-in automation's run on a card:
+ * nobody watches that one, so it gets a plain checkout and lets the sandbox go
+ * when it ends.
+ *
+ * Pinned to a pull request's branch in that repository, a built-in's run uses
+ * the sandbox of the project's chats on the branch. One created as a plain
+ * checkout never serves them a preview, so the run sets it up as they do.
+ */
+export async function isPreviewWatched(args: {
+  agentRepository: Repository | null | undefined;
+  thread: RunThread | null | undefined;
+  /** Asked only of a card's run, where it decides. */
+  startedByBuiltin: () => Promise<boolean>;
+}): Promise<boolean> {
+  const { agentRepository, thread } = args;
+  if (!agentRepository?.url) return false;
+  if (!isBoardRunThread(thread) || !(await args.startedByBuiltin())) {
+    return true;
+  }
+  const { pinnedRef, repository } = (thread?.metadata ?? {}) as {
+    pinnedRef?: string;
+    repository?: Repository;
+  };
+  return (
+    !!pinnedRef &&
+    !!repository &&
+    sameRepositoryBinding(repository, agentRepository)
+  );
 }

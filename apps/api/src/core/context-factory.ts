@@ -1066,6 +1066,7 @@ async function authenticateRequest(
   impersonatedBy?: string;
   credentialExpiresAt?: Date;
   oauthClientId?: string;
+  boundThreadId?: string;
 }> {
   const authHeader = req.headers.get("Authorization");
 
@@ -1338,6 +1339,29 @@ async function authenticateRequest(
           return { user: undefined };
         }
 
+        // A run's key ends with the run. It can't be deleted then: a harness
+        // kept for the thread's next run still holds the key it started with.
+        const boundThreadId = threadIdFromApiKey(
+          result.key.metadata,
+          orgMetadata?.id,
+        );
+        if (
+          boundThreadId &&
+          orgMetadata?.id &&
+          !(await timings.measure("auth_query_active_run", () =>
+            new SqlThreadStorage(db).hasActiveRun(
+              boundThreadId,
+              orgMetadata.id,
+            ),
+          ))
+        ) {
+          console.warn("[Auth] run key refused: its thread has no active run", {
+            path: new URL(req.url).pathname,
+            threadId: boundThreadId,
+          });
+          return { user: undefined };
+        }
+
         // API keys have permissions stored directly on them
         const permissions = result.key.permissions as Permission | undefined;
 
@@ -1390,6 +1414,7 @@ async function authenticateRequest(
               | Record<string, unknown>
               | undefined,
           },
+          ...(boundThreadId ? { boundThreadId } : {}),
           tokenOrganizationId: orgMetadata?.id,
           organization: orgMetadata
             ? {
@@ -1944,15 +1969,13 @@ export async function createStudioContextFactory(
       ...(authResult.oauthClientId
         ? { oauthClientId: authResult.oauthClientId }
         : {}),
+      ...(authResult.boundThreadId
+        ? { boundThreadId: authResult.boundThreadId }
+        : {}),
     };
 
     if (authResult.apiKey) {
       studioAuth.apiKey = authResult.apiKey;
-      const boundThreadId = threadIdFromApiKey(
-        authResult.apiKey.metadata,
-        authResult.organization?.id,
-      );
-      if (boundThreadId) studioAuth.boundThreadId = boundThreadId;
     }
 
     // Organization from Better Auth (OAuth session or API key metadata)

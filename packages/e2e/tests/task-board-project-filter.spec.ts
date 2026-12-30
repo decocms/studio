@@ -58,12 +58,19 @@ async function seedCard(
   orgSlug: string,
   title: string,
   repo: string | null,
+  virtualMcpId?: string,
+  hierarchy: { isEpic?: boolean; parentId?: string } = {},
 ) {
   const { item } = await callSelfMcpTool<{ item: CreatedItem }>(
     request,
     orgSlug,
     "TASK_BOARD_ITEM_CREATE",
-    repo ? { title, repo } : { title },
+    {
+      title,
+      ...(repo && { repo }),
+      ...(virtualMcpId && { virtualMcpId }),
+      ...hierarchy,
+    },
   );
   return item;
 }
@@ -96,7 +103,12 @@ const option = (page: Page, label: string) =>
     .getByText(label, { exact: true });
 
 async function openProjectFilter(page: Page) {
-  await chip(page, "Filter").click();
+  // The button's whole name: with a chip on, "Remove Project filter" and "Add
+  // another filter" stand beside it.
+  await page
+    .getByTestId("main-panel")
+    .getByRole("button", { name: "Filter", exact: true })
+    .click();
   await page.getByRole("option", { name: "Project", exact: true }).hover();
 }
 
@@ -154,6 +166,129 @@ test.describe("task board project filter", () => {
     expect(new URL(page.url()).searchParams.get("virtualmcpid")).toBeNull();
     /** The chip reads the PROJECT, not the repository it pins. */
     await expect(chip(page, "Marketing Site")).toBeVisible();
+  });
+
+  test("a second project beside the board's own reads the two as one", async ({
+    authedPage,
+  }) => {
+    const { page, orgSlug } = authedPage;
+    const request = page.context().request;
+    const { mono, solo } = repoNames(orgSlug);
+
+    const { item: store } = await seedProject(
+      request,
+      orgSlug,
+      "Storefront",
+      mono,
+    );
+    const { item: checkout } = await seedProject(
+      request,
+      orgSlug,
+      "Checkout",
+      mono,
+    );
+    await seedProject(request, orgSlug, "Marketing Site", solo);
+    await seedCard(request, orgSlug, "Store work", mono, store.id);
+    await seedCard(request, orgSlug, "Checkout work", mono, checkout.id);
+    await seedCard(request, orgSlug, "Site work", solo);
+
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`/${orgSlug}/projects/${store.id}/tasks`);
+    await expect(card(page, "Store work")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Checkout work")).toBeHidden();
+
+    await openProjectFilter(page);
+    await option(page, "Checkout").click();
+
+    await expect(card(page, "Checkout work")).toBeVisible();
+    await expect(card(page, "Store work")).toBeVisible();
+    await expect(card(page, "Site work")).toBeHidden();
+    await expect
+      .poll(() => {
+        const { pathname, searchParams } = new URL(page.url());
+        return [pathname, searchParams.get("repo")];
+      })
+      .toEqual([`/${orgSlug}/tasks`, `${store.id},${checkout.id}`]);
+
+    /** The address is the view: opening it again shows the same two. */
+    await page.reload();
+    await expect(chip(page, "2 projects")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Checkout work")).toBeVisible();
+    await expect(card(page, "Store work")).toBeVisible();
+    await expect(card(page, "Site work")).toBeHidden();
+  });
+
+  test("the Epics tab follows the project, and no other filter", async ({
+    authedPage,
+  }) => {
+    const { page, orgSlug } = authedPage;
+    const request = page.context().request;
+    const { mono } = repoNames(orgSlug);
+    const epic = { isEpic: true };
+
+    const { item: store } = await seedProject(
+      request,
+      orgSlug,
+      "Storefront",
+      mono,
+    );
+    const { item: checkout } = await seedProject(
+      request,
+      orgSlug,
+      "Checkout",
+      mono,
+    );
+    await seedCard(request, orgSlug, "Store epic", mono, store.id, epic);
+    const { id: parentId } = await seedCard(
+      request,
+      orgSlug,
+      "Checkout epic",
+      mono,
+      checkout.id,
+      epic,
+    );
+    await seedCard(request, orgSlug, "Loose epic", null, undefined, epic);
+    /** A Storefront card under Checkout's epic does not bring the epic along. */
+    await seedCard(request, orgSlug, "Store work", mono, store.id, {
+      parentId,
+    });
+
+    /** Nothing is urgent, which empties the lanes but not this tab: it has no
+     *  priority filter, so it shows no chip for one either. */
+    await openBoard(page, orgSlug, "?view=epics&priority=urgent");
+    await expect(card(page, "Loose epic")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Store epic")).toBeVisible();
+    await expect(card(page, "Checkout epic")).toBeVisible();
+    await expect(chip(page, "Remove Priority filter")).toHaveCount(0);
+
+    /** The picker counts epics here: Storefront has one, and a card besides. */
+    await openProjectFilter(page);
+    await expect(option(page, "1 epic")).toHaveCount(3);
+    await option(page, "Storefront").click();
+    await expect(card(page, "Store epic")).toBeVisible();
+    await expect(card(page, "Checkout epic")).toBeHidden();
+    await expect(card(page, "Loose epic")).toBeHidden();
+
+    await option(page, "Checkout").click();
+    await expect(card(page, "Checkout epic")).toBeVisible();
+    await expect(card(page, "Store epic")).toBeVisible();
+    await expect(card(page, "Loose epic")).toBeHidden();
+
+    /** The address keeps the two projects, and the board's own filter. */
+    await page.reload();
+    await expect(chip(page, "2 projects")).toBeVisible({ timeout: 30_000 });
+    expect(new URL(page.url()).searchParams.get("priority")).toBe("urgent");
+
+    /** A new epic is filed under the first project picked, as a card is. */
+    await page
+      .getByTestId("main-panel")
+      .getByRole("button", { name: "New epic" })
+      .click();
+    await expect(page).toHaveURL(/\/tasks\/[^/?]+/);
+    await page.goto(`/${orgSlug}/projects/${store.id}/tasks?view=epics`);
+    await expect(card(page, "Untitled epic")).toBeVisible({ timeout: 30_000 });
+    await expect(card(page, "Store epic")).toBeVisible();
+    await expect(card(page, "Checkout epic")).toBeHidden();
   });
 
   test("the no-project bucket holds exactly the cards nothing claims", async ({
