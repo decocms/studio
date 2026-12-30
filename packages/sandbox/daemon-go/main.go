@@ -1295,10 +1295,13 @@ func main() {
 	}
 	// Default off: it holds back every dispatch that lands mid-clone.
 	waitForCheckout := os.Getenv("DISPATCH_WAIT_FOR_CHECKOUT") == "1"
+	// Default off: it ends a quiet run whose sandbox cannot reach the model.
+	offlineCheck := os.Getenv("DISPATCH_OFFLINE_CHECK") == "1"
 	d.dispatchDeps = dispatch.Deps{
 		DaemonToken:      d.getToken,
 		AppRoot:          appRoot,
 		HarnessRunnerCmd: dispatch.ParseRunnerCmd(os.Getenv("HARNESS_RUNNER_CMD")),
+		OfflineCheck:     offlineCheck,
 		// The tenant env Studio pushed on the config channel — the harness's model
 		// credential lives there, and it reaches the harness as its spawn
 		// environment, so it dies with the run.

@@ -15,6 +15,9 @@ export const RUN_STATUS_STAGE_ORDER = [
   // monotonic.
   "starting-sandbox",
   "choosing-next-steps",
+  // Mid-run too: the sandbox lost its network, or stopped answering, and the
+  // run waits for it.
+  "sandbox-offline",
   // Last on purpose: the harness retries a provider rejection only before the
   // turn produces content, so this always supersedes the stage it interrupts.
   "retrying-provider",
@@ -74,6 +77,10 @@ const RUN_STATUS_I18N_KEYS: Record<
   "choosing-next-steps": {
     label: "chat.runStatus.choosingNextStepsLabel",
     detail: "chat.runStatus.choosingNextStepsDetail",
+  },
+  "sandbox-offline": {
+    label: "chat.runStatus.sandboxOfflineLabel",
+    detail: "chat.runStatus.sandboxOfflineDetail",
   },
   "retrying-provider": {
     label: "chat.runStatus.retryingProviderLabel",

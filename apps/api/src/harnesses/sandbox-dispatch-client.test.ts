@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { UIMessageChunk } from "ai";
+import type { EnsureOptions } from "@decocms/sandbox/provider";
 import { harnessRunResultSchema } from "@decocms/sandbox/dispatch/schemas";
 import { getDecopilotId, WellKnownOrgMCPId } from "@decocms/shared/sdk";
 import { connectionGrantsFor } from "./org-mcp-grants";
@@ -29,6 +30,8 @@ import {
   RunDetachedError,
   RunSupersededError,
   SandboxUnreachableError,
+  reattachBackoffMs,
+  streamSilence,
 } from "./sandbox-dispatch-client";
 import { runAccessFor } from "./run-access";
 import {
@@ -1738,6 +1741,18 @@ describe("errorForTerminal", () => {
     expect(errorForTerminal("detached", "")).toBeInstanceOf(RunDetachedError);
   });
 
+  // The daemon's own check found no outbound network: a restart keeps the
+  // same network, so the continuation replaces the sandbox.
+  test("a sandbox that lost its network is continued on a replacement, with its reason", () => {
+    const reason =
+      "[SANDBOX_UNREACHABLE] the sandbox lost its internet access: api.example.test:443 did not answer for 60s";
+    const err = errorForTerminal("sandbox_offline", reason);
+    expect(err).toBeInstanceOf(SandboxUnreachableError);
+    expect((err as SandboxUnreachableError).recoverWith).toBe("replace");
+    expect((err as SandboxUnreachableError).streamLost).toBe(false);
+    expect(err.message).toBe(reason);
+  });
+
   test("a real terminal fails the run", () => {
     for (const code of ["cancelled", "harness_crashed", "bad_input"]) {
       const err = errorForTerminal(code, "why");
@@ -2131,5 +2146,299 @@ describe("sandboxContextInstruction", () => {
         sandboxContextInstruction({ warmPoolAdopted: false, ...args }),
       ).toBe(sandboxStateInstruction(false, args.workspace));
     }
+  });
+});
+
+describe("a sandbox that goes silent, by the keepalive its daemon advertises", () => {
+  test("2s keepalives: silent after 6s, and the run gives up a minute after the last byte", () => {
+    const headers = new Headers({ "x-sandbox-keepalive-ms": "2000" });
+    expect(streamSilence(headers)).toEqual({
+      silenceMs: 6_000,
+      giveUpAfterMs: 60_000,
+    });
+  });
+
+  test("re-attaches back off: at once, then 2s, 4s, 8s, 16s, and 16s from there", () => {
+    expect([0, 1, 2, 3, 4, 5, 6].map(reattachBackoffMs)).toEqual([
+      0, 2_000, 4_000, 8_000, 16_000, 16_000, 16_000,
+    ]);
+  });
+
+  test("a daemon that advertises nothing, or nonsense, keeps the 90s and the continuation", () => {
+    for (const value of [null, "", "abc", "0", "-2000", "1.5"]) {
+      const headers = new Headers();
+      if (value !== null) headers.set("x-sandbox-keepalive-ms", value);
+      expect(streamSilence(headers)).toEqual({ silenceMs: 90_000 });
+    }
+  });
+
+  /** A body that sends one keepalive, then nothing ever again. */
+  const stalled = () =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("\n"));
+      },
+    });
+
+  test("a stalled stream from a fast daemon is called silent, with when to give up", async () => {
+    const startedAt = Date.now();
+    let error: unknown;
+    try {
+      for await (const _ of ndjsonLines(stalled(), undefined, {
+        silenceMs: 30,
+        giveUpAfterMs: 50,
+      }))
+        void _;
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(SandboxUnreachableError);
+    const lost = error as SandboxUnreachableError;
+    expect(lost.giveUpBy).toBeGreaterThanOrEqual(startedAt + 50);
+    expect(lost.giveUpBy).toBeLessThan(startedAt + 1_000);
+  });
+
+  test("an old daemon's stalled stream is not called silent on the short timeout", async () => {
+    let close = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("\n"));
+        close = () => controller.close();
+      },
+    });
+    const reading = (async () => {
+      for await (const _ of ndjsonLines(
+        body,
+        undefined,
+        streamSilence(new Headers()),
+      ))
+        void _;
+      return "ended";
+    })().catch(() => "failed");
+    const outcome = await Promise.race([
+      reading,
+      new Promise((resolve) => setTimeout(() => resolve("waiting"), 200)),
+    ]);
+    expect(outcome).toBe("waiting");
+    close();
+    expect(await reading).toBe("ended");
+  });
+
+  const silentFast = (giveUpBy: number) =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 6s (3 keepalives missed)",
+      undefined,
+      { silentSince: giveUpBy - 10_000, giveUpBy },
+    );
+
+  test("past the deadline the sandbox is restarted and the turn continues there", async () => {
+    const startedAt = Date.now();
+    const giveUpBy = startedAt + 100;
+    let attempts = 0;
+    let cancelled = 0;
+    let gaveUp: AbortSignal | undefined;
+    let continued: EnsureOptions["recover"];
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => true,
+        cancelRun: async () => {
+          cancelled++;
+        },
+        dispatchOnce: (_resume, _revalidate, recover, reattach, attempt) => {
+          attempts++;
+          if (attempts === 1) {
+            return dispatch([chunk("start")], silentFast(giveUpBy))();
+          }
+          if (reattach) {
+            gaveUp = attempt.signal;
+            // The re-attach never gets a byte back.
+            return (async function* () {
+              await new Promise((resolve) => setTimeout(resolve, 2_000));
+              yield* dispatch([], new Error("not reached in time"))();
+            })();
+          }
+          continued = recover;
+          return dispatch([
+            chunk("start"),
+            chunk("text-delta"),
+            chunk("finish"),
+          ])();
+        },
+      }),
+    );
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(attempts).toBe(3);
+    expect(gaveUp?.aborted).toBe(true);
+    expect(continued?.step).toBe("restart");
+    // The continuation's takeover leaves one writer; a tombstone would refuse it.
+    expect(cancelled).toBe(0);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "finish",
+    ]);
+  });
+
+  test("a daemon that does not answer the detach goes to the continuation", async () => {
+    const recovers: EnsureOptions["recover"][] = [];
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: () => new Promise(() => {}),
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch([chunk("start")], silentFast(Date.now() + 50))()
+            : dispatch([chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers.map((r) => r?.step)).toEqual([undefined, "restart"]);
+    expect(chunks.map((c) => c.type)).toEqual(["start", "finish"]);
+  });
+
+  test("a continuation that cannot reach any sandbox fails clearly and stops the run", async () => {
+    let attempts = 0;
+    let cancelled = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      releaseLostStream: async () => false,
+      cancelRun: async () => {
+        cancelled++;
+      },
+      dispatchOnce: () => {
+        attempts++;
+        return attempts === 1
+          ? dispatch([chunk("start")], silentFast(Date.now() + 50))()
+          : dispatch(
+              [],
+              new SandboxUnreachableError(
+                "could not reach the sandbox daemon: connect timeout",
+              ),
+            )();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow(
+      "[SANDBOX_UNREACHABLE] could not reach the sandbox daemon",
+    );
+    expect(attempts).toBe(3);
+    expect(cancelled).toBe(1);
+  });
+
+  // The daemon's own check found no outbound network and ended the run.
+  test("a sandbox without network is replaced, not restarted, and the turn continues", async () => {
+    const recovers: EnsureOptions["recover"][] = [];
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => true,
+        dispatchOnce: (_resume, _revalidate, recover) => {
+          recovers.push(recover);
+          return recovers.length === 1
+            ? dispatch(
+                [chunk("start"), chunk("text-delta")],
+                errorForTerminal(
+                  "sandbox_offline",
+                  "[SANDBOX_UNREACHABLE] the sandbox lost its internet access: api.example.test:443 did not answer for 60s",
+                ),
+              )()
+            : dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(recovers.map((r) => r?.step)).toEqual([undefined, "replace"]);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "text-delta",
+      "finish",
+    ]);
+  });
+
+  // A network blip: the daemon cannot be reached for a moment, then can. The
+  // run stays on the same sandbox, uncommitted work and all.
+  test("a daemon that answers a later detach gets the run back on the same sandbox", async () => {
+    let detaches = 0;
+    let attempts = 0;
+    let cancelled = 0;
+    const startedAt = Date.now();
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => ++detaches > 1,
+        cancelRun: async () => {
+          cancelled++;
+        },
+        dispatchOnce: (_resume, _revalidate, recover, reattach) => {
+          attempts++;
+          if (attempts === 1) {
+            return dispatch(
+              [chunk("start")],
+              silentFast(Date.now() + 10_000),
+            )();
+          }
+          expect(reattach).toBe(true);
+          expect(recover).toBeUndefined();
+          return dispatch([chunk("text-delta"), chunk("finish")])();
+        },
+      }),
+    );
+    expect(detaches).toBe(2);
+    // The second detach waited out the first backoff step.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_900);
+    expect(cancelled).toBe(0);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "finish",
+    ]);
+  });
+
+  // A stream that stalled in the proxy path while the run kept going.
+  test("a re-attach that hears from the daemon in time carries on with the run", async () => {
+    let attempts = 0;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => true,
+        dispatchOnce: (_resume, _revalidate, _recover, reattach, attempt) => {
+          attempts++;
+          if (attempts === 1) {
+            return dispatch(
+              [chunk("start"), chunk("text-delta")],
+              silentFast(Date.now() + 100),
+            )();
+          }
+          expect(reattach).toBe(true);
+          return (async function* () {
+            attempt.onRead();
+            // Quiet past the deadline: the keepalive already proved it alive.
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            yield chunk("text-delta");
+            yield chunk("finish");
+          })();
+        },
+      }),
+    );
+    expect(attempts).toBe(2);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "text-delta",
+      "finish",
+    ]);
   });
 });

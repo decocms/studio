@@ -15,6 +15,10 @@ const RUN_STATUS_STAGES = [
   "preparing-tools",
   "starting-assistant",
   "analyzing-scope",
+  // Sandbox-hosted only, mid-run too: the sandbox lost its network, or stopped
+  // answering, and the run is waiting for it. The daemon emits it as well
+  // (`offlineStatusFrame` in daemon-go).
+  "sandbox-offline",
   // Emitted by the in-sandbox harness runner, not from here.
   "retrying-provider",
 ] as const;
