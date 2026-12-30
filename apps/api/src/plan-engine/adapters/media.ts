@@ -4,6 +4,7 @@
  */
 
 import type { BoundObjectStorage } from "@/object-storage/bound-object-storage";
+import { sanitizeKey } from "@/object-storage/key-utils";
 import { isMissingObject } from "@/file-storage/org-fs";
 import type { MediaStore } from "../ports.ts";
 
@@ -18,12 +19,18 @@ const VIEW_BUCKET_SECONDS = 10 * 60;
 /** An image the engine saved: `ux/…` with an image extension (`MediaStore.put` paths). */
 const MEDIA_PATH = /^ux\/[^\s?#\\]+\.(?:jpe?g|png|webp)$/;
 
+/** The prefix is checked on the key the storage reads, which is the decoded one. */
 function mediaKey(path: string): string {
   const clean = path.replace(/^\/+/, "");
-  if (!clean || clean.split("/").some((s) => s === ".." || s === "")) {
+  const key = `${PREFIX}/${clean}`;
+  if (
+    !clean ||
+    clean.split("/").some((s) => s === ".." || s === "") ||
+    !sanitizeKey(key).startsWith(`${PREFIX}/`)
+  ) {
     throw new Error(`invalid media path: ${path}`);
   }
-  return `${PREFIX}/${clean}`;
+  return key;
 }
 
 /** `storage` is the run's org-bound storage: the org id is already in every key. */
