@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
+import type { StudioContext } from "../../core/studio-context";
 import { GLOBAL_SEARCH } from "./global-search";
 import {
   buildThreadTestContext,
@@ -144,6 +145,71 @@ describe("GLOBAL_SEARCH", () => {
       "conn_linear",
       "conn_stripe",
     ]);
+  });
+
+  it("leaves out the cards and chats of the projects a role hides", async () => {
+    const { ctx, orgId, userId } = env;
+    const { taskBoard, threads, virtualMcps } = ctx.storage;
+    for (const id of ["vir_search_open", "vir_search_hidden"]) {
+      await virtualMcps.create(
+        orgId,
+        userId,
+        { title: id, connections: [], status: "active", pinned: false },
+        { id },
+      );
+      await threads.create({
+        id: `thrd_${id}`,
+        title: "Zebra chat",
+        created_by: userId,
+        virtual_mcp_id: id,
+      });
+      await taskBoard.create({
+        organizationId: orgId,
+        title: `Zebra stamped ${id}`,
+        virtualMcpId: id,
+        by: userId,
+      });
+      const linked = await taskBoard.create({
+        organizationId: orgId,
+        title: `Zebra linked ${id}`,
+        by: userId,
+      });
+      await taskBoard.linkThread(linked.id, `thrd_${id}`, orgId);
+    }
+    const limited = {
+      ...ctx,
+      auth: {
+        ...ctx.auth,
+        permissions: { projects: ["vir_search_open"] },
+        permissionsOrganizationId: orgId,
+      },
+      access: { check: async () => {}, getRole: () => "limited" },
+    } as unknown as StudioContext;
+    const search = async (as: StudioContext) => {
+      const { items, totalCount } = GLOBAL_SEARCH.outputSchema.parse(
+        await GLOBAL_SEARCH.handler({ query: "zebra" }, as),
+      );
+      return {
+        totalCount,
+        found: items
+          .map((item) => (item.type === "thread" ? item.id : item.title))
+          .sort(),
+      };
+    };
+
+    const visible = [
+      "Zebra linked vir_search_open",
+      "Zebra stamped vir_search_open",
+      "thrd_vir_search_open",
+    ];
+    expect(await search(limited)).toEqual({ totalCount: 3, found: visible });
+    expect(await search(ctx)).toEqual({
+      totalCount: 6,
+      found: [
+        ...visible,
+        ...visible.map((name) => name.replace("open", "hidden")),
+      ].sort(),
+    });
   });
 
   it("returns no items when `types` is an empty array", async () => {

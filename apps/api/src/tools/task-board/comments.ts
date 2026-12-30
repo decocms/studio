@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { isCardHidden, isCommentHidden } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { StudioContext } from "@/core/studio-context";
 import { orgRelativePath } from "@decocms/shared/organization/home-mount";
@@ -81,9 +82,13 @@ export const TASK_BOARD_COMMENT_LIST = defineTool({
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
+    const organizationId = requireOrg(ctx);
+    if (await isCardHidden(ctx, input.taskBoardItemId, organizationId)) {
+      return { comments: [] };
+    }
     const comments = await ctx.storage.taskBoard.listComments(
       input.taskBoardItemId,
-      requireOrg(ctx),
+      organizationId,
     );
     // A run's endpoint is sandbox-hosted (thread-mcp.ts): there an upload's `/api/…` URL can't be fetched, its mounted path can.
     const orgSlug = ctx.organization?.slug;
@@ -169,6 +174,9 @@ export const TASK_BOARD_COMMENT_CREATE = defineTool({
     requireAuth(ctx);
     await ctx.access.check();
     const organizationId = requireOrg(ctx);
+    if (await isCardHidden(ctx, input.taskBoardItemId, organizationId)) {
+      throw new Error("Task board item not found");
+    }
     // A comment from a task run is the Super Agent's, not the user's whose
     // credential the run acts under (the assigner) — see authorId below. The
     // store also carries the run's thread id, which is what turns the agent's
@@ -293,13 +301,15 @@ export const TASK_BOARD_COMMENT_UPDATE = defineTool({
       input.body !== undefined && taskRun?.threadId && orgSlug
         ? bodyFromRun(input.body, taskRun.threadId, orgSlug)
         : input.body;
-    const comment = await ctx.storage.taskBoard.updateComment({
-      id: input.id,
-      organizationId,
-      callerId: getUserId(ctx)!,
-      body,
-      resolved: input.resolved,
-    });
+    const comment = (await isCommentHidden(ctx, input.id, organizationId))
+      ? null
+      : await ctx.storage.taskBoard.updateComment({
+          id: input.id,
+          organizationId,
+          callerId: getUserId(ctx)!,
+          body,
+          resolved: input.resolved,
+        });
     if (!comment) {
       throw new Error(
         "Comment not found, or you can only edit your own comments",
@@ -339,11 +349,14 @@ export const TASK_BOARD_COMMENT_DELETE = defineTool({
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check();
-    const deleted = await ctx.storage.taskBoard.deleteComment(
-      input.id,
-      requireOrg(ctx),
-      getUserId(ctx)!,
-    );
+    const organizationId = requireOrg(ctx);
+    const deleted =
+      !(await isCommentHidden(ctx, input.id, organizationId)) &&
+      (await ctx.storage.taskBoard.deleteComment(
+        input.id,
+        organizationId,
+        getUserId(ctx)!,
+      ));
     return { success: deleted };
   },
 });

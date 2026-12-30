@@ -125,3 +125,22 @@ export function channelMediaDir(
     ? `channels/media/${channel}/${conversation}/${message}`
     : null;
 }
+
+/**
+ * The folder of one message's files copied into an organization its channel
+ * is shared with (`shared-media.ts`), or null. Under that organization's own
+ * connection, whose id Studio made, so nothing the source organization or a
+ * sender names can reach another folder; and apart from `channels/media`,
+ * where the organization's own sources write and remove.
+ */
+export function sharedMediaDir(
+  connectionId: string,
+  conversationId: string,
+  messageId: string,
+): string | null {
+  const conversation = channelPathSegment(conversationId);
+  const message = channelPathSegment(messageId);
+  return conversation && message
+    ? `channels/shared/${connectionId}/${conversation}/${message}`
+    : null;
+}

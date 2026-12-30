@@ -9,6 +9,10 @@ FROM alpine:3.20 AS bundle
 WORKDIR /src
 COPY decocms.tgz /tmp/decocms.tgz
 RUN tar -xzf /tmp/decocms.tgz -C /src
+# npm pack gives every file of every release the same date, and nginx makes a
+# file's ETag from its date and size. These keep their names from release to
+# release, so the ETag has to tell them apart.
+RUN find /src/package/dist/client/studio-modules -type f -exec touch {} +
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 

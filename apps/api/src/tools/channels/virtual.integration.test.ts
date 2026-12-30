@@ -1888,10 +1888,16 @@ describe("a channel added with a share key", () => {
     }
   });
 
-  it("deleting it removes the stored key and nothing on the other side", async () => {
+  it("deleting it removes the stored key, the files copied here for it, and nothing on the other side", async () => {
+    const home = orgFsOf(RECEIVER);
+    const copies = `channels/shared/${whatsapp}`;
+    await home.write("home", `${copies}/client~40g.us/m-1/a.jpg`, "a photo", {
+      actor: RECEIVER_USER,
+    });
     expect(await receive(CHANNELS_CONNECTION_DELETE, { id: whatsapp })).toEqual(
       { deleted: true },
     );
+    expect(await home.entryKinds("home", [copies])).toEqual(new Map());
     expect(
       (await channels.listVirtualConnections(RECEIVER)).map((c) => c.id),
     ).not.toContain(whatsapp);

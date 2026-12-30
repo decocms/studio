@@ -30,11 +30,16 @@ import {
   createAutomationsStorage,
 } from "../storage/automations";
 import { ChannelSegmentsStorage } from "../storage/channel-segments";
-import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
+import {
+  ChannelEventSchema,
+  ChannelsStorage,
+  type InsertedMessage,
+} from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
 import { MESSAGE_EVENT_TYPES } from "../tools/channels/trigger-events";
 import { ensureDexAutomation } from "./builtin";
+import { FILE_WAIT_MS } from "./channel-files";
 import { findDexCatchAll, setDexOverrides } from "./dex-channels";
 import {
   type ChannelMessageDeps,
@@ -680,6 +685,59 @@ describe("conversation triggers (real Postgres)", () => {
     // No segment, no turn.
     expect(await placedFor(off.id)).toEqual([]);
     expect(pumps).toEqual([]);
+  });
+
+  it("a plain run knows the message it answers, and how long to wait, when that has files or replies to one that may", async () => {
+    const connection = await connect();
+    await onMessage(connection.id, { conversation: false });
+    const base = Date.now();
+    const said = (id: string, extra: Record<string, unknown> = {}) =>
+      ChannelEventSchema.parse({
+        type: "message.upsert",
+        message: {
+          id,
+          conversation_id: "group-1",
+          ts: new Date(base + Number(id.at(-1))).toISOString(),
+          author_id: "u-1",
+          addressed: true,
+          ...extra,
+        },
+      });
+    const { inserted: stored } = await channels.ingest(ORG, connection.id, [
+      said("m-1", { text: "hi", attachments: [] }),
+      said("m-2", { text: "this one", reply_to: "m-1" }),
+      said("m-3", { attachments: [{ name: "photo.jpg" }] }),
+      // Its source put the file here itself, and says so.
+      said("m-4", {
+        attachments: [{ name: "photo.jpg" }],
+        derived_text: "[Photo saved at /app/org/home/inbox/m-4.jpg]",
+      }),
+    ]);
+    await dispatch(stored, base + 10);
+    const at = { connectionId: connection.id, conversationId: "group-1" };
+    expect(fires.size).toBe(4);
+    const [first, reply, photo, saved] = [...fires.values()].map(
+      (fire) => fire.channelMessage,
+    );
+    expect(first).toBeUndefined();
+    expect(saved).toBeUndefined();
+    expect(reply).toMatchObject({
+      ...at,
+      id: "m-2",
+      replyTo: "m-1",
+      hasFiles: false,
+    });
+    expect(photo).toMatchObject({
+      ...at,
+      id: "m-3",
+      replyTo: null,
+      hasFiles: true,
+    });
+    for (const message of [reply, photo]) {
+      const wait = (message?.filesUntil ?? 0) - base;
+      expect(wait).toBeGreaterThanOrEqual(FILE_WAIT_MS);
+      expect(wait).toBeLessThan(FILE_WAIT_MS + 30_000);
+    }
   });
 
   it("a plain run holds the filters: old, unaddressed, before the trigger, another connection's", async () => {

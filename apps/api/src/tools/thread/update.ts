@@ -30,6 +30,7 @@ import { getAgentSandboxProvider } from "../../sandbox/lifecycle";
 import { agentSandboxEnabled, getSettings } from "../../settings";
 import { readSandboxMap, resolveVm } from "../sandbox/sandbox-map";
 import { threadIdFromBranch } from "../sandbox/thread-repo";
+import { clearThreadSessionDraft } from "../../sandbox/coding-session-draft-hooks";
 
 /**
  * Bring shutdown of an archived chat's own sandboxes forward. Not a delete: an
@@ -193,6 +194,8 @@ export const COLLECTION_THREADS_UPDATE = defineTool({
 
     if (data.hidden === true && !existing.hidden && agentSandboxEnabled()) {
       await releaseThreadSandboxes(ctx, existing);
+      // Not awaited: an archive does not wait on the editor.
+      void clearThreadSessionDraft(ctx, existing);
     }
 
     // Fire chat_archived / chat_unarchived when the hidden flag flips. Only

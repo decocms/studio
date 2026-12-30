@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { TASK_RUN_INSTRUCTIONS_KEY } from "@/harnesses/claude-code-env";
 import { AUTOMATION_THREAD_KEY } from "@/storage/automations";
-import { isUnattendedRun, isUnattendedThread } from "./unattended-run";
+import {
+  isPreviewWatched,
+  isUnattendedRun,
+  isUnattendedThread,
+  type RunThread,
+} from "./unattended-run";
 
 const chat = { title: "Fix the header", created_by: "user_1", metadata: {} };
 const base = { runClass: undefined, thread: chat };
@@ -78,5 +83,45 @@ describe("isUnattendedThread", () => {
     expect(isUnattendedThread({ ...chat, metadata: { source: "other" } })).toBe(
       false,
     );
+  });
+});
+
+describe("isPreviewWatched", () => {
+  const web = { url: "https://github.com/acme/web" };
+  const watched = (
+    thread: RunThread,
+    startedByBuiltin: boolean,
+    agentRepository: typeof web | null = web,
+  ) =>
+    isPreviewWatched({
+      agentRepository,
+      thread,
+      startedByBuiltin: async () => startedByBuiltin,
+    });
+  const cardRun = (metadata: Record<string, unknown> = {}) => ({
+    ...chat,
+    metadata: {
+      [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card.",
+      repository: web,
+      ...metadata,
+    },
+  });
+
+  test("a chat is, when its agent has a repository", async () => {
+    expect(await watched(chat, true)).toBe(true);
+    expect(await watched(chat, true, null)).toBe(false);
+  });
+
+  test("a card's run is not when a built-in started it", async () => {
+    expect(await watched(cardRun(), true)).toBe(false);
+    expect(await watched(cardRun(), false)).toBe(true);
+    expect(await watched(cardRun(), false, null)).toBe(false);
+  });
+
+  test("a built-in's run on a pull request's branch is, in the agent's repository", async () => {
+    const pinned = (url: string) =>
+      watched(cardRun({ pinnedRef: "fix/header", repository: { url } }), true);
+    expect(await pinned("https://github.com/acme/web.git")).toBe(true);
+    expect(await pinned("https://github.com/acme/other")).toBe(false);
   });
 });

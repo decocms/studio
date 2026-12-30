@@ -30,9 +30,11 @@ function cap<K, V>(map: Map<K, V> | Set<K>, max: number): void {
  * - A wiring (session × origin) runs once. A failure other than `forbidden`
  *   or `unsupported` is retried a few times with the shared backoff, unless
  *   `permanent`.
- * - Once any wiring of a session succeeds, the session's draft stays wired
+ * - Once any wiring of a session succeeds, the session's draft stays named
  *   whatever the sandbox does next (a restart, a reconnect), until
- *   {@link release} or another session.
+ *   {@link release} or another session. When the sandbox serves again after
+ *   it stopped (a reap, a crash), the wiring runs again (`observeServing`):
+ *   the draft's address may have been cleared meanwhile.
  * - A refusal (`forbidden`, or `unsupported`: an editor that rejects
  *   `trustHost`) is remembered per thread and never retried: the person is
  *   told once per thread, not once per sandbox handle.
@@ -52,6 +54,7 @@ export function createCodingSessionDraftStore({
   const wiredDrafts = new Map<string, string>();
   const released = new Set<string>();
   const refusedThreads = new Set<string>();
+  const serving = new Map<string, boolean>();
   const listeners = new Set<() => void>();
 
   const notify = () => {
@@ -126,6 +129,24 @@ export function createCodingSessionDraftStore({
           notify();
         });
       });
+    },
+    /**
+     * Whether the session's own sandbox serves, every render. Coming back
+     * (stopped, crashed or reaped, then `running` again, even on the same
+     * origin) forgets the session's finished wirings, so the next claim wires
+     * again. A wiring still running is kept.
+     */
+    observeServing(sessionKey: string, isServing: boolean): void {
+      const was = serving.get(sessionKey);
+      serving.delete(sessionKey);
+      serving.set(sessionKey, isServing);
+      cap(serving, maxEntries);
+      if (was !== false || !isServing) return;
+      for (const [key, outcome] of [...wirings]) {
+        if (outcome !== null && key.startsWith(`${sessionKey}::`)) {
+          wirings.delete(key);
+        }
+      }
     },
     /**
      * The session's sandbox is gone: runs `run` (clearing the draft's preview)

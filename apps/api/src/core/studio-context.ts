@@ -539,6 +539,10 @@ export interface StudioContext {
   // Organization scope (from Better Auth organization plugin)
   organization?: OrganizationScope;
 
+  // The only projects this request may reach, when its address names some
+  // (`/api/:org/mcp/board/<id>,<id>`). See core/project-scope.ts.
+  addressedProjects?: readonly string[];
+
   // Storage interfaces (database-agnostic)
   storage: StudioStorage;
 
