@@ -217,7 +217,7 @@ export const automations = {
   "automations.columnTransitionDialog.fromColumns": "Specific columns",
   "automations.columnTransitionDialog.columnsPlaceholder": "Pick columns",
   "automations.columnTransitionDialog.help":
-    "It runs on a card nobody owns, or one the agent already owns, once it has stayed in the column for 20 seconds; a card a person owns is left alone. Where it came from is the column it last stayed in, not one it was dragged through.",
+    "It runs on a card nobody owns, or one the agent already owns, once it has stayed in the column for 20 seconds; a card a person owns and an epic are left alone. Where it came from is the column it last stayed in, not one it was dragged through.",
   "automations.columnTransitionDialog.cancel": "Cancel",
   "automations.columnTransitionDialog.add": "Add starter",
   "automations.jiraTransitionDialog.status": "Status",

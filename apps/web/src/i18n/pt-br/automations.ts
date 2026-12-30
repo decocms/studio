@@ -231,7 +231,7 @@ export const automations = {
   "automations.columnTransitionDialog.fromColumns": "Colunas específicas",
   "automations.columnTransitionDialog.columnsPlaceholder": "Escolha as colunas",
   "automations.columnTransitionDialog.help":
-    "Roda num card sem dono, ou que já é do agente, depois que ele fica 20 segundos na coluna; um card de uma pessoa fica de fora. A origem é a última coluna onde ele ficou, não uma pela qual só foi arrastado.",
+    "Roda num card sem dono, ou que já é do agente, depois que ele fica 20 segundos na coluna; um card de uma pessoa e um épico ficam de fora. A origem é a última coluna onde ele ficou, não uma pela qual só foi arrastado.",
   "automations.columnTransitionDialog.cancel": "Cancelar",
   "automations.columnTransitionDialog.add": "Adicionar gatilho",
   "automations.jiraTransitionDialog.status": "Status",

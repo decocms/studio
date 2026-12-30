@@ -1315,6 +1315,10 @@ export class TaskBoardStorage {
    * A same-lane entry (a retry is logged as `in_progress → in_progress`) is
    * neither a move nor a reason to call an earlier move stale.
    *
+   * Epics are left out: an epic groups cards and has no work of its own, and
+   * the board shows it in the lane its cards put it in, not the one it is
+   * saved in.
+   *
    * `activityId` narrows it to one move: empty when that move was superseded.
    */
   async listSettledTransitions(params: {
@@ -1357,6 +1361,7 @@ export class TaskBoardStorage {
       .where("i.dismissed_at", "is", null)
       .where(sql<boolean>`NOT ${isFrozenDemoCard("i.id")}`)
       .where("i.source", "is", null)
+      .where("i.is_epic", "=", false)
       .where(sql<boolean>`i.status = a.data->>'to'`)
       .where((eb) =>
         eb.not(
