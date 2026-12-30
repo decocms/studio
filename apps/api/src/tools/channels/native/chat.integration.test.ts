@@ -31,6 +31,7 @@ import type { Permission } from "../../../storage/types";
 import {
   CHANNELS_ACTION_CALL,
   CHANNELS_CONNECTION_CREATE,
+  CHANNELS_CONNECTION_DELETE,
   CHANNELS_MESSAGE_LIST,
 } from "../index";
 import { recentMessages, setChannelFollowUpsRuntime } from "../dbos-follow-ups";
@@ -673,6 +674,7 @@ describe("the deco.chat channel", () => {
           }
           if (pathname === "/api/me") {
             return Response.json({
+              email: "member@example.com",
               books: [{ id: ROOM, title: "Launch room" }],
             });
           }
@@ -794,6 +796,17 @@ describe("the deco.chat channel", () => {
         reader_connected: false,
         reader_connected_by: null,
       });
+
+      // A channel that is deleted leaves no login behind in deco.chat.
+      expect(await landed((await link()).state, USER_ID)).toBeNull();
+      exchanged.length = 0;
+      await CHANNELS_CONNECTION_DELETE.handler(
+        { id: connectionId },
+        makeCtx("CHANNELS_CONNECTION_DELETE"),
+      );
+      expect(exchanged.map((asked) => asked.get("token"))).toEqual([
+        "refresh-1",
+      ]);
     });
 
     it("back with no login, says on the channel's page how it ended", async () => {

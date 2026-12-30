@@ -377,7 +377,8 @@ function Connect({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {setup.signed_in && !rooms.isError ? (
+      {/* The sign-in is in use, not listed, while the bot is being added. */}
+      {(setup.signed_in || add.isPending) && !rooms.isError ? (
         rooms.isPending ? (
           <Skeleton className="h-40 w-full" />
         ) : (

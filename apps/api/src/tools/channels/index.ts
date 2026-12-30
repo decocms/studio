@@ -78,7 +78,7 @@ import { normalizeMessages } from "../automations/normalize-messages";
 import { followUpInstruction } from "./follow-up-instruction";
 import { displaysOf } from "./conversation-display";
 import { nativeProviderOf } from "./native";
-import { connectChatChannel } from "./native/chat";
+import { connectChatChannel, endChatLogins } from "./native/chat";
 import { ChannelPolicySchema, storedPolicy, tidyPolicy } from "./policy";
 import {
   isSharedMailDomain,
@@ -838,6 +838,13 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
   outputSchema: z.object({ deleted: z.boolean() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
+    const target = await ctx.storage.channels.actionTarget(org.id, input.id);
+    if (target?.source === "chat") {
+      await endChatLogins(ctx, {
+        organizationId: org.id,
+        connectionId: input.id,
+      });
+    }
     const deleted = await ctx.storage.channels.deleteConnection(
       org.id,
       input.id,

@@ -536,6 +536,8 @@ const RoomBots = z.object({
       id: z.string(),
       /** Where its events go. */
       url: z.string().nullish(),
+      /** The email of who installed it. */
+      created_by: z.string().nullish(),
     }),
   ),
 });
@@ -588,7 +590,8 @@ export async function readTitle(
 // Putting the bot in a room, as a person who is in it.
 // ---------------------------------------------------------------------------
 
-const MyRooms = z.object({
+const Me = z.object({
+  email: z.string(),
   books: z.array(
     z.object({
       id: z.string(),
@@ -604,22 +607,27 @@ const MyRooms = z.object({
 const SMART_INBOX = /^si[0-9a-f]{20}$/;
 
 /**
- * The rooms the person is in that can have the bot. deco.chat refuses a bot
- * in a direct message and in a smart Inbox; a private room is left out
- * because what is said there should stay there.
+ * Who the person is, and the rooms they are in that can have the bot.
+ * deco.chat refuses a bot in a direct message and in a smart Inbox; a private
+ * room is left out because what is said there should stay there.
  */
-export async function readRooms(
+export async function readMe(
   accessToken: string,
-): Promise<{ id: string; title: string }[]> {
+  timeoutMs?: number,
+): Promise<{ email: string; rooms: { id: string; title: string }[] }> {
   const r = await readerAnswer(
-    await call("/api/me", { method: "GET", token: accessToken }),
+    await call("/api/me", { method: "GET", token: accessToken, timeoutMs }),
     "the list of rooms",
   );
-  const body = MyRooms.safeParse(await r.json().catch(() => null));
+  const body = Me.safeParse(await r.json().catch(() => null));
   if (!body.success) throw new Error("deco.chat gave no list of rooms.");
-  return body.data.books
-    .filter((b) => !b.dm && !b.private && !SMART_INBOX.test(b.id))
-    .map(({ id, title }) => ({ id, title }));
+  const { email, books } = body.data;
+  return {
+    email,
+    rooms: books
+      .filter((b) => !b.dm && !b.private && !SMART_INBOX.test(b.id))
+      .map(({ id, title }) => ({ id, title })),
+  };
 }
 
 /** A call about a room's bots, as the person. A 403 keeps deco.chat's reason. */
