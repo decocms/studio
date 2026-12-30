@@ -82,14 +82,16 @@ describe("hub forwarder", () => {
       title?: string;
       visibility?: "internal" | "external";
       kind?: "group" | "direct";
+      last_message_at?: string;
     } = {},
   ) =>
     admin.query(
       `INSERT INTO channels.conversations
-        (id, source, external_id, kind, title, primary_connection, personal_owner, visibility, mirrored_at)
-        VALUES ($1, 'whatsapp', $2, $8, $3, $4, $5, $6, now() - make_interval(mins => $7))
+        (id, source, external_id, kind, title, primary_connection, personal_owner, visibility, mirrored_at,
+         last_message_at)
+        VALUES ($1, 'whatsapp', $2, $8, $3, $4, $5, $6, now() - make_interval(mins => $7), $9)
         ON CONFLICT (id) DO UPDATE SET title = excluded.title, visibility = excluded.visibility,
-          mirrored_at = excluded.mirrored_at`,
+          mirrored_at = excluded.mirrored_at, last_message_at = excluded.last_message_at`,
       [
         `whatsapp:${ext}`,
         ext,
@@ -99,6 +101,7 @@ describe("hub forwarder", () => {
         extra.visibility ?? null,
         minutesAgo,
         extra.kind ?? "group",
+        extra.last_message_at ?? null,
       ],
     );
 
@@ -122,6 +125,7 @@ describe("hub forwarder", () => {
       deleted?: boolean;
       /** The hub connection the message went through. */
       connection?: string;
+      ts?: string;
     } = {},
   ) =>
     admin.query(
@@ -129,7 +133,7 @@ describe("hub forwarder", () => {
         (id, source, conversation_id, external_id, author_id, author_name, ts, text,
          content_enc, withheld, personal_owner, mirrored_at, attachments, deleted_at, connection)
         VALUES ($1, 'whatsapp', $2, $3, 'whatsapp:person-1', 'Member One',
-          '2026-11-01T10:00:00Z', $4, 'sealed', $5, $6, now() - make_interval(mins => $7),
+          $11, $4, 'sealed', $5, $6, now() - make_interval(mins => $7),
           $8::jsonb, CASE WHEN $9 THEN now() END, $10)
         ON CONFLICT (id) DO UPDATE SET text = excluded.text, withheld = excluded.withheld,
           mirrored_at = excluded.mirrored_at, attachments = excluded.attachments,
@@ -145,6 +149,7 @@ describe("hub forwarder", () => {
         extra.attachments ? JSON.stringify(extra.attachments) : null,
         extra.deleted ?? false,
         extra.connection ?? null,
+        extra.ts ?? "2026-11-01T10:00:00Z",
       ],
     );
 
@@ -427,6 +432,57 @@ describe("hub forwarder", () => {
         .filter((m) => m.conversation_id === "shared-group")
         .map((m) => m.external_id),
     ).toEqual(["g1"]);
+  });
+
+  test("a 1:1 chat with no message through this number stays in the hub", async () => {
+    const a = await connect();
+    const b = await connect();
+    // The hub names `a` for the chat, but only `b` talked there.
+    await conversation(a.hubId, "their-chat", 10, { kind: "direct" });
+    await message("their-chat", "b1", 9, { connection: b.hubId });
+
+    expect(await forward(a.id)).toEqual({ forwarded: 0 });
+    expect(await forward(b.id)).toEqual({ forwarded: 2 });
+  });
+
+  test("a 1:1 chat is dated by this number's last message, a group by the hub", async () => {
+    const a = await connect();
+    const b = await connect();
+    const day = (d: number) => `2026-11-0${d}T10:00:00.000Z`;
+    const dates = async () => {
+      const { conversations } = await channels.listConversations(orgId, {
+        connectionId: a.id,
+        limit: 10,
+      });
+      return Object.fromEntries(
+        conversations.map((c) => [c.id, c.last_message_at]),
+      );
+    };
+    const chat = (minutesAgo: number, last_message_at: string) =>
+      conversation(a.hubId, "dated-chat", minutesAgo, {
+        kind: "direct",
+        last_message_at,
+      });
+    // The hub keeps one date for the chat, and `b` wrote last.
+    await chat(10, day(2));
+    await message("dated-chat", "a1", 9, { connection: a.hubId, ts: day(1) });
+    await message("dated-chat", "b1", 9, { connection: b.hubId, ts: day(2) });
+    await conversation(a.hubId, "dated-group", 9, { last_message_at: day(3) });
+    await message("dated-group", "g1", 9, { ts: day(1) });
+    expect(await forward(a.id)).toEqual({ forwarded: 4 });
+    expect(await dates()).toEqual({
+      "dated-chat": day(1),
+      "dated-group": day(3),
+    });
+
+    // `b` writes again and the hub stamps the chat: the date here stays.
+    await chat(7, day(4));
+    expect(await forward(a.id)).toEqual({ forwarded: 1 });
+    expect((await dates())["dated-chat"]).toBe(day(1));
+
+    await message("dated-chat", "a2", 5, { connection: a.hubId, ts: day(5) });
+    await forward(a.id);
+    expect((await dates())["dated-chat"]).toBe(day(5));
   });
 
   test("the hub's copies go through the connection's policy: a 1:1 message counts as addressed, a group's doesn't", async () => {
