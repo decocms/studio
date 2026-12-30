@@ -270,7 +270,9 @@ export async function enqueueSuperAgentForTask(
   const { system, message } = buildClaudeCodeTaskPrompt(promptTask, repo, {
     ...promptOpts,
     // Names the candidates so the run doesn't spend its first step asking what exists.
-    ...("choices" in choice ? { repoChoices: choice.choices } : {}),
+    ...("choices" in choice
+      ? { repoChoices: choice.choices }
+      : { moreRepos: choice.moreRepos }),
   });
   const dispatched = await enqueueAgentRunForTask(ctx, task, {
     title,

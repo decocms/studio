@@ -97,6 +97,11 @@ describe("buildClaudeCodeTaskPrompt", () => {
       expect(prompt).not.toContain("org/output/");
     });
 
+    test("says nothing about the org's other repositories", () => {
+      const prompt = build(task, repo, { ...jira, moreRepos: true });
+      expect(prompt).not.toContain("TASK_ADD_REPO");
+    });
+
     // How a bare tool name is called is the runner's sentence, not this one's.
     test("names no Studio tool namespace", () => {
       expect(build(task, repo, jira)).not.toContain("mcp__studio__");
@@ -547,8 +552,28 @@ describe("buildClaudeCodeTaskPrompt repo choices", () => {
       ],
     });
     expect(prompt).not.toContain("take the first");
-    expect(prompt).toContain("repositories accumulate");
+    expect(prompt).toContain("cloned beside the first");
     expect(prompt).toContain("one change request per repository");
+  });
+
+  test("a run that starts with a repository can add another of the org's", () => {
+    const prompt = build(task, repo, { moreRepos: true });
+    expect(prompt).toContain("acme/web is already cloned");
+    expect(prompt).toContain("add it with `TASK_ADD_REPO`");
+    expect(prompt).toContain("one change request per repository");
+  });
+
+  test("nothing about another repository when there is none, or on a re-run", () => {
+    const pr = {
+      url: "https://github.com/acme/web/pull/7",
+      number: 7,
+      branch: "fix/health",
+    };
+    for (const prompt of [
+      build(task, repo, { moreRepos: false }),
+      build(task, repo, { moreRepos: true, pr }),
+    ])
+      expect(prompt).not.toContain("TASK_ADD_REPO");
   });
 
   test("falls back to the listing call when no candidates were resolved", () => {

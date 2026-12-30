@@ -139,7 +139,8 @@ export function pickSoleTaskRepo(
 /**
  * How a claude-code task run gets its repo, from the org's linked repositories
  * and legacy `mcp-github` connections:
- * - `{ repo }` — one importable repository, bound before dispatch.
+ * - `{ repo }` — one importable repository, bound before dispatch. `moreRepos`
+ *   when the org has others, which the run may add with `TASK_ADD_REPO`.
  * - `{ choices }` — several, so the run picks one with `TASK_ADD_REPO` mid-run.
  *   The list travels with the choice so the PROMPT can name the candidates: the
  *   model would otherwise open with a `TASK_ADD_REPO` call just to find out what
@@ -153,7 +154,7 @@ export function pickSoleTaskRepo(
  *   claimed and the thread persisted (#6502).
  */
 export type TaskRepoChoice =
-  | { repo: TaskRepo }
+  | { repo: TaskRepo; moreRepos: boolean }
   | { choices: TaskRepoChoiceOption[] }
   | null;
 
@@ -174,7 +175,7 @@ export async function resolveTaskRepoChoice(
   try {
     const choices = await listOrgRepoChoices(ctx, organizationId);
     const repo = pickSoleTaskRepo(choices, preferred);
-    if (repo) return { repo };
+    if (repo) return { repo, moreRepos: choices.length > 1 };
     console.warn(
       `[task-board] claude-code for org ${organizationId}: ` +
         `${choices.length} importable repos — the run picks one with TASK_ADD_REPO`,
@@ -213,6 +214,12 @@ const MIXED_PROVIDER_NOTE =
   "you are standing in — check its remote with `git remote get-url origin` if " +
   "you are unsure.";
 
+/** How a run works in more than one repository. */
+const ANOTHER_REPOSITORY_NOTE =
+  "If the task also needs a change in another of the organization's repositories, " +
+  "add it with `TASK_ADD_REPO` (no arguments lists them): it is cloned beside the " +
+  "first, with its own git remote, so open one change request per repository you changed.";
+
 /**
  * The issue's open pull requests in its OTHER repositories, as prompt lines.
  * The sandbox is pinned to one branch; each of these needs its own clone and
@@ -234,7 +241,11 @@ function otherPullRequestsLead(pr: SuperAgentPromptOpts["pr"]): string[] {
 export function buildClaudeCodeTaskPrompt(
   task: { id: string; title: string; description: string | null },
   repo: TaskRepo | null,
-  opts?: SuperAgentPromptOpts & { repoChoices?: TaskRepoChoiceOption[] },
+  opts?: SuperAgentPromptOpts & {
+    repoChoices?: TaskRepoChoiceOption[];
+    /** The org has repositories besides `repo`. */
+    moreRepos?: boolean;
+  },
 ): { system: string; message: string } {
   // prompt-region:start super-agent-sandbox
   /**
@@ -249,6 +260,8 @@ export function buildClaudeCodeTaskPrompt(
   // how to finish, how to report, how to review — is in that instruction,
   // where they can read and change it (the image's `jira-execute` / `jira-review` skills).
   const jiraRun = opts?.source?.kind === "jira";
+  // A re-run stays on its pull request.
+  const mayAddRepo = !!opts?.moreRepos && !opts.pr && !jiraRun;
   // What the thread shows as the user's turn: the task, and the rule's own
   // instruction when one dispatched it. Everything else is system text.
   const description = task.description
@@ -293,7 +306,7 @@ export function buildClaudeCodeTaskPrompt(
   lines.push(
     "",
     repo
-      ? `The repository ${repo.owner}/${repo.name} is already cloned at your working directory, on its own branch. It is hosted on ${cli.name}, so ${cli.cli ? `\`git\` and \`${cli.cli}\` are` : "`git` is"} authenticated there${cli.cli ? "" : " (Bitbucket has no CLI; `$BITBUCKET_TOKEN` is the bearer for its REST API)"}. ${SHALLOW_CHECKOUT_NOTE}`
+      ? `The repository ${repo.owner}/${repo.name} is already cloned at your working directory, on its own branch. It is hosted on ${cli.name}, so ${cli.cli ? `\`git\` and \`${cli.cli}\` are` : "`git` is"} authenticated there${cli.cli ? "" : " (Bitbucket has no CLI; `$BITBUCKET_TOKEN` is the bearer for its REST API)"}. ${SHALLOW_CHECKOUT_NOTE}${mayAddRepo ? ` ${ANOTHER_REPOSITORY_NOTE}` : ""}`
       : [
           "Your working directory is EMPTY: nothing has been cloned yet. If the task " +
             "needs a repository, FIRST call `TASK_ADD_REPO` with the " +
@@ -311,11 +324,7 @@ export function buildClaudeCodeTaskPrompt(
               ]
             : []),
           opts?.repoChoices?.length
-            ? "Start with the one the task is about. If it turns out to need a change in " +
-              "another of them too, call `TASK_ADD_REPO` again — repositories " +
-              "accumulate, so a second call adds a checkout beside the first rather than " +
-              "replacing it. Each lands in its own directory and keeps its own git remote, " +
-              "so open one change request per repository you changed."
+            ? `Start with the one the task is about. ${ANOTHER_REPOSITORY_NOTE}`
             : "Call `TASK_ADD_REPO` with no arguments to list the organization's repositories. A task that needs no code (research, answering a question) needs none of them.",
         ].join("\n"),
     "",
