@@ -1,3 +1,4 @@
+import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 import { LANES, outstandingReviewFeedback } from "@decocms/shared/task-board";
@@ -81,6 +82,8 @@ export type SuperAgentPromptOpts = {
   automation?: {
     name: string;
     agentId: string;
+    /** The card's project, when a built-in runs as it. */
+    project: VirtualMCPEntity | null;
     /** Absent for a manual fire, which no trigger started. */
     triggerId?: string;
     fence: { threadId: string; workflowID: string };

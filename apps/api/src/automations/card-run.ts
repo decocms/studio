@@ -194,6 +194,7 @@ export async function runAutomationOnCard(
       automation: {
         name: automation.name,
         agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence,
         announce: true,
@@ -236,6 +237,7 @@ async function runManuallyOnCard(
       automation: {
         name: automation.name,
         agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence,
         announce: true,
@@ -272,6 +274,7 @@ async function runMentionOnCard(
       automation: {
         name: automation.name,
         agentId: run.agentId,
+        project: run.project,
         triggerId,
         fence: cardFireFence(triggerId, eventKey),
       },

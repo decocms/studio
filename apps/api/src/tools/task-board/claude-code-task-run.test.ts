@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import type { RepoChoice } from "@/git-providers/repo-choices";
 import {
   buildClaudeCodeTaskPrompt,
@@ -168,6 +169,68 @@ describe("buildClaudeCodeTaskPrompt", () => {
 
   test("says it runs autonomously", () => {
     expect(build(task, repo)).toContain("AUTONOMOUSLY");
+  });
+
+  describe("on a card with a project", () => {
+    const RULE = "do not publish, deploy or merge a pull request unless";
+    const runAs = (project: { instructions: string | null } | null) => ({
+      automation: {
+        name: "Implementer",
+        agentId: "agent_1",
+        project: project && ({ metadata: project } as VirtualMCPEntity),
+        fence: { threadId: "thrd_1", workflowID: "w1" },
+      },
+    });
+    const inProject = runAs({ instructions: "Ask before you publish." });
+
+    test("says how the project's instructions apply, right after it runs autonomously", () => {
+      const { message, system } = buildClaudeCodeTaskPrompt(
+        task,
+        repo,
+        inProject,
+      );
+      const paragraphs = system.split("\n\n");
+      const autonomous = paragraphs.findIndex((p) =>
+        p.includes("You are running AUTONOMOUSLY"),
+      );
+      expect(paragraphs[autonomous + 1]).toStartWith(
+        "The project's instructions were written for its chats",
+      );
+      expect(paragraphs[autonomous + 1]).toContain(RULE);
+      expect(message).not.toContain(RULE);
+    });
+
+    test("says it in every kind of run", () => {
+      const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
+      for (const opts of [
+        { pr },
+        { pr, feedback: "Missing a test." },
+        { pr, resolveConflict: true },
+        { instruction: "Someone mentioned you in a comment on this card." },
+        {
+          source: {
+            kind: "jira" as const,
+            issueKeys: ["ABC-1"],
+            title: "ABC-1",
+            body: "# ABC-1",
+          },
+        },
+      ]) {
+        expect(build(task, repo, { ...inProject, ...opts })).toContain(RULE);
+      }
+      expect(build(task, null, inProject)).toContain(RULE);
+    });
+
+    test("says nothing of it without a project's instructions", () => {
+      const plain = build(task, repo);
+      for (const project of [
+        null,
+        { instructions: null },
+        { instructions: " " },
+      ]) {
+        expect(build(task, repo, runAs(project))).toBe(plain);
+      }
+    });
   });
 
   test("leaves the work policy to the lane rule", () => {

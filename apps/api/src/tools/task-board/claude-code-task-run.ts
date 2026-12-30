@@ -266,6 +266,8 @@ export function buildClaudeCodeTaskPrompt(
     .join("\n\n");
   // A rule's instruction leads the user message itself; a Jira run gets no lead.
   const leadsItself = !!opts?.instruction?.trim() || jiraRun;
+  const projectInstructions =
+    opts?.automation?.project?.metadata.instructions?.trim();
   const lines: string[] = [
     leadsItself
       ? ""
@@ -274,6 +276,19 @@ export function buildClaudeCodeTaskPrompt(
     "You are running AUTONOMOUSLY — no human is watching, so drive this to " +
       "completion yourself. Make reasonable decisions and move on; do not stop " +
       "to ask for confirmation.",
+    // What they forbid is left out of what this text wins: a project can be
+    // read-only, and this text goes on to ask for a pull request.
+    ...(projectInstructions
+      ? [
+          "",
+          "The project's instructions were written for its chats, where a person " +
+            "answers. Follow them for what the project is and how its work should " +
+            "look, and do nothing they forbid. Otherwise, where they conflict with " +
+            "this text, this text wins: do not wait for a confirmation, and do not " +
+            `publish, deploy or merge a ${cli.changeRequest} unless the task or this ` +
+            "text asks for it.",
+        ]
+      : []),
   ];
   lines.push(
     "",

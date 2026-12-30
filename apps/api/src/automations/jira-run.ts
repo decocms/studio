@@ -206,7 +206,7 @@ async function dispatchJiraRun(
         title: opts.title,
         body: opts.body,
       },
-      automation: opts.automation,
+      automation: { ...opts.automation, project: null },
     });
   } catch (err) {
     // Nothing dispatched: leave the anchor unowned, not owned by a phantom run.
