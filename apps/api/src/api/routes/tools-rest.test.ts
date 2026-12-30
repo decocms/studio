@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
 import { GitProviderError } from "@/git-providers/types";
 import { TOOL_BY_NAME } from "@/tools";
+import { bindAction } from "@/tools/channels/action-binding";
 import {
   resolveThreadToolNames,
   THREAD_TOOL_NAMES,
@@ -293,5 +294,47 @@ describe("tools REST takes arguments as JSON only", () => {
     expect(isJsonContentType("application/jsonp")).toBe(false);
     // No arguments: nothing to smuggle; the tool's own schema decides.
     expect((await send(null, undefined)).status).not.toBe(415);
+  });
+});
+
+describe("tools REST for a channel action's refusal", () => {
+  const refusalOf = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected a refusal");
+  };
+
+  it("answers 400, with its text, when the caller names an argument the tool doesn't take", async () => {
+    const refusal = refusalOf(() =>
+      bindAction(
+        "whatsapp",
+        "send_message",
+        { group_jid: "120363000000000000@g.us", text: "hi", nope: 1 },
+        "account-1",
+      ),
+    );
+    const res = await call(
+      app(boundTo("thrd_chat"), refusal).hono,
+      "update_interests",
+      interests,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: (refusal as Error).message,
+    });
+    expect((refusal as Error).message).toContain("doesn't take 'nope'");
+  });
+
+  it("keeps a worker or network failure a 500", async () => {
+    const res = await call(
+      app(boundTo("thrd_chat"), new Error("fetch failed")).hono,
+      "update_interests",
+      interests,
+    );
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "fetch failed" });
   });
 });

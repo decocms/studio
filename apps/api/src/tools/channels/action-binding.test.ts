@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import { CHANNEL_WORKER_SOURCES } from "@/settings";
 import { isNativeSource, NATIVE_SOURCES } from "@/storage/channels";
 import {
@@ -1231,5 +1232,61 @@ describe("the jira inventory", () => {
         { share: true },
       ).map((a) => a.name),
     ).toEqual(["send_message"]);
+  });
+});
+
+describe("a caller's wrong argument", () => {
+  const refusal = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected a refusal");
+  };
+
+  test("is invalid input, so the REST route answers 400", () => {
+    const cases: [string, () => unknown][] = [
+      [
+        "isn't an action Studio runs",
+        () => bindAction("whatsapp", "brand_new_tool", {}, ACCOUNT),
+      ],
+      [
+        "doesn't take 'nope'",
+        () =>
+          bindAction(
+            "whatsapp",
+            "send_message",
+            { group_jid: "g1@g.us", text: "hi", nope: 1 },
+            ACCOUNT,
+          ),
+      ],
+      [
+        "'group_jid' must name the conversation",
+        () => bindAction("whatsapp", "send_message", { text: "hi" }, ACCOUNT),
+      ],
+      [
+        "'image_path' must be a file's path",
+        () =>
+          bindAction(
+            "whatsapp",
+            "send_message",
+            { group_jid: "g1@g.us", image_path: "" },
+            ACCOUNT,
+          ),
+      ],
+    ];
+    for (const [text, run] of cases) {
+      const error = refusal(run);
+      expect(error, text).toBeInstanceOf(InvalidInputError);
+      expect((error as Error).message, text).toContain(text);
+    }
+  });
+
+  test("a worker's answer Studio can't read stays a failure, not invalid input", () => {
+    const spec = actionOf("whatsapp", "list_outbox");
+    const error = refusal(() => boundResult(spec, "garbage", ACCOUNT));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(InvalidInputError);
   });
 });

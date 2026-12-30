@@ -13,6 +13,7 @@ import {
   HOME_MOUNT_PATH,
   SANDBOX_ORG_ROOT,
 } from "@decocms/shared/organization/home-mount";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import { CHANNEL_SOURCES, providerOf } from "./provider";
 
 /**
@@ -156,12 +157,14 @@ function entryOf(source: string, tool: string) {
 export function actionOf(source: string, tool: string): ActionSpec {
   const entry = entryOf(source, tool);
   if (entry === undefined) {
-    throw new Error(
+    throw new InvalidInputError(
       `'${tool}' isn't an action Studio runs on ${source}: see CHANNELS_ACTION_LIST.`,
     );
   }
   if (typeof entry === "string") {
-    throw new Error(`'${tool}' is closed on ${source}: ${CLOSED[entry]}.`);
+    throw new InvalidInputError(
+      `'${tool}' is closed on ${source}: ${CLOSED[entry]}.`,
+    );
   }
   return entry;
 }
@@ -288,7 +291,7 @@ export function bindAction(
     file &&
     (args[file.data] !== undefined || args[file.type] !== undefined)
   ) {
-    throw new Error(
+    throw new InvalidInputError(
       `Studio doesn't take '${file.data}' in base64: save the file in the organization's home folder and pass its path as '${file.path}'.`,
     );
   }
@@ -299,7 +302,7 @@ export function bindAction(
   );
   if (extra.length > 0) {
     const names = extra.map((k) => `'${k}'`).join(", ");
-    throw new Error(
+    throw new InvalidInputError(
       share
         ? `${who} can't set ${names}: only ${allowed.join(", ")}.`
         : `'${tool}' doesn't take ${names} through Studio: only ${allowed.join(", ") || "no arguments"}.`,
@@ -317,7 +320,7 @@ export function bindAction(
   if (file && args[file.path] !== undefined) {
     const named = args[file.path];
     if (typeof named !== "string" || named.length === 0) {
-      throw new Error(`'${file.path}' must be a file's path.`);
+      throw new InvalidInputError(`'${file.path}' must be a file's path.`);
     }
     filePath = named;
   }
@@ -335,11 +338,11 @@ export function bindAction(
     } = spec.conversation;
     const named = forward[arg];
     if (typeof named !== "string" || named.length === 0) {
-      throw new Error(`'${arg}' must name the conversation.`);
+      throw new InvalidInputError(`'${arg}' must name the conversation.`);
     }
     const alsoOn = kind && shapeOn ? shapeOn[kind] : undefined;
     if (shape && !shape.test(named) && !alsoOn?.test(named)) {
-      throw new Error(
+      throw new InvalidInputError(
         `'${tool}' through Studio doesn't reach '${arg}' of that kind.`,
       );
     }
@@ -348,10 +351,12 @@ export function bindAction(
     const id = idArg ? forward[idArg] : undefined;
     if (id !== undefined || messageArg) {
       if (typeof id !== "string" || !id) {
-        throw new Error(`'${idArg}' must be a message id.`);
+        throw new InvalidInputError(`'${idArg}' must be a message id.`);
       }
       if (root && !root.test(id)) {
-        throw new Error(`'${idArg}' must name a thread's root message.`);
+        throw new InvalidInputError(
+          `'${idArg}' must name a thread's root message.`,
+        );
       }
       messageId = id;
     }
@@ -360,7 +365,9 @@ export function bindAction(
   if (spec.outbox) {
     const id = forward[spec.outbox];
     if (typeof id !== "number" || !Number.isInteger(id)) {
-      throw new Error(`'${spec.outbox}' must be a queued message's id.`);
+      throw new InvalidInputError(
+        `'${spec.outbox}' must be a queued message's id.`,
+      );
     }
     outboxId = id;
   }
@@ -373,7 +380,9 @@ export function bindAction(
         !Array.isArray(list) ||
         !list.every((item) => isRecord(item) && typeof item[key] === "string")
       ) {
-        throw new Error(`'${arg}' must list items with a '${key}'.`);
+        throw new InvalidInputError(
+          `'${arg}' must list items with a '${key}'.`,
+        );
       }
       picks = [...new Set(list.map((item) => String(item[key])))];
     }
