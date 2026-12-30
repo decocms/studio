@@ -60,7 +60,7 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { ChannelsStorage, InsertedMessage } from "@/storage/channels";
-import type { Automation } from "@/storage/types";
+import type { Automation, Thread } from "@/storage/types";
 import {
   currentDmInstructions,
   dexLibraryFiles,
@@ -94,6 +94,7 @@ import {
   TURN_ID_PREFIX,
   turnMessageId,
 } from "./channel-message";
+import { turnSaid } from "./channel-said";
 import { placingTurns, stepTurns } from "./channel-step-turns";
 import {
   type ContextMessagePart,
@@ -124,6 +125,8 @@ export interface ChannelSegmentTurnRuntime {
     | "pendingSegments"
     | "conversationEventTriggers"
     | "nextTurn"
+    | "said"
+    | "connectionAccounts"
   >;
   /** Where the sweep finds messages never offered, and a turn the files it
    *  waits for. */
@@ -278,6 +281,17 @@ export async function turnMessages(
     ? messages
     : messages.map((m) => ({ ...m, derivedText: null }));
 }
+
+/** When a chat last ran: long ago for a new one, null while it runs. */
+const lastRan = (
+  thread: Pick<Thread, "status" | "updated_at">,
+  isNew: boolean,
+) =>
+  isNew
+    ? new Date(0)
+    : thread.status === "in_progress"
+      ? null
+      : new Date(thread.updated_at);
 
 /** A turn dropped unanswered. */
 function turnDropped(
@@ -460,6 +474,12 @@ export async function deliverTurn(
         from,
       },
       shown,
+    ),
+    said: await turnSaid(
+      rt.segments,
+      { from, conversationId: segment.conversationId },
+      shown,
+      lastRan(thread, firstTurn),
     ),
     finalTextAnswers: dexDm,
   });

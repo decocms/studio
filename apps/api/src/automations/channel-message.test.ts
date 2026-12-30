@@ -306,7 +306,66 @@ describe("segmentTurnParts", () => {
     expect(segmentTurnParts({ ...turn, files: [] })).toEqual(
       segmentTurnParts(turn),
     );
-    expect(told(segmentTurnParts(turn)).text).not.toContain("attachments");
+    const { text } = told(
+      segmentTurnParts({ ...turn, said: { quoted: [], account: [] } }),
+    );
+    for (const field of ["attachments", "quoted", "account_said"]) {
+      expect(text).not.toContain(field);
+    }
+  });
+
+  it("tells what the messages reply to, and what the account sent meanwhile", () => {
+    const said = (id: string, text: string) => ({
+      id,
+      ts: at(-1),
+      authorId: null,
+      authorName: null,
+      text,
+      direct: true,
+    });
+    const { data, text } = told(
+      segmentTurnParts({
+        instruction: [],
+        connectionId: "chan_a",
+        conversationId: "chat-1",
+        segmentKey: "chseg:chan_a:chat-1:m-1",
+        messages: [{ ...messages[0]!, text: "Show me.", replyTo: "m-0" }],
+        files: [{ id: "m-0", derivedText: null, attachments: [photo] }],
+        said: {
+          quoted: [
+            { ...said("m-0", "Want to see it?"), fromAccount: true },
+            {
+              ...said("m-9", "y".repeat(2000)),
+              authorName: "Bia",
+              fromAccount: false,
+            },
+          ],
+          account: [said("a-1", "Good morning! I changed the title.")],
+        },
+      }),
+    );
+    expect(data).toMatchObject({
+      quoted: [
+        {
+          id: "m-0",
+          text: "Want to see it?",
+          from_account: true,
+          attachments: [photo],
+        },
+        { id: "m-9", author: "Bia", text: `${"y".repeat(1500)}[…]` },
+      ],
+      account_said: [
+        {
+          id: "a-1",
+          ts: at(-1).toISOString(),
+          text: "Good morning! I changed the title.",
+        },
+      ],
+    });
+    const [intro] = text.split("---BEGIN EVENT DATA---");
+    expect(intro).toContain("`quoted` has the messages these reply to");
+    expect(intro).toContain("`account_said` is what the account");
+    expect(intro).not.toContain("Good morning!");
   });
 
   it("a plain run's files come in an event of their own, fenced too", () => {

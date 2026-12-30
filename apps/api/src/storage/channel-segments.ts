@@ -186,6 +186,17 @@ export interface UndeliveredMessage {
   hasFiles?: boolean;
 }
 
+/** What a message says, for a turn that tells of it without delivering it. */
+export interface SaidMessage {
+  id: string;
+  ts: Date;
+  authorId: string | null;
+  authorName: string | null;
+  text: string | null;
+  /** In a direct chat. */
+  direct: boolean;
+}
+
 /** Where a segment's messages are stored: its own organization's
  *  connection, or the one a virtual connection reads through its key. */
 export interface ReadSource {
@@ -628,6 +639,59 @@ export class ChannelSegmentsStorage {
       replyTo: r.reply_to,
       threadId: r.thread_id,
       hasFiles: r.has_files,
+    }));
+  }
+
+  /** What these messages of a conversation say, or the latest ones said in a
+   *  span of it, oldest first. None that is deleted, withheld or wordless. */
+  async said(
+    from: ReadSource,
+    conversationId: string,
+    which:
+      | { ids: string[] }
+      | { after: Date; until: Date; threadId: string | null; limit: number },
+  ): Promise<SaidMessage[]> {
+    const chosen =
+      "ids" in which
+        ? sql<boolean>`c.external_id = any(${which.ids}::text[])`
+        : sql<boolean>`c.ts > ${which.after} AND c.ts <= ${which.until}
+            AND c.thread_id IS NOT DISTINCT FROM ${which.threadId}::text`;
+    const { rows } = await sql<{
+      external_id: string;
+      ts: Date;
+      author_id: string | null;
+      author_name: string | null;
+      text: string | null;
+      direct: boolean;
+    }>`
+      SELECT c.external_id, c.ts, c.author_id,
+        coalesce(c.author_name, p.name) AS author_name,
+        coalesce(c.text, c.derived_text) AS text,
+        coalesce(v.kind = 'direct', false) AS direct
+      FROM channels.messages c
+      LEFT JOIN channels.people p
+        ON p.connection_id = c.connection_id
+        AND p.external_id = c.author_id
+      LEFT JOIN channels.conversations v
+        ON v.connection_id = c.connection_id
+        AND v.external_id = c.conversation_id
+      WHERE c.organization_id = ${from.organizationId}
+        AND c.connection_id = ${from.connectionId}
+        AND c.conversation_id = ${conversationId}
+        AND ${chosen}
+        AND c.deleted_at IS NULL
+        AND NOT coalesce(c.raw @> '{"withheld": true}'::jsonb, false)
+        AND coalesce(c.text, c.derived_text, '') <> ''
+      ORDER BY c.ts DESC, c.external_id DESC
+      LIMIT ${"ids" in which ? which.ids.length : which.limit}
+    `.execute(this.db);
+    return rows.reverse().map((r) => ({
+      id: r.external_id,
+      ts: new Date(r.ts),
+      authorId: r.author_id,
+      authorName: r.author_name,
+      text: r.text,
+      direct: r.direct,
     }));
   }
 
