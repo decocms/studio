@@ -1023,7 +1023,7 @@ func (reg *Registry) runHarness(
 			return
 		}
 		// The daemon's own check ended it (offline.go): say why, so Studio
-		// fails the turn with that instead of treating it as a dropped pod.
+		// continues the turn on a new sandbox instead of restarting this one.
 		if reason := offline.get(); reason != "" {
 			entry.emit(terminalFrame(offlineCode, reason))
 			return

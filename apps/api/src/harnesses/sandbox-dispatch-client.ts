@@ -217,10 +217,10 @@ const DAEMON_SILENCE_TIMEOUT_MS = 90_000;
 /**
  * Response header in which the daemon names its keepalive interval, in ms. A
  * daemon that sends it is held to a few missed keepalives instead of
- * `DAEMON_SILENCE_TIMEOUT_MS`, so the chat hears that a sandbox stopped answering
- * within seconds, and the run fails within `SILENT_BUDGET_MS` rather than after
- * the long ensure chain. Older daemons do not send it and keep the 90s and the
- * continuation. Go half: `keepaliveHeader` in daemon-go/internal/dispatch.
+ * `DAEMON_SILENCE_TIMEOUT_MS`, so the chat hears within seconds that a sandbox
+ * stopped answering, and the run re-attaches to it for `SILENT_BUDGET_MS`
+ * before the continuation restarts or replaces it. Older daemons do not send it
+ * and keep the 90s. Go half: `keepaliveHeader` in daemon-go/internal/dispatch.
  */
 const KEEPALIVE_HEADER = "x-sandbox-keepalive-ms";
 
@@ -229,10 +229,10 @@ const MISSED_KEEPALIVES = 3;
 
 /**
  * How long after its last byte an advertised-keepalive stream may stay lost
- * before the run fails. Meanwhile the run re-attaches to the same sandbox,
- * which keeps its uncommitted work, backing off between tries
- * (`REATTACH_BACKOFF_*`): a stream that stalled in the proxy path, or a network
- * blip, comes back within it. The daemon gives a sandbox without outbound
+ * before the continuation restarts or replaces the sandbox. Until then the run
+ * re-attaches to the same sandbox, which keeps its uncommitted work, backing
+ * off between tries (`REATTACH_BACKOFF_*`): a stream that stalled in the proxy
+ * path, or a network blip, comes back within it. The daemon gives a sandbox without outbound
  * network the same minute (`offlineBudget` in daemon-go).
  */
 const SILENT_BUDGET_MS = 60_000;
@@ -300,9 +300,16 @@ export class SandboxUnreachableError extends Error {
 
   /**
    * Set when the silent stream's daemon advertised its keepalive: when the run
-   * gives up on the sandbox, epoch ms. One quick re-attach may happen before.
+   * stops re-attaching to the sandbox, epoch ms.
    */
   readonly giveUpBy?: number;
+
+  /**
+   * Re-attaching is over: the continuation goes straight to this recovery.
+   * `restart` after the re-attaches ran out, `replace` for a sandbox without
+   * network (a restart keeps the same network).
+   */
+  readonly recoverWith?: "restart" | "replace";
 
   /**
    * The daemon had the run and its stream to Studio stopped delivering (silence,
@@ -318,6 +325,7 @@ export class SandboxUnreachableError extends Error {
       silentSince?: number;
       streamLost?: boolean;
       giveUpBy?: number;
+      recoverWith?: "restart" | "replace";
     } = {},
   ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
@@ -330,8 +338,10 @@ export class SandboxUnreachableError extends Error {
     this.reason = reason;
     this.silentSince = opts.silentSince;
     this.giveUpBy = opts.giveUpBy;
+    this.recoverWith = opts.recoverWith;
     this.streamLost =
-      opts.streamLost === true || opts.silentSince !== undefined;
+      opts.recoverWith === undefined &&
+      (opts.streamLost === true || opts.silentSince !== undefined);
   }
 }
 
@@ -1227,7 +1237,9 @@ export async function* dispatchWithContinuation(args: {
   maxTotalAttempts?: number;
   /**
    * Stop the run on the sandbox when the turn gives up on it, so a sandbox that
-   * comes back does not keep working on a turn that already failed.
+   * comes back does not keep working on a turn that already failed. Not before
+   * a continuation: the run's tombstone would refuse its own re-dispatch, and
+   * the takeover (restart) or the detached VM (replace) already leave one writer.
    */
   cancelRun?: () => Promise<void>;
   /** The sandbox stopped answering and the run is waiting for it. Best-effort. */
@@ -1283,14 +1295,15 @@ export async function* dispatchWithContinuation(args: {
         yield chunk;
       }
       return;
-    } catch (err) {
+    } catch (caught) {
+      let err = caught;
       if (args.aborted()) throw err;
       if (progressed) reattachesInARow = 0;
       // The re-attach reached the sandbox: whatever comes next is a new loss.
       if (progressed || heard) giveUpBy = null;
       // Silence from a daemon that advertised its keepalive: re-attach to the
-      // same sandbox with backoff, and no restart or replacement after it — past
-      // `SILENT_BUDGET_MS` the run fails.
+      // same sandbox with backoff, which keeps its uncommitted work. Past
+      // `SILENT_BUDGET_MS`, the continuation below restarts or replaces it.
       if (
         err instanceof SandboxUnreachableError &&
         (giveUpBy !== null || err.giveUpBy !== undefined)
@@ -1327,12 +1340,17 @@ export async function* dispatchWithContinuation(args: {
           reattach = true;
           continue;
         }
-        // Not awaited: an unreachable daemon would hold the failure for the
-        // DELETE's whole timeout. It never throws.
-        void args.cancelRun?.();
-        throw new SandboxUnreachableError(
+        giveUpBy = null;
+        err = new SandboxUnreachableError(
           "the sandbox stopped answering, so it may have lost its network access",
           silence,
+          {
+            silentSince:
+              err instanceof SandboxUnreachableError
+                ? (err.silentSince ?? startedAt)
+                : startedAt,
+            recoverWith: "restart",
+          },
         );
       }
       if (
@@ -1370,7 +1388,10 @@ export async function* dispatchWithContinuation(args: {
         err instanceof SandboxUnreachableError ? err.silentSince : undefined;
       // Restarting the sandbox did not help, so a new one gets an attempt of
       // its own. Only a provider that restarts reports it.
-      const replace = !progressed && args.recovered?.() === "restarted";
+      const replace =
+        (err instanceof SandboxUnreachableError &&
+          err.recoverWith === "replace") ||
+        (!progressed && args.recovered?.() === "restarted");
       // A silent stream, or an attempt that never got a stream at all — a VM
       // still waking times out the env push, then goes silent on the next
       // dispatch. Without the restart there, the no-progress budget ran out
@@ -1401,6 +1422,12 @@ export async function* dispatchWithContinuation(args: {
         attempt >= maxTotalAttempts
       ) {
         // Out of attempts — this message is the run's error terminal, what the user reads.
+        if (err instanceof SandboxUnreachableError) {
+          // A sandbox that comes back must not keep working on a failed turn.
+          // Not awaited: an unreachable daemon would hold the failure for the
+          // DELETE's whole timeout. It never throws.
+          void args.cancelRun?.();
+        }
         if (infra && err instanceof SandboxUnreachableError) {
           throw new SandboxUnreachableError(err.reason, infra);
         }
@@ -2092,9 +2119,15 @@ export function errorForTerminal(code: string, message: string): Error {
   if (code === SANDBOX_GONE_TERMINAL_CODE) {
     return new SandboxUnreachableError(message);
   }
-  // Carries the `[SANDBOX_UNREACHABLE]` marker in its own message, and is not
-  // continued: a new sandbox would not have brought the network back.
-  if (code === SANDBOX_OFFLINE_TERMINAL_CODE) return new Error(message);
+  // The daemon ended the run: the sandbox has no network. Continued on a
+  // replacement, since a restart keeps the same network.
+  if (code === SANDBOX_OFFLINE_TERMINAL_CODE) {
+    return new SandboxUnreachableError(
+      message.replace(`${SANDBOX_UNREACHABLE_PREFIX} `, ""),
+      undefined,
+      { silentSince: Date.now(), recoverWith: "replace" },
+    );
+  }
   return new Error(`${code}: ${message}`);
 }
 

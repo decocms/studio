@@ -21,7 +21,7 @@ import (
 // A failed check is said at once (`offlineStatusFrame`), checked again with
 // backoff, and ends the run as `offlineCode` once it has failed for
 // `offlineBudget`: the harness could not have done anything meanwhile, and
-// Studio fails the turn with a clear error instead of a chat that spins.
+// Studio continues the turn on a new sandbox instead of a chat that spins.
 // Variables only so the test can shorten them.
 var (
 	stallAfter       = 5 * time.Second

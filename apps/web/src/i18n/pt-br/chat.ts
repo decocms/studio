@@ -336,7 +336,7 @@ export const chat = {
     "O provedor do modelo estava indisponível — tentando outro",
   "chat.runStatus.retryingProviderLabel": "Aguardando o provedor do modelo",
   "chat.runStatus.sandboxOfflineDetail":
-    "Ele perdeu a rede. A execução falha se ela não voltar em um minuto",
+    "Ele perdeu a rede. Se ela não voltar em um minuto, a execução continua em um sandbox reiniciado ou novo",
   "chat.runStatus.sandboxOfflineLabel": "Aguardando o sandbox",
   "chat.runStatus.startingSandboxLabel": "Iniciando o sandbox",
   "chat.runStatus.gatheringContextDetail":

@@ -35,7 +35,8 @@ export const DETACHED_TERMINAL_CODE = "detached";
  * outbound network: the model's host stayed unreachable for a minute while the
  * run wrote nothing (`watchOffline` in daemon-go/internal/dispatch/offline.go).
  * Its message starts with `SANDBOX_UNREACHABLE_PREFIX`; `sandbox-dispatch-client`
- * fails the turn with it.
+ * continues the turn on a replacement sandbox, and fails with it only once the
+ * continuation runs out.
  */
 export const SANDBOX_OFFLINE_TERMINAL_CODE = "sandbox_offline";
 
