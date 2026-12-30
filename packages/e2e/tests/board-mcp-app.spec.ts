@@ -9,6 +9,7 @@ import { openMcpApp } from "../fixtures/mcp-app-host";
 import { mintMcpAccessToken } from "../fixtures/mcp-oauth";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, getE2EAppOrigin, newApiContext, test } from "../fixtures/test";
+import { checkOpenCard } from "../pages/open-card";
 
 // Black-box wire-contract shape (owned by this test, per e2e isolation rules).
 interface Card {
@@ -240,6 +241,23 @@ test.describe("the task board in an MCP host", () => {
           new RegExp(String.raw`^Same here\s+!\[copy\]\(${stored}\)$`),
         ),
       ]);
+    await close();
+  });
+
+  test("an open card shows what others change and saves only the person's changes", async ({
+    page,
+    playwright,
+  }) => {
+    const board = await newBoard(playwright);
+    const { item } = await board.call<{ item: Card }>(
+      "TASK_BOARD_ITEM_CREATE",
+      { title: "Open card", description: "As it was" },
+    );
+    const { app, close } = await board.open(page);
+    await app
+      .locator('button:has-text("Open card")')
+      .click({ timeout: 30_000 });
+    await checkOpenCard(page, app, item.id, board.call);
     await close();
   });
 

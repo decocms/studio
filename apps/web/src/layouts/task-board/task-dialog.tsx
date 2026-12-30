@@ -160,6 +160,7 @@ import { isResolvedRunFailure } from "@decocms/shared/entities";
 import { AssigneePickerContent } from "./assignee-picker";
 import { TagPickerContent } from "./tag-picker";
 import { extractDescriptionLinks } from "./description-links";
+import { type SaveCard, type TaskForm, useCardForm } from "./use-card-form";
 import { TaskThreadSheet } from "./task-thread-sheet";
 import { taskKey } from "@decocms/shared/task-key";
 import type { StudioToolInput } from "@decocms/shared/tools/tool-io";
@@ -198,24 +199,6 @@ function parseIsoDate(iso: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-/** Every editable field of a task, as the dialog holds it. */
-type TaskForm = {
-  title: string;
-  description: string;
-  status: TaskBoardItemStatus;
-  priority: TaskBoardItemPriority;
-  /** What kind of work this is. Always set — defaults to `chore`. */
-  type: TaskBoardItemType;
-  assigneeId: string | null;
-  repo: string | null;
-  /** The project picked, written beside `repo`; see `stampFor`. */
-  virtualMcpId: string | null;
-  dueDate: Date | null;
-  tagIds: string[];
-  /** Create mode only; an existing card's sprint is read live off the item. */
-  sprintId: string | null;
-};
-
 /**
  * Where the description collapses behind a "show more", so the record below
  * stays reachable.
@@ -226,10 +209,6 @@ type TaskForm = {
  * reach.
  */
 const DESCRIPTION_MAX_HEIGHT = 560;
-
-/** How long typing stays quiet before it autosaves. Long enough that a
- *  sentence is one write, short enough that a distracted tab keeps the text. */
-const AUTOSAVE_DELAY_MS = 2000;
 
 const DUE_DATE_FMT = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -448,11 +427,10 @@ interface TaskEditorProps {
   draft?: StudioToolInput<"TASK_BOARD_ITEM_CREATE">;
   /** Don't offer to leave the task without a project. */
   projectRequired?: boolean;
-  /** Edit mode only: move the task to a sprint, or null for the backlog. Its
-   * own write, not part of the autosave: a sprint completed while the card is
-   * open moves it, and a later edit must not move it back. */
-  onSetSprint?: (sprintId: string | null) => void;
-  onSubmit: (input: {
+  /** Edit mode only. */
+  onSave?: SaveCard;
+  /** Create mode only. */
+  onSubmit?: (input: {
     title: string;
     description: string | null;
     status: TaskBoardItemStatus;
@@ -464,7 +442,6 @@ interface TaskEditorProps {
     virtualMcpId: string | null;
     dueDate: string | null;
     tagIds: string[];
-    /** Create mode only. */
     sprintId?: string | null;
   }) => void;
   onDelete?: () => void;
@@ -504,7 +481,7 @@ function TaskBoardItemEditor({
   defaultSprintId,
   draft,
   projectRequired,
-  onSetSprint,
+  onSave,
   onSubmit,
   onDelete,
   onClone,
@@ -534,22 +511,31 @@ function TaskBoardItemEditor({
   const projectIndex = useProjectIndex(NO_TASKS, repos);
   const projectEntries = stampableEntries(projectIndex);
 
-  const start = item ?? draft;
-  const [form, setForm] = useState<TaskForm>({
-    title: start?.title ?? "",
-    description: start?.description ?? "",
+  /** A task that isn't created yet. */
+  const [newTask, setNewTask] = useState<TaskForm>({
+    title: draft?.title ?? "",
+    description: draft?.description ?? "",
     // The board's leftmost column — where a card nobody placed is born.
-    status: start?.status ?? defaultStatus ?? CANONICAL_COLUMN_KEYS[0],
-    priority: start?.priority ?? "medium",
-    type: start?.type ?? DEFAULT_TASK_TYPE,
-    assigneeId: start?.assigneeId ?? null,
-    // Edit keeps the card's own; create seeds from the active project.
-    repo: (start ?? defaultProject)?.repo ?? null,
-    virtualMcpId: (start ?? defaultProject)?.virtualMcpId ?? null,
-    dueDate: parseIsoDate(start?.dueDate),
-    tagIds: item?.tags.map((tag) => tag.id) ?? draft?.tagIds ?? [],
+    status: draft?.status ?? defaultStatus ?? CANONICAL_COLUMN_KEYS[0],
+    priority: draft?.priority ?? "medium",
+    type: draft?.type ?? DEFAULT_TASK_TYPE,
+    assigneeId: draft?.assigneeId ?? null,
+    // Seeded from the active project.
+    repo: (draft ?? defaultProject)?.repo ?? null,
+    virtualMcpId: (draft ?? defaultProject)?.virtualMcpId ?? null,
+    dueDate: draft?.dueDate ?? null,
+    tagIds: draft?.tagIds ?? [],
     sprintId: (draft ? draft.sprintId : defaultSprintId) ?? null,
   });
+  const {
+    form: cardForm,
+    patch: patchCard,
+    enterField,
+    leaveField,
+    flush,
+    cancelPending,
+  } = useCardForm(item, onSave);
+  const form = cardForm ?? newTask;
   const {
     title,
     description,
@@ -558,8 +544,14 @@ function TaskBoardItemEditor({
     assigneeId,
     repo,
     virtualMcpId,
-    dueDate,
+    sprintId,
   } = form;
+  const dueDate = parseIsoDate(form.dueDate);
+  /** What the open editor holds. It reads a description only once, so one
+   *  written elsewhere is loaded by mounting it again. */
+  const [editor, setEditor] = useState({ text: description, loads: 0 });
+  if (editor.text.trim() !== description.trim())
+    setEditor({ text: description, loads: editor.loads + 1 });
   /**
    * The bucket this card's repository belongs to, so the control shows the
    * PROJECT — its avatar and its name — rather than the string underneath.
@@ -597,16 +589,10 @@ function TaskBoardItemEditor({
   const [dueOpen, setDueOpen] = useState(false);
   const [sprintOpen, setSprintOpen] = useState(false);
   const sprints = useTaskBoardSprints();
-  const sprintId = item ? item.sprintId : form.sprintId;
   const selectedSprint = sprints.find((sprint) => sprint.id === sprintId);
   const plannableSprints = sprints.filter(
     (sprint) => sprint.state !== "closed",
   );
-  const pickSprint = (next: string | null) => {
-    setSprintOpen(false);
-    if (item) onSetSprint?.(next);
-    else patch({ sprintId: next });
-  };
   const [assigneeOpen, setAssigneeOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
   /** The linked run being read in the sheet, by id rather than by object: a
@@ -617,67 +603,13 @@ function TaskBoardItemEditor({
   const openThread =
     item?.threads.find((th) => th.threadId === openThreadId) ?? null;
 
-  /** Authoritative form value: a debounced save reading render state would
-   *  write the fields as they were when the keystroke landed. */
-  const formRef = useRef(form);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Kept in step with the prop by `patch`, so the unmount flush below writes
-   *  through the current handler rather than the one captured at mount. */
-  const submitRef = useRef(onSubmit);
-
-  const commit = () => {
-    saveTimer.current = null;
-    const v = formRef.current;
-    // No title, no write: the server requires one.
-    if (!v.title.trim()) return;
-    submitRef.current({
-      title: v.title.trim(),
-      description: v.description.trim() || null,
-      status: v.status,
-      priority: v.priority,
-      type: v.type,
-      assigneeId: v.assigneeId,
-      repo: v.repo,
-      virtualMcpId: v.virtualMcpId,
-      dueDate: v.dueDate ? toEndOfDayIso(v.dueDate) : null,
-      tagIds: v.tagIds,
-      ...(item ? {} : { sprintId: v.sprintId }),
-    });
-  };
-
-  /**
-   * Apply a field change and, in edit mode, persist it (there is no Save
-   * button: the card autosaves).
-   *
-   * `debounce` is for keystroke-driven fields (title, description) so we don't
-   * write per character; discrete picks save at once. Either way the pending
-   * timer is cancelled first, so an immediate save carries the typed text too
-   * and the two never land out of order.
-   */
-  const patch = (next: Partial<TaskForm>, debounce = false) => {
-    const merged = { ...formRef.current, ...next };
-    formRef.current = merged;
-    submitRef.current = onSubmit;
-    setForm(merged);
-    if (!item) return;
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    if (debounce) saveTimer.current = setTimeout(commit, AUTOSAVE_DELAY_MS);
-    else commit();
-  };
-
-  /** Write a pending edit now instead of waiting out the debounce. */
-  const flush = () => {
-    if (!saveTimer.current) return;
-    clearTimeout(saveTimer.current);
-    commit();
-  };
-
-  /** Drop a pending edit unwritten — for actions that destroy the row it
-   *  would be written to. */
-  const cancelPending = () => {
-    if (!saveTimer.current) return;
-    clearTimeout(saveTimer.current);
-    saveTimer.current = null;
+  /** The tags as last picked: a new one is added once it is created. */
+  const pickedTags = useRef<string[]>([]);
+  /** Apply a field change. `typed` is for text, saved a moment after it. */
+  const patch = (next: Partial<TaskForm>, typed = false) => {
+    if (next.tagIds) pickedTags.current = next.tagIds;
+    if (item) patchCard(next, typed);
+    else setNewTask((task) => ({ ...task, ...next }));
   };
 
   const close = () => {
@@ -731,14 +663,20 @@ function TaskBoardItemEditor({
     return () => document.removeEventListener("keydown", onKeyDown);
   };
 
+  const pickSprint = (next: string | null) => {
+    setSprintOpen(false);
+    patch({ sprintId: next });
+  };
+
   const createAndSelectTag = async (name: string, color: string) => {
+    pickedTags.current = tagIds;
     const tag = await createTag.mutateAsync({ name, color });
-    patch({ tagIds: [...formRef.current.tagIds, tag.id] });
+    patch({ tagIds: [...pickedTags.current, tag.id] });
   };
 
   const deleteOrgTag = (tagId: string) => {
     deleteTag.mutate(tagId);
-    patch({ tagIds: formRef.current.tagIds.filter((id) => id !== tagId) });
+    patch({ tagIds: tagIds.filter((id) => id !== tagId) });
   };
 
   const isSuperAgent = assigneeId === SUPER_AGENT_ASSIGNEE_ID;
@@ -1049,18 +987,16 @@ function TaskBoardItemEditor({
                     ref={(el) => {
                       if (!el) return;
                       el.style.height = "auto";
-                      el.style.height = `${el.scrollHeight}px`;
+                      // Reading `title` runs this again when others change it.
+                      if (title) el.style.height = `${el.scrollHeight}px`;
                     }}
                     value={title}
-                    onChange={(e) => {
-                      patch({ title: e.target.value }, true);
-                      e.target.style.height = "auto";
-                      e.target.style.height = `${e.target.scrollHeight}px`;
-                    }}
+                    onChange={(e) => patch({ title: e.target.value }, true)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.preventDefault();
                     }}
-                    onBlur={flush}
+                    onFocus={() => enterField("title")}
+                    onBlur={leaveField}
                     placeholder={t("taskBoard.taskDialog.taskTitlePlaceholder")}
                     autoFocus={!item}
                     rows={1}
@@ -1111,9 +1047,12 @@ function TaskBoardItemEditor({
                         ? { maxHeight: DESCRIPTION_MAX_HEIGHT }
                         : undefined
                     }
-                    // Expand before editing: no caret under the fold.
-                    onFocusCapture={() => setDescriptionExpanded(true)}
-                    onBlurCapture={flush}
+                    onFocusCapture={() => {
+                      enterField("description");
+                      // Expand before editing: no caret under the fold.
+                      setDescriptionExpanded(true);
+                    }}
+                    onBlurCapture={leaveField}
                   >
                     <div
                       ref={measureDescription}
@@ -1130,10 +1069,12 @@ function TaskBoardItemEditor({
                         />
                       ) : (
                         <MarkdownEditor
+                          key={editor.loads}
                           defaultValue={description}
-                          onChange={(next) =>
-                            patch({ description: next }, true)
-                          }
+                          onChange={(next) => {
+                            setEditor((editor) => ({ ...editor, text: next }));
+                            patch({ description: next }, true);
+                          }}
                           placeholder={t(
                             "taskBoard.taskDialog.descriptionPlaceholder",
                           )}
@@ -1492,7 +1433,7 @@ function TaskBoardItemEditor({
                     mode="single"
                     selected={dueDate ?? undefined}
                     onSelect={(next) => {
-                      patch({ dueDate: next ?? null });
+                      patch({ dueDate: next ? toEndOfDayIso(next) : null });
                       if (next) setDueOpen(false);
                     }}
                     initialFocus
@@ -1705,7 +1646,13 @@ function TaskBoardItemEditor({
           <Button
             size="sm"
             disabled={!title.trim() || isSaving}
-            onClick={commit}
+            onClick={() =>
+              onSubmit?.({
+                ...newTask,
+                title: title.trim(),
+                description: description.trim() || null,
+              })
+            }
           >
             <Plus size={16} />
             {t("taskBoard.taskDialog.createTaskButton")}
@@ -1763,9 +1710,9 @@ export function TaskBoardItemDialog(
     | "defaultSprintId"
     | "draft"
     | "projectRequired"
-    | "onSubmit"
     | "isSaving"
-  > & { open: boolean },
+  > &
+    Required<Pick<TaskEditorProps, "open" | "onSubmit">>,
 ) {
   return <TaskBoardItemEditor {...props} chrome="dialog" />;
 }
@@ -1775,9 +1722,11 @@ export function TaskBoardItemDialog(
  * breadcrumb in its header is what leads back out; see {@link TaskBoardItemEditor}.
  */
 export function TaskBoardItemDetail(
-  props: Omit<TaskEditorProps, "chrome" | "open" | "defaultStatus"> & {
-    item: TaskBoardItem;
-  },
+  props: Omit<
+    TaskEditorProps,
+    "chrome" | "open" | "defaultStatus" | "onSubmit"
+  > &
+    Required<Pick<TaskEditorProps, "item" | "onSave">>,
 ) {
   return <TaskBoardItemEditor {...props} chrome="page" />;
 }

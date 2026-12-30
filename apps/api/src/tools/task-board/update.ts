@@ -348,7 +348,7 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     if (input.sprintId && input.sprintId !== previous?.sprintId) {
       await assertPlannableSprint(ctx, organizationId, input.sprintId);
     }
-    // Same rule for the project: the dialog resends it on every autosave.
+    // Same rule for the project.
     const project =
       input.virtualMcpId && input.virtualMcpId !== previous?.virtualMcpId
         ? await resolveCardProject(ctx, organizationId, input.virtualMcpId)
