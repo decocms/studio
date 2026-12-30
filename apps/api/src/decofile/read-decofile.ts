@@ -522,8 +522,8 @@ function mergeSink(path: string | null) {
 
 /**
  * Merge every block into the disk cache, one block at a time, with the held
- * saves laid over them: memory holds a fetch window of blocks, never the
- * document. Returns null when the document and its preview members landed in
+ * saves laid over them: memory holds two fetch windows of blocks at most, never
+ * the document. Returns null when the document and its preview members landed in
  * the cache, or the document in memory when they couldn't (cache off, disk
  * floor, write error).
  */
@@ -557,9 +557,9 @@ async function mergeToCache(
     const cachedBlobs = await Promise.all(
       entries.map((e) => hasBlob(owner, repo, e.sha)),
     );
-    const missing = cachedBlobs.filter((hit) => !hit).length;
+    const missing = entries.filter((_, i) => !cachedBlobs[i]);
     let extracted: Map<string, string> | null = null;
-    if (missing > COLD_READ_TARBALL_THRESHOLD) {
+    if (missing.length > COLD_READ_TARBALL_THRESHOLD) {
       extracted = await tryTarballIngest(
         client,
         sha,
@@ -586,12 +586,28 @@ async function mergeToCache(
     const writeHeld = (key: string, content: Record<string, unknown>) =>
       write(key, content, `${JSON.stringify(key)}:${JSON.stringify(content)}`);
     let blockBytes = 0;
+    // After a few saves the missing blocks sit far apart in the path order, and
+    // reading each one on its turn downloads them one after another. So they
+    // start ahead of their turn, a window of them at a time.
+    const ahead = new Map<string, Promise<string>>();
     try {
       for (let i = 0; i < entries.length; i += BLOB_FETCH_CONCURRENCY) {
+        while (ahead.size < BLOB_FETCH_CONCURRENCY && missing.length > 0) {
+          const next = missing.shift()!;
+          // Blocks with the same content are one download.
+          if (ahead.has(next.sha)) continue;
+          const text = readBlock(client, next, extracted);
+          // An earlier block that fails ends the merge before this one's turn.
+          text.catch(() => {});
+          ahead.set(next.sha, text);
+        }
         const window = entries.slice(i, i + BLOB_FETCH_CONCURRENCY);
         const contents = await Promise.all(
-          window.map((e) => readBlock(client, e, extracted)),
+          window.map(
+            (e) => ahead.get(e.sha) ?? readBlock(client, e, extracted),
+          ),
         );
+        for (const e of window) ahead.delete(e.sha);
         for (const [j, content] of contents.entries()) {
           blockBytes += Buffer.byteLength(content);
           assertReadableSize(blockBytes);

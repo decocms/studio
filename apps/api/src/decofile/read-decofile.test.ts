@@ -1,11 +1,17 @@
-import { describe, expect, it } from "bun:test";
-import type { TreeEntry } from "@/git-providers";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RepoContentClient, TreeEntry } from "@/git-providers";
+import { resetDecofileDiskCacheForTests } from "./disk-cache";
 import {
   aliasPathsForKey,
   blockEntriesInTree,
   blocksDirPath,
   gitBlobSha,
   type DecofileDocument,
+  primeBlobCache,
+  readDecofileSnapshot,
   streamDocument,
 } from "./read-decofile";
 
@@ -65,6 +71,103 @@ describe("streamDocument releases the document", () => {
     const text = await new Response(streamDocument(doc, {})).text();
     expect(text).toBe('{"a":1}');
     expect(doc.closes).toBeGreaterThan(0);
+  });
+});
+
+describe("readDecofileSnapshot on a site whose cache is missing a few blocks", () => {
+  const ENV = [
+    "FAST_PREVIEW_CACHE_DIR",
+    "FAST_PREVIEW_CACHE_FREE_FLOOR_BYTES",
+  ] as const;
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "read-decofile-test-"));
+    Bun.env.FAST_PREVIEW_CACHE_DIR = dir;
+    Bun.env.FAST_PREVIEW_CACHE_FREE_FLOOR_BYTES = "0";
+    resetDecofileDiskCacheForTests();
+  });
+  afterEach(() => {
+    for (const key of ENV) delete Bun.env[key];
+    resetDecofileDiskCacheForTests();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** 240 blocks in path order, every tenth one missing from the cache, so
+   * neighbours in the merge rarely miss together. The first two that miss,
+   * block-009 and block-019, have the same content. */
+  async function site(readBlob: (text: string) => Promise<string>) {
+    const repo = {
+      provider: "github",
+      host: "github.com",
+      path: "acme/site",
+    } as const;
+    const texts = Array.from({ length: 240 }, (_, n) =>
+      JSON.stringify({ n: n === 19 ? 9 : n }),
+    );
+    const missing = texts.filter((_, n) => n % 10 === 9);
+    for (const text of texts) {
+      if (!missing.includes(text)) await primeBlobCache(repo, text);
+    }
+    const bySha = new Map(texts.map((text) => [gitBlobSha(text), text]));
+    const downloads: string[] = [];
+    const client = {
+      repo,
+      getBranch: async () => ({ sha: "a".repeat(40) }),
+      getArchive: async () => null,
+      listDecofileEntries: async (): Promise<TreeEntry[]> =>
+        texts.map((text, n) => ({
+          path: `.deco/blocks/block-${String(n).padStart(3, "0")}.json`,
+          type: "blob",
+          sha: gitBlobSha(text),
+          size: text.length,
+        })),
+      readBlob: async (sha: string) => {
+        const text = bySha.get(sha)!;
+        downloads.push(text);
+        return readBlob(text);
+      },
+    } as unknown as RepoContentClient;
+    const read = async () => {
+      const snapshot = await readDecofileSnapshot(client, "draft", null);
+      const doc = await snapshot.open({ version: snapshot.sha, pending: [] });
+      return new Response(streamDocument(doc, {})).json();
+    };
+    return { texts, missing, downloads, read };
+  }
+
+  it("downloads each content once, side by side, and keeps the order", async () => {
+    let now = 0;
+    let most = 0;
+    // The first ones wait for twelve to start, so a slow machine counts the
+    // same. If they never do, the count says so.
+    const twelve = Promise.withResolvers<void>();
+    const giveUp = setTimeout(twelve.resolve, 2000);
+    const { texts, missing, downloads, read } = await site(async (text) => {
+      most = Math.max(most, ++now);
+      if (now === 12) twelve.resolve();
+      await twelve.promise;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      now--;
+      return text;
+    });
+    const merged = (await read()) as Record<string, unknown>;
+    clearTimeout(giveUp);
+    expect(Object.values(merged).map((block) => JSON.stringify(block))).toEqual(
+      texts,
+    );
+    expect(downloads.toSorted()).toEqual([...new Set(missing)].toSorted());
+    expect(most).toBe(12);
+  });
+
+  it("fails when one of them can't be read", async () => {
+    const { read } = await site(async (text) => {
+      if (text === '{"n":9}') throw new Error("GitHub said no");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      throw new Error("a later block failed too");
+    });
+    await expect(read()).rejects.toThrow("GitHub said no");
+    // The later ones fail with nobody waiting for them.
+    await new Promise((resolve) => setTimeout(resolve, 30));
   });
 });
 
