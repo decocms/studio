@@ -1409,6 +1409,43 @@ describe("message triggers through a shared channel (real Postgres)", () => {
     expect(verified).not.toContain(off.plain);
   });
 
+  it("a starter added to the Dex built-in takes only its conversations, and once where Dex is on for the connection too", async () => {
+    const { connection } = await source();
+    await dexCatchAll(SOURCE_ORG);
+    const dex = await ensureDexAutomation(database.db, {
+      organizationId: SOURCE_ORG,
+    });
+    await automations.addTrigger({
+      automation_id: dex!,
+      type: "channel_trigger",
+      connection_id: connection.id,
+      event_type: "message",
+      params: JSON.stringify({
+        conversation: true,
+        conversation_ids: ["group-2"],
+      }),
+    });
+    await ingest(connection.id, [
+      ["m-1", "group-2"],
+      ["m-2", "group-1"],
+    ]);
+    expect(pumps).toHaveLength(1);
+    const { segmentId } = pumps[0]!;
+    expect(await segments.turnSegment(segmentId)).toMatchObject({
+      organizationId: SOURCE_ORG,
+      connectionId: connection.id,
+      conversationId: "group-2",
+    });
+
+    await dexCatchAll(SOURCE_ORG, { connections: { [connection.id]: true } });
+    pumps = [];
+    await ingest(connection.id, [["m-3", "group-2"]]);
+    expect(pumps.map((p) => p.segmentId)).toEqual([segmentId]);
+    expect(
+      (await segments.undelivered(segmentId, 50)).map((m) => m.id),
+    ).toEqual(["m-1", "m-3"]);
+  });
+
   it("the source org's own triggers still fire, once each, beside the shared one", async () => {
     const { connection, labelValueId } = await source();
     const shared = await share(SHARED_ORG, connection.id, labelValueId, true);

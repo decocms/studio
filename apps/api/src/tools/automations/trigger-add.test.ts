@@ -149,6 +149,8 @@ function channelContext(
     transitions?: object[];
     /** The org's Jira connection. */
     jiraConnection?: string | null;
+    /** The automation is this built-in. */
+    systemKey?: string;
   } = {},
 ) {
   const added: CreateTriggerInput[] = [];
@@ -173,7 +175,7 @@ function channelContext(
           id,
           organization_id: ORG,
           name: "On messages",
-          system_key: null,
+          system_key: opts.systemKey ?? null,
         }),
         addTrigger: async (input: CreateTriggerInput) => {
           added.push(input);
@@ -510,6 +512,57 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       params: { conversation_ids: ["group-1"] },
     });
     expect(added).toHaveLength(1);
+  });
+
+  it("on the built-in Dex, takes one that names its conversations and nothing else", async () => {
+    const { ctx, added } = eventContext("whatsapp", { systemKey: "dex" });
+    await add(ctx, {
+      event_type: "message",
+      params: { conversation_ids: ["group-1"] },
+    });
+    expect(added).toEqual([
+      expect.objectContaining({
+        automation_id: "auto_1",
+        connection_id: "chan_1",
+        event_type: "message",
+        params: '{"conversation_ids":["group-1"],"conversation":true}',
+      }),
+    ]);
+    const named = { conversation_ids: ["group-1"] };
+    for (const params of [
+      {},
+      { label_value_ids: ["lbv_1"] },
+      { ...named, conversation: false },
+      { ...named, thread_id: "thrd_1" },
+      { ...named, segmentation: { idle_gap_s: null } },
+      { ...named, instruction_files: ["prompt.md"] },
+    ]) {
+      await expect(add(ctx, { event_type: "message", params })).rejects.toThrow(
+        /Pick the conversations where Dex answers/,
+      );
+    }
+    const jira = eventContext("jira", { systemKey: "dex" });
+    await expect(
+      add(jira.ctx, { event_type: "issue_created", params: named }),
+    ).rejects.toThrow(/Pick the conversations where Dex answers/);
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        { automation_id: "auto_1", type: "cron", cron_expression: "0 9 * * *" },
+        ctx,
+      ),
+    ).rejects.toThrow(/built-in automation's starters can't be changed/);
+    expect(added).toHaveLength(1);
+    expect(jira.added).toHaveLength(0);
+  });
+
+  it("refuses one on any other built-in", async () => {
+    const { ctx, added } = eventContext("whatsapp", {
+      systemKey: "implementer",
+    });
+    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+      /built-in automation's starters can't be changed/,
+    );
+    expect(added).toHaveLength(0);
   });
 
   it("refuses a message trigger on a tool-call automation", async () => {
