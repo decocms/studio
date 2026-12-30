@@ -10,6 +10,7 @@ import { AccessScreenLayout } from "@/components/access-screen-layout";
 import { useT } from "@/i18n/use-t.ts";
 import { authClient, invalidateOrganizationListCache } from "@/lib/auth-client";
 import { KEYS } from "@/lib/query-keys";
+import { sameOriginPath } from "@/lib/same-origin-path";
 
 const organizationSchema = z.object({
   name: z.string(),
@@ -32,19 +33,11 @@ const acceptSchema = z.object({
   redirectPath: z.string(),
 });
 
-/** Only same-origin paths; the server already keeps them inside the org. */
-function safePath(path: string | null | undefined) {
-  return path?.startsWith("/") &&
-    !path.startsWith("//") &&
-    !path.startsWith("/\\")
-    ? path
-    : "/";
-}
-
 function goTo(path: string) {
   // A full load so the shell re-reads org membership.
   invalidateOrganizationListCache();
-  window.location.href = safePath(path);
+  // The server already keeps it inside the org.
+  window.location.href = sameOriginPath(path);
 }
 
 function inviteLinkUrl(token: string, suffix = "") {
