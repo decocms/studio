@@ -12,8 +12,9 @@
  *   every person in the room is at some email domains (a yes or a no). The
  *   token does nothing else: it reads no history and no member.
  * - The reader's calls: a person's OAuth token (scope `person`, the one who
- *   connected the channel's reader) reads a room's messages, one thread at a
- *   time, as that person sees them, its members' names and its title.
+ *   connected the channel's reader) reads a room's messages, by thread or by
+ *   id, as that person sees them, its members' names, its threads and its
+ *   title. None of them marks anything as read for that person.
  *   deco.chat answers 401 to a token it no longer takes and 403 (or, for a
  *   link, `private`) when the person isn't a member of the room. deco.chat
  *   is the OAuth server: dynamic registration of a public client, PKCE,
@@ -388,6 +389,50 @@ export async function readMessages(
   };
 }
 
+const LinesAnswer = z.object({
+  result: z
+    .object({
+      items: z.array(z.looseObject({ id: z.number(), thread: z.string() })),
+    })
+    .optional(),
+  error: z.object({ code: z.number(), message: z.string() }).optional(),
+});
+/** deco.chat's JSON-RPC error for a person who isn't a member of the room. */
+const NOT_A_MEMBER = -32001;
+
+/**
+ * The room's lines with these ids (100 at most), whatever their thread; an id
+ * with no line the reader sees is left out.
+ */
+export async function readLines(
+  accessToken: string,
+  room: string,
+  ids: number[],
+): Promise<DecoChatMessage[]> {
+  const r = await readerAnswer(
+    await call("/api/rpc", {
+      method: "POST",
+      token: accessToken,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "messages.getMany",
+        params: { room, ids },
+      }),
+    }),
+    "the read",
+  );
+  const { result, error } =
+    LinesAnswer.safeParse(await r.json().catch(() => null)).data ?? {};
+  if (error?.code === NOT_A_MEMBER) throw new ReaderNotInRoom();
+  if (!result) {
+    throw new ChannelRefusal(
+      `deco.chat refused the read (${error?.message.slice(0, 200) ?? "no lines in its answer"}).`,
+    );
+  }
+  return result.items as unknown as DecoChatMessage[];
+}
+
 /**
  * A room's members by email: their names, @handles and public user ids
  * (the id of their `/u/<uid>` link), when they have one.
@@ -397,6 +442,27 @@ export interface DecoChatPeople {
   handles: Record<string, string>;
   uids: Record<string, string>;
 }
+
+/** What Studio reads of a room's snapshot. */
+export interface DecoChatRoom extends DecoChatPeople {
+  /** The room's threads, finished ones too; a deleted one isn't there. */
+  threads: ReadonlySet<string>;
+  /** The newest line it knows of; it leaves out a finished thread's. */
+  newest: number;
+  /** When it was taken, by the clock of the lines' `ts`. */
+  at: number;
+}
+
+const RoomSnapshot = z.object({
+  at: z.number(),
+  countsAt: z.number(),
+  epics: z.array(z.object({ id: z.string() })),
+  names: z.unknown().optional(),
+  handles: z.unknown().optional(),
+  uids: z.unknown().optional(),
+});
+/** The threads a room always has: its main conversation and its old call chat. */
+const FIXED_THREADS = ["main", "call"];
 
 const textRecord = (value: unknown): Record<string, string> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -408,13 +474,13 @@ const textRecord = (value: unknown): Record<string, string> =>
     : {};
 
 /**
- * The room's members' names and handles, from its snapshot
+ * The room's members' names and handles and its threads, from its snapshot
  * (`GET /api/books/:room/room`): deco.chat has no lighter read of them.
  */
-export async function readPeople(
+export async function readSnapshot(
   accessToken: string,
   room: string,
-): Promise<DecoChatPeople> {
+): Promise<DecoChatRoom> {
   const r = await readerAnswer(
     await call(`/api/books/${encodeURIComponent(room)}/room`, {
       method: "GET",
@@ -422,15 +488,18 @@ export async function readPeople(
     }),
     "the room",
   );
-  const body = (await r.json().catch(() => null)) as {
-    names?: unknown;
-    handles?: unknown;
-    uids?: unknown;
-  } | null;
+  const body = RoomSnapshot.safeParse(await r.json().catch(() => null));
+  if (!body.success) {
+    throw new Error("deco.chat's room snapshot has no thread list.");
+  }
+  const { at, countsAt, epics, names, handles, uids } = body.data;
   return {
-    names: textRecord(body?.names),
-    handles: textRecord(body?.handles),
-    uids: textRecord(body?.uids),
+    names: textRecord(names),
+    handles: textRecord(handles),
+    uids: textRecord(uids),
+    threads: new Set([...FIXED_THREADS, ...epics.map((e) => e.id)]),
+    newest: countsAt,
+    at,
   };
 }
 

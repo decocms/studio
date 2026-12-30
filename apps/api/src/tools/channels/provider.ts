@@ -188,7 +188,7 @@ export interface LiveRead {
   limit: number;
   /** The `nextBefore` of the page before, as this provider wrote it. */
   before?: string;
-  /** Only that thread (a message's `thread_id`). */
+  /** Only that thread (a message's `thread_id`); else its threads too. */
   threadId?: string;
 }
 

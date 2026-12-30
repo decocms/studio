@@ -33,6 +33,7 @@ import {
   CHANNELS_CONNECTION_CREATE,
   CHANNELS_MESSAGE_LIST,
 } from "../index";
+import { recentMessages, setChannelFollowUpsRuntime } from "../dbos-follow-ups";
 import { READER_NOT_IN_ROOM } from "./chat";
 import { __setDecoChatForTesting } from "./chat-client";
 import { webhookScope } from "./webhook";
@@ -158,14 +159,14 @@ describe("the deco.chat channel", () => {
       .orderBy("external_id")
       .execute();
 
-  const listMessages = () =>
+  const listMessages = (ctx = makeCtx("CHANNELS_MESSAGE_LIST")) =>
     CHANNELS_MESSAGE_LIST.handler(
       {
         connection_id: connectionId,
         conversation_id: ROOM,
         limit: 50,
       },
-      makeCtx("CHANNELS_MESSAGE_LIST"),
+      ctx,
     );
 
   beforeEach(async () => {
@@ -411,43 +412,63 @@ describe("the deco.chat channel", () => {
     expect(refreshes).toEqual(["refresh-1"]);
   });
 
+  /**
+   * deco.chat with the bot in the room and lines 40 to 42 in it, 41 in a
+   * thread; gives the paths it was asked.
+   */
+  const liveRoom = () => {
+    const seen: string[] = [];
+    const lines = ["main", "a1b2c3d4", "main"].map((thread, i) => ({
+      id: 40 + i,
+      thread,
+      author: "person@example.com",
+      ts: Date.now(),
+      text: `line ${40 + i}`,
+    }));
+    __setDecoChatForTesting({
+      origin: DECO_CHAT,
+      fetch: async (input, init) => {
+        const url = new URL(input);
+        seen.push(url.pathname);
+        if (url.pathname.endsWith("/bots")) {
+          return Response.json({ bots: [{ id: BOT_ID }] });
+        }
+        if (url.pathname.endsWith("/room")) {
+          return Response.json({
+            at: Date.now(),
+            countsAt: 42,
+            epics: [{ id: "a1b2c3d4" }],
+            names: { "person@example.com": "Ana" },
+            uids: { "person@example.com": "u123" },
+          });
+        }
+        if (url.pathname.endsWith("/messages")) {
+          const thread = url.searchParams.get("thread");
+          const messages = lines.filter((m) => m.thread === thread);
+          return Response.json({ messages, more: false });
+        }
+        const { id, params } = JSON.parse(String(init?.body));
+        const items = lines.filter((m) => params.ids.includes(m.id));
+        return Response.json({ jsonrpc: "2.0", id, result: { items } });
+      },
+    });
+    return seen;
+  };
+
   it("lists what it stored without a reader, and reads deco.chat live with one", async () => {
     const body = line(42);
     await deliver(body, sign(body, "evt-42"));
     expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
 
-    const seen: string[] = [];
-    __setDecoChatForTesting({
-      origin: DECO_CHAT,
-      fetch: async (input) => {
-        const path = new URL(input).pathname;
-        seen.push(path);
-        if (path.endsWith("/bots")) {
-          return Response.json({ bots: [{ id: BOT_ID }] });
-        }
-        if (path.endsWith("/room")) {
-          return Response.json({
-            names: { "person@example.com": "Ana" },
-            uids: { "person@example.com": "u123" },
-          });
-        }
-        return Response.json({
-          thread: "main",
-          acks: [],
-          more: false,
-          messages: [40, 41, 42].map((id) => ({
-            id,
-            thread: "main",
-            author: "person@example.com",
-            ts: Date.now(),
-            text: `line ${id}`,
-          })),
-        });
-      },
-    });
+    const seen = liveRoom();
     await withReader();
     const live = await listMessages();
-    expect(live.messages.map((m) => m.id)).toEqual(["42", "41", "40"]);
+    // The threads' lines come with the main conversation's.
+    expect(live.messages.map((m) => [m.id, m.thread_id])).toEqual([
+      ["42", null],
+      ["41", "thread:a1b2c3d4"],
+      ["40", null],
+    ]);
     // A name, never the member's email.
     expect(live.messages.map((m) => m.author_name)).toEqual([
       "Ana",
@@ -462,8 +483,9 @@ describe("the deco.chat channel", () => {
     expect(live.notice).toBeUndefined();
     expect(seen).toEqual([
       `/api/books/${ROOM}/bots`,
-      `/api/books/${ROOM}/messages`,
       `/api/books/${ROOM}/room`,
+      "/api/rpc",
+      "/api/rpc",
     ]);
 
     // A room the connection doesn't hold is never read.
@@ -472,7 +494,77 @@ describe("the deco.chat channel", () => {
       makeCtx("CHANNELS_MESSAGE_LIST"),
     );
     expect(other.messages).toEqual([]);
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(4);
+  });
+
+  it("a share key reads a live room with its threads, when its label is on the room", async () => {
+    await channels.ingest(ORG_ID, connectionId, [
+      {
+        type: "conversation.upsert",
+        conversation: {
+          id: ROOM,
+          visibility: "external",
+          labels: [{ key: "account", value: "acme" }],
+        },
+      },
+    ]);
+    const [label] = await channels.listLabels(ORG_ID);
+    const seen = liveRoom();
+    await withReader();
+    const listWithKey = async (labelValueIds: string[] = []) => {
+      const ctx = makeCtx("CHANNELS_MESSAGE_LIST");
+      const channelsScope = { labelValueIds, visibility: "external" };
+      ctx.auth.apiKey = {
+        id: "key_1",
+        name: "share",
+        userId: USER_ID,
+        metadata: { channelsScope },
+      };
+      const { messages } = await listMessages(ctx);
+      return messages.map((m) => [m.id, m.thread_id]);
+    };
+    expect(await listWithKey(["chlv_other"])).toEqual([]);
+    expect(seen).toEqual([]);
+    expect(await listWithKey(label?.values.map((v) => v.id))).toEqual([
+      ["42", null],
+      ["41", "thread:a1b2c3d4"],
+      ["40", null],
+    ]);
+  });
+
+  it("a follow-up starts from a live room's main conversation, where it goes", async () => {
+    await channels.ingest(ORG_ID, connectionId, [
+      { type: "conversation.upsert", conversation: { id: ROOM } },
+    ]);
+    liveRoom();
+    await withReader();
+    const span = { setStatus() {}, recordException() {}, end() {} };
+    setChannelFollowUpsRuntime({
+      db: database.db,
+      contextFactory: async () =>
+        ({
+          ...makeCtx("CHANNELS_MESSAGE_LIST"),
+          timings: { measure: (_: string, run: () => unknown) => run() },
+          tracer: {
+            startActiveSpan: (
+              _: string,
+              _options: unknown,
+              run: (s: typeof span) => unknown,
+            ) => run(span),
+          },
+          meter: {
+            createHistogram: () => ({ record() {} }),
+            createCounter: () => ({ add() {} }),
+          },
+        }) as unknown as StudioContext,
+    });
+    const messages = await recentMessages({
+      organizationId: ORG_ID,
+      createdBy: USER_ID,
+      connectionId,
+      conversationId: ROOM,
+    });
+    expect(messages.map((m) => m.id)).toEqual(["40", "42"]);
   });
 
   it("a reader who isn't in the room: what it stored, the reason, and the reader kept", async () => {
@@ -507,7 +599,11 @@ describe("the deco.chat channel", () => {
           if (path.endsWith("/bots")) {
             return Response.json({ bots: [{ id: BOT_ID }] });
           }
-          return Response.json({ messages: [], more: false });
+          return Response.json(
+            path.endsWith("/room")
+              ? { at: 0, countsAt: 0, epics: [] }
+              : { jsonrpc: "2.0", id: 1, result: { items: [] } },
+          );
         },
       });
 
