@@ -1253,8 +1253,8 @@ async function asSignedIn<T>(
 }
 
 /**
- * The bot is in the room: the sign-in ends, unless the channel has no login
- * to read its rooms with. Then it is that one.
+ * The bot is in the room: the caller's sign-in ends, unless the channel has no
+ * login to read its rooms with. Then it is that one.
  */
 async function settleSignIn(ctx: StudioContext, target: ChannelTarget) {
   const { credentials } = ctx.storage;
@@ -1262,6 +1262,8 @@ async function settleSignIn(ctx: StudioContext, target: ChannelTarget) {
     credentials.read({ ...target, purpose: SIGN_IN }),
     credentials.read({ ...target, purpose: "reader" }),
   ]);
+  // Someone else signed in meanwhile: theirs is for the room they pick.
+  if (signIn && signIn.createdBy !== getUserId(ctx)) return;
   const grant = signIn && (await credentials.get(signIn.id));
   if (!grant || reader) return endLogin(ctx, target, SIGN_IN);
   await credentials.save(
@@ -1271,7 +1273,7 @@ async function settleSignIn(ctx: StudioContext, target: ChannelTarget) {
       secret: grant.accessToken,
       refreshToken: grant.refreshToken,
       scope: grant.scope,
-      expiresAt: grant.expiresAt,
+      expiresAt: grant.expiresAt ? new Date(grant.expiresAt) : null,
       clientId: grant.clientId,
       clientSecret: grant.clientSecret,
       tokenEndpoint: grant.tokenEndpoint,

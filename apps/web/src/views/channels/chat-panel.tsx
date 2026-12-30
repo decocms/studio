@@ -396,7 +396,7 @@ function Connect({
             first && "rounded-xl border px-4 py-3",
           )}
         >
-          {first && (
+          {!setup.reader_connected && (
             <p className="text-sm text-muted-foreground">
               {t("channels.chat.signInDescription")}
             </p>

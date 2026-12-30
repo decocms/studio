@@ -76,6 +76,7 @@ function fakeContext(
       ...(signedIn ? [["sign-in", "access-2"] as const] : []),
     ]),
     savedAt: new Date(),
+    signedInBy: USER,
   };
   const ctx = {
     baseUrl: BASE,
@@ -118,8 +119,9 @@ function fakeContext(
         isExpired: () => false,
         read: async ({ purpose }: { purpose: string }) => {
           const secret = store.secrets.get(purpose);
+          const createdBy = purpose === "sign-in" ? store.signedInBy : USER;
           return secret
-            ? { id: purpose, secret, createdBy: USER, createdAt: store.savedAt }
+            ? { id: purpose, secret, createdBy, createdAt: store.savedAt }
             : null;
         },
         get: async (id: string) => {
@@ -1117,6 +1119,24 @@ describe("putting the bot in a room", () => {
     expect(changes(seen)).toEqual(["/api/books/room-b/bots", "/oauth/token"]);
     expect(seen.at(-1)?.body).toContain("refresh-of-access-1");
     expect(await call(ctx, "setup_status", {})).toMatchObject({ rooms: ROOMS });
+  });
+
+  test("someone else's sign-in, made while the bot is being added, stays theirs", async () => {
+    fakeRooms(ROOMS);
+    const { ctx, store } = fakeContext({ bot: false, signedIn: true });
+    const { credentials } = ctx.storage;
+    const { saveAccount } = credentials;
+    credentials.saveAccount = (...args) => {
+      store.secrets.set("sign-in", "access-1");
+      store.signedInBy = "user_other";
+      return saveAccount(...args);
+    };
+    await call(ctx, "add_to_room", { room: "room-a" });
+    expect(Object.fromEntries(store.secrets)).toEqual({
+      api: "token-1",
+      webhook: "secret-example",
+      "sign-in": "access-1",
+    });
   });
 
   test("a room renamed in deco.chat, and a bot removed there, show as they are now", async () => {

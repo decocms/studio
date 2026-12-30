@@ -219,6 +219,8 @@ describe("ChatPanel", () => {
     expect(view.getAllByRole("button")).toHaveLength(1);
     expect(view.queryByRole("textbox")).toBeNull();
     expect(view.queryByText(en["channels.chat.repliesTitle"])).toBeNull();
+    const keepsLogin = en["channels.chat.signInDescription"];
+    expect(view.getByText(keepsLogin)).toBeInTheDocument();
     fireEvent.click(button);
     await waitFor(() =>
       expect(window.location.hash).toBe("#deco-chat-sign-in"),
@@ -378,6 +380,8 @@ describe("ChatPanel", () => {
       /0123456789abcdef|room-a|bot-example|reader|token|secret/i,
     );
 
+    const keepsLogin = en["channels.chat.signInDescription"];
+    expect(view.queryByText(keepsLogin)).toBeNull();
     const disconnect = en["channels.chat.disconnect"];
     fireEvent.click(view.getByRole("button", { name: disconnect }));
     fireEvent.click(
@@ -391,6 +395,8 @@ describe("ChatPanel", () => {
     await waitFor(() =>
       expect(view.getByText(en["channels.chat.noLogin"])).toBeInTheDocument(),
     );
+    // Studio keeps the login of whoever adds the bot next.
+    expect(view.getByText(keepsLogin)).toBeInTheDocument();
     expect(argumentsOf("disconnect_reader")).toEqual([{ confirm: true }]);
   });
 
@@ -403,6 +409,7 @@ describe("ChatPanel", () => {
     );
     expect(view.queryByText(en["channels.chat.connectedBy"])).toBeNull();
     expect(view.container).toHaveTextContent(en["channels.chat.someLogin"]);
+    expect(view.queryByText(en["channels.chat.signInDescription"])).toBeNull();
     view.unmount();
 
     state.setup = { ...CONNECTED, rooms: [{ id: "room-a", title: null }] };
