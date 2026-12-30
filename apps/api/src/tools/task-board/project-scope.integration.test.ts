@@ -413,6 +413,19 @@ describe("a role limited to some projects, on the card tools", () => {
       expect(
         await answer(TASK_BOARD_ITEM_UPDATE.handler({ id, parentId }, limited)),
       ).toEqual(refused);
+
+      const epic = { parentId, isEpic: true };
+      const refusedEpic = {
+        error: "TaskBoardHierarchyError: An epic can't have a parent.",
+      };
+      expect(
+        await answer(
+          TASK_BOARD_ITEM_CREATE.handler({ title: "epic", ...epic }, limited),
+        ),
+      ).toEqual(refusedEpic);
+      expect(
+        await answer(TASK_BOARD_ITEM_UPDATE.handler({ id, ...epic }, limited)),
+      ).toEqual(refusedEpic);
     }
 
     const { item } = await TASK_BOARD_ITEM_UPDATE.handler(

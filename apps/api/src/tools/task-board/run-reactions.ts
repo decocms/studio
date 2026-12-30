@@ -81,8 +81,8 @@ export function emitTaskBoardUpdated(orgId: string, item: TaskBoardItem): void {
   });
 }
 
-/** Push a task's freshly re-read PR cards to every SSE listener on its org.
- *  `card` is what `boardEventForListener` tells the task's projects by. */
+/** Push a task's freshly re-read PR cards to the SSE listeners on its org.
+ *  `card` names the task's projects, which `boardEventForListener` checks. */
 export function emitTaskBoardPrsUpdated(
   orgId: string,
   item: TaskBoardItem,
