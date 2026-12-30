@@ -7,6 +7,7 @@ import type {
 import {
   type ChannelPolicy,
   ChannelPolicySchema,
+  isListed,
   judgeMessage,
   type PolicyIdentity,
   type PolicyIdentitySource,
@@ -52,9 +53,10 @@ const source = (
   const asked: string[] = [];
   return {
     asked,
-    author: async (m) => {
+    author: async (m, list) => {
       asked.push(`author:${m.externalId}`);
-      return authors[m.authorId ?? ""] ?? null;
+      const who = authors[m.authorId ?? ""];
+      return who ? isListed(list, who) : null;
     },
     room: async (m) => {
       asked.push(`room:${m.externalId}`);
@@ -361,38 +363,38 @@ describe("who people are, from what Studio stored", () => {
       // Not among the room's newest messages: their row is read by id.
       rows: [known("+1 555 000 0001", { email: "ana@example.com" })],
     });
-    expect(await who.author(by(personId("+1 555 000 0001")))).toEqual({
-      emails: ["ana@example.com"],
-      phones: ["15550000001"],
-    });
-    expect(await who.author(by(personId("15550000003")))).toBeNull();
+    const ana = by(personId("+1 555 000 0001"));
+    const phones = ["15550000001"];
+    expect(await who.author(ana, { emails: ["ana@example.com"] })).toBe(true);
+    expect(await who.author(ana, { phones })).toBe(true);
+    expect(await who.author(ana, { phones: ["15550000002"] })).toBe(false);
+    const nobody = by(personId("15550000003"));
+    expect(await who.author(nobody, { phones })).toBeNull();
   });
 
   test("a 1:1 conversation's phone names an author with no person row", async () => {
     const who = stored([]);
     const first = by(personId("15550000001"), { conversationId: DM });
-    expect(await who.author(first)).toEqual({
-      emails: [],
-      phones: ["15550000001"],
-    });
-    expect(await who.room(first, { phones: ["15550000001"] })).toBe(true);
+    const phones = ["15550000001"];
+    expect(await who.author(first, { phones })).toBe(true);
+    expect(await who.room(first, { phones })).toBe(true);
     expect(await who.room(first, { phones: ["15550000002"] })).toBe(false);
     // A `@lid` conversation names no phone.
-    expect(
-      await who.author({ ...first, conversationId: "123456789012@lid" }),
-    ).toBeNull();
+    const lid = { ...first, conversationId: "123456789012@lid" };
+    expect(await who.author(lid, { phones })).toBeNull();
   });
 
   test("the number's own line in a 1:1 is not taken for the other person's", async () => {
     const who = stored([], { rows: [known("15550000009")] });
-    expect(
-      await who.author(by(personId("15550000009"), { conversationId: DM })),
-    ).toEqual({ emails: [], phones: ["15550000009"] });
+    const own = by(personId("15550000009"), { conversationId: DM });
+    expect(await who.author(own, { phones: ["15550000009"] })).toBe(true);
+    expect(await who.author(own, { phones: ["15550000001"] })).toBe(false);
   });
 
   test("another source's numeric ids are not phones", async () => {
     const who = stored([participant("123456789")], { source: "telegram" });
-    expect(await who.author(by("123456789"))).toBeNull();
+    const phones = ["123456789"];
+    expect(await who.author(by("123456789"), { phones })).toBeNull();
   });
 
   test("the room is everyone who wrote there; one nobody can name leaves it unchecked", async () => {

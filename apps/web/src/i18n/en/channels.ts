@@ -95,7 +95,7 @@ export const channels = {
   "channels.chat.setupDescription":
     "This channel is one bot. Each room it is in becomes a conversation here.",
   "channels.chat.signInDescription":
-    "Sign in to deco.chat and pick the room: Studio puts the bot there, and keeps your login to read the bot's rooms.",
+    "Sign in to deco.chat and pick the room: Studio puts the bot there, and your login ends.",
   "channels.chat.signIn": "Sign in to deco.chat",
   "channels.chat.addRoom": "Add to another room",
   "channels.chat.signInRefused":
@@ -104,7 +104,8 @@ export const channels = {
     "deco.chat didn't finish the sign-in: try again in a few minutes.",
   "channels.chat.pickTitle": "Pick a room for {name}",
   "channels.chat.searchRooms": "Search your rooms",
-  "channels.chat.pickHint": "Direct messages and private rooms aren't listed.",
+  "channels.chat.pickHint":
+    "The bot reads what is said in the room you pick. Direct messages and private rooms aren't listed.",
   "channels.chat.alreadyHere":
     "The bot is already here. Pick it to connect it again.",
   "channels.chat.noRoomMatches": "No room matches “{query}”",
@@ -116,16 +117,6 @@ export const channels = {
   "channels.chat.noRooms": "The bot isn't in any room now",
   "channels.chat.unnamedRoom": "Unnamed room",
   "channels.chat.connectedBy": "Connected by",
-  "channels.chat.readWith": "Read with",
-  "channels.chat.loginOf": "{name}'s deco.chat login",
-  "channels.chat.someLogin": "A person's deco.chat login",
-  "channels.chat.noLogin":
-    "Studio shows only the lines sent to the bot. To read its rooms whole, add it to one of them again.",
-  "channels.chat.disconnect": "Disconnect",
-  "channels.chat.disconnectTitle": "Disconnect this login?",
-  "channels.chat.disconnectDescription":
-    "Studio ends this login in deco.chat and shows only the lines sent to the bot, until someone adds the bot to a room again.",
-  "channels.chat.disconnected": "Login disconnected",
   "channels.chat.saving": "Saving…",
   "channels.chat.repliesTitle": "Replies",
   "channels.chat.repliesDescription":
@@ -145,14 +136,10 @@ export const channels = {
   "channels.chat.allowlistModeAuthor": "Whoever wrote the line",
   "channels.chat.allowlistModeAuthorDescription":
     "The bot answers a line when its author is at one of these domains, whoever else is in the room.",
-  "channels.chat.allowlistRoomNoLogin":
-    "With more than 10 domains, Studio checks the room with a person's deco.chat login, and this channel has none: the bot answers no one until someone adds it to a room again.",
   "channels.chat.allowlistRoomHint":
     "Studio asks deco.chat who is in the room. When it can't tell, the bot doesn't answer and says why in the room, at most once a minute.",
   "channels.chat.allowlistHint":
-    "Studio checks each author with the login it reads the rooms with, so that person must be in the room. When it can't check, the bot doesn't answer.",
-  "channels.chat.allowlistNoLogin":
-    "Studio checks each author with a person's deco.chat login, and this channel has none: the bot answers no one until someone adds it to a room again.",
+    "Studio asks deco.chat about each line's author, in the rooms the bot may read. When it can't tell, the bot doesn't answer.",
   "channels.chat.saveSettings": "Save settings",
   "channels.chat.settingsSaved": "Settings saved",
   "channels.token.title": "{name} is connected",

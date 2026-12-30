@@ -2,26 +2,15 @@
  * A deco.chat connection's setup. One connection is one bot, which Studio
  * puts in rooms itself: the person signs in to deco.chat (`sign_in` gives the
  * address, and deco.chat sends them back to this page), picks one of their
- * rooms (`list_rooms`), and `add_to_room` puts the bot there. Studio reads
- * the rooms with the login of the first who did it, until
- * `disconnect_reader`. Two reply settings (`save_settings`), both off until
- * set: a welcome line for a room the bot joins, and the email domains the bot
+ * rooms (`list_rooms`), and `add_to_room` puts the bot there and lets it read
+ * the room. Two reply settings (`save_settings`), both off until set: a
+ * welcome line for a room the bot joins, and the email domains the bot
  * answers, checked on everyone in the room or on each line's author.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { AlertCircle, ChevronRight, LinkExternal01 } from "@untitledui/icons";
 import { type ReactNode, useState } from "react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@decocms/ui/components/alert-dialog.tsx";
 import { Alert, AlertDescription } from "@decocms/ui/components/alert.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
@@ -62,9 +51,6 @@ interface ChatSetup {
   connected_by?: string | null;
   /** Whether this person signed in to deco.chat and can pick a room. */
   signed_in?: boolean;
-  /** Whether Studio has a login to read the rooms with, and whose. */
-  reader_connected: boolean;
-  reader_connected_by?: string | null;
   /** The welcome line; null (or absent from an older API): off. */
   welcome_message?: string | null;
   /** The email domains answered; null (or absent): anyone's lines. */
@@ -89,8 +75,6 @@ interface ReplyFields {
 /** The longest welcome line `save_settings` takes. */
 const MAX_WELCOME = 2_000;
 const MAX_DOMAINS = 30;
-/** The most domains deco.chat checks a room for with the bot's token. */
-const MAX_BOT_CHECK_DOMAINS = 10;
 const DOMAIN =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
@@ -198,9 +182,7 @@ export function ChatPanel({ connection }: { connection: Connection }) {
         </p>
       ) : (
         <>
-          {setup.data.bot_saved && (
-            <Connected connection={connection} setup={setup.data} />
-          )}
+          {setup.data.bot_saved && <Connected setup={setup.data} />}
           <Connect connection={connection} setup={setup.data} />
           {setup.data.bot_saved && (
             <ReplySettings connection={connection} setup={setup.data} />
@@ -220,98 +202,33 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** Where the bot is, who connected it and whose login Studio reads it with. */
-function Connected({
-  connection,
-  setup,
-}: {
-  connection: Connection;
-  setup: ChatSetup;
-}) {
+/** Where the bot is and who connected it. */
+function Connected({ setup }: { setup: ChatSetup }) {
   const t = useT();
-  const { org } = useProjectContext();
-  const run = useChatAction(connection.id);
-  const queryClient = useQueryClient();
-  const [confirming, setConfirming] = useState(false);
   const members: readonly OrgMemberRow[] =
     useMembersQuery().data?.data?.members ?? [];
-  const nameOf = (userId: string | null | undefined) =>
-    members.find((m) => userId && m.userId === userId)?.user?.name;
   const rooms = setup.rooms ?? [];
-  const by = nameOf(setup.connected_by);
-  const login = nameOf(setup.reader_connected_by);
-
-  const disconnect = useMutation({
-    mutationFn: () => run("disconnect_reader", { confirm: true }),
-    onSuccess: async () => {
-      toast.success(t("channels.chat.disconnected"));
-      await queryClient.invalidateQueries({
-        queryKey: KEYS.channelsChatSetup(org.id, connection.id),
-      });
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
+  const by =
+    setup.connected_by &&
+    members.find((m) => m.userId === setup.connected_by)?.user?.name;
 
   return (
-    <div className="rounded-xl border text-sm">
-      <dl className="divide-y">
-        <Fact label={t("channels.chat.rooms")}>
-          {rooms.length === 0 ? (
-            t("channels.chat.noRooms")
-          ) : (
-            <ul className="flex flex-col gap-1">
-              {rooms.map((room) => (
-                <li key={room.id} className="truncate">
-                  {room.title || t("channels.chat.unnamedRoom")}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Fact>
-        {by && <Fact label={t("channels.chat.connectedBy")}>{by}</Fact>}
-        {setup.reader_connected && (
-          <Fact label={t("channels.chat.readWith")}>
-            {login
-              ? t("channels.chat.loginOf", { name: login })
-              : t("channels.chat.someLogin")}{" "}
-            <button
-              type="button"
-              className="focus-ring rounded text-muted-foreground underline underline-offset-2 hover:text-foreground"
-              disabled={disconnect.isPending}
-              onClick={() => setConfirming(true)}
-            >
-              {t("channels.chat.disconnect")}
-            </button>
-          </Fact>
+    <dl className="divide-y rounded-xl border text-sm">
+      <Fact label={t("channels.chat.rooms")}>
+        {rooms.length === 0 ? (
+          t("channels.chat.noRooms")
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {rooms.map((room) => (
+              <li key={room.id} className="truncate">
+                {room.title || t("channels.chat.unnamedRoom")}
+              </li>
+            ))}
+          </ul>
         )}
-      </dl>
-      {!setup.reader_connected && (
-        <p className="border-t px-4 py-2.5 text-muted-foreground">
-          {t("channels.chat.noLogin")}
-        </p>
-      )}
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("channels.chat.disconnectTitle")}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("channels.chat.disconnectDescription")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("channels.cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              onClick={() => disconnect.mutate()}
-            >
-              {t("channels.chat.disconnect")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+      </Fact>
+      {by && <Fact label={t("channels.chat.connectedBy")}>{by}</Fact>}
+    </dl>
   );
 }
 
@@ -399,7 +316,7 @@ function Connect({
             first && "rounded-xl border px-4 py-3",
           )}
         >
-          {!setup.reader_connected && (
+          {first && (
             <p className="text-sm text-muted-foreground">
               {t("channels.chat.signInDescription")}
             </p>
@@ -666,13 +583,8 @@ function ReplySettings({
             </div>
             <p className="text-xs text-muted-foreground">
               {fields.allowlistMode === "room"
-                ? !setup.reader_connected &&
-                  domainsOf(fields.domains).length > MAX_BOT_CHECK_DOMAINS
-                  ? t("channels.chat.allowlistRoomNoLogin")
-                  : t("channels.chat.allowlistRoomHint")
-                : setup.reader_connected
-                  ? t("channels.chat.allowlistHint")
-                  : t("channels.chat.allowlistNoLogin")}
+                ? t("channels.chat.allowlistRoomHint")
+                : t("channels.chat.allowlistHint")}
             </p>
           </>
         )}

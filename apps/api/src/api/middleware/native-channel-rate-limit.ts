@@ -1,6 +1,6 @@
 /**
  * A rate limit on the public native channel routes, `/api/_channels/native/*`
- * (the webhook intake and deco.chat's reader callback). Anyone can call
+ * (the webhook intake and deco.chat's sign-in callback). Anyone can call
  * them, and the webhook route looks up the connection and its credential
  * before the signature is checked. This runs before the StudioContext is
  * built, so a refused request costs no database work.

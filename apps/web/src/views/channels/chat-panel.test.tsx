@@ -1,13 +1,7 @@
 import { setupComponentTest } from "../../../test/setup";
 setupComponentTest();
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import {
-  act,
-  fireEvent,
-  render,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as realRouter from "@tanstack/react-router";
 import { en } from "@/i18n/en/index.ts";
@@ -161,8 +155,6 @@ describe("ChatPanel", () => {
     rooms: [],
     connected_by: null,
     signed_in: false,
-    reader_connected: false,
-    reader_connected_by: null,
   };
   const CONNECTED = {
     ...NEW,
@@ -170,8 +162,6 @@ describe("ChatPanel", () => {
     bot_id: BOT_ID,
     rooms: [{ id: "room-a", title: "Example room" }],
     connected_by: "user_example",
-    reader_connected: true,
-    reader_connected_by: "user_example",
   };
 
   beforeEach(() => {
@@ -219,8 +209,9 @@ describe("ChatPanel", () => {
     expect(view.getAllByRole("button")).toHaveLength(1);
     expect(view.queryByRole("textbox")).toBeNull();
     expect(view.queryByText(en["channels.chat.repliesTitle"])).toBeNull();
-    const keepsLogin = en["channels.chat.signInDescription"];
-    expect(view.getByText(keepsLogin)).toBeInTheDocument();
+    expect(
+      view.getByText(en["channels.chat.signInDescription"]),
+    ).toBeInTheDocument();
     fireEvent.click(button);
     await waitFor(() =>
       expect(window.location.hash).toBe("#deco-chat-sign-in"),
@@ -369,52 +360,24 @@ describe("ChatPanel", () => {
 
   test("connected: the rooms, who connected it, and no id anywhere", async () => {
     state.setup = CONNECTED;
-    state.actions.disconnect_reader = () => {
-      state.setup = { ...CONNECTED, reader_connected: false };
-      return { disconnected: true };
-    };
     const view = open();
     await waitFor(() =>
       expect(view.getByText("Example room")).toBeInTheDocument(),
     );
     expect(view.getByText("Example User")).toBeInTheDocument();
-    expect(view.container).toHaveTextContent(
-      en["channels.chat.loginOf"].replace("{name}", "Example User"),
-    );
     expect(view.container).not.toHaveTextContent(
       /0123456789abcdef|room-a|bot-example|reader|token|secret/i,
     );
-
-    const keepsLogin = en["channels.chat.signInDescription"];
-    expect(view.queryByText(keepsLogin)).toBeNull();
-    const disconnect = en["channels.chat.disconnect"];
-    fireEvent.click(view.getByRole("button", { name: disconnect }));
-    fireEvent.click(
-      await waitFor(() =>
-        within(within(document.body).getByRole("alertdialog")).getByRole(
-          "button",
-          { name: disconnect },
-        ),
-      ),
-    );
-    await waitFor(() =>
-      expect(view.getByText(en["channels.chat.noLogin"])).toBeInTheDocument(),
-    );
-    // Studio keeps the login of whoever adds the bot next.
-    expect(view.getByText(keepsLogin)).toBeInTheDocument();
-    expect(argumentsOf("disconnect_reader")).toEqual([{ confirm: true }]);
   });
 
   test("a bot of before: its page opens without names or rooms", async () => {
     // As an API of before this page answers: no rooms, no one's name.
-    state.setup = { bot_saved: true, reader_connected: true };
+    state.setup = { bot_saved: true };
     const view = open();
     await waitFor(() =>
       expect(view.getByText(en["channels.chat.noRooms"])).toBeInTheDocument(),
     );
     expect(view.queryByText(en["channels.chat.connectedBy"])).toBeNull();
-    expect(view.container).toHaveTextContent(en["channels.chat.someLogin"]);
-    expect(view.queryByText(en["channels.chat.signInDescription"])).toBeNull();
     view.unmount();
 
     state.setup = { ...CONNECTED, rooms: [{ id: "room-a", title: null }] };
@@ -480,7 +443,7 @@ describe("ChatPanel", () => {
     );
   });
 
-  test("the allowlist's mode can be the line's author, checked with the login", async () => {
+  test("the allowlist's mode can be the line's author", async () => {
     state.setup = {
       ...CONNECTED,
       allowed_email_domains: ["example.com"],
@@ -516,7 +479,6 @@ describe("ChatPanel", () => {
   test("saved settings show switched on, with what was saved", async () => {
     state.setup = {
       ...CONNECTED,
-      reader_connected: false,
       welcome_message: "Hi, room!",
       allowed_email_domains: ["example.com", "example.org"],
       allowlist_mode: "author",
@@ -537,9 +499,5 @@ describe("ChatPanel", () => {
         name: en["channels.chat.allowlistModeAuthor"],
       }),
     ).toHaveAttribute("aria-checked", "true");
-    // With no login, author mode can't check anyone.
-    expect(
-      view.getByText(en["channels.chat.allowlistNoLogin"]),
-    ).toBeInTheDocument();
   });
 });

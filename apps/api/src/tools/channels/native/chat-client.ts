@@ -8,20 +8,13 @@
  *   is signed again with a new timestamp.
  * - The bot's own calls, with its bearer token: post a line in a room where
  *   it has a seat, ack one (`doing` / `done` / `idle`), open a thread from
- *   one of its own lines in main, and ask whether
- *   every person in the room is at some email domains (a yes or a no). The
- *   token does nothing else: it reads no history and no member.
+ *   one of its own lines in main, read the room when a member of it let the
+ *   bot, and ask whether everyone in the room, or the author of a line, is
+ *   at some email domains (a yes or a no, never an email).
  * - A person's calls, with the OAuth token of their sign-in (scope
- *   `person`): the rooms they are in, and the bot's install in one of them
- *   and its new credentials.
- * - The reader's calls: the person whose sign-in the channel keeps. The same
- *   kind of token reads a room's messages, by thread or by
- *   id, as that person sees them, its members' names, its threads and its
- *   title. None of them marks anything as read for that person.
- *   deco.chat answers 401 to a token it no longer takes and 403 (or, for a
- *   link, `private`) when the person isn't a member of the room. deco.chat
- *   is the OAuth server: dynamic registration of a public client, PKCE,
- *   refresh tokens.
+ *   `person`): the rooms they are in, and the bot's install in one of them,
+ *   where they also let it read, and its new credentials. deco.chat is the
+ *   OAuth server: dynamic registration of a public client, PKCE.
  *
  * Bodies carry message content and tokens: never log them. A refusal keeps
  * deco.chat's short error and the HTTP status only.
@@ -127,7 +120,7 @@ async function refusal(r: Response, what: string): Promise<ChannelRefusal> {
 const botPath = (
   botId: string,
   room: string,
-  action: "post" | "image" | "ack" | "members" | "thread",
+  action: "post" | "image" | "ack" | "members" | "messages" | "thread",
 ) =>
   `/bot/${encodeURIComponent(botId)}/rooms/${encodeURIComponent(room)}/${action}`;
 
@@ -278,317 +271,115 @@ export async function botAck(
   if (!r.ok) throw await refusal(r, "the ack");
 }
 
-/** The most domains deco.chat's members route takes in one call. */
-export const MAX_MEMBER_DOMAINS = 10;
-
-const MembersAnswer = z.object({ all_match: z.boolean() });
-/** Every member must be an email: anything else makes the room unreadable. */
-const RoomMembers = z.object({ members: z.array(z.string()) });
-
 /**
- * Whether the room has at least one person and every person has an email at
- * one of `domains` (`GET /bot/:id/rooms/:room/members?domains=`). deco.chat
- * answers the bot a yes or a no, never who is in the room, and skips bots
- * and webhooks (the `.invalid` addresses). Throws when it doesn't answer: a
- * bot without a seat in the room (404), more than 10 domains (400), a rate
- * limit (429), an error, or a deco.chat without the route.
+ * Whether everyone in the room, or the author of its line `authorOf`, has an
+ * email at one of `domains` (30 at most). deco.chat answers a yes or a no,
+ * never who; a bot and a webhook have no email. Throws when it doesn't
+ * answer: a bot that isn't in the room, or may not read it for a line's
+ * author, a line it can't read, a rate limit, an error.
  */
-export async function botRoomAllMatch(
+export async function botDomainsMatch(
   bot: { id: string; token: string },
   room: string,
   domains: readonly string[],
-  timeoutMs?: number,
+  { authorOf, timeoutMs }: { authorOf?: number; timeoutMs?: number } = {},
 ): Promise<boolean> {
-  const query = new URLSearchParams({ domains: domains.join(",") });
+  const query = new URLSearchParams({
+    domains: domains.join(","),
+    ...(authorOf === undefined ? {} : { author_of: String(authorOf) }),
+  });
   const r = await call(`${botPath(bot.id, room, "members")}?${query}`, {
     method: "GET",
     token: bot.token,
     timeoutMs,
   });
   if (!r.ok) throw await refusal(r, "the members check");
-  const body = MembersAnswer.safeParse(await r.json().catch(() => null));
-  if (!body.success) {
-    throw new Error("deco.chat's members check gave no answer.");
-  }
-  return body.data.all_match;
+  const body = z
+    .object({ all_match: z.boolean() })
+    .or(z.object({ author_match: z.boolean() }))
+    .parse(await r.json());
+  return "all_match" in body ? body.all_match : body.author_match;
 }
 
-/** A message as `GET /api/books/:room/messages` returns it (what is read of it). */
-export interface DecoChatMessage {
-  id: number;
-  thread: string;
-  author: string;
-  ts: number;
-  text: string;
-  kind?: string | null;
-  agent_name?: string;
-  /** The agent (an `a_` id) that posted it; absent on a person's line. */
-  agent_id?: string;
-  /** What kind of agent posted it (claude, codex…; `webhook` or `channel` for a bot). */
-  agent_kind?: string | null;
-  reply_to?: number | null;
-  for_who?: string | null;
-  edited?: number | null;
-  deleted?: number | null;
-  files?: { id: string; name: string; type: string; size: number }[];
-}
-
-export interface DecoChatPage {
-  messages: DecoChatMessage[];
-  /** More on the far side of the page (older, for `before` or newest). */
-  more: boolean;
-}
-
-/** Thrown when deco.chat no longer takes a person's token. */
-export class ReaderRefused extends Error {
-  constructor() {
-    super("deco.chat no longer takes this sign-in.");
-    this.name = "ReaderRefused";
-  }
-}
-
-/**
- * Thrown when deco.chat answers that the reader isn't a member of the room:
- * their token is fine, the room isn't theirs to read.
- */
-export class ReaderNotInRoom extends Error {
-  constructor() {
-    super("deco.chat's reader isn't a member of this room.");
-    this.name = "ReaderNotInRoom";
-  }
-}
-
-/** A reader call's answer: 401 is the token refused, 403 the room. */
-async function readerAnswer(r: Response, what: string): Promise<Response> {
-  if (r.status === 401) throw new ReaderRefused();
-  if (r.status === 403) throw new ReaderNotInRoom();
-  if (!r.ok) throw await refusal(r, what);
-  return r;
-}
-
-/** One page of a room's thread, newest last, as the reader sees it. */
-export async function readMessages(
-  accessToken: string,
-  room: string,
-  query: { thread: string; before?: number; limit: number },
-): Promise<DecoChatPage> {
-  const params = new URLSearchParams({
-    thread: query.thread,
-    limit: String(query.limit),
-    ...(query.before !== undefined ? { before: String(query.before) } : {}),
-  });
-  const r = await readerAnswer(
-    await call(`/api/books/${encodeURIComponent(room)}/messages?${params}`, {
-      method: "GET",
-      token: accessToken,
-    }),
-    "the read",
-  );
-  const body = (await r.json()) as Partial<DecoChatPage>;
-  return {
-    messages: Array.isArray(body.messages) ? body.messages : [],
-    more: body.more === true,
-  };
-}
-
-const LinesAnswer = z.object({
-  result: z
-    .object({
-      items: z.array(z.looseObject({ id: z.number(), thread: z.string() })),
-    })
-    .optional(),
-  error: z.object({ code: z.number(), message: z.string() }).optional(),
-});
-/** deco.chat's JSON-RPC error for a person who isn't a member of the room. */
-const NOT_A_MEMBER = -32001;
-
-/**
- * The room's lines with these ids (100 at most), whatever their thread; an id
- * with no line the reader sees is left out.
- */
-export async function readLines(
-  accessToken: string,
-  room: string,
-  ids: number[],
-): Promise<DecoChatMessage[]> {
-  const r = await readerAnswer(
-    await call("/api/rpc", {
-      method: "POST",
-      token: accessToken,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "messages.getMany",
-        params: { room, ids },
-      }),
-    }),
-    "the read",
-  );
-  const { result, error } =
-    LinesAnswer.safeParse(await r.json().catch(() => null)).data ?? {};
-  if (error?.code === NOT_A_MEMBER) throw new ReaderNotInRoom();
-  if (!result) {
-    throw new ChannelRefusal(
-      `deco.chat refused the read (${error?.message.slice(0, 200) ?? "no lines in its answer"}).`,
-    );
-  }
-  return result.items as unknown as DecoChatMessage[];
-}
-
-/**
- * A room's members by email: their names, @handles and public user ids
- * (the id of their `/u/<uid>` link), when they have one.
- */
-export interface DecoChatPeople {
-  names: Record<string, string>;
-  handles: Record<string, string>;
-  uids: Record<string, string>;
-}
-
-/** What Studio reads of a room's snapshot. */
-export interface DecoChatRoom extends DecoChatPeople {
-  /** The room's threads, finished ones too; a deleted one isn't there. */
-  threads: ReadonlySet<string>;
-  /** The newest line it knows of; it leaves out a finished thread's. */
-  newest: number;
-  /** When it was taken, by the clock of the lines' `ts`. */
-  at: number;
-}
-
-const RoomSnapshot = z.object({
-  at: z.number(),
-  countsAt: z.number(),
-  epics: z.array(z.object({ id: z.string() })),
-  names: z.unknown().optional(),
-  handles: z.unknown().optional(),
-  uids: z.unknown().optional(),
-});
-/** The threads a room always has: its main conversation and its old call chat. */
-const FIXED_THREADS = ["main", "call"];
-
-const textRecord = (value: unknown): Record<string, string> =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? Object.fromEntries(
-        Object.entries(value).filter(
-          (e): e is [string, string] => typeof e[1] === "string",
-        ),
-      )
-    : {};
-
-/**
- * The room's members' names and handles and its threads, from its snapshot
- * (`GET /api/books/:room/room`): deco.chat has no lighter read of them.
- */
-export async function readSnapshot(
-  accessToken: string,
-  room: string,
-): Promise<DecoChatRoom> {
-  const r = await readerAnswer(
-    await call(`/api/books/${encodeURIComponent(room)}/room`, {
-      method: "GET",
-      token: accessToken,
-    }),
-    "the room",
-  );
-  const body = RoomSnapshot.safeParse(await r.json().catch(() => null));
-  if (!body.success) {
-    throw new Error("deco.chat's room snapshot has no thread list.");
-  }
-  const { at, countsAt, epics, names, handles, uids } = body.data;
-  return {
-    names: textRecord(names),
-    handles: textRecord(handles),
-    uids: textRecord(uids),
-    threads: new Set([...FIXED_THREADS, ...epics.map((e) => e.id)]),
-    newest: countsAt,
-    at,
-  };
-}
-
-/**
- * The emails of the room's members, from its snapshot
- * (`GET /api/books/:room/room`), as the reader reads it. Throws when the
- * snapshot has no member list, or one with anything but emails in it.
- */
-export async function readMemberEmails(
-  accessToken: string,
-  room: string,
-  timeoutMs?: number,
-): Promise<string[]> {
-  const r = await readerAnswer(
-    await call(`/api/books/${encodeURIComponent(room)}/room`, {
-      method: "GET",
-      token: accessToken,
-      timeoutMs,
-    }),
-    "the room",
-  );
-  const body = RoomMembers.safeParse(await r.json().catch(() => null));
-  if (!body.success) {
-    throw new Error("deco.chat's room snapshot has no member list.");
-  }
-  return body.data.members;
-}
-
-const RoomBots = z.object({
-  bots: z.array(
+const RoomPage = z.object({
+  room: z.object({ id: z.string(), title: z.string() }),
+  /** Newest first. */
+  messages: z.array(
     z.object({
-      id: z.string(),
-      /** Where its events go. */
-      url: z.string().nullish(),
-      /** The email of who installed it. */
-      created_by: z.string().nullish(),
+      id: z.number(),
+      thread: z.string(),
+      ts: z.number(),
+      text: z.string(),
+      reply_to: z.number().nullish(),
+      edited: z.number().nullish(),
+      from: z.object({
+        kind: z.enum(["person", "agent", "bot"]),
+        id: z.string().nullish(),
+        name: z.string(),
+      }),
+      files: z
+        .array(
+          z.object({ name: z.string(), type: z.string(), size: z.number() }),
+        )
+        .default([]),
     }),
   ),
+  /** There are older ones. */
+  more: z.boolean(),
 });
-
-/** The bots installed in the room (`GET /api/books/:room/bots`). */
-export async function readBots(
-  accessToken: string,
-  room: string,
-  timeoutMs?: number,
-) {
-  const r = await readerAnswer(
-    await call(`/api/books/${encodeURIComponent(room)}/bots`, {
-      method: "GET",
-      token: accessToken,
-      timeoutMs,
-    }),
-    "the room's bots",
-  );
-  return RoomBots.safeParse(await r.json().catch(() => null)).data?.bots ?? [];
-}
+export type DecoChatMessage = z.infer<typeof RoomPage>["messages"][number];
 
 /**
- * The room's title (`GET /api/books/:room/link`, a light read). deco.chat
- * answers `private` to a person who isn't a member of the room.
+ * What people and agents say in the room, a page at a time, the newest line
+ * first: one thread (`main` or an id), or all of them. `not_in_room` is also
+ * the answer to a token deco.chat no longer takes; `not_allowed`: nobody let
+ * the bot read there.
  */
-export async function readTitle(
-  accessToken: string,
+export async function botRead(
+  bot: { id: string; token: string },
   room: string,
+  query: { thread?: string; before?: number; limit: number },
   timeoutMs?: number,
-): Promise<string | null> {
-  const r = await readerAnswer(
-    await call(`/api/books/${encodeURIComponent(room)}/link`, {
-      method: "GET",
-      token: accessToken,
-      timeoutMs,
-    }),
-    "the room's title",
-  );
-  const body = (await r.json().catch(() => null)) as {
-    kind?: unknown;
-    title?: unknown;
-  } | null;
-  if (body?.kind === "private") throw new ReaderNotInRoom();
-  return body?.kind === "room" && typeof body.title === "string"
-    ? body.title
-    : null;
+): Promise<z.infer<typeof RoomPage> | "not_in_room" | "not_allowed"> {
+  const params = new URLSearchParams({ limit: String(query.limit) });
+  if (query.thread) params.set("thread", query.thread);
+  if (query.before !== undefined) params.set("before", String(query.before));
+  const r = await call(`${botPath(bot.id, room, "messages")}?${params}`, {
+    method: "GET",
+    token: bot.token,
+    timeoutMs,
+  });
+  if (r.status === 404) return "not_in_room";
+  if (r.status === 403) return "not_allowed";
+  if (!r.ok) throw await refusal(r, "the read");
+  return RoomPage.parse(await r.json());
 }
 
 // ---------------------------------------------------------------------------
 // Putting the bot in a room, as a person who is in it.
 // ---------------------------------------------------------------------------
+
+/** Thrown when deco.chat no longer takes a person's sign-in. */
+export class SignInRefused extends Error {
+  constructor() {
+    super("deco.chat no longer takes this sign-in.");
+    this.name = "SignInRefused";
+  }
+}
+
+/** A call as the person who signed in. */
+async function asPerson(
+  accessToken: string,
+  path: string,
+  init: RequestInit = { method: "GET" },
+): Promise<Response> {
+  const r = await call(path, { ...init, token: accessToken });
+  if (r.status === 401) throw new SignInRefused();
+  return r;
+}
+
+const botsPath = (room: string) =>
+  `/api/books/${encodeURIComponent(room)}/bots`;
 
 const Me = z.object({
   email: z.string(),
@@ -613,15 +404,10 @@ const SMART_INBOX = /^si[0-9a-f]{20}$/;
  */
 export async function readMe(
   accessToken: string,
-  timeoutMs?: number,
 ): Promise<{ email: string; rooms: { id: string; title: string }[] }> {
-  const r = await readerAnswer(
-    await call("/api/me", { method: "GET", token: accessToken, timeoutMs }),
-    "the list of rooms",
-  );
-  const body = Me.safeParse(await r.json().catch(() => null));
-  if (!body.success) throw new Error("deco.chat gave no list of rooms.");
-  const { email, books } = body.data;
+  const r = await asPerson(accessToken, "/api/me");
+  if (!r.ok) throw await refusal(r, "the list of rooms");
+  const { email, books } = Me.parse(await r.json());
   return {
     email,
     rooms: books
@@ -630,19 +416,23 @@ export async function readMe(
   };
 }
 
-/** A call about a room's bots, as the person. A 403 keeps deco.chat's reason. */
-async function asPerson(
-  accessToken: string,
-  room: string,
-  path: string,
-  init: RequestInit,
-): Promise<Response> {
-  const r = await call(`/api/books/${encodeURIComponent(room)}/bots${path}`, {
-    ...init,
-    token: accessToken,
-  });
-  if (r.status === 401) throw new ReaderRefused();
-  return r;
+const RoomBots = z.object({
+  bots: z.array(
+    z.object({
+      id: z.string(),
+      /** Where its events go. */
+      url: z.string().nullish(),
+      /** The email of who installed it. */
+      created_by: z.string().nullish(),
+    }),
+  ),
+});
+
+/** The bots installed in the room (`GET /api/books/:room/bots`). */
+export async function readBots(accessToken: string, room: string) {
+  const r = await asPerson(accessToken, botsPath(room));
+  if (!r.ok) throw await refusal(r, "the room's bots");
+  return RoomBots.parse(await r.json()).bots;
 }
 
 const Bot = z.object({
@@ -678,11 +468,11 @@ async function nameTaken(r: Response) {
 }
 
 /**
- * Installs a bot in the room: a new one, with its token and signing secret,
- * or one more room for a bot whose token is given. Null when deco.chat
- * doesn't take that token: someone changed it, or the bot left its last
- * room. Names are deco.chat's, the same for everyone in it: a new bot whose
- * name is taken gets one like it.
+ * Installs a bot in the room and lets it read what is said there: a new one,
+ * with its token and signing secret, or one more room for a bot whose token
+ * is given. Null when deco.chat doesn't take that token: someone changed it,
+ * or the bot left its last room. Names are deco.chat's, the same for everyone
+ * in it: a new bot whose name is taken gets one like it.
  */
 export async function installBot(
   accessToken: string,
@@ -690,9 +480,9 @@ export async function installBot(
   bot: { name: string } & ({ url: string } | { bot_id: string; token: string }),
 ) {
   const install = (name: string) =>
-    asPerson(accessToken, room, "", {
+    asPerson(accessToken, botsPath(room), {
       method: "POST",
-      body: JSON.stringify({ ...bot, name }),
+      body: JSON.stringify({ ...bot, name, reads: true }),
     });
   let r = await install(bot.name);
   let taken = await nameTaken(r);
@@ -721,8 +511,9 @@ export async function installBot(
 
 /**
  * Changes the token or the signing secret of a bot in the room; the old one
- * stops at once. When the bot is in more than one room, deco.chat takes this
- * only from the person who created it, or with its token.
+ * stops at once. For a bot in more than one room, and for the token of one
+ * that reads its room, deco.chat takes this only from the person who created
+ * it, or with its token.
  */
 export async function rotateBot(
   accessToken: string,
@@ -730,10 +521,14 @@ export async function rotateBot(
   bot: { id: string; token?: string },
   what: "token" | "secret",
 ) {
-  const r = await asPerson(accessToken, room, `/${bot.id}/rotate-${what}`, {
-    method: "POST",
-    headers: bot.token ? { "x-bot-token": bot.token } : {},
-  });
+  const r = await asPerson(
+    accessToken,
+    `${botsPath(room)}/${bot.id}/rotate-${what}`,
+    {
+      method: "POST",
+      headers: bot.token ? { "x-bot-token": bot.token } : {},
+    },
+  );
   if (!r.ok) throw await refusal(r, `the bot's new ${what}`);
   return Bot.parse(await r.json());
 }
@@ -747,11 +542,23 @@ export async function testBot(
   room: string,
   botId: string,
 ): Promise<boolean> {
-  const r = await asPerson(accessToken, room, `/${botId}/test`, {
+  const r = await asPerson(accessToken, `${botsPath(room)}/${botId}/test`, {
     method: "POST",
   });
   if (!r.ok) throw await refusal(r, "the bot's test");
   return z.object({ ok: z.boolean() }).parse(await r.json()).ok;
+}
+
+/** Lets a bot that is already in the room read what is said there. */
+export async function letBotRead(
+  accessToken: string,
+  room: string,
+  botId: string,
+): Promise<void> {
+  const r = await asPerson(accessToken, `${botsPath(room)}/${botId}/reads`, {
+    method: "POST",
+  });
+  if (!r.ok) throw await refusal(r, "to let the bot read the room");
 }
 
 const MyBots = z.object({
@@ -767,16 +574,9 @@ const MyBots = z.object({
 export async function readBotRooms(
   accessToken: string,
   botId: string,
-  timeoutMs?: number,
 ): Promise<{ id: string; title: string }[]> {
-  const r = await readerAnswer(
-    await call("/api/me/bots", {
-      method: "GET",
-      token: accessToken,
-      timeoutMs,
-    }),
-    "the bot's rooms",
-  );
+  const r = await asPerson(accessToken, "/api/me/bots");
+  if (!r.ok) throw await refusal(r, "the bot's rooms");
   const { bots } = MyBots.parse(await r.json());
   return (bots.find((b) => b.id === botId)?.rooms ?? []).map((b) => ({
     id: b.room,

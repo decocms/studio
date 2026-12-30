@@ -22,8 +22,7 @@ import {
 } from "../../../database/test-db-pg";
 import { CredentialVault } from "../../../encryption/credential-vault";
 import { createApp } from "../../../api/app";
-import { clearRefreshBackoff } from "../../../oauth/token-refresh";
-import { getSettings, setGlobalSettings } from "../../../settings";
+import { getSettings } from "../../../settings";
 import { ChannelsStorage } from "../../../storage/channels";
 import { CredentialStorage } from "../../../storage/credentials";
 import { OAuthPkceStateStorage } from "../../../storage/oauth-pkce-states";
@@ -35,8 +34,9 @@ import {
   CHANNELS_MESSAGE_LIST,
 } from "../index";
 import { recentMessages, setChannelFollowUpsRuntime } from "../dbos-follow-ups";
-import { READER_NOT_IN_ROOM } from "./chat";
+import { BOT_NOT_ALLOWED, BOT_NOT_IN_ROOM } from "./chat";
 import { __setDecoChatForTesting } from "./chat-client";
+import { refuseNetwork } from "./test-helpers";
 import { webhookScope } from "./webhook";
 
 const ORG_ID = "org_123";
@@ -69,13 +69,14 @@ const line = (
     message: { id, text: `@bot line ${id}`, ts: Date.now(), from },
   });
 
+refuseNetwork();
+
 describe("the deco.chat channel", () => {
   let database: StudioDatabase;
   let app: Awaited<ReturnType<typeof createApp>>;
   let channels: ChannelsStorage;
   let credentials: CredentialStorage;
   let connectionId: string;
-  const settings = getSettings();
 
   const owner: BoundAuthClient = {
     isApiKeyPrincipal: false,
@@ -122,15 +123,11 @@ describe("the deco.chat channel", () => {
       makeCtx("CHANNELS_ACTION_CALL"),
     ).then((out) => out.result as Record<string, unknown>);
 
-  const saveBot = (id: string) =>
-    credentials.saveAccount(
-      { organizationId: ORG_ID, connectionId: id },
-      BOT_ID,
-      {
-        api: { type: "token", secret: "bot-token-example", createdBy: USER_ID },
-        webhook: { type: "webhook", secret: SECRET, createdBy: USER_ID },
-      },
-    );
+  const saveBot = (id: string, bot = BOT_ID) =>
+    credentials.saveAccount({ organizationId: ORG_ID, connectionId: id }, bot, {
+      api: { type: "token", secret: "bot-token-example", createdBy: USER_ID },
+      webhook: { type: "webhook", secret: SECRET, createdBy: USER_ID },
+    });
 
   const connect = async () =>
     (
@@ -178,8 +175,6 @@ describe("the deco.chat channel", () => {
     );
 
   beforeEach(async () => {
-    // The fake deco.chat's host has no address for the refresh to check.
-    setGlobalSettings({ ...settings, mcpAllowPrivateUrls: true });
     database = await connectTestPgDatabase();
     await resetTestPgDatabase(database);
     await seedCommonTestPgFixtures(database);
@@ -199,14 +194,12 @@ describe("the deco.chat channel", () => {
       key: null,
     } as never);
     app = await createApp({ database, disableNats: true });
-    clearRefreshBackoff();
 
     connectionId = await connect();
     await saveBot(connectionId);
   });
 
   afterEach(async () => {
-    setGlobalSettings(settings);
     __setDecoChatForTesting(null);
     vi.restoreAllMocks();
     if (app) await app.shutdown();
@@ -230,37 +223,20 @@ describe("the deco.chat channel", () => {
 
   it("a delivery's scope reaches only the credentials of its connection", async () => {
     const other = await connect();
-    const theirs = await credentials.save(purpose("reader", other), {
-      type: "token",
-      secret: "theirs",
-      createdBy: null,
-    });
-    const grant = await credentials.get(theirs ?? "");
-    if (!grant) throw new Error("credential not saved");
     const scoped = webhookScope(
       { channels, credentials },
       { organizationId: ORG_ID, connectionId },
     ).storage.credentials;
-
-    for (const reach of [
-      () => scoped.read(purpose("reader", other)),
-      () => scoped.get(grant.connectionId),
-      () => scoped.replaceIfUnchanged(grant, { ...grant, expiresAt: null }),
-      () => scoped.deleteIfUnchanged(grant),
-    ]) {
-      await expect(reach()).rejects.toThrow("Outside the delivery's");
-    }
-    expect((await credentials.read(purpose("reader", other)))?.secret).toBe(
-      "theirs",
-    );
-
-    const own = await scoped.read(purpose("api"));
-    expect((await scoped.get(own?.id ?? ""))?.accessToken).toBe(
+    expect((await scoped.read(purpose("api")))?.secret).toBe(
       "bot-token-example",
+    );
+    await expect(scoped.read(purpose("api", other))).rejects.toThrow(
+      "Outside the delivery's",
     );
   });
 
   it("stores a line sent to the bot once, in the room's row, and nothing for a bot's line", async () => {
+    const seen = liveRoom();
     const body = line(42);
     const first = await deliver(body, sign(body, "evt-42"));
     expect(first.status).toBe(200);
@@ -289,6 +265,9 @@ describe("the deco.chat channel", () => {
     const ignored = await deliver(fromBot, sign(fromBot, "evt-43"));
     expect(await ignored.json()).toEqual({ accepted: 0 });
     expect(await stored()).toHaveLength(1);
+    // Only the line that made the room new here asked for its title.
+    expect(await roomTitle()).toBe("Launch room");
+    expect(seen).toHaveLength(1);
   });
 
   it("refuses a delivery signed with another secret", async () => {
@@ -306,40 +285,6 @@ describe("the deco.chat channel", () => {
     expect(await stored()).toEqual([]);
   });
 
-  const withReader = (expiresAt = new Date(Date.now() + 3_600_000)) =>
-    credentials.save(purpose("reader"), {
-      type: "oauth",
-      secret: "access-1",
-      refreshToken: "refresh-1",
-      scope: null,
-      expiresAt,
-      clientId: "client-example",
-      clientSecret: null,
-      tokenEndpoint: TOKEN_ENDPOINT,
-      createdBy: USER_ID,
-    });
-
-  /** deco.chat's answers to the shared refresh; gives the tokens it was sent. */
-  const onRefresh = (answer: () => Response) => {
-    const sent: (string | null)[] = [];
-    const real = globalThis.fetch;
-    vi.spyOn(globalThis, "fetch").mockImplementation((async (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ) => {
-      if (String(input) !== TOKEN_ENDPOINT) return real(input, init);
-      sent.push(new URLSearchParams(String(init?.body)).get("refresh_token"));
-      return answer();
-    }) as typeof fetch);
-    return sent;
-  };
-  const renewed = () =>
-    Response.json({
-      access_token: "access-2",
-      refresh_token: "refresh-2",
-      expires_in: 3600,
-    });
-
   const roomTitle = async () =>
     (
       await database.db
@@ -350,7 +295,42 @@ describe("the deco.chat channel", () => {
         .executeTakeFirst()
     )?.title;
 
-  it("an install makes the room a conversation", async () => {
+  /**
+   * deco.chat with lines 40 to 42 in the room, 41 in a thread, as the bot
+   * reads them; `status` when it doesn't answer it. Gives what it was asked.
+   */
+  const liveRoom = (status = 200) => {
+    const seen: string[] = [];
+    const lines = ["main", "a1b2c3d4", "main"].map((thread, i) => ({
+      id: 40 + i,
+      thread,
+      ts: Date.now(),
+      text: `line ${40 + i}`,
+      from: { kind: "person", id: "u123", name: "Ana" },
+    }));
+    __setDecoChatForTesting({
+      origin: DECO_CHAT,
+      fetch: async (input, init) => {
+        const { pathname, searchParams } = new URL(input);
+        seen.push(pathname);
+        const token = new Headers(init?.headers).get("authorization");
+        if (status !== 200 || token !== "Bearer bot-token-example") {
+          return Response.json({ error: "no" }, { status });
+        }
+        const thread = searchParams.get("thread");
+        const messages = lines.filter((m) => !thread || m.thread === thread);
+        return Response.json({
+          room: { id: ROOM, title: "Launch room" },
+          messages: messages.reverse(),
+          more: false,
+        });
+      },
+    });
+    return seen;
+  };
+
+  it("an install makes the room a conversation, by its name in deco.chat", async () => {
+    liveRoom();
     const body = JSON.stringify({
       event_id: "evt-i",
       type: "installed",
@@ -366,111 +346,25 @@ describe("the deco.chat channel", () => {
         null,
       ),
     ).toBe(true);
-    // No reader: the room keeps its id only.
-    expect(await roomTitle()).toBeNull();
-  });
-
-  it("an install with a reader stores the room's title, renewing an expired login", async () => {
-    __setDecoChatForTesting({
-      origin: DECO_CHAT,
-      fetch: async (input, init) => {
-        const auth = new Headers(init?.headers).get("authorization");
-        if (auth !== "Bearer access-2")
-          return new Response("", { status: 401 });
-        return new URL(input).pathname.endsWith("/bots")
-          ? Response.json({ bots: [{ id: BOT_ID }] })
-          : Response.json({ kind: "room", room: ROOM, title: "Launch room" });
-      },
-    });
-    await withReader(new Date(0));
-    const refreshes = onRefresh(renewed);
-    const body = JSON.stringify({
-      event_id: "evt-t",
-      type: "installed",
-      room: ROOM,
-      agent_id: "a_example",
-    });
-    const res = await deliver(body, sign(body, "evt-t"));
-    expect(await res.json()).toEqual({ accepted: 1 });
     expect(await roomTitle()).toBe("Launch room");
-    expect(refreshes).toEqual(["refresh-1"]);
   });
 
-  /**
-   * deco.chat with the bot in the room and lines 40 to 42 in it, 41 in a
-   * thread; gives the paths it was asked.
-   */
-  const liveRoom = () => {
-    const seen: string[] = [];
-    const lines = ["main", "a1b2c3d4", "main"].map((thread, i) => ({
-      id: 40 + i,
-      thread,
-      author: "person@example.com",
-      ts: Date.now(),
-      text: `line ${40 + i}`,
-    }));
-    __setDecoChatForTesting({
-      origin: DECO_CHAT,
-      fetch: async (input, init) => {
-        const url = new URL(input);
-        seen.push(url.pathname);
-        if (url.pathname.endsWith("/bots")) {
-          return Response.json({ bots: [{ id: BOT_ID }] });
-        }
-        if (url.pathname.endsWith("/room")) {
-          return Response.json({
-            at: Date.now(),
-            countsAt: 42,
-            epics: [{ id: "a1b2c3d4" }],
-            names: { "person@example.com": "Ana" },
-            uids: { "person@example.com": "u123" },
-          });
-        }
-        if (url.pathname.endsWith("/messages")) {
-          const thread = url.searchParams.get("thread");
-          const messages = lines.filter((m) => m.thread === thread);
-          return Response.json({ messages, more: false });
-        }
-        const { id, params } = JSON.parse(String(init?.body));
-        const items = lines.filter((m) => params.ids.includes(m.id));
-        return Response.json({ jsonrpc: "2.0", id, result: { items } });
-      },
-    });
-    return seen;
-  };
-
-  it("lists what it stored without a reader, and reads deco.chat live with one", async () => {
+  it("reads the room in deco.chat as its bot", async () => {
+    const seen = liveRoom();
     const body = line(42);
     await deliver(body, sign(body, "evt-42"));
-    expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
-
-    const seen = liveRoom();
-    await withReader();
+    seen.length = 0;
     const live = await listMessages();
     // The threads' lines come with the main conversation's.
-    expect(live.messages.map((m) => [m.id, m.thread_id])).toEqual([
-      ["42", null],
-      ["41", "thread:a1b2c3d4"],
-      ["40", null],
-    ]);
-    // A name, never the member's email.
-    expect(live.messages.map((m) => m.author_name)).toEqual([
-      "Ana",
-      "Ana",
-      "Ana",
-    ]);
-    expect(live.messages.map((m) => m.author_id)).toEqual([
-      "u123",
-      "u123",
-      "u123",
+    expect(
+      live.messages.map((m) => [m.id, m.thread_id, m.author_name, m.author_id]),
+    ).toEqual([
+      ["42", null, "Ana", "u123"],
+      ["41", "thread:a1b2c3d4", "Ana", "u123"],
+      ["40", null, "Ana", "u123"],
     ]);
     expect(live.notice).toBeUndefined();
-    expect(seen).toEqual([
-      `/api/books/${ROOM}/bots`,
-      `/api/books/${ROOM}/room`,
-      "/api/rpc",
-      "/api/rpc",
-    ]);
+    expect(seen).toEqual([`/bot/${BOT_ID}/rooms/${ROOM}/messages`]);
 
     // A room the connection doesn't hold is never read.
     const other = await CHANNELS_MESSAGE_LIST.handler(
@@ -478,7 +372,22 @@ describe("the deco.chat channel", () => {
       makeCtx("CHANNELS_MESSAGE_LIST"),
     );
     expect(other.messages).toEqual([]);
-    expect(seen).toHaveLength(4);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("lists what it stored, and why, in a room the bot can't read", async () => {
+    liveRoom(403);
+    const body = line(42);
+    await deliver(body, sign(body, "evt-42"));
+    for (const [status, notice] of [
+      [403, BOT_NOT_ALLOWED],
+      [404, BOT_NOT_IN_ROOM],
+    ] as const) {
+      liveRoom(status);
+      const listed = await listMessages();
+      expect(listed.messages.map((m) => m.id)).toEqual(["42"]);
+      expect(listed.notice).toBe(notice);
+    }
   });
 
   it("a share key reads a live room with its threads, when its label is on the room", async () => {
@@ -494,7 +403,6 @@ describe("the deco.chat channel", () => {
     ]);
     const [label] = await channels.listLabels(ORG_ID);
     const seen = liveRoom();
-    await withReader();
     const listWithKey = async (labelValueIds: string[] = []) => {
       const ctx = makeCtx("CHANNELS_MESSAGE_LIST");
       const channelsScope = { labelValueIds, visibility: "external" };
@@ -521,7 +429,6 @@ describe("the deco.chat channel", () => {
       { type: "conversation.upsert", conversation: { id: ROOM } },
     ]);
     liveRoom();
-    await withReader();
     const span = { setStatus() {}, recordException() {}, end() {} };
     setChannelFollowUpsRuntime({
       db: database.db,
@@ -551,109 +458,22 @@ describe("the deco.chat channel", () => {
     expect(messages.map((m) => m.id)).toEqual(["40", "42"]);
   });
 
-  it("a reader who isn't in the room: what it stored, the reason, and the reader kept", async () => {
-    const body = line(42);
-    await deliver(body, sign(body, "evt-42"));
-    __setDecoChatForTesting({
-      origin: DECO_CHAT,
-      fetch: async () => Response.json({ error: "forbidden" }, { status: 403 }),
-    });
-    await withReader();
-    const listed = await listMessages();
-    expect(listed.messages.map((m) => [m.id, m.author_name])).toEqual([
-      ["42", "Ana"],
-    ]);
-    expect(listed.notice).toBe(READER_NOT_IN_ROOM);
-    expect((await credentials.read(purpose("reader")))?.secret).toBe(
-      "access-1",
-    );
-  });
-
-  describe("a reader whose token deco.chat refuses", () => {
-    /** The room as deco.chat shows it to `access`; 401 to any other token. */
-    const roomFor = (access: string | null) =>
-      __setDecoChatForTesting({
-        origin: DECO_CHAT,
-        fetch: async (input, init) => {
-          const auth = new Headers(init?.headers).get("authorization");
-          if (auth !== `Bearer ${access}`) {
-            return Response.json({ error: "unauthorized" }, { status: 401 });
-          }
-          const path = new URL(input).pathname;
-          if (path.endsWith("/bots")) {
-            return Response.json({ bots: [{ id: BOT_ID }] });
-          }
-          return Response.json(
-            path.endsWith("/room")
-              ? { at: 0, countsAt: 0, epics: [] }
-              : { jsonrpc: "2.0", id: 1, result: { items: [] } },
-          );
-        },
-      });
-
-    beforeEach(async () => {
-      const body = line(42);
-      await deliver(body, sign(body, "evt-42"));
-      await withReader();
-    });
-
-    it("gets a new one, and stays the reader someone connected", async () => {
-      const refreshes = onRefresh(renewed);
-      roomFor("access-1");
-      const before = await action("setup_status");
-      roomFor("access-2");
-      // The live room, which has no line.
-      expect((await listMessages()).messages).toEqual([]);
-      expect(refreshes).toEqual(["refresh-1"]);
-      expect((await credentials.read(purpose("reader")))?.secret).toBe(
-        "access-2",
-      );
-      expect(before.reader_connected_by).toBe(USER_ID);
-      expect(await action("setup_status")).toEqual(before);
-    });
-
-    it("is forgotten when deco.chat no longer takes the login: Studio lists what it stored", async () => {
-      const refreshes = onRefresh(() =>
-        Response.json({ error: "invalid_grant" }, { status: 400 }),
-      );
-      roomFor(null);
-      expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
-      expect(refreshes).toEqual(["refresh-1"]);
-      expect(await action("setup_status")).toMatchObject({
-        bot_saved: true,
-        reader_connected: false,
-      });
-    });
-
-    it("is forgotten when the new token is refused too", async () => {
-      onRefresh(renewed);
-      roomFor(null);
-      expect((await listMessages()).messages.map((m) => m.id)).toEqual(["42"]);
-      expect(await credentials.read(purpose("reader"))).toBeNull();
-    });
-
-    it("stays when deco.chat can't answer now, and the list says so", async () => {
-      onRefresh(() => new Response("down", { status: 503 }));
-      roomFor(null);
-      await expect(listMessages()).rejects.toThrow("didn't renew the login");
-      expect((await credentials.read(purpose("reader")))?.secret).toBe(
-        "access-1",
-      );
-    });
-  });
-
   describe("signing in to put the bot in a room", () => {
     /** The bot deco.chat makes; the other channel's is `BOT_ID`. */
     const NEW_BOT_ID = "fedcba9876543210";
     /** What deco.chat got at its token endpoint. */
     let exchanged: URLSearchParams[];
+    /** Where the new bot is. */
+    let rooms: { room: string; title: string }[];
+    /** Whether someone let it read there. */
+    let reads: boolean;
 
     beforeEach(async () => {
       // One with no bot yet.
       connectionId = await connect();
       exchanged = [];
-      /** Where the new bot was put. */
-      const rooms: { room: string; title: string }[] = [];
+      rooms = [];
+      reads = false;
       __setDecoChatForTesting({
         origin: DECO_CHAT,
         fetch: async (input, init) => {
@@ -678,13 +498,30 @@ describe("the deco.chat channel", () => {
               books: [{ id: ROOM, title: "Launch room" }],
             });
           }
+          if (pathname === `/bot/${NEW_BOT_ID}/rooms/${ROOM}/messages`) {
+            if (!reads) return Response.json({ error: "no" }, { status: 403 });
+            const from = { kind: "person", id: "u123", name: "Ana" };
+            return Response.json({
+              room: { id: ROOM, title: "Launch room" },
+              messages: [
+                { id: 43, thread: "main", ts: Date.now(), text: "hi", from },
+              ],
+              more: false,
+            });
+          }
           if (init?.method === "POST") {
-            rooms.push({ room: ROOM, title: "Launch room" });
+            if (pathname.endsWith("/bots")) {
+              reads = JSON.parse(String(init.body)).reads;
+              expect(reads).toBe(true);
+              rooms.push({ room: ROOM, title: "Launch room" });
+            } else if (pathname.endsWith("/reads")) reads = true;
+            // An install, a new token or secret, or a test.
             return Response.json({
               id: NEW_BOT_ID,
               name: "example-bot",
               token: "bot-token-example",
               signing_secret: SECRET,
+              ok: true,
             });
           }
           // The bots of the room, and the person's with their rooms.
@@ -741,6 +578,19 @@ describe("the deco.chat channel", () => {
       expect(to.searchParams.get("connection")).toBe(connectionId);
       return to.searchParams.get("sign_in");
     };
+    /** The login that read a channel's rooms before its bot did. */
+    const saveOldLogin = () =>
+      credentials.save(purpose("reader"), {
+        type: "oauth",
+        secret: "old-access",
+        refreshToken: "old-refresh",
+        scope: null,
+        expiresAt: null,
+        clientId: "old-client",
+        clientSecret: null,
+        tokenEndpoint: TOKEN_ENDPOINT,
+        createdBy: USER_ID,
+      });
     const refused = async (state: string, user?: string) => {
       const res = await callback(state, user);
       expect(res.status).toBe(400);
@@ -776,37 +626,50 @@ describe("the deco.chat channel", () => {
         rooms: [room],
         connected_by: USER_ID,
         signed_in: false,
-        reader_connected_by: USER_ID,
       });
+      // The login did its job: it ends in deco.chat and here.
+      expect(exchanged[1]?.get("token")).toBe("refresh-1");
       expect(await credentials.read(purpose("sign-in"))).toBeNull();
-      const reader = await credentials.read(purpose("reader"));
-      expect(await credentials.get(reader?.id ?? "")).toMatchObject({
-        accessToken: "access-1",
-        refreshToken: "refresh-1",
-        clientId: "client-example",
-        tokenEndpoint: TOKEN_ENDPOINT,
-      });
       // Its lines are taken from now on.
       const body = line(42);
       expect((await deliver(body, sign(body, "evt-42"))).status).toBe(200);
       expect(await stored()).toHaveLength(1);
 
-      await action("disconnect_reader", { confirm: true });
-      expect(await action("setup_status")).toMatchObject({
-        reader_connected: false,
-        reader_connected_by: null,
-      });
-
       // A channel that is deleted leaves no login behind in deco.chat.
       expect(await landed((await link()).state, USER_ID)).toBeNull();
+      await saveOldLogin();
       exchanged.length = 0;
       await CHANNELS_CONNECTION_DELETE.handler(
         { id: connectionId },
         makeCtx("CHANNELS_CONNECTION_DELETE"),
       );
-      expect(exchanged.map((asked) => asked.get("token"))).toEqual([
+      expect(exchanged.map((asked) => asked.get("token")).sort()).toEqual([
+        "old-refresh",
         "refresh-1",
       ]);
+    });
+
+    it("a channel connected before its bot could read: picking the room again lets it read, and ends the old login", async () => {
+      await saveBot(connectionId, NEW_BOT_ID);
+      await saveOldLogin();
+      rooms.push({ room: ROOM, title: "Launch room" });
+      const body = line(42);
+      await deliver(body, sign(body, "evt-42"));
+      const before = await listMessages();
+      expect(before.messages.map((m) => m.id)).toEqual(["42"]);
+      expect(before.notice).toBe(BOT_NOT_ALLOWED);
+
+      expect(await landed((await link()).state, USER_ID)).toBeNull();
+      exchanged.length = 0;
+      await action("add_to_room", { room: ROOM });
+      const after = await listMessages();
+      expect(after.messages.map((m) => m.id)).toEqual(["43"]);
+      expect(after.notice).toBeUndefined();
+      expect(exchanged.map((asked) => asked.get("token"))).toEqual([
+        "old-refresh",
+        "refresh-1",
+      ]);
+      expect(await credentials.read(purpose("reader"))).toBeNull();
     });
 
     it("back with no login, says on the channel's page how it ended", async () => {

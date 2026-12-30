@@ -675,7 +675,7 @@ function Reader({
     getNextPageParam: (last) => last.next_before ?? undefined,
   });
   const rows = messages.data?.pages.flatMap((p) => p.messages) ?? [];
-  // Why the source couldn't be read live (a deco.chat room its reader isn't
+  // Why the source couldn't be read live (a deco.chat room its bot isn't
   // in): what is shown is only what Studio stored.
   const notice = messages.data?.pages[0]?.notice;
   const skin = skinOf(connection.source);

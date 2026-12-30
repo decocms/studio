@@ -1,7 +1,7 @@
 /**
  * The shared store for credentials: one row of `credentials` per secret. A
  * channel connection names the ones it uses in `channels.credential_links`,
- * one per purpose (`api`, `webhook`, `reader`), and several may share one.
+ * one per purpose (`api`, `webhook`), and several may share one.
  *
  * To use an OAuth token, pass this store and the credential's id to
  * `getValidDownstreamAccessToken` (`oauth/token-refresh.ts`), which refreshes

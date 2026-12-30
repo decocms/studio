@@ -153,6 +153,8 @@ export interface ChannelProvider {
    * step, with no request and no caller; each lookup must be bounded.
    */
   policyIdentity?(policy: PolicyContext): PolicyIdentitySource;
+  /** Why the source can't apply a policy someone is setting; else null. */
+  policyRefusal?(policy: ChannelPolicy): string | null;
   /**
    * What the provider does with a batch's verdicts, in the same step,
    * after they are recorded: deco.chat says its welcome on a room's first
