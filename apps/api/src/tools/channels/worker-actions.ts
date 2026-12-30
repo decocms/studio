@@ -10,6 +10,7 @@ import type {
   ClosedReason,
   FileArg,
 } from "./action-binding";
+import { SIMULATED_CHAT } from "./whatsapp-phone";
 
 const closed = (
   reason: ClosedReason,
@@ -176,6 +177,11 @@ export const WORKER_ACTIONS: Record<ChannelWorkerSource, ActionInventory> = {
     // number's owner or a super-admin.
     get_bot_funnel: manage("account", ["include_team"]),
     forget_bot_chat: manage("account", ["chat", "confirm"]),
+    // Studio's own, not the worker's (`dm-restart.ts`). Never a person's chat.
+    restart_chat: {
+      ...manage("account"),
+      conversation: { arg: "chat", shape: SIMULATED_CHAT },
+    },
     point_cloud_webhook: manage("account", ["confirm"]),
     ...closed("creates", [
       "start_pairing",

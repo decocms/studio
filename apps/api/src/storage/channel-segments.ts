@@ -303,9 +303,7 @@ export class ChannelSegmentsStorage {
     const within = <T>(fn: (trx: Kysely<Database>) => Promise<T>) =>
       this.db.isTransaction ? fn(this.db) : this.db.transaction().execute(fn);
     return await within(async (trx) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg:${message.automationId}:${message.connectionId}:${message.conversationId}`}))`.execute(
-        trx,
-      );
+      await this.lockConversation(trx, message);
       await this.pruneConversation(trx, message, new Date(now));
 
       const hourAgo = new Date(now - HOUR_MS);
@@ -490,10 +488,11 @@ export class ChannelSegmentsStorage {
             closed_why: null,
             // The source agent's thread when it names one; else one left
             // without a thread (none to take then, or its thread deleted)
-            // takes the trigger's when it can now.
+            // takes the trigger's when it can now. One Studio started over
+            // (`restart`) keeps its own, which anchors it.
             thread_id: sql<
               string | null
-            >`coalesce(${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
+            >`coalesce(CASE WHEN channel_segments.anchor_message_id = channel_segments.thread_id THEN channel_segments.thread_id END, ${adopt(message.agentThreadId)}, channel_segments.thread_id, excluded.thread_id)`,
           }),
         )
         .returning("id")
@@ -530,6 +529,71 @@ export class ChannelSegmentsStorage {
         firstUndeliveredId: pending[0]?.message_id ?? message.messageId,
       };
     });
+  }
+
+  /** One placement (or restart) of an automation's conversation at a time,
+   *  until the transaction ends. */
+  private async lockConversation(
+    trx: Kysely<Database>,
+    of: Pick<
+      SegmentedMessage,
+      "automationId" | "connectionId" | "conversationId"
+    >,
+  ): Promise<void> {
+    await sql`SELECT pg_advisory_xact_lock(hashtext(${`chseg:${of.automationId}:${of.connectionId}:${of.conversationId}`}))`.execute(
+      trx,
+    );
+  }
+
+  /**
+   * An automation's conversation starts over on `threadId`: the next message
+   * joins the segment opened here, whatever thread the source's agent names.
+   * The segments it had go, and with them any turn not delivered yet; their
+   * threads, returned, stay. In the caller's transaction.
+   */
+  async restart(
+    of: Pick<
+      SegmentedMessage,
+      | "organizationId"
+      | "automationId"
+      | "triggerId"
+      | "connectionId"
+      | "conversationId"
+    > & { threadId: string },
+  ): Promise<string[]> {
+    await this.lockConversation(this.db, of);
+    const left = await this.db
+      .deleteFrom("channel_segments")
+      .where("automation_id", "=", of.automationId)
+      .where("connection_id", "=", of.connectionId)
+      .where("conversation_id", "=", of.conversationId)
+      .returning("thread_id")
+      .execute();
+    await this.db
+      .insertInto("channel_segments")
+      .values({
+        id: generatePrefixedId("chs"),
+        organization_id: of.organizationId,
+        automation_id: of.automationId,
+        trigger_id: of.triggerId,
+        // No message opened it: its thread anchors it.
+        segment_key: segmentKey(
+          of.connectionId,
+          of.conversationId,
+          of.threadId,
+        ),
+        connection_id: of.connectionId,
+        conversation_id: of.conversationId,
+        anchor_message_id: of.threadId,
+        scope_author_id: null,
+        native_thread: false,
+        thread_id: of.threadId,
+        last_message_at: sql<Date>`now()`,
+        delivered_through_id: null,
+        closed_why: null,
+      })
+      .execute();
+    return left.flatMap((s) => s.thread_id ?? []);
   }
 
   /** A segment as its turn reads it. */

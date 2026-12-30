@@ -2254,7 +2254,7 @@ export const CHANNELS_ACTION_LIST = defineTool({
     const target = await actionTarget(ctx, org.id, input.connection_id);
     const actions = listedActions(
       target.source,
-      await target.provider.listTools(),
+      await target.provider.listTools(target),
       { kind: target.kind },
     );
     const owner = actions.some((a) => a.owner_only)

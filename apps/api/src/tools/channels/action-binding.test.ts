@@ -108,6 +108,25 @@ describe("the inventory", () => {
       bindAction("whatsapp", "get_bot_funnel", {}, ACCOUNT, { share: true }),
     ).toThrow("can only send into a conversation it reads");
   });
+
+  test("only a simulated founder's chat starts over, for who manages the number", () => {
+    expect(actionOf("whatsapp", "restart_chat").scope).toBe("channels:manage");
+    const restart = (chat: string, share = false) =>
+      bindAction("whatsapp", "restart_chat", { chat }, ACCOUNT, { share });
+    const simulated = "550000000001@s.whatsapp.net";
+    expect(restart(simulated).conversationId).toBe(simulated);
+    for (const chat of [
+      "15550000001@s.whatsapp.net",
+      "5511000000001@s.whatsapp.net",
+      "550000000001@lid",
+      "client@g.us",
+    ]) {
+      expect(() => restart(chat), chat).toThrow("doesn't reach 'chat'");
+    }
+    expect(() => restart(simulated, true)).toThrow(
+      "can only send into a conversation it reads",
+    );
+  });
 });
 
 describe("bindAction", () => {

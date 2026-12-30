@@ -30,6 +30,7 @@ import {
   shareKeyMetadata,
   virtualOriginExternalId,
 } from "@/tools/channels/virtual";
+import { SIMULATED_CHAT } from "@/tools/channels/whatsapp-phone";
 import { callWorkerTool } from "@/tools/channels/worker";
 
 /**
@@ -637,9 +638,8 @@ export async function ensureMorningFollowUp(
   },
 ): Promise<"added" | "present" | "skipped"> {
   const chat = dmConversationId(input.account);
-  // A simulated founder (5500…, the worker's src/phone.ts): each morning
-  // would be a run for nobody.
-  if (!chat || /^5500\d{8,9}@/.test(chat)) return "skipped";
+  // A simulated founder: each morning would be a run for nobody.
+  if (!chat || SIMULATED_CHAT.test(chat)) return "skipped";
   const present = await db
     .selectFrom("channel_follow_ups")
     .select("id")

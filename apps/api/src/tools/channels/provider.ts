@@ -17,6 +17,8 @@ import {
   type InsertedMessage,
   NATIVE_SOURCES,
 } from "@/storage/channels";
+import { dmSourceConnectionId } from "@/tools/channel-accounts/dm-channel";
+import { RESTART_CHAT, restartChat } from "@/tools/channel-accounts/dm-restart";
 import type { ActionInventory } from "./action-binding";
 import { type ChannelTriggerEvent, MESSAGE_EVENTS } from "./trigger-events";
 import { nativeProviderOf } from "./native";
@@ -70,8 +72,9 @@ export interface ChannelProvider {
   events: readonly ChannelTriggerEvent[];
   /** Throws, before any argument is checked, when it can't act now. */
   ready(ctx: StudioContext, target: ChannelTarget): Promise<void>;
-  /** The tools it has now; `actions` picks the ones that run. */
-  listTools(): Promise<WorkerTool[]>;
+  /** The tools it has now, on `target` when it is one of the caller's
+   *  connections; `actions` picks the ones that run. */
+  listTools(target?: ChannelTarget): Promise<WorkerTool[]>;
   /**
    * Runs a bound action: `tool` and `args` come from `bindAction`, never
    * straight from a caller. The channel's own refusal is a `ChannelRefusal`.
@@ -224,9 +227,24 @@ export function workerProvider(source: string): ChannelProvider {
     ready: async () => {
       workerOf(source);
     },
-    listTools: () => listWorkerTools(source),
-    callTool: ({ tool, args, actor, signal }) =>
-      callWorkerTool(source, tool, args, actor, undefined, signal),
+    listTools: async (target) => {
+      const tools = await listWorkerTools(source);
+      // Only the number whose founders Studio answers has any to restart.
+      return target && target.connectionId === dmSourceConnectionId()
+        ? [...tools, RESTART_CHAT]
+        : tools;
+    },
+    callTool: (call) =>
+      call.tool === RESTART_CHAT.name
+        ? restartChat(call)
+        : callWorkerTool(
+            source,
+            call.tool,
+            call.args,
+            call.actor,
+            undefined,
+            call.signal,
+          ),
     ...(source === "whatsapp" ? { onConnected: notifyConnected } : {}),
   };
 }
