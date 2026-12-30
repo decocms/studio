@@ -5,8 +5,9 @@ import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import type { StudioContext } from "@/core/studio-context";
 import { dispatcherAuthority } from "@/harnesses/sandbox-dispatch-client";
 import type { Automation, TaskBoardItem } from "@/storage/types";
+import { resolveTaskRepoChoice } from "@/tools/task-board/claude-code-task-run";
 import { memberRunActsAs } from "@/tools/task-board/enqueue-task-run";
-import { cardCheckout } from "@/tools/task-board/validate-project";
+import { cardCheckout, sameRepo } from "@/tools/task-board/validate-project";
 
 /**
  * The agent `automation` runs `card` as, and the card as that run reads it.
@@ -47,8 +48,9 @@ export async function agentForCard(
 }
 
 /**
- * The card's project, while it is this org's, active, and one that the role of
- * the member the run acts as covers.
+ * The card's project, while it is this org's, active, one that the role of the
+ * member the run acts as covers, and one that leaves the run on the repository
+ * the card names.
  */
 async function projectForRun(
   ctx: StudioContext,
@@ -72,5 +74,28 @@ async function projectForRun(
     card.organizationId,
     memberRunActsAs(card),
   );
-  return isProjectAllowed(projectScope, project.id) ? project : null;
+  if (!isProjectAllowed(projectScope, project.id)) return null;
+  return (await swapsRepository(ctx, card, project)) ? null : project;
+}
+
+/**
+ * Whether a run as `project` would work on the project's repository though
+ * `card` names another. One the org has not linked cannot be bound to the run's
+ * chat, and the sandbox of a chat with none clones its agent's.
+ */
+async function swapsRepository(
+  ctx: StudioContext,
+  card: TaskBoardItem,
+  project: VirtualMCPEntity,
+): Promise<boolean> {
+  const repository = project.metadata?.repository;
+  if (!repository || !(card.repo || card.repositoryId)) return false;
+  if (sameRepo(card.repo, `${repository.owner}/${repository.name}`)) {
+    return false;
+  }
+  const choice = await resolveTaskRepoChoice(ctx, card.organizationId, {
+    repositoryId: card.repositoryId,
+    repo: card.repo,
+  });
+  return !(choice && "repo" in choice);
 }

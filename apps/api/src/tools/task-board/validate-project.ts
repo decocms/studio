@@ -63,6 +63,6 @@ export function cardCheckout(params: {
   return { repo, repositoryId: null };
 }
 
-function sameRepo(a: string | null, b: string | null): boolean {
+export function sameRepo(a: string | null, b: string | null): boolean {
   return (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 }

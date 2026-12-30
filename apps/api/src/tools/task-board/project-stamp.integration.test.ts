@@ -3,8 +3,8 @@
  * (`task_board_items.virtual_mcp_id`): the project must be this org's and
  * within the caller's project scope, the card takes the project's repository
  * when it names none, the built-in automations run the card as the project when
- * the member they act as may use it, and deleting the project releases the card
- * and its runs.
+ * the member they act as may use it and the card keeps its repository, and
+ * deleting the project releases the card and its runs.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -22,7 +22,12 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../../database/test-db-pg";
+import { CredentialVault } from "../../encryption/credential-vault";
+import { getSettings, setGlobalSettings } from "../../settings";
 import { createAutomationsStorage } from "../../storage/automations";
+import { ConnectionStorage } from "../../storage/connection";
+import { GitProviderAccountStorage } from "../../storage/git-provider-accounts";
+import { RepositoryStorage } from "../../storage/repositories";
 import { TaskBoardStorage } from "../../storage/task-board";
 import { SqlThreadStorage } from "../../storage/threads";
 import { VirtualMCPStorage } from "../../storage/virtual";
@@ -48,6 +53,9 @@ describe("project stamp on task board cards", () => {
   let database: StudioDatabase;
   let taskBoard: TaskBoardStorage;
   let virtualMcps: VirtualMCPStorage;
+  let connections: ConnectionStorage;
+  let repositories: RepositoryStorage;
+  let gitProviderAccounts: GitProviderAccountStorage;
   let repositoryId: string;
   let role = "owner";
   let permissions: Record<string, string[]> | undefined;
@@ -120,6 +128,9 @@ describe("project stamp on task board cards", () => {
       storage: {
         taskBoard,
         virtualMcps,
+        connections,
+        repositories,
+        gitProviderAccounts,
         notifications: { notifyMentions: async () => {} },
       },
       access: {
@@ -149,6 +160,12 @@ describe("project stamp on task board cards", () => {
     await insertMember(USER, "owner");
     taskBoard = new TaskBoardStorage(database.db);
     virtualMcps = new VirtualMCPStorage(database.db);
+    connections = new ConnectionStorage(
+      database.db,
+      new CredentialVault(CredentialVault.generateKey()),
+    );
+    repositories = new RepositoryStorage(database.db);
+    gitProviderAccounts = new GitProviderAccountStorage(database.db);
     ({ id: repositoryId } = await database.db
       .insertInto("repositories")
       .values({
@@ -296,12 +313,49 @@ describe("project stamp on task board cards", () => {
     return (await taskBoard.getById(item.id, ORG))!;
   };
 
-  it("runs a built-in as the card's project, on the repository the card names", async () => {
-    const card = await cardIn("vir_north", "acme/other");
+  it("runs a built-in as the card's project", async () => {
+    const card = await cardIn("vir_north");
     const run = await agentForCard(ctx(), BUILTIN, card);
     expect(run.agentId).toBe("vir_north");
     expect(run.project?.id).toBe("vir_north");
     expect(run.card).toBe(card);
+  });
+
+  it("runs a built-in as the project on another repository only when that one is linked", async () => {
+    const settings = getSettings();
+    setGlobalSettings({ ...settings, agentSandboxEnabled: true });
+    try {
+      const card = await cardIn("vir_north", "acme/other");
+      expect(await agentForCard(ctx(), BUILTIN, card)).toEqual({
+        agentId: BUILTIN.virtual_mcp_id,
+        card,
+        project: null,
+      });
+      // A project with no repository has none to clone in its place.
+      const idea = await cardIn("vir_ideas", "acme/other");
+      expect((await agentForCard(ctx(), BUILTIN, idea)).agentId).toBe(
+        "vir_ideas",
+      );
+
+      const account = await gitProviderAccounts.upsert({
+        organizationId: ORG,
+        type: "github",
+        host: "github.com",
+        authKind: "token",
+        externalAccountId: "1",
+        login: "acme",
+      });
+      await repositories.upsert({
+        organizationId: ORG,
+        ref: { provider: "github", host: "github.com", path: "acme/other" },
+        accountId: account.id,
+      });
+      const run = await agentForCard(ctx(), BUILTIN, card);
+      expect(run.agentId).toBe("vir_north");
+      expect(run.card).toBe(card);
+    } finally {
+      setGlobalSettings(settings);
+    }
   });
 
   it("runs a card that names no repository on its project's", async () => {
