@@ -149,8 +149,8 @@ export async function enqueueAgentRunForTask(
     /** Extra thread metadata, merged over the run's own — how a Jira-triggered
      *  run is stamped for its tool surface and the monitoring filter. */
     metadata?: Record<string, unknown>;
-    /** The agent the run is: the card's project, or an automation's own.
-     *  Defaults to the org's Super Agent. */
+    /** The agent the run is, when an automation chose one. Defaults to the
+     *  org's Super Agent. */
     agentId?: string;
     /** The automation trigger that fired this run, stamped on the thread so
      *  the automation's run history lists it. */

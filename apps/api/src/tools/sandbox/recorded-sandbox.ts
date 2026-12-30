@@ -34,8 +34,8 @@ export async function lookupRecordedSandbox(
   const metadata = (virtualMcp.metadata ?? {}) as Record<string, unknown>;
   // See resolveSandboxUserId: one sandbox per thread, keyed by its creator.
   const sandboxUserId = await resolveSandboxUserId(ctx, input.branch, userId);
-  // The Super Agent's and a card run's sandboxes are recorded on the thread
-  // alone, so the resume fast path has to look there too.
+  // Thread-scoped sandboxes are recorded on the thread (the agent write is a
+  // no-op for them), so the resume fast path has to look there too.
   const recordThreadId =
     threadIdFromBranch(input.branch) ?? ctx.metadata?.threadId;
   const agentEntry = resolveVm(

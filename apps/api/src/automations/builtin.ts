@@ -11,8 +11,8 @@
  *     deactivated for a creator who left (`fireContext`, `dbos-workflow.ts`);
  *   - claims the card for whoever moved it, not for the member standing in
  *     as its creator (`card-run.ts`);
- *   - runs a card as the card's project when it has an active one, not as the
- *     Super Agent it is seeded with (`card-agent.ts`);
+ *   - works on a card as the card's project when it has an active one, not as
+ *     the Super Agent it is seeded with (`card-agent.ts`); a review does not;
  *   - can only be turned on or off; the automation tools refuse edits,
  *     deletes, starter changes and manual runs (`tools/automations/*`).
  * - The implementer:

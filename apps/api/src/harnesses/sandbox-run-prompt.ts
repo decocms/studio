@@ -167,11 +167,11 @@ export function runIdentityParagraph(identity: RunIdentity): string {
 /**
  * Who a run's model is told it is, or null for a run that gets no identity
  * paragraph: board, reviewer, Jira, triggered and automation runs carry a
- * persona prompt of their own. A card's run on a project still gets which
- * project that is and how to reach its connections; a Jira run reads its issue
- * alone. Dex's runs in a founder's direct chat were given the org's
- * connections (`homeChat`), so they get it: it is what says how to reach them.
- * Reads only what the dispatch already loaded.
+ * persona prompt of their own. Dex's runs in a founder's direct chat were
+ * given the org's connections (`homeChat`), so they get it: it is what says
+ * how to reach them. A card's run on a project gets it for the same reason,
+ * but not a Jira run, which works on its issue alone. Reads only what the
+ * dispatch already loaded.
  */
 export function resolveRunIdentity(args: {
   organization: { id: string; name?: string; slug?: string };

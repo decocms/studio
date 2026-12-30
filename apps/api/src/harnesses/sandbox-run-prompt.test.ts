@@ -457,7 +457,7 @@ describe("resolveRunIdentity", () => {
       trigger_id: "trg_1",
       metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
     };
-    for (const runClass of ["new_task", "reviewer", "retry", undefined]) {
+    for (const runClass of ["new_task", "retry", undefined]) {
       expect(resolveRunIdentity({ ...projectRun, thread, runClass })).toEqual({
         kind: "project",
         cardRun: true,

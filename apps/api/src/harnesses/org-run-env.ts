@@ -1,8 +1,8 @@
 /**
  * Org-wide env for task-board runs, read from one vault secret.
  *
- * A board run on a card with no project has no virtual MCP whose
- * `metadata.runtime.env` it could inherit: its `virtual_mcp_id` is the
+ * A board run as the Super Agent has no virtual MCP whose
+ * `metadata.runtime.env` it could inherit — its `virtual_mcp_id` is the
  * synthetic Decopilot id, which has no row. Its pod would boot with nothing but
  * the model credential.
  *

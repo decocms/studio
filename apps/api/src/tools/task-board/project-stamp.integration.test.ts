@@ -2,9 +2,9 @@
  * Real-Postgres coverage for stamping a card with its project
  * (`task_board_items.virtual_mcp_id`): the project must be this org's and
  * within the caller's project scope, the card takes the project's repository
- * when it names none, the built-in automations run the card as the project when
- * the member they act as may use it and the card keeps its repository, and
- * deleting the project releases the card and its runs.
+ * when it names none, a built-in works on the card as the project when the
+ * member it acts as may use it and the card keeps its repository, and deleting
+ * the project releases the card and its runs.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

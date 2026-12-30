@@ -47,7 +47,6 @@ import { Button } from "@decocms/ui/components/button.tsx";
 import { EmptyState } from "@/components/empty-state";
 import { useChatLayoutState } from "@/hooks/use-chat-layout-state";
 import { useRefreshViewedThreadMetadata } from "@/hooks/use-refresh-viewed-thread-metadata";
-import { isOwnDraftThread } from "@/lib/own-draft-thread";
 import { getActiveRepository } from "@/lib/repository-binding";
 import { useBaseBranch } from "@/components/thread/repository/use-version-gate";
 import {
@@ -274,10 +273,12 @@ function VmEventsBridge({
   const draftsBase = useBaseBranch(draftsVm, currentBranch);
   const currentDraft = useProjectDraft(virtualMcpId, currentBranch)?.draft;
   const { addDraft, updateDraft } = useProjectDraftActions(virtualMcpId);
-  const ownDraftThread = isOwnDraftThread(activeTask, userId);
+  // A run an automation started is no one's draft, whatever branch it is on.
+  const isOwnDraftThread =
+    !!userId && activeTask?.created_by === userId && !activeTask.trigger_id;
   const currentIsUnnamedDraft =
     !!sessionRuntime &&
-    ownDraftThread &&
+    isOwnDraftThread &&
     !!currentBranch &&
     currentBranch !== draftsBase &&
     currentDraft === null;
@@ -301,7 +302,7 @@ function VmEventsBridge({
   const currentDraftNeedsSandboxStamp =
     sessionRuntime === "sandbox" &&
     isThreadLocked &&
-    ownDraftThread &&
+    isOwnDraftThread &&
     !!currentDraft &&
     currentDraft.runtime !== "sandbox" &&
     !currentDraft.preview;

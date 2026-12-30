@@ -608,10 +608,9 @@ async function provisionSandbox(params: StartParams): Promise<{
     purpose,
     provider,
   } = params;
-  // ctx fallback: a `pinnedRef` run is keyed by a real git ref, not `thread:<id>`.
-  const threadId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
+  const turnId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
   const mark = (stage: string) =>
-    threadId && markTurn(threadId, `provision:${stage}`);
+    turnId && markTurn(turnId, `provision:${stage}`);
   // A card's run writes nothing on its project. It checks out the card's
   // repository, which may not be the project's, and a project collects a run
   // per card: each would stay in its branch picker and hide the member's own
@@ -653,9 +652,8 @@ async function provisionSandbox(params: StartParams): Promise<{
   } = resolveRuntimeConfig(metadata);
 
   // Submodules and private package deps live in repos a per-repo clone token
-  // can't reach. Read off the ORG, not this agent: the sandbox of a task-board
-  // run with no project belongs to Decopilot, which has no metadata to hold
-  // them (migration 222).
+  // can't reach. Read off the ORG, not this agent: a task-board run's sandbox
+  // may be Decopilot's, which has no metadata to hold them (migration 222).
   const orgSettings = await ctx.storage.organizationSettings.get(orgId);
   const submoduleCredentials = await resolveSubmoduleCredentials({
     ctx,
@@ -1019,20 +1017,16 @@ async function provisionSandbox(params: StartParams): Promise<{
       entry,
     );
   }
-  // Thread-scoped branch: the agent write above is skipped for a card's run and
-  // a no-op for the synthetic Decopilot agent, so also persist the record on
-  // the thread — the only place the frontend reads previewUrl/handle from for
-  // these sandboxes. Applies to EVERY provisioning path (load_repo,
-  // SANDBOX_START auto-start, fs tools).
-  const recordThreadId = cardRun ? askingThreadId : threadId;
-  if (recordThreadId) {
-    await setThreadSandboxMapEntry(
-      ctx,
-      recordThreadId,
-      sandboxUserId,
-      branch,
-      entry,
-    );
+  // Thread-scoped branch: the agent write above is a no-op for the synthetic
+  // Decopilot agent, so also persist the record on the thread — the only place
+  // the frontend reads previewUrl/handle from for these sandboxes. Applies to
+  // EVERY provisioning path (load_repo, SANDBOX_START auto-start, fs tools).
+  // ctx fallback: a `pinnedRef` run is keyed by a real git ref, not `thread:<id>`.
+  const threadId = cardRun
+    ? askingThreadId
+    : (threadIdFromBranch(branch) ?? ctx.metadata?.threadId);
+  if (threadId) {
+    await setThreadSandboxMapEntry(ctx, threadId, sandboxUserId, branch, entry);
   }
 
   mark("map-writes");

@@ -113,13 +113,7 @@ export async function runAutomationOnCard(
   );
   if (!item) return { skipped: "card_gone" };
   if (automation.system_key === REVIEWER_SYSTEM_KEY && target.review) {
-    return await runReviewOnCard(
-      ctx,
-      automation,
-      item,
-      triggerId,
-      target.review,
-    );
+    return await runReviewOnCard(ctx, item, triggerId, target.review);
   }
   if (automation.system_key === MENTIONS_SYSTEM_KEY && target.mention) {
     return await runMentionOnCard(
@@ -299,32 +293,27 @@ async function runMentionOnCard(
  *  checked the review is due. */
 async function runReviewOnCard(
   ctx: StudioContext,
-  automation: Automation,
   item: TaskBoardItem,
   triggerId: string,
   review: NonNullable<CardTarget["review"]>,
 ): Promise<CardRunOutcome> {
   const cycleAt = new Date(review.cycleAt);
-  let queued: boolean;
-  try {
-    const run = await agentForCard(ctx, automation, item);
-    queued = await enqueueReviewerForTask(
-      ctx,
-      run.card,
-      review.kind,
-      cycleAt,
-      review.attempt,
-      review.modelClass,
-      triggerId,
-      run.project,
-    );
-  } catch (err) {
+  const queued = await enqueueReviewerForTask(
+    ctx,
+    item,
+    review.kind,
+    cycleAt,
+    review.attempt,
+    review.modelClass,
+    triggerId,
+  ).catch((err) => {
     console.warn(
       `[automations] ${review.kind} on card ${item.id} was not dispatched:`,
       err instanceof Error ? err.message : err,
     );
-    return { skipped: "rejected" };
-  }
+    return null;
+  });
+  if (queued === null) return { skipped: "rejected" };
   // A concurrent fire already started this attempt's run.
   if (!queued) return { skipped: "busy" };
   return {

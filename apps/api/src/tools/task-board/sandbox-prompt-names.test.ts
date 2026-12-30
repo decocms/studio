@@ -58,7 +58,6 @@ function reviewer(r: TaskRepo | null, priorReviewAt: number): string[] {
       pinnedRepo: r ? null : "conn_1",
       priorReviewAt,
       reviewToken: "token",
-      projectInstructions: "Sells example goods online.",
     });
     return [
       instructions,
@@ -156,14 +155,6 @@ const prompts: Record<string, string> = {
     kind: "project",
     title: "Example Storefront",
     description: "Sells example goods online.",
-    organization: "Example Org",
-    connections: ["Code Host"],
-    connectionsViaStudio: true,
-  }),
-  "card run identity": runIdentityParagraph({
-    kind: "project",
-    cardRun: true,
-    title: "Example Storefront",
     organization: "Example Org",
     connections: ["Code Host"],
     connectionsViaStudio: true,

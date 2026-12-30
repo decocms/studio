@@ -15,7 +15,8 @@ import { cardCheckout, sameRepo } from "@/tools/task-board/validate-project";
  * A built-in works as the card's project when the run may use it
  * (`projectForRun`), so it gets the project's instructions, connections and
  * environment, and otherwise as the Super Agent it is seeded with. An
- * automation someone made keeps the agent they gave it.
+ * automation someone made keeps the agent they gave it. A review does not ask:
+ * it is always the Super Agent's.
  *
  * A card that names no repository takes the project's: that is the one the
  * project's sandbox clones, so the run's prompt has to name it too.

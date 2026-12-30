@@ -5,7 +5,6 @@
  * the run stream and navigates the preview iframe.
  */
 
-import type { RepositoryBinding } from "@decocms/shared/sdk/types";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import {
@@ -13,7 +12,6 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
-import { isPreviewWatched } from "@/harnesses/unattended-run";
 
 const PreviewNavigateInputSchema = z.object({
   path: z
@@ -50,9 +48,10 @@ const PreviewNavigateOutputSchema = z.object({
 });
 
 /**
- * Whether Studio serves a preview for the run's chat: the rule the dispatch
- * provisions the sandbox by (`isPreviewWatched`). A call that names no thread,
- * or one whose thread or agent cannot be read, keeps the answer it always had.
+ * Whether Studio serves a preview for the run's chat: the same rule the
+ * dispatch uses to provision the sandbox with a dev server, an agent with a
+ * repository of its own. A call that names no thread, or one whose thread or
+ * agent cannot be read, keeps the answer it always had.
  */
 async function chatHasPreview(ctx: StudioContext): Promise<boolean> {
   const organization = requireOrganization(ctx);
@@ -65,16 +64,9 @@ async function chatHasPreview(ctx: StudioContext): Promise<boolean> {
     .catch(() => null);
   if (!agent) return true;
   const metadata = agent.metadata as {
-    repository?: RepositoryBinding | null;
+    repository?: { url?: string | null } | null;
   } | null;
-  return await isPreviewWatched({
-    agentRepository: metadata?.repository,
-    thread,
-    startedByBuiltin: () =>
-      ctx.storage.taskBoard
-        .isBuiltinRun(thread.id, organization.id)
-        .catch(() => false),
-  });
+  return Boolean(metadata?.repository?.url);
 }
 
 export const PREVIEW_NAVIGATE = defineTool({

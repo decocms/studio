@@ -179,8 +179,8 @@ export const TaskBoardItemSchema = z.object({
    *  `TaskBoardItem`, so — like `retryAttempts` below — it MUST be modeled
    *  here or Ajv-revalidating MCP clients reject every response with `-32602`. */
   repositoryId: z.string().nullable(),
-  /** The project this card belongs to, and the agent the built-in automations
-   *  run it as; null leaves it attributed by its repository and runs. */
+  /** The project this card belongs to, and the agent a built-in works on it as;
+   *  null leaves it attributed by its repository and runs. */
   virtualMcpId: z.string().nullable(),
   /** The sprint this card is planned into (see `TASK_BOARD_SPRINT_LIST`);
    *  null = backlog. Present on every `TaskBoardItem`, so it MUST be modeled
