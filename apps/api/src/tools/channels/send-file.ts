@@ -10,6 +10,7 @@ import {
   HOME_MOUNT_PATH,
   SANDBOX_ORG_ROOT,
 } from "@decocms/shared/organization/home-mount";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import { getUserId, type StudioContext } from "@/core/studio-context";
 import { OrgFsNotFoundError } from "@/file-storage/org-fs";
 import { normalizeFsPath } from "@/file-storage/org-fs-path";
@@ -41,7 +42,7 @@ export function homeFilePath(raw: string, arg: string): string {
     raw.length > MAX_PATH ||
     normalizeFsPath(rel) !== rel
   ) {
-    throw new Error(
+    throw new InvalidInputError(
       `'${arg}' must be a file in the organization's home folder: '${HOME_ROOT}<path>', or <path> inside it.`,
     );
   }
