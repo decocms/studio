@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseStudioStorageKey } from "@decocms/shared/harness/studio-storage-uri";
 import type { StudioContext } from "../../core/studio-context";
+import { sanitizeKey } from "../../object-storage/key-utils";
 import {
   type GroundingReport,
   type GroundingRequest,
@@ -136,7 +137,8 @@ export async function takeEvidence(
   const uri = supplied?.evidenceUri;
   if (!uri || !ctx.objectStorage) return "";
   const key = parseStudioStorageKey(uri);
-  if (!key?.startsWith(EVIDENCE_KEY_PREFIX)) {
+  // The key as the storage reads it.
+  if (!key || !sanitizeKey(key).startsWith(EVIDENCE_KEY_PREFIX)) {
     if (key) console.warn("[blog] refused an evidence key outside the prefix");
     return "";
   }

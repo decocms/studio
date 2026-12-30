@@ -18,16 +18,18 @@ import { isBrowserNavigation } from "../utils/browser-navigation";
  * token is the authentication). The membership gate below defers to these; the
  * routes themselves serve only shared content or the granted file and gate
  * everything else (a non-member fails → 403). Every other org-scoped route
- * stays member-gated.
+ * stays member-gated. Like SERVICE_TOKEN_ROUTES, each sits directly under
+ * `/api/:org`.
  */
 function isPublicSharePath(c: Context): boolean {
   const p = c.req.path;
   return (
-    (c.req.method === "GET" && /\/fs\/[^/]+\/read$/.test(p)) ||
+    (c.req.method === "GET" && /^\/api\/[^/]+\/fs\/[^/]+\/read$/.test(p)) ||
     (c.req.method === "GET" &&
       /^\/api\/[^/]+\/fs\/[^/]+\/image\/[^/]+$/.test(p)) ||
-    (c.req.method === "POST" && /\/fs\/[^/]+\/unlock$/.test(p)) ||
-    (c.req.method === "PUT" && /\/fs\/[^/]+\/upload\/[^/]+$/.test(p))
+    (c.req.method === "POST" && /^\/api\/[^/]+\/fs\/[^/]+\/unlock$/.test(p)) ||
+    (c.req.method === "PUT" &&
+      /^\/api\/[^/]+\/fs\/[^/]+\/upload\/[^/]+$/.test(p))
   );
 }
 
