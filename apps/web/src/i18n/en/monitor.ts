@@ -134,11 +134,67 @@ export const monitor = {
   "monitor.logs.range.24h": "Last 24 hours",
   "monitor.logs.range.7d": "Last 7 days",
   "monitor.audience.rightNow": "Right now",
+  "monitor.pageSpeed.title": "PageSpeed",
+  "monitor.pageSpeed.measured": "Google's test of {host}, {ago}",
+  "monitor.pageSpeed.measuring":
+    "Google is testing the page. It takes about 20 seconds.",
+  "monitor.pageSpeed.again": "Measure again",
+  "monitor.pageSpeed.againFailed":
+    "Couldn't measure again. The last result is still here.",
+  "monitor.pageSpeed.report": "Open Google's report",
+  "monitor.pageSpeed.device": "Device",
+  "monitor.pageSpeed.mobile": "Mobile",
+  "monitor.pageSpeed.desktop": "Desktop",
+  "monitor.pageSpeed.outOf100": "{score} out of 100",
+  "monitor.pageSpeed.tbt": "Total Blocking Time",
+  "monitor.pageSpeed.explain.lcp":
+    "Time until the largest item on the screen appears, usually the banner or the main photo.",
+  "monitor.pageSpeed.explain.cls":
+    "How much the page jumps around while loading. The closer to zero, the better.",
+  "monitor.pageSpeed.explain.tbt":
+    "Time the page stays frozen and doesn't respond to taps and clicks.",
+  "monitor.pageSpeed.explain.fcp":
+    "Time until the first thing appears on the screen, be it text or an image.",
+  "monitor.pageSpeed.fixes": "What to improve",
+  "monitor.pageSpeed.noFixes": "Nothing important to fix.",
+  "monitor.pageSpeed.saves": "Can make the page up to {time} faster",
+  "monitor.pageSpeed.lab":
+    "This is a simulated visit, so it can differ from the Web Vitals, which come from real visitors.",
+  "monitor.pageSpeed.failed.no_domain":
+    "We don't know this site's domain yet, so there's nothing to test.",
+  "monitor.pageSpeed.failed.blocked":
+    "The site blocks Google's test, so there's no score.",
+  "monitor.pageSpeed.failed.unreachable": "Google couldn't open the site.",
+  "monitor.pageSpeed.failed.quota":
+    "Too many tests right now. Try again later.",
+  "monitor.pageSpeed.failed.error": "Couldn't measure the site right now.",
+  "monitor.pageSpeed.fix.bootup-time": "Speed up JavaScript",
+  "monitor.pageSpeed.fix.cache-insight": "Cache files for longer",
+  "monitor.pageSpeed.fix.cls-culprits-insight": "Stop the page from jumping",
+  "monitor.pageSpeed.fix.document-latency-insight": "Respond faster",
+  "monitor.pageSpeed.fix.dom-size-insight": "Use fewer elements",
+  "monitor.pageSpeed.fix.duplicated-javascript-insight":
+    "Remove duplicated JavaScript",
+  "monitor.pageSpeed.fix.font-display-insight": "Show text while fonts load",
+  "monitor.pageSpeed.fix.forced-reflow-insight": "Avoid layout recalculations",
+  "monitor.pageSpeed.fix.image-delivery-insight": "Serve lighter images",
+  "monitor.pageSpeed.fix.lcp-discovery-insight": "Load the main image earlier",
+  "monitor.pageSpeed.fix.legacy-javascript-insight": "Remove legacy JavaScript",
+  "monitor.pageSpeed.fix.mainthread-work-breakdown": "Ease the browser's work",
+  "monitor.pageSpeed.fix.network-dependency-tree-insight":
+    "Shorten request chains",
+  "monitor.pageSpeed.fix.render-blocking-insight": "Defer what blocks the page",
+  "monitor.pageSpeed.fix.third-parties-insight": "Reduce third-party scripts",
+  "monitor.pageSpeed.fix.total-byte-weight": "Make the page lighter",
+  "monitor.pageSpeed.fix.unsized-images": "Set image sizes",
+  "monitor.pageSpeed.fix.unused-css-rules": "Remove unused CSS",
+  "monitor.pageSpeed.fix.unused-javascript": "Remove unused JavaScript",
   "monitor.performance.offCdn":
     "This site reaches visitors another way, outside deco's network. So only the page speed scores show up here.",
-  "monitor.performance.offCdnNotice.title": "We can't measure this site here",
+  "monitor.performance.offCdnNotice.title":
+    "We can't count this site's visits here",
   "monitor.performance.offCdnNotice.description":
-    "Visits and speed only show up for sites that go through deco's network (the CDN). This site reaches visitors another way.",
+    "Visits and what the network serves only show up for sites that go through deco's network (the CDN). This site reaches visitors another way.",
   "monitor.view.metrics": "Overview",
   "monitor.view.performance": "Performance",
   "monitor.view.audience": "Analytics",

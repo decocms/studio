@@ -4,6 +4,7 @@
  * Monitor's own cards and charts; the standalone Monitor app keeps its fuller
  * screen with filters and bandwidth ratios. A site deco doesn't host has no
  * CDN here, so it gets only the Web Vitals its Deco Analytics tag measures.
+ * PageSpeed scores follow the headline numbers, or open the tab when a site has none.
  */
 
 import { type ReactNode, useState } from "react";
@@ -74,6 +75,7 @@ import { useAnalyticsStatus } from "./deco-analytics";
 import { DecoStack } from "./deco-stack";
 import { TopbarSelect } from "./topbar-select";
 import type { SiteProject } from "./org-insights";
+import { PageSpeed } from "./pagespeed";
 import { Spread, Trend } from "./parts";
 import {
   ReadProblemState,
@@ -479,6 +481,7 @@ function CdnPerformance({
   base,
   analyticsSite,
   offCdnNotice,
+  pageSpeed,
   after,
 }: {
   /** The project whose site this is, when there is one. */
@@ -488,6 +491,8 @@ function CdnPerformance({
   offCdnNotice?: ReactNode;
   /** The site in Deco Analytics, whose Web Vitals still show off deco's CDN. */
   analyticsSite?: string;
+  /** Drawn under the headline numbers, or first when there are none. */
+  pageSpeed?: ReactNode;
   /** Drawn under the CDN, read over the same period. */
   after?: (range: Range) => ReactNode;
 }) {
@@ -528,6 +533,7 @@ function CdnPerformance({
           projectId={projectId}
           onRetry={() => void summary.refetch()}
         />
+        {pageSpeed}
       </>
     );
   }
@@ -538,10 +544,18 @@ function CdnPerformance({
       summary.data.total_requests === 0 &&
       !timeline.data?.some((p) => p.requests > 0));
   if (offCdn) {
-    if (offCdnNotice) return offCdnNotice;
+    if (offCdnNotice) {
+      return (
+        <>
+          {pageSpeed}
+          {offCdnNotice}
+        </>
+      );
+    }
     return (
       <>
         {action}
+        {pageSpeed}
         <OffCdn analyticsSite={analyticsSite}>{after?.(range)}</OffCdn>
       </>
     );
@@ -596,6 +610,7 @@ function CdnPerformance({
           />
         </div>
       )}
+      {pageSpeed}
       {timeline.isLoading ? (
         <Skeleton className="h-64" />
       ) : (
@@ -700,7 +715,13 @@ function SitePerformance({
     }
     const base = `/api/${org.slug}/monitor/${encodeURIComponent(v8Site)}`;
     const telemetry = (
-      <SiteTelemetryMonitor key={v8Site} base={base} site={v8Site} embedded />
+      <SiteTelemetryMonitor
+        key={v8Site}
+        base={base}
+        site={v8Site}
+        embedded
+        afterTiles={<PageSpeed site={v8Site} />}
+      />
     );
     if (!project) return telemetry;
     return (
@@ -840,6 +861,7 @@ function ExternalVitals({ site }: { site: string }) {
           onChange={setRange}
         />
       </Page.Actions>
+      <PageSpeed site={site} />
       <p className="text-meta">{t("monitor.performance.offCdn")}</p>
       {body}
     </Frame>
@@ -899,6 +921,7 @@ function CdnSitePerformance({
     <Frame>
       <CdnPerformance
         key={site}
+        pageSpeed={<PageSpeed site={site} />}
         projectId={projectId}
         base={`/api/${org.slug}/monitor/${encodeURIComponent(site)}`}
         analyticsSite={project?.analyticsSite}

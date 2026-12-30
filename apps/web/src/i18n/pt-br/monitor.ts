@@ -138,12 +138,70 @@ export const monitor = {
   "monitor.logs.range.24h": "Últimas 24 horas",
   "monitor.logs.range.7d": "Últimos 7 dias",
   "monitor.audience.rightNow": "Agora",
+  "monitor.pageSpeed.title": "PageSpeed",
+  "monitor.pageSpeed.measured": "Teste do Google em {host}, {ago}",
+  "monitor.pageSpeed.measuring":
+    "O Google está testando a página. Leva uns 20 segundos.",
+  "monitor.pageSpeed.again": "Medir de novo",
+  "monitor.pageSpeed.againFailed":
+    "Não deu para medir de novo. O último resultado continua aqui.",
+  "monitor.pageSpeed.report": "Abrir o relatório do Google",
+  "monitor.pageSpeed.device": "Dispositivo",
+  "monitor.pageSpeed.mobile": "Celular",
+  "monitor.pageSpeed.desktop": "Computador",
+  "monitor.pageSpeed.outOf100": "{score} de 100",
+  "monitor.pageSpeed.tbt": "Total Blocking Time",
+  "monitor.pageSpeed.explain.lcp":
+    "Tempo até aparecer o maior item da tela, geralmente o banner ou a foto principal.",
+  "monitor.pageSpeed.explain.cls":
+    "O quanto a página pula enquanto carrega. Quanto mais perto de zero, melhor.",
+  "monitor.pageSpeed.explain.tbt":
+    "Tempo em que a página fica travada, sem responder a toques e cliques.",
+  "monitor.pageSpeed.explain.fcp":
+    "Tempo até aparecer a primeira coisa na tela, seja texto ou imagem.",
+  "monitor.pageSpeed.fixes": "O que melhorar",
+  "monitor.pageSpeed.noFixes": "Nada importante para corrigir.",
+  "monitor.pageSpeed.saves": "Pode deixar a página até {time} mais rápida",
+  "monitor.pageSpeed.lab":
+    "É uma visita simulada, então pode ser diferente dos Web Vitals, que vêm de visitantes reais.",
+  "monitor.pageSpeed.failed.no_domain":
+    "Ainda não sabemos o domínio deste site, então não há o que testar.",
+  "monitor.pageSpeed.failed.blocked":
+    "O site bloqueia o teste do Google, então não há nota.",
+  "monitor.pageSpeed.failed.unreachable":
+    "O Google não conseguiu abrir o site.",
+  "monitor.pageSpeed.failed.quota":
+    "Muitos testes no momento. Tente mais tarde.",
+  "monitor.pageSpeed.failed.error": "Não deu para medir o site agora.",
+  "monitor.pageSpeed.fix.bootup-time": "Acelerar o JavaScript",
+  "monitor.pageSpeed.fix.cache-insight": "Usar melhor o cache",
+  "monitor.pageSpeed.fix.cls-culprits-insight": "Evitar saltos na página",
+  "monitor.pageSpeed.fix.document-latency-insight": "Responder mais rápido",
+  "monitor.pageSpeed.fix.dom-size-insight": "Usar menos elementos",
+  "monitor.pageSpeed.fix.duplicated-javascript-insight":
+    "Remover JavaScript repetido",
+  "monitor.pageSpeed.fix.font-display-insight":
+    "Mostrar o texto antes da fonte",
+  "monitor.pageSpeed.fix.forced-reflow-insight": "Evitar recálculos de layout",
+  "monitor.pageSpeed.fix.image-delivery-insight": "Usar imagens mais leves",
+  "monitor.pageSpeed.fix.lcp-discovery-insight": "Adiantar a imagem principal",
+  "monitor.pageSpeed.fix.legacy-javascript-insight":
+    "Remover JavaScript antigo",
+  "monitor.pageSpeed.fix.mainthread-work-breakdown": "Aliviar o navegador",
+  "monitor.pageSpeed.fix.network-dependency-tree-insight":
+    "Encadear menos requisições",
+  "monitor.pageSpeed.fix.render-blocking-insight": "Adiar o que trava a tela",
+  "monitor.pageSpeed.fix.third-parties-insight": "Reduzir scripts de terceiros",
+  "monitor.pageSpeed.fix.total-byte-weight": "Deixar a página mais leve",
+  "monitor.pageSpeed.fix.unsized-images": "Definir o tamanho das imagens",
+  "monitor.pageSpeed.fix.unused-css-rules": "Remover CSS sem uso",
+  "monitor.pageSpeed.fix.unused-javascript": "Remover JavaScript sem uso",
   "monitor.performance.offCdn":
     "Este site chega aos visitantes por outro caminho, fora da rede da deco. Por isso, aqui só aparecem as notas de velocidade das páginas.",
   "monitor.performance.offCdnNotice.title":
-    "Não dá para medir este site por aqui",
+    "Não dá para contar as visitas deste site por aqui",
   "monitor.performance.offCdnNotice.description":
-    "As visitas e a velocidade só aparecem para sites que passam pela rede da deco (a CDN). Este site chega aos visitantes por outro caminho.",
+    "As visitas e o que a rede entrega só aparecem para sites que passam pela rede da deco (a CDN). Este site chega aos visitantes por outro caminho.",
   "monitor.view.metrics": "Visão geral",
   "monitor.view.performance": "Desempenho",
   "monitor.view.audience": "Analytics",
