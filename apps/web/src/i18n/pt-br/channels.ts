@@ -96,7 +96,7 @@ export const channels = {
   "channels.chat.setupDescription":
     "Este canal é um bot. Cada sala em que ele está vira uma conversa aqui.",
   "channels.chat.signInDescription":
-    "Entre no deco.chat e escolha a sala: o Studio coloca o bot lá e guarda o seu login para ler as salas do bot.",
+    "Entre no deco.chat e escolha a sala: o Studio coloca o bot lá e encerra o seu login.",
   "channels.chat.signIn": "Entrar no deco.chat",
   "channels.chat.addRoom": "Adicionar a outra sala",
   "channels.chat.signInRefused":
@@ -106,7 +106,7 @@ export const channels = {
   "channels.chat.pickTitle": "Escolha uma sala para {name}",
   "channels.chat.searchRooms": "Buscar nas suas salas",
   "channels.chat.pickHint":
-    "Mensagens diretas e salas privadas não aparecem aqui.",
+    "O bot lê o que é dito na sala que você escolher. Mensagens diretas e salas privadas não aparecem aqui.",
   "channels.chat.alreadyHere":
     "O bot já está aqui. Escolha para conectar de novo.",
   "channels.chat.noRoomMatches": "Nenhuma sala com “{query}”",
@@ -118,16 +118,6 @@ export const channels = {
   "channels.chat.noRooms": "O bot não está em nenhuma sala agora",
   "channels.chat.unnamedRoom": "Sala sem nome",
   "channels.chat.connectedBy": "Conectado por",
-  "channels.chat.readWith": "Lidas com",
-  "channels.chat.loginOf": "o login de {name} no deco.chat",
-  "channels.chat.someLogin": "o login de uma pessoa no deco.chat",
-  "channels.chat.noLogin":
-    "O Studio mostra só as mensagens enviadas ao bot. Para ler as salas inteiras, adicione o bot de novo a uma delas.",
-  "channels.chat.disconnect": "Desconectar",
-  "channels.chat.disconnectTitle": "Desconectar este login?",
-  "channels.chat.disconnectDescription":
-    "O Studio encerra esse login no deco.chat e mostra só as mensagens enviadas ao bot, até alguém adicionar o bot de novo a uma sala.",
-  "channels.chat.disconnected": "Login desconectado",
   "channels.chat.saving": "Salvando…",
   "channels.chat.repliesTitle": "Respostas",
   "channels.chat.repliesDescription":
@@ -147,14 +137,10 @@ export const channels = {
   "channels.chat.allowlistModeAuthor": "Quem escreveu a mensagem",
   "channels.chat.allowlistModeAuthorDescription":
     "O bot responde uma mensagem quando quem escreveu é de um destes domínios, não importa quem mais está na sala.",
-  "channels.chat.allowlistRoomNoLogin":
-    "Com mais de 10 domínios, o Studio confere a sala com o login de uma pessoa no deco.chat, e este canal não tem nenhum: o bot não responde ninguém até alguém adicioná-lo de novo a uma sala.",
   "channels.chat.allowlistRoomHint":
     "O Studio pergunta ao deco.chat quem está na sala. Quando não consegue saber, o bot não responde e explica na sala, no máximo uma vez por minuto.",
   "channels.chat.allowlistHint":
-    "O Studio confere cada autor com o login que usa para ler as salas, então essa pessoa precisa estar na sala. Quando não consegue conferir, o bot não responde.",
-  "channels.chat.allowlistNoLogin":
-    "O Studio confere cada autor com o login de uma pessoa no deco.chat, e este canal não tem nenhum: o bot não responde ninguém até alguém adicioná-lo de novo a uma sala.",
+    "O Studio pergunta ao deco.chat sobre o autor de cada mensagem, nas salas que o bot pode ler. Quando não consegue saber, o bot não responde.",
   "channels.chat.saveSettings": "Salvar",
   "channels.chat.settingsSaved": "Configurações salvas",
   "channels.token.title": "{name} está conectado",

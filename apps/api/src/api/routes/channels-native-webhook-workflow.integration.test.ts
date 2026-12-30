@@ -63,6 +63,7 @@ import { CredentialStorage } from "@/storage/credentials";
 import { __setNativeProviderForTesting } from "@/tools/channels/native";
 import { chatProvider } from "@/tools/channels/native/chat";
 import { __setDecoChatForTesting } from "@/tools/channels/native/chat-client";
+import { refuseNetwork } from "@/tools/channels/native/test-helpers";
 import type { ChannelPolicy } from "@/tools/channels/policy";
 import { createNativeChannelWebhookRoutes } from "./channels-native-webhook";
 
@@ -107,6 +108,8 @@ async function until<T>(
     await new Promise((r) => setTimeout(r, 200));
   }
 }
+
+refuseNetwork();
 
 describe("the native webhook route through channelEventWorkflow (real Postgres, real DBOS)", () => {
   const databaseUrl =
@@ -199,10 +202,11 @@ describe("the native webhook route through channelEventWorkflow (real Postgres, 
   });
 
   afterAll(async () => {
-    __setDecoChatForTesting(null);
     setChannelEventStarter(null);
     setChannelMessageDispatcher(null);
     await DBOS.shutdown();
+    // A run that was still going had the fake until here.
+    __setDecoChatForTesting(null);
     await closeTestPgDatabase(database);
   }, 60_000);
 

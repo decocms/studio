@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
-// `chat.ts` imports it at its first use, which here is a lookup with a time limit.
-import "@/oauth/token-refresh";
 import type { ChannelEvent, InsertedMessage } from "@/storage/channels";
 import { isGrantExpired } from "@/storage/credentials";
 import { bindAction, inventory } from "../action-binding";
@@ -16,24 +14,22 @@ import {
 import type { PolicyContext } from "../provider";
 import { ChannelRefusal } from "../refusal";
 import {
-  authorNameOf,
+  BOT_NOT_ALLOWED,
   BOT_NOT_IN_ROOM,
   chatEvents,
   chatProvider,
   chatSettingsOf,
-  messageOf,
-  READER_NOT_IN_ROOM,
   ROOM_NOT_ALLOWED_NOTICE,
   ROOM_UNCHECKED_NOTICE,
   threadIdOf,
   threadOfId,
-  UNNAMED_AUTHOR,
 } from "./chat";
 import {
   __setDecoChatForTesting,
   decoSignedAt,
   signedEventId,
 } from "./chat-client";
+import { refuseNetwork } from "./test-helpers";
 
 const SECRET = "example-signing-secret-0123456789abcdefghijk";
 const BOT_ID = "0123456789abcdef";
@@ -51,21 +47,19 @@ const signed = (body: string, timestamp: number, secret = SECRET) =>
   });
 
 /**
- * A context with only what the provider uses: the connection's bot, its
- * reader (whose token hasn't expired and can't be renewed), the caller's
- * sign-in, its policy, and the rooms Studio holds, by title.
+ * A context with only what the provider uses: the connection's bot, the
+ * caller's sign-in, its policy, and the rooms Studio holds, by title.
  */
 function fakeContext(
   opts: {
     bot?: boolean;
-    reader?: boolean;
     signedIn?: boolean;
     name?: string;
     policy?: ChannelPolicy;
     held?: string[];
   } = {},
 ) {
-  const { bot = true, reader = false, signedIn = false, held = [] } = opts;
+  const { bot = true, signedIn = false, held = [] } = opts;
   const store = {
     policy: opts.policy ?? null,
     externalId: bot ? BOT_ID : "bot-example",
@@ -73,8 +67,7 @@ function fakeContext(
     /** The credentials by purpose, which here is their id too. */
     secrets: new Map<string, string>([
       ...(bot ? [["api", "bot-token-example"] as const] : []),
-      ...(reader ? [["reader", "access-1"] as const] : []),
-      ...(signedIn ? [["sign-in", "access-2"] as const] : []),
+      ...(signedIn ? [["sign-in", "access-1"] as const] : []),
     ]),
     signedInBy: USER,
     signInEnds: new Date(Date.now() + 3_600_000),
@@ -195,42 +188,23 @@ function fakeDecoChat(answer: (seen: Seen) => Response) {
 }
 
 /**
- * A fake deco.chat room: its bots (this channel's by default), title,
- * snapshot (`people`), pages of a thread and lines by id, by path; `override`
- * answers first when it returns.
+ * A fake deco.chat room as its bot reads it: the title and a page of lines,
+ * newest first; `status` refuses the read.
  */
 function fakeRoom(
   opts: {
-    bots?: string[];
     title?: string;
-    people?: Record<string, unknown>;
-    page?: unknown;
-    lines?: { id: number }[];
-    override?: (seen: Seen) => Response | undefined;
+    lines?: Record<string, unknown>[];
+    more?: boolean;
+    status?: number;
   } = {},
 ) {
-  return fakeDecoChat((seen) => {
-    const hit = opts.override?.(seen);
-    if (hit) return hit;
-    const path = new URL(seen.url).pathname;
-    if (path.endsWith("/bots")) {
-      return Response.json({
-        bots: (opts.bots ?? [BOT_ID]).map((id) => ({ id })),
-      });
-    }
-    if (path.endsWith("/link")) {
-      return Response.json({ kind: "room", title: opts.title ?? "" });
-    }
-    if (path.endsWith("/room")) {
-      return Response.json({ at: 0, countsAt: 0, epics: [], ...opts.people });
-    }
-    if (path === "/api/rpc") {
-      const { id, params } = JSON.parse(seen.body);
-      const items = opts.lines?.filter((m) => params.ids.includes(m.id)) ?? [];
-      return Response.json({ jsonrpc: "2.0", id, result: { items } });
-    }
-    return Response.json(opts.page ?? { messages: [], more: false });
-  });
+  const { title = "", lines = [], more = false, status = 200 } = opts;
+  return fakeDecoChat(() =>
+    status === 200
+      ? Response.json({ room: { id: ROOM, title }, messages: lines, more })
+      : Response.json({ error: "no" }, { status }),
+  );
 }
 
 const pathsOf = (seen: Seen[]) => seen.map((s) => new URL(s.url).pathname);
@@ -249,6 +223,7 @@ const call = (
     signal: new AbortController().signal,
   });
 
+refuseNetwork();
 afterEach(() => __setDecoChatForTesting(null));
 
 describe("deco.chat's signature", () => {
@@ -404,136 +379,33 @@ describe("threads", () => {
   });
 });
 
-describe("a line read live", () => {
-  test("keeps the room's lines and leaves out one meant for one person", () => {
-    const line = {
-      id: 7,
-      thread: "a1b2c3d4",
-      author: "person@example.com",
-      ts: Date.parse("2026-12-01T10:00:00.000Z"),
-      text: "hello",
-      reply_to: 5,
-      files: [{ id: "f", name: "a.png", type: "image/png", size: 3 }],
-    };
-    expect(messageOf(TARGET, ROOM, line)).toMatchObject({
-      connection_id: TARGET.connectionId,
-      conversation_id: ROOM,
-      id: "7",
-      author_id: null,
-      author_name: UNNAMED_AUTHOR,
-      ts: "2026-12-01T10:00:00.000Z",
-      text: "hello",
-      reply_to: "5",
-      thread_id: "thread:a1b2c3d4",
-      attachments: [{ name: "a.png", type: "image/png", size: 3 }],
-      deleted_at: null,
-    });
-    expect(
-      messageOf(TARGET, ROOM, { ...line, for_who: "person@example.com" }),
-    ).toBeNull();
-    expect(
-      messageOf(TARGET, ROOM, { ...line, deleted: line.ts + 1 }),
-    ).toMatchObject({ text: null, attachments: null });
-    // An id, never the email: the agent's, else the member's public uid.
-    const people = {
-      names: {},
-      handles: {},
-      uids: { "person@example.com": "u123" },
-    };
-    expect(messageOf(TARGET, ROOM, line, people)?.author_id).toBe("u123");
-    expect(
-      messageOf(TARGET, ROOM, { ...line, agent_id: "a_example" }, people)
-        ?.author_id,
-    ).toBe("a_example");
-    // A bot's own id: its agent id is another in each room.
-    expect(
-      messageOf(TARGET, ROOM, {
-        ...line,
-        author: `bot-${BOT_ID}@channel.invalid`,
-        agent_id: "a_example",
-      })?.author_id,
-    ).toBe(BOT_ID);
-    // Who posted it: a person (no kind), a person's agent, or a bot.
-    expect(messageOf(TARGET, ROOM, line)?.kind).toBeNull();
-    expect(
-      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "claude" })
-        ?.kind,
-    ).toBe("agent");
-    expect(
-      messageOf(TARGET, ROOM, { ...line, kind: "agent", agent_kind: "channel" })
-        ?.kind,
-    ).toBe("bot");
-    expect(
-      messageOf(TARGET, ROOM, { ...line, agent_kind: "webhook" })?.kind,
-    ).toBe("bot");
-  });
-});
-
-describe("a line's author", () => {
-  const people = {
-    names: { "ana@example.com": "Ana", "raw@example.com": "raw@example.com" },
-    handles: { "bia@example.com": "@bia", "raw@example.com": "raw" },
-    uids: {},
-  };
-  const by = (author: string, agent_name?: string) =>
-    authorNameOf({ author, agent_name }, people);
-
-  test("is a name, else an @handle, else a generic label; never an email", () => {
-    expect(by("ana@example.com")).toBe("Ana");
-    expect(by("ANA@example.com")).toBe("Ana");
-    expect(by("bia@example.com")).toBe("@bia");
-    // A name that is an email is no name.
-    expect(by("raw@example.com")).toBe("@raw");
-    expect(by("gone@example.com")).toBe(UNNAMED_AUTHOR);
-    expect(authorNameOf({ author: "ana@example.com" })).toBe(UNNAMED_AUTHOR);
-  });
-
-  test("an agent's line keeps the agent's own name", () => {
-    expect(by("ana@example.com", "claude-3")).toBe("claude-3");
-    expect(by("ana@example.com", "ana@example.com")).toBe("Ana");
-  });
-});
-
 describe("the room's title", () => {
-  let n = 0;
-  /** Each test its own room: what deco.chat said about one is kept a while. */
-  const nextRoom = () => `room_title_${++n}`;
-  const installed = (room: string) => ({
-    event_id: "e",
-    type: "installed",
-    room,
-  });
+  const installed = { event_id: "e", type: "installed", room: ROOM };
   const deliver = (ctx: StudioContext, payload: unknown) =>
     chatProvider.handleWebhook?.(payload, { ctx, target: TARGET });
-  const bare = (room: string) => ({
-    type: "conversation.upsert" as const,
-    conversation: { id: room, kind: "room" },
-  });
 
-  test("an install reads it with the reader's token and stores it on the room's row", async () => {
-    const room = nextRoom();
+  test("an install reads it as the bot and stores it on the room's row", async () => {
     const seen = fakeRoom({ title: " Launch room " });
-    const { ctx } = fakeContext({ reader: true });
-    expect(await deliver(ctx, installed(room))).toEqual([
+    expect(await deliver(fakeContext().ctx, installed)).toEqual([
       {
         type: "conversation.upsert",
-        conversation: { id: room, kind: "room", title: "Launch room" },
+        conversation: { id: ROOM, kind: "room", title: "Launch room" },
       },
     ]);
-    expect(pathsOf(seen).sort()).toEqual([
-      `/api/books/${room}/bots`,
-      `/api/books/${room}/link`,
+    expect(seen).toMatchObject([
+      {
+        url: `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/messages?limit=1`,
+        auth: "Bearer bot-token-example",
+      },
     ]);
-    expect(seen.every((s) => s.auth === "Bearer access-1")).toBe(true);
   });
 
   test("a room's first line reads it; a room Studio holds is not read again", async () => {
-    const room = nextRoom();
     const seen = fakeRoom({ title: "Launch room" });
     const message = {
       event_id: "e",
       type: "message",
-      room,
+      room: ROOM,
       thread: "main",
       message: {
         id: 1,
@@ -541,49 +413,29 @@ describe("the room's title", () => {
         from: { kind: "person", name: "Ana" },
       },
     };
-    const first = await deliver(fakeContext({ reader: true }).ctx, message);
+    const first = await deliver(fakeContext().ctx, message);
     expect(first?.[0]).toMatchObject({
-      conversation: { id: room, title: "Launch room" },
+      conversation: { id: ROOM, title: "Launch room" },
     });
-    const again = await deliver(
-      fakeContext({ reader: true, held: [room] }).ctx,
-      message,
-    );
-    expect(again?.[0]).toMatchObject({ conversation: { id: room } });
+    const again = await deliver(fakeContext({ held: [ROOM] }).ctx, message);
+    expect(again?.[0]).toMatchObject({ conversation: { id: ROOM } });
     expect(again?.[0]).not.toHaveProperty("conversation.title");
-    expect(seen).toHaveLength(2);
+    expect(seen).toHaveLength(1);
   });
 
-  test("no reader, no bot in the room, a reader who isn't in it, or a failure: the id stays and the delivery goes on", async () => {
-    let room = nextRoom();
-    const withReader = { reader: true };
-    expect(await deliver(fakeContext().ctx, installed(room))).toEqual([
-      bare(room),
-    ]);
-
-    room = nextRoom();
-    fakeRoom({ title: "Someone else's room", bots: ["fedcba9876543210"] });
-    expect(await deliver(fakeContext(withReader).ctx, installed(room))).toEqual(
-      [bare(room)],
-    );
-
-    room = nextRoom();
-    fakeRoom({
-      override: ({ url }) =>
-        url.endsWith("/link")
-          ? Response.json({ kind: "private" })
-          : Response.json({ error: "forbidden" }, { status: 403 }),
-    });
-    const outside = fakeContext(withReader);
-    expect(await deliver(outside.ctx, installed(room))).toEqual([bare(room)]);
-    // Not an auth failure: the reader stays.
-    expect(outside.store.secrets.get("reader")).toBe("access-1");
-
-    room = nextRoom();
-    fakeDecoChat(() => new Response("down", { status: 502 }));
-    expect(await deliver(fakeContext(withReader).ctx, installed(room))).toEqual(
-      [bare(room)],
-    );
+  test("a bot that may not read the room, or a failure: the id stays and the delivery goes on", async () => {
+    const bare: ChannelEvent[] = [
+      { type: "conversation.upsert", conversation: { id: ROOM, kind: "room" } },
+    ];
+    for (const status of [403, 404, 502]) {
+      const seen = fakeRoom({ status });
+      expect(await deliver(fakeContext().ctx, installed)).toEqual(bare);
+      expect(seen).toHaveLength(1);
+    }
+    const seen = fakeRoom();
+    const none = fakeContext({ bot: false });
+    expect(await deliver(none.ctx, installed)).toEqual(bare);
+    expect(seen).toHaveLength(0);
   });
 });
 
@@ -595,7 +447,6 @@ describe("the chat provider", () => {
       "sign_in",
       "list_rooms",
       "add_to_room",
-      "disconnect_reader",
       "save_settings",
       "send_message",
       "open_thread",
@@ -613,7 +464,6 @@ describe("the chat provider", () => {
       ["sign_in", "channels:manage"],
       ["list_rooms", "channels:manage"],
       ["add_to_room", "channels:manage"],
-      ["disconnect_reader", "channels:manage"],
       ["save_settings", "channels:manage"],
       ["send_message", "channels:send"],
       ["open_thread", "channels:send"],
@@ -692,8 +542,6 @@ describe("the chat provider", () => {
       rooms: [],
       connected_by: null,
       signed_in: false,
-      reader_connected: false,
-      reader_connected_by: null,
       // Both reply settings start off.
       welcome_message: null,
       allowed_email_domains: null,
@@ -953,13 +801,13 @@ describe("putting the bot in a room", () => {
   const EMAIL = "member@example.com";
 
   /**
-   * A fake deco.chat with the person's rooms, by title, and their bots. The
-   * first `taken` names asked for are someone else's; the person who signs in
-   * (`access-2`) isn't in the `others` rooms, which the reader is in.
+   * A fake deco.chat with the person's rooms, by title, and their bots, which
+   * read only the rooms where they were let. The first `taken` names asked
+   * for are someone else's.
    */
   function fakeRooms(
-    all: Record<string, unknown>[],
-    { taken = 0, others = [] }: { taken?: number; others?: string[] } = {},
+    books: Record<string, unknown>[],
+    { taken = 0 }: { taken?: number } = {},
   ) {
     interface FakeBot {
       id: string;
@@ -967,6 +815,8 @@ describe("putting the bot in a room", () => {
       token: string;
       created_by: string;
       rooms: Set<string>;
+      /** Of them, the ones it may read. */
+      reads: Set<string>;
       /** Its events failed too many times in a row; `down`: they still do. */
       status?: "active" | "paused" | "down";
     }
@@ -978,13 +828,27 @@ describe("putting the bot in a room", () => {
     const seen = fakeDecoChat(({ url, method, auth, body }) => {
       const path = new URL(url).pathname;
       if (path === "/oauth/token") return Response.json({});
-      if (path.startsWith("/bot/")) return Response.json({ ok: true, id: 1 });
+      const [, botId, seat = "", act] =
+        /^\/bot\/(\w+)\/rooms\/([\w-]+)\/(\w+)$/.exec(path) ?? [];
+      if (act) {
+        const bot = bots.find(
+          (b) =>
+            b.id === botId && auth === `Bearer ${b.token}` && b.rooms.has(seat),
+        );
+        if (!bot) return no(404, "bot not found");
+        if (act !== "messages") return Response.json({ ok: true, id: 1 });
+        const { title } = books.find((r) => r.id === seat) ?? {};
+        return bot.reads.has(seat)
+          ? Response.json({
+              room: { id: seat, title },
+              messages: [],
+              more: false,
+            })
+          : no(403, "no one let this bot read the room");
+      }
       if (!["Bearer access-1", "Bearer access-2"].includes(auth ?? "")) {
         return no(401, "unauthenticated");
       }
-      const books = all.filter(
-        (r) => auth !== "Bearer access-2" || !others.includes(String(r.id)),
-      );
       if (path === "/api/me") return Response.json({ email: EMAIL, books });
       if (path === "/api/me/bots") {
         return Response.json({
@@ -1017,6 +881,7 @@ describe("putting the bot in a room", () => {
           if (ok) bot.status = "active";
           return Response.json({ ok });
         }
+        if (what === "reads") bot.reads.add(room);
         if (what === "rotate-token") bot.token = `token-${++made}`;
         return Response.json({
           id,
@@ -1032,6 +897,7 @@ describe("putting the bot in a room", () => {
         );
         if (!bot) return no(404, "bot not found");
         bot.rooms.add(room);
+        if (asked.reads) bot.reads.add(room);
         return Response.json({ id: bot.id, name: "example-bot" });
       }
       const handle = asked.name.toLowerCase().replaceAll(" ", "-");
@@ -1047,6 +913,7 @@ describe("putting the bot in a room", () => {
         token: `token-${made}`,
         created_by: EMAIL,
         rooms: new Set([room]),
+        reads: new Set(asked.reads ? [room] : []),
       };
       bots.push(bot);
       return Response.json({
@@ -1092,7 +959,7 @@ describe("putting the bot in a room", () => {
         call(other as unknown as StudioContext, tool, args),
       ).rejects.toThrow("You aren't signed in to deco.chat");
     }
-    expect(store.secrets.get("sign-in")).toBe("access-2");
+    expect(store.secrets.get("sign-in")).toBe("access-1");
 
     // An hour later nobody does: it is ended at deco.chat too.
     store.signInEnds = new Date(Date.now() - 1);
@@ -1102,7 +969,7 @@ describe("putting the bot in a room", () => {
     expect(store.secrets.size).toBe(0);
   });
 
-  test("two rooms in a row: one bot, named after the channel, and one login kept", async () => {
+  test("two rooms in a row: one bot, named after the channel, that reads both, and no login kept", async () => {
     const { seen, bots } = fakeRooms(ROOMS);
     const { ctx, store } = fakeContext({ bot: false, signedIn: true });
     expect(await call(ctx, "add_to_room", { room: "room-a" })).toEqual({
@@ -1110,31 +977,29 @@ describe("putting the bot in a room", () => {
       room: ROOMS[0],
       bot_name: "example-bot",
     });
-    expect(bots).toMatchObject([{ url: WEBHOOK, rooms: new Set(["room-a"]) }]);
+    expect(bots).toMatchObject([{ url: WEBHOOK, reads: new Set(["room-a"]) }]);
     expect(store.externalId).toBe(bots[0]?.id ?? "");
+    // The sign-in did its job: it ends, at deco.chat too.
     expect(Object.fromEntries(store.secrets)).toEqual({
       api: "token-1",
       webhook: "secret-example",
-      reader: "access-2",
     });
+    expect(changes(seen)).toEqual(["/api/books/room-a/bots", "/oauth/token"]);
+    expect(seen.at(-1)?.body).toBe(
+      "token=refresh-of-access-1&token_type_hint=refresh_token&client_id=client-example",
+    );
     expect(await call(ctx, "setup_status", {})).toMatchObject({
       bot_saved: true,
       rooms: [ROOMS[0]],
       connected_by: USER,
       signed_in: false,
-      reader_connected_by: USER,
     });
 
-    store.secrets.set("sign-in", "access-1");
-    seen.length = 0;
+    store.secrets.set("sign-in", "access-2");
     await call(ctx, "add_to_room", { room: "room-b" });
-    expect(bots).toHaveLength(1);
+    expect(bots).toMatchObject([{ reads: new Set(["room-a", "room-b"]) }]);
     expect(store.secrets.get("api")).toBe("token-1");
-    // The second sign-in ends, at deco.chat too; the first still reads.
-    expect(store.secrets.get("reader")).toBe("access-2");
     expect(store.secrets.has("sign-in")).toBe(false);
-    expect(changes(seen)).toEqual(["/api/books/room-b/bots", "/oauth/token"]);
-    expect(seen.at(-1)?.body).toContain("refresh-of-access-1");
     expect(await call(ctx, "setup_status", {})).toMatchObject({ rooms: ROOMS });
   });
 
@@ -1158,7 +1023,7 @@ describe("putting the bot in a room", () => {
     const { credentials } = ctx.storage;
     const { saveAccount } = credentials;
     credentials.saveAccount = (...args) => {
-      store.secrets.set("sign-in", "access-1");
+      store.secrets.set("sign-in", "access-2");
       store.signedInBy = "user_other";
       return saveAccount(...args);
     };
@@ -1166,8 +1031,7 @@ describe("putting the bot in a room", () => {
     expect(Object.fromEntries(store.secrets)).toEqual({
       api: "token-1",
       webhook: "secret-example",
-      reader: "access-2",
-      "sign-in": "access-1",
+      "sign-in": "access-2",
     });
 
     // As does one made while deco.chat refuses the sign-in before it.
@@ -1187,28 +1051,31 @@ describe("putting the bot in a room", () => {
     const { bots } = fakeRooms(rooms);
     const { ctx, store } = fakeContext({ bot: false, signedIn: true });
     await call(ctx, "add_to_room", { room: "room-a" });
-    store.secrets.set("sign-in", "access-1");
+    store.secrets.set("sign-in", "access-2");
     await call(ctx, "add_to_room", { room: "room-b" });
 
     if (rooms[0]) rooms[0].title = "Renamed room";
     bots[0]?.rooms.delete("room-b");
-    // One the person who signed in isn't in keeps the name Studio has.
+    // One it may not read keeps the name Studio has.
+    bots[0]?.rooms.add("room-c");
     store.rooms.set("room-c", "Their room");
-    const status = async () =>
-      ((await call(ctx, "setup_status", {})) as { rooms: unknown }).rooms;
-    expect(await status()).toEqual([
-      { id: "room-a", title: "Renamed room" },
-      { id: "room-c", title: "Their room" },
-    ]);
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      rooms: [
+        { id: "room-a", title: "Renamed room" },
+        { id: "room-c", title: "Their room" },
+      ],
+    });
     expect(store.rooms.get("room-a")).toBe("Renamed room");
 
-    // With no login to ask with, what Studio has.
-    store.secrets.delete("reader");
-    expect(await status()).toEqual([
-      { id: "room-a", title: "Renamed room" },
-      { id: "room-b", title: "Second room" },
-      { id: "room-c", title: "Their room" },
-    ]);
+    // deco.chat doesn't answer: what Studio has.
+    fakeDecoChat(() => new Response("down", { status: 502 }));
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      rooms: [
+        { id: "room-a", title: "Renamed room" },
+        { id: "room-b", title: "Second room" },
+        { id: "room-c", title: "Their room" },
+      ],
+    });
   });
 
   test("a bot that left its last room is made again", async () => {
@@ -1220,7 +1087,7 @@ describe("putting the bot in a room", () => {
     expect(store.secrets.get("api")).toBe("token-1");
   });
 
-  test("in a room that already has it, the bot is renewed, tested and turned on", async () => {
+  test("in a room that already has it, the bot may read, is renewed, tested and turned on", async () => {
     const { seen, bots } = fakeRooms(ROOMS);
     bots.push({
       id: BOT_ID,
@@ -1228,6 +1095,7 @@ describe("putting the bot in a room", () => {
       token: "bot-token-example",
       created_by: EMAIL,
       rooms: new Set(["room-a"]),
+      reads: new Set(),
       status: "paused",
     });
     // Saved, or with this channel's URL when its install's answer got lost.
@@ -1235,10 +1103,12 @@ describe("putting the bot in a room", () => {
       seen.length = 0;
       const { ctx, store } = fakeContext({ bot, signedIn: true });
       await call(ctx, "add_to_room", { room: "room-a" });
-      expect(changes(seen).slice(0, 3)).toEqual([
+      expect(changes(seen)).toEqual([
+        `/api/books/room-a/bots/${BOT_ID}/reads`,
         `/api/books/room-a/bots/${BOT_ID}/rotate-secret`,
         `/api/books/room-a/bots/${BOT_ID}/rotate-token`,
         `/api/books/room-a/bots/${BOT_ID}/test`,
+        "/oauth/token",
       ]);
       expect(bots).toHaveLength(1);
       expect(bots[0]?.status).toBe("active");
@@ -1266,6 +1136,7 @@ describe("putting the bot in a room", () => {
       token: "theirs",
       created_by: "someone@example.com",
       rooms: new Set(["room-a"]),
+      reads: new Set(),
     });
     const { ctx, store } = fakeContext({ bot: false, signedIn: true });
     await call(ctx, "add_to_room", { room: "room-a" });
@@ -1275,27 +1146,20 @@ describe("putting the bot in a room", () => {
   });
 
   test("a token changed in deco.chat is renewed where the bot is, before another room", async () => {
-    // Also when only the login the channel keeps is in the bot's room.
-    for (const others of [[], ["room-a"]]) {
-      const { bots } = fakeRooms(ROOMS, { others });
-      bots.push({
-        id: BOT_ID,
-        url: WEBHOOK,
-        token: "changed-by-hand",
-        created_by: EMAIL,
-        rooms: new Set(["room-a"]),
-      });
-      const { ctx, store } = fakeContext({
-        reader: others.length > 0,
-        signedIn: true,
-      });
-      await expect(
-        call(ctx, "add_to_room", { room: "room-b" }),
-      ).rejects.toThrow("Someone in First room");
-      expect(bots).toHaveLength(1);
-      expect(store.externalId).toBe(BOT_ID);
-      expect(store.secrets.get("sign-in")).toBe("access-2");
-    }
+    const { bots } = fakeRooms(ROOMS);
+    bots.push({
+      id: BOT_ID,
+      url: WEBHOOK,
+      token: "changed-by-hand",
+      created_by: EMAIL,
+      rooms: new Set(["room-a"]),
+      reads: new Set(),
+    });
+    const { ctx } = fakeContext({ signedIn: true });
+    await expect(call(ctx, "add_to_room", { room: "room-b" })).rejects.toThrow(
+      "Pick First room first",
+    );
+    expect(bots).toHaveLength(1);
   });
 
   test("a name someone else has never stops it: it gets one like it", async () => {
@@ -1336,270 +1200,128 @@ describe("putting the bot in a room", () => {
     );
     expect([...store.secrets.keys()]).toEqual(["sign-in"]);
   });
-
-  test("disconnect_reader ends the login at deco.chat and here", async () => {
-    const { seen } = fakeRooms(ROOMS);
-    const { ctx, store } = fakeContext({ reader: true });
-    await call(ctx, "disconnect_reader", { confirm: true });
-    expect(store.secrets.has("reader")).toBe(false);
-    expect(seen).toMatchObject([
-      {
-        url: "https://chat.example.com/oauth/token",
-        body: "token=refresh-of-access-1&token_type_hint=refresh_token&client_id=client-example",
-      },
-    ]);
-  });
 });
 
-describe("the reader", () => {
+describe("reading a room", () => {
   const AT = Date.parse("2026-12-01T10:00:00.000Z");
   const line = (id: number, over: Record<string, unknown> = {}) => ({
     id,
     thread: "main",
-    author: "person@example.com",
     ts: AT + id,
     text: `line ${id}`,
+    reply_to: null,
+    edited: null,
+    from: { kind: "person", id: "u123", name: "Ana" },
+    files: [],
     ...over,
   });
-  const page = (ids: number[], more: boolean) => ({
-    thread: "main",
-    acks: [],
-    more,
-    messages: ids.map((id) => line(id)),
-  });
-
-  let n = 0;
-  /** Each test its own room: what deco.chat said about one is kept a while. */
-  const nextRoom = () => `room_read_${++n}`;
   const read = (
     ctx: StudioContext,
-    room: string,
     opts: { limit?: number; before?: string; threadId?: string } = {},
   ) =>
     chatProvider.readMessages?.({
       ctx,
       target: TARGET,
-      conversationId: room,
-      limit: opts.limit ?? 20,
+      conversationId: ROOM,
+      limit: 20,
       ...opts,
     });
 
-  /** `read`, where the room must be read live. */
-  const live = async (...args: Parameters<typeof read>) => {
-    const got = await read(...args);
-    if (!got || !("messages" in got)) throw new Error("no live page");
-    return got;
-  };
-  const idsOf = (got: { messages: { id: string }[] }) =>
-    got.messages.map((m) => m.id);
-
-  test("reads the whole room, each thread's lines too, newest first, with a cursor to older ones", async () => {
-    const room = nextRoom();
+  test("gives its lines, the threads' too, newest first, with a cursor to older ones", async () => {
+    const files = [{ name: "a.png", type: "image/png", size: 3 }];
     const seen = fakeRoom({
       lines: [
-        line(5),
-        line(6, { thread: "a1b2c3d4" }),
-        line(7, { thread: "e5f6a7b8" }),
-        line(8),
+        line(8, { from: { kind: "bot", id: BOT_ID, name: "helper" } }),
+        line(7, {
+          thread: "a1b2c3d4",
+          reply_to: 5,
+          edited: AT + 9,
+          from: { kind: "agent", id: "a_example", name: "claude-3" },
+          files,
+        }),
+        line(6),
       ],
-      people: {
-        at: AT + 9,
-        countsAt: 8,
-        epics: [{ id: "a1b2c3d4" }, { id: "e5f6a7b8" }],
-        names: { "person@example.com": "Ana" },
-      },
+      more: true,
     });
-    const { ctx } = fakeContext({ reader: true });
-    const got = await live(ctx, room, { limit: 3 });
-    expect(
-      got.messages.map((m) => [m.id, m.thread_id, m.author_name, m.ts]),
-    ).toEqual([
-      ["8", null, "Ana", "2026-12-01T10:00:00.008Z"],
-      ["7", "thread:e5f6a7b8", "Ana", "2026-12-01T10:00:00.007Z"],
-      ["6", "thread:a1b2c3d4", "Ana", "2026-12-01T10:00:00.006Z"],
+    const got = await read(fakeContext().ctx, { limit: 500, before: "9" });
+    if (!got || !("messages" in got)) throw new Error("no live page");
+    const common = { connection_id: TARGET.connectionId, deleted_at: null };
+    expect(got.messages).toMatchObject([
+      { ...common, id: "8", author_id: BOT_ID, kind: "bot" },
+      {
+        ...common,
+        id: "7",
+        conversation_id: ROOM,
+        thread_id: "thread:a1b2c3d4",
+        author_id: "a_example",
+        author_name: "claude-3",
+        kind: "agent",
+        ts: "2026-12-01T10:00:00.007Z",
+        text: "line 7",
+        reply_to: "5",
+        edited_at: "2026-12-01T10:00:00.009Z",
+        attachments: files,
+      },
+      {
+        ...common,
+        id: "6",
+        thread_id: null,
+        author_id: "u123",
+        author_name: "Ana",
+        kind: null,
+        reply_to: null,
+        edited_at: null,
+        attachments: null,
+      },
     ]);
     expect(got.nextBefore).toBe("6");
-    const older = await live(ctx, room, { before: "6" });
-    expect(idsOf(older)).toEqual(["5"]);
-    expect(older.nextBefore).toBeNull();
-    expect(seen.every((s) => s.auth === "Bearer access-1")).toBe(true);
-  });
-
-  test("finds the newest line in a few reads, in a room with hundreds of finished threads", async () => {
-    const room = nextRoom();
-    const threads = Array.from({ length: 400 }, (_, i) => ({ id: `t${i}` }));
-    const seen = fakeRoom({
-      // The snapshot leaves out a finished thread's lines.
-      lines: Array.from({ length: 5_000 }, (_, i) =>
-        line(i + 1, { thread: threads[i % 400]?.id }),
-      ),
-      people: { at: AT + 9_000, countsAt: 10, epics: threads },
-    });
-    const { ctx } = fakeContext({ reader: true });
-    const got = await live(ctx, room, { limit: 500 });
-    expect(got.messages).toHaveLength(100);
-    expect(got.messages[0]?.id).toBe("5000");
-    expect(got.nextBefore).toBe("4901");
-    expect(seen.length).toBeLessThan(10);
-    // An older page is one read.
-    const asked = seen.length;
-    const older = await live(ctx, room, { before: "4901" });
-    expect(older.messages[0]?.id).toBe("4900");
-    expect(seen).toHaveLength(asked + 1);
-    // A cursor past the newest line starts at it.
-    expect((await live(ctx, room, { before: "9000" })).messages[0]?.id).toBe(
-      "5000",
-    );
-  });
-
-  test("a deleted thread's lines stay out, and a thread opened meanwhile is in", async () => {
-    const room = nextRoom();
-    const lines = [line(1), line(2, { thread: "deleted1" })];
-    const people = { at: AT + 10, countsAt: 1, epics: [{ id: "a1b2c3d4" }] };
-    const seen = fakeRoom({ lines, people });
-    const { ctx } = fakeContext({ reader: true });
-    const snapshots = () =>
-      pathsOf(seen).filter((p) => p.endsWith("/room")).length;
-    expect(idsOf(await live(ctx, room))).toEqual(["1"]);
-    expect(idsOf(await live(ctx, room))).toEqual(["1"]);
-    expect(snapshots()).toBe(1);
-
-    lines.push(line(20, { thread: "e5f6a7b8" }));
-    people.at = AT + 21;
-    people.epics.push({ id: "e5f6a7b8" });
-    expect(idsOf(await live(ctx, room))).toEqual(["20", "1"]);
-    expect(snapshots()).toBe(2);
-  });
-
-  test("what the reader's own agent asks them, and their answer, are left out", async () => {
-    const room = nextRoom();
-    fakeRoom({
-      lines: [
-        line(1, { kind: "agent", text: "⏸ Seu Claude pede permissão: x" }),
-        line(2, { reply_to: 1, text: "Aprovar" }),
-        line(3, { kind: "agent", text: "❓ Seu Claude pergunta: which one?" }),
-        line(4, { text: "⏸ Seu Claude is what it says" }),
-        line(5, { reply_to: 4 }),
-      ],
-      people: { at: AT + 9, countsAt: 5 },
-    });
-    const { ctx } = fakeContext({ reader: true });
-    expect(idsOf(await live(ctx, room))).toEqual(["5", "4"]);
-  });
-
-  test("a room deco.chat no longer shows the reader gives the notice; another refusal, its words", async () => {
-    const room = nextRoom();
-    let error = { code: -32001, message: "not a member of this room" };
-    fakeRoom({
-      override: (seen) =>
-        seen.url.endsWith("/api/rpc")
-          ? Response.json({ jsonrpc: "2.0", id: 1, error })
-          : undefined,
-    });
-    const { ctx, store } = fakeContext({ reader: true });
-    expect(await read(ctx, room)).toEqual({ notice: READER_NOT_IN_ROOM });
-    expect(store.secrets.get("reader")).toBe("access-1");
-    error = { code: -32603, message: "internal error" };
-    await expect(read(ctx, room)).rejects.toThrow(
-      "deco.chat refused the read (internal error).",
-    );
-  });
-
-  test("reads the main conversation alone, a page at a time", async () => {
-    const room = nextRoom();
-    const seen = fakeRoom({ page: page([5, 6, 7], true) });
-    const { ctx } = fakeContext({ reader: true });
-    const got = await live(ctx, room, {
-      limit: 500,
-      before: "8",
-      threadId: "thread:main",
-    });
-    expect(idsOf(got)).toEqual(["7", "6", "5"]);
-    expect(got.nextBefore).toBe("5");
-    const messages = seen.find((s) => s.url.includes("/messages"));
-    expect(messages?.url).toBe(
-      `https://chat.example.com/api/books/${room}/messages?thread=main&limit=100&before=8`,
-    );
-    expect(messages?.auth).toBe("Bearer access-1");
+    expect(seen).toMatchObject([
+      {
+        url: `https://chat.example.com/bot/${BOT_ID}/rooms/${ROOM}/messages?limit=100&before=9`,
+        auth: "Bearer bot-token-example",
+      },
+    ]);
   });
 
   test("a thread is read by its id, the main conversation too; a cursor that isn't one is refused", async () => {
-    const room = nextRoom();
-    const seen = fakeRoom({ page: page([1], false) });
-    const { ctx } = fakeContext({ reader: true });
-    const got = await read(ctx, room, { threadId: "thread:a1b2c3d4" });
+    const seen = fakeRoom({ lines: [line(1)] });
+    const { ctx } = fakeContext();
+    const got = await read(ctx, { threadId: "thread:a1b2c3d4" });
     expect(got).toMatchObject({ nextBefore: null });
-    await read(ctx, room, { threadId: "thread:main" });
-    expect(
-      seen
-        .filter((s) => s.url.includes("/messages"))
-        .map((s) => new URL(s.url).searchParams.get("thread")),
-    ).toEqual(["a1b2c3d4", "main"]);
-    await expect(
-      read(ctx, room, { before: "eyJ0cyI6IjIwMjYifQ" }),
-    ).rejects.toThrow("isn't a cursor");
-  });
-
-  test("names each author and ids them without their email, reading the members once a while", async () => {
-    const room = nextRoom();
-    const seen = fakeRoom({
-      page: page([1, 2], false),
-      people: {
-        names: { "person@example.com": "Ana" },
-        handles: { "person@example.com": "@ana" },
-        uids: { "person@example.com": "u123" },
-      },
-    });
-    const { ctx } = fakeContext({ reader: true });
-    const thread = { threadId: "thread:a1b2c3d4" };
-    const first = await live(ctx, room, thread);
-    expect(first.messages.map((m) => [m.author_name, m.author_id])).toEqual([
-      ["Ana", "u123"],
-      ["Ana", "u123"],
+    await read(ctx, { threadId: "thread:main" });
+    expect(seen.map((s) => new URL(s.url).searchParams.get("thread"))).toEqual([
+      "a1b2c3d4",
+      "main",
     ]);
-    await read(ctx, room, thread);
-    expect(pathsOf(seen)).toEqual([
-      `/api/books/${room}/bots`,
-      `/api/books/${room}/messages`,
-      `/api/books/${room}/room`,
-      `/api/books/${room}/messages`,
-    ]);
-  });
-
-  test("a room the channel's bot isn't in is not read live, whatever Studio holds", async () => {
-    const room = nextRoom();
-    const seen = fakeRoom({
-      bots: ["fedcba9876543210"],
-      page: page([1], false),
-    });
-    const { ctx } = fakeContext({ reader: true });
-    expect(await read(ctx, room)).toEqual({ notice: BOT_NOT_IN_ROOM });
-    expect(pathsOf(seen)).toEqual([`/api/books/${room}/bots`]);
-    // No bot saved: nothing to check against, so nothing is read.
-    const none = fakeContext({ bot: false, reader: true });
-    expect(await read(none.ctx, nextRoom())).toBeNull();
-    expect(seen).toHaveLength(1);
-  });
-
-  test("a reader who isn't in the room stays, and the list says why", async () => {
-    fakeDecoChat(() => Response.json({ error: "forbidden" }, { status: 403 }));
-    const { ctx, store } = fakeContext({ reader: true });
-    expect(await read(ctx, nextRoom())).toEqual({
-      notice: READER_NOT_IN_ROOM,
-    });
-    expect(store.secrets.get("reader")).toBe("access-1");
-  });
-
-  test("without a reader, or with one deco.chat refuses, Studio reads what it stored", async () => {
-    expect(await read(fakeContext().ctx, nextRoom())).toBeNull();
-
-    fakeDecoChat(() =>
-      Response.json({ error: "unauthorized" }, { status: 401 }),
+    await expect(read(ctx, { before: "eyJ0cyI6IjIwMjYifQ" })).rejects.toThrow(
+      "isn't a cursor",
     );
-    const refused = fakeContext({ reader: true });
-    expect(await read(refused.ctx, nextRoom())).toBeNull();
-    // The reader is forgotten; the bot stays.
-    expect([...refused.store.secrets.keys()]).toEqual(["api"]);
+    // An id that names no thread has no lines.
+    expect(await read(ctx, { threadId: "a1b2c3d4" })).toEqual({
+      messages: [],
+      nextBefore: null,
+    });
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a room the bot isn't in, or may not read, says so; another refusal, its words", async () => {
+    const { ctx, store } = fakeContext();
+    for (const [status, notice] of [
+      [404, BOT_NOT_IN_ROOM],
+      [403, BOT_NOT_ALLOWED],
+    ] as const) {
+      fakeRoom({ status });
+      expect(await read(ctx)).toEqual({ notice });
+    }
+    fakeRoom({ status: 429 });
+    await expect(read(ctx)).rejects.toThrow("deco.chat refused the read");
+    expect(store.secrets.has("api")).toBe(true);
+  });
+
+  test("with no bot saved, Studio reads what it stored", async () => {
+    const seen = fakeRoom({ lines: [line(1)] });
+    expect(await read(fakeContext({ bot: false }).ctx)).toBeNull();
+    expect(seen).toEqual([]);
   });
 });
 
@@ -1638,9 +1360,9 @@ describe("the reply settings", () => {
   const judged = async (
     policy: ChannelPolicy,
     room: string,
-    opts: { reader?: boolean; id?: number; first?: boolean } = {},
+    opts: { id?: number; first?: boolean } = {},
   ): Promise<PolicyVerdict> => {
-    const { ctx } = fakeContext({ reader: opts.reader, held: [room] });
+    const { ctx } = fakeContext({ held: [room] });
     const context: PolicyContext = { ctx, target: TARGET };
     const message = stored(room, opts.id);
     const identity = chatProvider.policyIdentity?.(context);
@@ -1651,21 +1373,22 @@ describe("the reply settings", () => {
     ]);
     return verdict;
   };
-  /** A room where the line is `author`'s; posts answer an id. */
-  const roomWith = (
-    author: string,
-    override?: (seen: Seen) => Response | undefined,
-  ) =>
-    fakeRoom({
-      page: {
-        messages: [{ id: 7, thread: "main", author, ts: 1, text: "@bot hi" }],
-        more: false,
-      },
-      override: (seen) =>
-        override?.(seen) ??
-        (seen.url.endsWith("/post")
-          ? Response.json({ ok: true, id: 8 })
-          : undefined),
+  /**
+   * A room where deco.chat answers `match` about its members, or a line's
+   * author; a status refuses it. Posts answer an id.
+   */
+  const roomWhere = (match: boolean | number) =>
+    fakeDecoChat(({ url }) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("/post")) return Response.json({ ok: true, id: 8 });
+      if (typeof match === "number") {
+        return Response.json({ error: "no" }, { status: match });
+      }
+      return Response.json(
+        searchParams.has("author_of")
+          ? { author_match: match }
+          : { all_match: match },
+      );
     });
   const posts = (seen: Seen[]) => seen.filter((r) => r.url.endsWith("/post"));
   const kinds = (events: unknown) =>
@@ -1707,6 +1430,8 @@ describe("the reply settings", () => {
       room,
     });
     expect(kinds(installed)).toEqual(["conversation.upsert"]);
+    expect(posts(seen)).toEqual([]);
+    seen.length = 0;
     const line = await deliver(fakeContext({ held: [room] }).ctx, lineIn(room));
     expect(kinds(line)).toEqual(["conversation.upsert", "message.upsert"]);
     expect(seen).toEqual([]);
@@ -1821,24 +1546,23 @@ describe("the reply settings", () => {
     allow: { email_domains: ["example.com"], scope: "author" },
   };
 
-  test("author scope takes a line from an allowed author, read with the reader's token", async () => {
+  test("author scope answers a line whose author deco.chat says is at the domains", async () => {
     const room = nextRoom();
-    const seen = roomWith("ana@example.com");
-    expect(await judged(byAuthor, room, { reader: true })).toBe("allowed");
-    const read = seen.find((r) => r.url.includes("/messages?"));
-    expect(read?.auth).toBe("Bearer access-1");
-    const query = new URL(read?.url ?? "http://x").searchParams;
-    expect(query.get("thread")).toBe("main");
-    expect(query.get("before")).toBe("8");
-    // The room isn't asked about.
-    expect(pathsOf(seen).some((p) => p.endsWith("/members"))).toBe(false);
+    const seen = roomWhere(true);
+    expect(await judged(byAuthor, room)).toBe("allowed");
+    // Asked as the bot, about that line only: never an email.
+    expect(seen).toMatchObject([
+      {
+        url: `https://chat.example.com/bot/${BOT_ID}/rooms/${room}/members?domains=example.com&author_of=7`,
+        auth: "Bearer bot-token-example",
+      },
+    ]);
   });
 
   test("author scope refuses a line from anyone else, and says nothing to them", async () => {
-    const seen = roomWith("someone@example.org");
+    const seen = roomWhere(false);
     expect(
       await judged({ ...byAuthor, welcome_message: "Hi!" }, nextRoom(), {
-        reader: true,
         first: true,
       }),
     ).toBe("not_allowed");
@@ -1846,68 +1570,44 @@ describe("the reply settings", () => {
     expect(posts(seen)).toHaveLength(0);
   });
 
-  test("author scope fails closed: no reader, a reader outside the room, a failure, a line not found", async () => {
-    const verdicts: PolicyVerdict[] = [];
-    const check = async (reader: boolean) => {
-      verdicts.push(await judged(byAuthor, nextRoom(), { reader }));
-    };
-
-    fakeDecoChat(() => Response.json({ ok: true }));
-    await check(false);
-
-    roomWith("ana@example.com", (seen) =>
-      seen.url.includes("/messages?")
-        ? Response.json({ error: "forbidden" }, { status: 403 })
-        : undefined,
-    );
-    await check(true);
-
-    roomWith("ana@example.com", (seen) =>
-      seen.url.includes("/messages?")
-        ? new Response("down", { status: 502 })
-        : undefined,
-    );
-    await check(true);
-
-    fakeRoom({ page: { messages: [], more: false } });
-    await check(true);
-
-    expect(verdicts).toEqual([
-      "unchecked",
-      "unchecked",
-      "unchecked",
-      "unchecked",
-    ]);
+  test("author scope fails closed: a room the bot may not read, a line it can't, a failure", async () => {
+    for (const status of [403, 404, 502]) {
+      const seen = roomWhere(status);
+      expect(await judged(byAuthor, nextRoom())).toBe("unchecked");
+      expect(posts(seen)).toHaveLength(0);
+    }
     // Why is logged, never who wrote it.
     expect(lookupFailures()).toEqual(
-      ["no_reader", "reader_not_in_room", "error", "not_found"].map(
-        (reason) => ({
-          event: "channels_chat_lookup_failed",
-          connection_id: TARGET.connectionId,
-          lookup: "author",
-          reason,
-        }),
-      ),
+      [403, 404, 502].map((status) => ({
+        event: "channels_chat_lookup_failed",
+        connection_id: TARGET.connectionId,
+        lookup: "author",
+        detail: `deco.chat refused the members check (HTTP ${status}: no).`,
+      })),
     );
   });
 
   test("a blocked author is refused whatever the allowlist, and told nothing", async () => {
-    const seen = roomWith("someone@example.org");
+    const seen = roomWhere(true);
     expect(
-      await judged({ block: { email_domains: ["example.org"] } }, nextRoom(), {
-        reader: true,
-      }),
+      await judged({ block: { email_domains: ["example.org"] } }, nextRoom()),
     ).toBe("blocked");
     expect(posts(seen)).toHaveLength(0);
   });
 
-  test("with a block list, a line whose author can't be read is refused, and nobody is told", async () => {
-    const seen = roomWith("someone@example.org");
-    // No reader: nobody can say who wrote it.
-    expect(
-      await judged({ block: { email_domains: ["example.net"] } }, nextRoom()),
-    ).toBe("unknown_author");
+  test("with a block list, a line whose author can't be checked is refused, and nobody is told", async () => {
+    let seen = roomWhere(403);
+    const block = { email_domains: ["example.net"] };
+    expect(await judged({ block }, nextRoom())).toBe("unknown_author");
     expect(posts(seen)).toHaveLength(0);
+
+    // deco.chat says nothing about one email, so a list of them can't be checked.
+    seen = roomWhere(false);
+    const emails = ["ana@example.net"];
+    expect(await judged({ block: { emails } }, nextRoom())).toBe(
+      "unknown_author",
+    );
+    expect(seen).toEqual([]);
   });
 
   test("a phone allowlist matches nobody in deco.chat", async () => {
@@ -1925,58 +1625,21 @@ describe("the reply settings", () => {
   describe("room scope", () => {
     const at = (...email_domains: string[]) => ({ allow: { email_domains } });
     const on = at("example.com");
-    /**
-     * A room where deco.chat's members check answers `members` (a status, or
-     * `all_match`), the reader's snapshot lists `emails`, and posts answer an
-     * id.
-     */
-    const roomOf = (
-      opts: {
-        members?: number | boolean | "hang";
-        emails?: unknown[];
-        snapshot?: number;
-      } = {},
-    ) =>
-      fakeDecoChat((seen) => {
-        const path = new URL(seen.url).pathname;
-        if (path.endsWith("/post")) return Response.json({ ok: true, id: 8 });
-        if (path.endsWith("/members")) {
-          const m = opts.members ?? 404;
-          if (m === "hang") return new Promise<Response>(() => {}) as never;
-          return typeof m === "boolean"
-            ? Response.json({ all_match: m })
-            : Response.json({ error: "not found" }, { status: m });
-        }
-        if (path.endsWith("/room")) {
-          return opts.snapshot
-            ? Response.json({ error: "no" }, { status: opts.snapshot })
-            : Response.json({ members: opts.emails ?? [] });
-        }
-        return Response.json({ messages: [], more: false });
-      });
-
     test("is the default: with domains and no scope the room is checked", async () => {
       const room = nextRoom();
-      const seen = roomOf({ members: true });
+      const seen = roomWhere(true);
       expect(await judged(on, room)).toBe("allowed");
-      // Asked with the bot's token, never the line read back.
-      const asked = seen.find((r) => r.url.includes("/members?"));
-      expect(new URL(asked?.url ?? "http://x").pathname).toBe(
-        `/bot/${BOT_ID}/rooms/${room}/members`,
-      );
-      expect(asked?.auth).toBe("Bearer bot-token-example");
-      expect(
-        new URL(asked?.url ?? "http://x").searchParams.get("domains"),
-      ).toBe("example.com");
-      expect(seen.some((r) => r.url.includes("/messages?"))).toBe(false);
-      expect(posts(seen)).toHaveLength(0);
+      expect(seen).toMatchObject([
+        {
+          url: `https://chat.example.com/bot/${BOT_ID}/rooms/${room}/members?domains=example.com`,
+          auth: "Bearer bot-token-example",
+        },
+      ]);
     });
 
     test("refuses the line when someone in the room is outside, and says why once", async () => {
-      const seen = roomOf({ members: false });
-      expect(await judged(on, nextRoom(), { reader: true })).toBe(
-        "not_allowed",
-      );
+      const seen = roomWhere(false);
+      expect(await judged(on, nextRoom())).toBe("not_allowed");
       expect(posts(seen).map((r) => JSON.parse(r.body))).toEqual([
         {
           text: ROOM_NOT_ALLOWED_NOTICE,
@@ -1986,78 +1649,26 @@ describe("the reply settings", () => {
         },
       ]);
       expect(posts(seen)[0]?.auth).toBe("Bearer bot-token-example");
-      // A no from deco.chat isn't asked of the reader.
-      expect(pathsOf(seen).some((p) => p.endsWith("/room"))).toBe(false);
     });
 
-    test("without deco.chat's answer, reads the members with the reader's token; bots don't count", async () => {
-      const check = (policy = on) =>
-        judged(policy, nextRoom(), { reader: true });
-      let seen = roomOf({
-        emails: ["Ana@Example.com", `bot-${BOT_ID}@channel.invalid`],
-      });
-      expect(await check()).toBe("allowed");
-      expect(seen.find((r) => r.url.endsWith("/room"))?.auth).toBe(
-        "Bearer access-1",
-      );
-
-      seen = roomOf({ emails: ["ana@example.com", "bia@example.org"] });
-      expect(await check()).toBe("not_allowed");
-      expect(JSON.parse(posts(seen)[0]?.body ?? "{}").text).toBe(
-        ROOM_NOT_ALLOWED_NOTICE,
-      );
-
-      // A room with no person in it isn't all at the domains.
-      roomOf({ emails: [`bot-${BOT_ID}@channel.invalid`] });
-      expect(await check()).toBe("not_allowed");
-
-      // More domains than deco.chat's route takes: the reader is asked alone.
-      seen = roomOf({ members: true, emails: ["ana@example.com"] });
-      const many = Array.from({ length: 11 }, (_, i) => `example${i}.com`);
-      expect(await check(at("example.com", ...many))).toBe("allowed");
-      expect(pathsOf(seen).some((p) => p.endsWith("/members"))).toBe(false);
-      expect(pathsOf(seen).some((p) => p.endsWith("/room"))).toBe(true);
-    });
-
-    test("fails closed: no reader, a reader outside the room, an error, a timeout", async () => {
-      const verdicts: PolicyVerdict[] = [];
-      const check = async (
-        reader: boolean,
-        opts: Parameters<typeof roomOf>[0],
-      ) => {
-        const seen = roomOf(opts);
-        verdicts.push(await judged(on, nextRoom(), { reader }));
+    test("fails closed when deco.chat doesn't answer, and says so", async () => {
+      for (const status of [404, 429, 502]) {
+        const seen = roomWhere(status);
+        expect(await judged(on, nextRoom())).toBe("unchecked");
         expect(JSON.parse(posts(seen)[0]?.body ?? "{}").text).toBe(
           ROOM_UNCHECKED_NOTICE,
         );
-      };
-      await check(false, { members: 404 });
-      await check(true, { members: 429, snapshot: 403 });
-      await check(true, { members: 502, snapshot: 502 });
-      // A member list with anything but emails in it can't be read.
-      await check(true, {
-        emails: ["ana@example.com", { email: "bia@example.org" }],
-      });
-      await check(true, { members: "hang" });
-      expect(verdicts.every((v) => v === "unchecked")).toBe(true);
-      expect(lookupFailures().map((l) => l.reason)).toEqual([
-        "no_reader",
-        "reader_not_in_room",
-        "error",
-        "error",
-        "timeout",
+      }
+      expect(lookupFailures().map((l) => l.lookup)).toEqual([
+        "room",
+        "room",
+        "room",
       ]);
-      // Why deco.chat's check didn't answer is logged, never who is in the room.
-      expect(
-        logged().filter(
-          (l) => l.event === "channels_chat_members_check_failed",
-        ),
-      ).toHaveLength(4);
     });
 
     test("keeps the room's answer a minute, and says why at most once in it", async () => {
       const room = nextRoom();
-      let seen = roomOf({ members: false });
+      let seen = roomWhere(false);
       // Lines that arrive together share one check.
       await Promise.all([
         judged(on, room, { id: 7 }),
@@ -2068,13 +1679,13 @@ describe("the reply settings", () => {
       expect(posts(seen)).toHaveLength(1);
 
       // Another list of domains is asked again.
-      seen = roomOf({ members: true });
+      seen = roomWhere(true);
       const other = at("example.org");
       expect(await judged(other, room, { id: 10 })).toBe("allowed");
       expect(seen.filter((r) => r.url.includes("/members?"))).toHaveLength(1);
 
       // A yes is kept too.
-      seen = roomOf({ members: false });
+      seen = roomWhere(false);
       expect(await judged(other, room, { id: 11 })).toBe("allowed");
       expect(seen).toEqual([]);
     });

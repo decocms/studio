@@ -14,8 +14,8 @@ import type {
 import { isDirect, isOwnAccount } from "./conversation-display";
 import { type NativeCredentials, webhookScope } from "./native/webhook";
 import {
-  allowedBy,
   type ChannelPolicy,
+  isListed,
   isPersonEmail,
   judgeMessage,
   normalizePhone,
@@ -170,10 +170,13 @@ export function storedIdentity(
     });
   };
   return {
-    author: authorOf,
+    author: async (message, list) => {
+      const author = await authorOf(message);
+      return author && isListed(list, author);
+    },
     room: async (message, allow) => {
       const author = await authorOf(message);
-      if (author && !allowedBy(allow, author)) return false;
+      if (author && !isListed(allow, author)) return false;
       // A 1:1 conversation's one person is its author.
       if (author && phoneOfId?.(message.conversationId)) return true;
       const people = (await peopleIn(message.conversationId)).filter(
@@ -185,7 +188,7 @@ export function storedIdentity(
       let unknown = !author;
       for (const person of people) {
         const who = identityOf(person);
-        if (who && allowedBy(allow, who)) continue;
+        if (who && isListed(allow, who)) continue;
         if (person.id !== message.authorId && phoneOfId) {
           own ??= channels.ownNumberAuthors(
             connection.organizationId,

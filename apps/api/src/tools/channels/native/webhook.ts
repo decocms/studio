@@ -4,7 +4,6 @@
  * given. The route is `api/routes/channels-native-webhook.ts`.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { OAuthGrantStore } from "@/oauth/token-refresh";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { CredentialStorage } from "@/storage/credentials";
 import type { ChannelTarget } from "../provider";
@@ -51,14 +50,8 @@ export function isFreshDelivery(
   );
 }
 
-/**
- * What a provider does with its connection's credentials: read the one for a
- * purpose, and get a valid token of an OAuth one (`oauth/token-refresh.ts`).
- */
-export type NativeCredentials = Pick<
-  CredentialStorage,
-  "read" | keyof OAuthGrantStore
->;
+/** What a provider does with its connection's credentials: read the one for a purpose. */
+export type NativeCredentials = Pick<CredentialStorage, "read">;
 
 /**
  * All `handleWebhook` (and a provider's policy hooks) may reach: whether
@@ -90,11 +83,6 @@ export function webhookScope(
       throw new Error("Outside the delivery's connection");
     }
   };
-  // The grant functions take a credential's id alone: only one `read` gave.
-  const ids = new Set<string>();
-  const ownCredential = (id: string) => {
-    if (!ids.has(id)) throw new Error("Outside the delivery's connection");
-  };
   return {
     storage: {
       channels: {
@@ -112,25 +100,9 @@ export function webhookScope(
         },
       },
       credentials: {
-        table: credentials.table,
-        isExpired: credentials.isExpired,
         read: async (use) => {
           own(use.organizationId, use.connectionId);
-          const credential = await credentials.read(use);
-          if (credential) ids.add(credential.id);
-          return credential;
-        },
-        get: async (id) => {
-          ownCredential(id);
-          return credentials.get(id);
-        },
-        replaceIfUnchanged: async (grant, data) => {
-          ownCredential(grant.connectionId);
-          return credentials.replaceIfUnchanged(grant, data);
-        },
-        deleteIfUnchanged: async (grant) => {
-          ownCredential(grant.connectionId);
-          return credentials.deleteIfUnchanged(grant);
+          return credentials.read(use);
         },
       },
     },

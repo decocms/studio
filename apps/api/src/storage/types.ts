@@ -616,7 +616,7 @@ export interface ChannelsConnectionCredentialTable {
   updated_at: ChannelsStamp;
 }
 
-/** Which credential a connection uses for what (`api`, `webhook`, `reader`). */
+/** Which credential a connection uses for what (`api`, `webhook`). */
 export interface ChannelsCredentialLinkTable {
   connection_id: string;
   purpose: string;

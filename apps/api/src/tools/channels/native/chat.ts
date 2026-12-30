@@ -8,11 +8,10 @@
  * Nothing is copied from deco.chat but what its webhook delivers: the lines
  * addressed to the bot (a mention or a reply to one of its lines, from a
  * person or a person's agent, never from a bot), stored as they arrive so
- * the message triggers start on them. The rest of a room is read
- * live (`readMessages`), with the login of the channel's reader, a person
- * who put the bot in a room: it shows what that person sees, never more.
- * With no reader, or a reader who isn't in the room, Studio shows what it
- * stored. The same token reads a room's title when the room is first seen.
+ * the message triggers start on them. The rest of a room, and its title, is
+ * read live as the bot (`readMessages`), in the rooms where a member let it:
+ * whoever adds it to a room here does. In any other, Studio shows what it
+ * stored.
  *
  * Nobody copies anything between the two products: a person signs in to
  * deco.chat (`sign_in`, finished by the OAuth callback route), picks one of
@@ -21,16 +20,13 @@
  *
  * The connection's `external_id` is the bot's id. Its credentials
  * (`ctx.storage.credentials`) are the bot's token (`api`) and signing secret
- * (`webhook`), which deco.chat gives in the install, a person's login
- * until they pick the room (`sign-in`), and the reader's (`reader`). The
- * reply settings (`save_settings`: a welcome line and an allowlist of email
- * domains, checked on the whole room or on each line's author) are the
- * connection's policy (`../policy.ts`), which Studio applies to every line
- * after it is stored; this provider tells it who wrote a line and whether a
- * room is all at some domains, and says the welcome and why it doesn't
- * answer. The bot's token only posts, acks, opens a thread from one of its
- * own lines and asks whether a room is all at some domains; the reader's
- * only reads.
+ * (`webhook`), which deco.chat gives in the install, and a person's login
+ * until they pick the room (`sign-in`). The reply settings (`save_settings`:
+ * a welcome line and an allowlist of email domains, checked on the whole
+ * room or on each line's author) are the connection's policy
+ * (`../policy.ts`), which Studio applies to every line after it is stored;
+ * this provider asks deco.chat whether a line's author, or a whole room, is
+ * at some domains, and says the welcome and why it doesn't answer.
  */
 import { createHash } from "node:crypto";
 import { delay } from "@decocms/shared/std";
@@ -48,14 +44,11 @@ import type { StoredDownstreamToken } from "@/storage/types";
 import type { ActionInventory, ActionSpec, FileArg } from "../action-binding";
 import {
   type ChannelPolicy,
-  emailAtDomains,
   isDomain,
-  isPersonEmail,
   MAX_POLICY_DOMAINS,
   MAX_WELCOME,
   normalizeDomain,
   POLICY_SCOPES,
-  type PolicyIdentity,
   type PolicyIdentitySource,
   type PolicyScope,
   type PolicyVerdict,
@@ -78,36 +71,29 @@ import type { NativeWebhookContext, NativeWebhookScope } from "./webhook";
 import {
   authorizeUrl,
   botAck,
-  type BotPost,
+  botDomainsMatch,
   botImagePost,
+  type BotPost,
   botPost,
-  botRoomAllMatch,
+  botRead,
   botThread,
   type DecoChatBot,
   type DecoChatMessage,
-  type DecoChatPeople,
-  type DecoChatRoom,
   decoSignedAt,
   exchangeCode,
   installBot,
+  letBotRead,
   MAX_BOT_NAME,
-  MAX_MEMBER_DOMAINS,
   MAX_TEXT,
   MAX_THREAD_TITLE,
-  ReaderNotInRoom,
-  ReaderRefused,
   randomToken,
   readBotRooms,
   readBots,
   readMe,
-  readLines,
-  readMemberEmails,
-  readMessages,
-  readSnapshot,
-  readTitle,
   registerClient,
   revokeSignIn,
   rotateBot,
+  SignInRefused,
   signedEventId,
   testBot,
 } from "./chat-client";
@@ -283,93 +269,51 @@ export function chatEvents(payload: unknown, now = new Date()): ChannelEvent[] {
   ];
 }
 
-/**
- * How long a delivery's `parse` waits for the room's title, so each try of
- * the step stays short. A refresh of the reader's token, which waits up to a
- * second for its queue, fits in it; a slower one finishes and is kept.
- */
-const TITLE_WAIT_MS = 4_000;
-
-/**
- * The room's title, read with the reader's token when the channel's bot is
- * in the room; undefined with no reader, a reader who isn't in the room, a
- * room without the bot, a slow answer or any failure. Never fails the
- * delivery.
- */
-async function roomTitle(
-  ctx: NativeWebhookScope,
-  target: ChannelTarget,
-  room: string,
-): Promise<string | undefined> {
-  const lookup = asReader(ctx, target, async (token) => {
-    const [title, bots, bot] = await Promise.all([
-      readTitle(token, room, TITLE_WAIT_MS),
-      readBots(token, room, TITLE_WAIT_MS),
-      requireBot(ctx, target),
-    ]);
-    return bots.some((b) => b.id === bot.id) ? title : null;
-  }).then(label, (error: unknown) => {
-    console.warn(
-      JSON.stringify({
-        event: "channels_chat_room_title_failed",
-        connection_id: target.connectionId,
-        reason:
-          error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
-      }),
-    );
-    return undefined;
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>((resolve) => {
-    timer = setTimeout(resolve, TITLE_WAIT_MS, undefined);
-  });
-  try {
-    return await Promise.race([lookup, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * How long the policy step waits for one lookup of who wrote a line or who is
- * in a room, a refresh of the reader's token included, as for the title.
- */
+/** How long a workflow's step waits for one answer of deco.chat. */
 const LOOKUP_WAIT_MS = 4_000;
 
-/** Why a lookup gave no answer: logged, never who wrote it or who is in the room. */
-type LookupFailure =
-  | "no_reader"
-  | "reader_not_in_room"
-  | "not_found"
-  | "timeout"
-  | "error";
-
-/** `lookup`, or `timeout` when it doesn't answer within `LOOKUP_WAIT_MS`. */
-async function inTime<T>(lookup: Promise<T>): Promise<T | "timeout"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(resolve, LOOKUP_WAIT_MS, "timeout");
-  });
-  try {
-    return await Promise.race([lookup, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
+/** Logs a lookup deco.chat gave no answer to; never who or what it was about. */
 function logLookupFailure(
   target: ChannelTarget,
-  lookup: "author" | "room",
-  reason: LookupFailure,
+  lookup: "title" | "author" | "room",
+  error: unknown,
 ) {
   console.warn(
     JSON.stringify({
       event: "channels_chat_lookup_failed",
       connection_id: target.connectionId,
       lookup,
-      reason,
+      detail:
+        error instanceof ChannelRefusal
+          ? error.detail.slice(0, 300)
+          : error instanceof Error
+            ? error.message.slice(0, 300)
+            : "error",
     }),
   );
+}
+
+/**
+ * The room's title, read as the bot; undefined when it may not read the room
+ * or deco.chat doesn't answer. Never fails the delivery.
+ */
+async function roomTitle(
+  ctx: NativeWebhookScope,
+  target: ChannelTarget,
+  room: string,
+): Promise<string | undefined> {
+  try {
+    const page = await botRead(
+      await requireBot(ctx, target),
+      room,
+      { limit: 1 },
+      LOOKUP_WAIT_MS,
+    );
+    return typeof page === "string" ? undefined : label(page.room.title);
+  } catch (error) {
+    logLookupFailure(target, "title", error);
+    return undefined;
+  }
 }
 
 /** A stored line, as deco.chat names it. */
@@ -382,40 +326,6 @@ function lineOf(message: InsertedMessage) {
 }
 
 /**
- * Who wrote a line, by email. deco.chat's events carry a display name only,
- * so the line is read back with the reader's token, which works only while
- * the reader is in the room. Null with no answer in time (logged).
- */
-async function authorOf(
-  ctx: NativeWebhookScope,
-  target: ChannelTarget,
-  line: { room: string; thread: string; id: number },
-): Promise<PolicyIdentity | null> {
-  const found = await inTime(
-    asReader(ctx, target, async (token) => {
-      const page = await readMessages(token, line.room, {
-        thread: line.thread,
-        before: line.id + 1,
-        limit: 1,
-      });
-      return { author: page.messages.find((m) => m.id === line.id)?.author };
-    }).then(
-      (read): { email: string } | LookupFailure =>
-        !read
-          ? "no_reader"
-          : read.author === undefined
-            ? "not_found"
-            : { email: read.author },
-      (error: unknown): LookupFailure =>
-        error instanceof ReaderNotInRoom ? "reader_not_in_room" : "error",
-    ),
-  );
-  if (typeof found === "object") return { emails: [found.email], phones: [] };
-  logLookupFailure(target, "author", found);
-  return null;
-}
-
-/**
  * How long a room's answer is kept, and how often the bot says in a room
  * that it doesn't answer there.
  */
@@ -425,58 +335,13 @@ const roomChecks = roomCache<boolean>(ROOM_CHECK_TTL_MS);
 /** The rooms told, this minute, that the bot doesn't answer there. */
 const roomNotices = roomCache<true>(ROOM_CHECK_TTL_MS);
 /** The room checks in flight, so lines that arrive together share one. */
-const roomChecking = new Map<string, Promise<boolean>>();
-/**
- * How long deco.chat's members route gets, out of `LOOKUP_WAIT_MS`: the
- * rest is left for the reader when it can't say.
- */
-const BOT_CHECK_WAIT_MS = 700;
+const roomChecking = new Map<string, Promise<boolean | null>>();
 
 /**
- * deco.chat's yes or no for the room, asked with the bot's token; null when
- * it can't say (more domains than the route takes, no seat, a rate limit, an
- * error), and the reader is asked instead.
- */
-async function roomAllMatchAsBot(
-  ctx: NativeWebhookScope,
-  target: ChannelTarget,
-  room: string,
-  domains: readonly string[],
-): Promise<boolean | null> {
-  if (domains.length > MAX_MEMBER_DOMAINS) return null;
-  try {
-    return await botRoomAllMatch(
-      await requireBot(ctx, target),
-      room,
-      domains,
-      BOT_CHECK_WAIT_MS,
-    );
-  } catch (error) {
-    console.warn(
-      JSON.stringify({
-        event: "channels_chat_members_check_failed",
-        connection_id: target.connectionId,
-        detail:
-          error instanceof ChannelRefusal
-            ? error.detail.slice(0, 300)
-            : error instanceof Error
-              ? error.message.slice(0, 300)
-              : "error",
-      }),
-    );
-    return null;
-  }
-}
-
-/**
- * Whether the room has at least one person and every person has an email
- * at one of `domains`. Bots and webhooks (deco.chat's `.invalid` addresses)
- * aren't people; a person's agent is in the room through that person.
- * deco.chat is asked with the bot's token first, which answers only yes or
- * no; when it can't say, the members are read with the reader's token. A
- * yes or a no is kept a minute per room, also when it comes after the step
- * stopped waiting, and lines that arrive while it is asked share the one
- * check. Null with no answer in time (logged).
+ * Whether the room has at least one person and every person has an email at
+ * one of `domains`. A yes or a no is kept a minute per room, and lines that
+ * arrive while it is asked share the one question. Null with no answer
+ * (logged).
  */
 async function roomAllAt(
   ctx: NativeWebhookScope,
@@ -487,65 +352,52 @@ async function roomAllAt(
   const key = `${roomKey(target, room)}:${[...domains].sort().join(",")}`;
   const kept = roomChecks.get(key);
   if (kept !== undefined) return kept;
-  let checking = roomChecking.get(key);
-  if (!checking) {
-    checking = (async () => {
-      const asBot = await roomAllMatchAsBot(ctx, target, room, domains);
-      if (asBot !== null) return asBot;
-      const members = await asReader(ctx, target, (token) =>
-        readMemberEmails(token, room, LOOKUP_WAIT_MS),
-      );
-      if (!members) throw new NoReader();
-      const people = members.filter(isPersonEmail);
-      return (
-        people.length > 0 &&
-        people.every((email) => emailAtDomains(email, domains))
-      );
-    })().then((allMatch) => {
-      roomChecks.set(key, allMatch);
-      return allMatch;
+  const asked =
+    roomChecking.get(key) ??
+    domainsMatch(ctx, target, room, domains).then((answer) => {
+      roomChecking.delete(key);
+      if (answer !== null) roomChecks.set(key, answer);
+      return answer;
     });
-    const settled = checking;
-    void settled
-      .catch(() => {})
-      .finally(() => {
-        if (roomChecking.get(key) === settled) roomChecking.delete(key);
-      });
-    roomChecking.set(key, settled);
-  }
-  const answer = await inTime(
-    checking.then(
-      (allMatch): boolean => allMatch,
-      (error: unknown): LookupFailure =>
-        error instanceof NoReader
-          ? "no_reader"
-          : error instanceof ReaderNotInRoom
-            ? "reader_not_in_room"
-            : "error",
-    ),
-  );
-  if (typeof answer === "boolean") return answer;
-  logLookupFailure(target, "room", answer);
-  return null;
+  roomChecking.set(key, asked);
+  return asked;
 }
 
-/** The room check had no reader to fall back on. */
-class NoReader extends Error {}
+/** deco.chat's yes or no, asked as the bot; null with no answer (logged). */
+async function domainsMatch(
+  ctx: NativeWebhookScope,
+  target: ChannelTarget,
+  room: string,
+  domains: readonly string[],
+  authorOf?: number,
+): Promise<boolean | null> {
+  try {
+    return await botDomainsMatch(await requireBot(ctx, target), room, domains, {
+      authorOf,
+      timeoutMs: LOOKUP_WAIT_MS,
+    });
+  } catch (error) {
+    logLookupFailure(target, authorOf ? "author" : "room", error);
+    return null;
+  }
+}
 
 /**
- * Who people are in deco.chat, for the connection's policy: a line's author
- * by email (read back with the reader's token), and whether everyone in a
- * room is at the allowed domains (asked with the bot's token, else the
- * reader's). deco.chat knows no phones: a phone allowlist matches nobody.
+ * Who people are in deco.chat, for the connection's policy. deco.chat never
+ * says who: only whether a line's author, or everyone in the room, is at some
+ * email domains. It knows no phones, so a list of them matches nobody.
  */
 function chatIdentity({ ctx, target }: PolicyContext): PolicyIdentitySource {
   return {
-    author: (message) => authorOf(ctx, target, lineOf(message)),
-    room: async (message, allow) => {
-      const domains = allow.email_domains ?? [];
+    author: async (message, { emails, email_domains: domains = [] }) => {
+      if (emails?.length) return null;
       if (domains.length === 0) return false;
-      return roomAllAt(ctx, target, message.conversationId, domains);
+      const { room, id } = lineOf(message);
+      return domainsMatch(ctx, target, room, domains, id);
     },
+    room: async (message, { email_domains: domains = [] }) =>
+      domains.length > 0 &&
+      roomAllAt(ctx, target, message.conversationId, domains),
   };
 }
 
@@ -739,144 +591,33 @@ const iso = (ms: number | null | undefined) =>
     ? new Date(ms).toISOString()
     : null;
 
-/** The name a line shows when deco.chat gives none of its author. */
-export const UNNAMED_AUTHOR = "deco.chat member";
-
-const NO_PEOPLE: DecoChatPeople = { names: {}, handles: {}, uids: {} };
-const EMAIL = /\S+@\S+/;
-
-/**
- * Who wrote a line, as a name and never an email: an agent's own name, else
- * the member's name, else their @handle, else `UNNAMED_AUTHOR`.
- */
-export function authorNameOf(
-  m: Pick<DecoChatMessage, "author" | "agent_name">,
-  people: DecoChatPeople = NO_PEOPLE,
-): string {
-  const shown = (value: string | undefined) => {
-    const trimmed = value?.trim();
-    return trimmed && !EMAIL.test(trimmed) ? trimmed : null;
-  };
-  const author = (m.author ?? "").trim().toLowerCase();
-  const handle = shown(people.handles[author])?.replace(/^@+/, "");
-  return (
-    shown(m.agent_name) ??
-    shown(people.names[author]) ??
-    (handle ? `@${handle}` : UNNAMED_AUTHOR)
-  );
-}
-
-/** deco.chat's bots (a webhook, a channel bot such as this one): not a person's agent. */
-const BOT_KINDS = new Set(["webhook", "channel"]);
-
-/**
- * Who posted a line, as a message's `kind`: `bot` for a bot, `agent` for a
- * person's coding agent, null for a person. The room draws each its own way.
- */
-function authorKindOf(
-  m: Pick<DecoChatMessage, "kind" | "agent_kind">,
-): "agent" | "bot" | null {
-  if (m.agent_kind && BOT_KINDS.has(m.agent_kind)) return "bot";
-  return m.kind === "agent" ? "agent" : null;
-}
-
-/** The author of a bot's line: its `agent_id` is another in each room. */
-const BOT_AUTHOR = /^bot-([0-9a-f]{16})@channel\.invalid$/;
-
-/** A deco.chat line as a channel message; null for a line meant for one person. */
-export function messageOf(
+/** A deco.chat line as a channel message. */
+const messageOf = (
   target: ChannelTarget,
   room: string,
   m: DecoChatMessage,
-  people: DecoChatPeople = NO_PEOPLE,
-): ChannelMessage | null {
-  if (m.for_who) return null;
-  const deleted = iso(m.deleted);
-  const author = (m.author ?? "").trim().toLowerCase();
-  return {
-    connection_id: target.connectionId,
-    conversation_id: room,
-    id: String(m.id),
-    // Never the email deco.chat keys a person by: a bot's id, else the
-    // agent's, else the member's public user id.
-    author_id:
-      BOT_AUTHOR.exec(author)?.[1] || m.agent_id || people.uids[author] || null,
-    author_name: authorNameOf(m, people),
-    ts: iso(m.ts) ?? new Date(0).toISOString(),
-    text: deleted ? null : m.text,
-    derived_text: null,
-    kind: authorKindOf(m),
-    reply_to: m.reply_to != null ? String(m.reply_to) : null,
-    thread_id: threadIdOf(m.thread),
-    attachments:
-      !deleted && m.files?.length
-        ? m.files.map((f) => ({ name: f.name, type: f.type, size: f.size }))
-        : null,
-    offset_ms: null,
-    duration_ms: null,
-    edited_at: iso(m.edited),
-    deleted_at: deleted,
-    withheld: false,
-    author_avatar_path: null,
-    issue: null,
-  };
-}
-
-/**
- * `run` with the reader's token, and once more with a new one when deco.chat
- * refuses it. Null with no reader, or one deco.chat no longer takes: its
- * grant is then forgotten, unless it changed meanwhile. Throws when deco.chat
- * can't renew the login now. A reader who isn't in the room
- * (`ReaderNotInRoom`) keeps their grant: the error is the caller's.
- */
-async function asReader<T>(
-  ctx: NativeWebhookScope,
-  target: ChannelTarget,
-  run: (token: string) => Promise<T>,
-): Promise<T | null> {
-  const { credentials } = ctx.storage;
-  const reader = await credentials.read({ ...target, purpose: "reader" });
-  if (!reader) return null;
-  // Imported here: it reaches `./index`, which imports this module.
-  const { getValidDownstreamAccessToken } = await import(
-    "@/oauth/token-refresh"
-  );
-  let refused: string | null = null;
-  for (const force of [false, true]) {
-    const { state, accessToken } = await getValidDownstreamAccessToken({
-      connectionId: reader.id,
-      tokenStorage: credentials,
-      force,
-    });
-    // The refresh deletes a grant deco.chat refused for good.
-    if (state === "refresh_failed" && (await credentials.get(reader.id))) {
-      throw new Error(
-        "deco.chat didn't renew the login this channel's rooms are read with. Try again in a few minutes; if it keeps failing, disconnect it and add the bot to its room again.",
-      );
-    }
-    if (!accessToken) break;
-    try {
-      return await run(accessToken);
-    } catch (error) {
-      if (!(error instanceof ReaderRefused)) throw error;
-      refused = accessToken;
-    }
-  }
-  const grant = await credentials.get(reader.id);
-  if (
-    grant &&
-    grant.accessToken === refused &&
-    (await credentials.deleteIfUnchanged(grant))
-  ) {
-    console.warn(
-      JSON.stringify({
-        event: "channels_chat_reader_refused",
-        connection_id: target.connectionId,
-      }),
-    );
-  }
-  return null;
-}
+): ChannelMessage => ({
+  connection_id: target.connectionId,
+  conversation_id: room,
+  id: String(m.id),
+  author_id: m.from.id ?? null,
+  author_name: m.from.name,
+  ts: iso(m.ts) ?? new Date(0).toISOString(),
+  text: m.text,
+  derived_text: null,
+  // The room draws a bot's line and an agent's each its own way.
+  kind: m.from.kind === "person" ? null : m.from.kind,
+  reply_to: m.reply_to != null ? String(m.reply_to) : null,
+  thread_id: threadIdOf(m.thread),
+  attachments: m.files.length > 0 ? m.files : null,
+  offset_ms: null,
+  duration_ms: null,
+  edited_at: iso(m.edited),
+  deleted_at: null,
+  withheld: false,
+  author_avatar_path: null,
+  issue: null,
+});
 
 /** A value kept per room for a few minutes, per replica. */
 function roomCache<T>(ttlMs: number, max = 1_000) {
@@ -900,156 +641,16 @@ function roomCache<T>(ttlMs: number, max = 1_000) {
 const roomKey = (target: ChannelTarget, room: string) =>
   `${target.organizationId}:${target.connectionId}:${room}`;
 
-/** Whether the channel's bot is installed in the room, kept 5 minutes. */
-const seats = roomCache<boolean>(5 * 60_000);
-
-async function botSeated(
-  target: ChannelTarget,
-  room: string,
-  token: string,
-  botId: string,
-): Promise<boolean> {
-  const key = `${roomKey(target, room)}:${botId}`;
-  const kept = seats.get(key);
-  if (kept !== undefined) return kept;
-  const seated = (await readBots(token, room)).some((b) => b.id === botId);
-  seats.set(key, seated);
-  return seated;
-}
-
-/** The rooms' members and threads, kept 5 minutes. */
-const snapshots = roomCache<DecoChatRoom>(5 * 60_000);
-
-async function snapshotOf(
-  target: ChannelTarget,
-  room: string,
-  token: string,
-  fresh = false,
-): Promise<DecoChatRoom> {
-  const key = roomKey(target, room);
-  const kept = fresh ? undefined : snapshots.get(key);
-  if (kept) return kept;
-  const snapshot = await readSnapshot(token, room);
-  snapshots.set(key, snapshot);
-  return snapshot;
-}
-
-interface RoomPage {
-  /** Newest first. */
-  lines: DecoChatMessage[];
-  /** The next page has the lines before this id; null when there is none. */
-  older: number | null;
-  people: DecoChatPeople;
-}
-
-async function threadPage(
-  target: ChannelTarget,
-  room: string,
-  token: string,
-  query: { thread: string; before?: number; limit: number },
-): Promise<RoomPage> {
-  const page = await readMessages(token, room, query);
-  const lines = [...page.messages].sort((a, b) => b.id - a.id);
-  const unnamed = lines.some((m) => !m.agent_name?.trim());
-  return {
-    lines,
-    older: page.more ? (lines.at(-1)?.id ?? null) : null,
-    // Best effort: a line without its author's name still shows.
-    people: unnamed
-      ? await snapshotOf(target, room, token).catch(() => NO_PEOPLE)
-      : NO_PEOPLE,
-  };
-}
-
-/**
- * How far past a known line to look for newer ones: each of the next 60 ids,
- * then further and further apart, up to some 88,000 on. The snapshot's newest
- * line can be old: it leaves out finished threads' and is kept 5 minutes.
- */
-const AHEAD = Array.from({ length: MAX_PAGE }, (_, i) =>
-  i < 60 ? i + 1 : Math.round(60 * 1.2 ** (i - 59)),
-);
-
-/** The room's newest line, starting from a known one: a few reads. */
-async function newestLine(
-  token: string,
-  room: string,
-  from: number,
-): Promise<number> {
-  const ids = AHEAD.map((step) => from + step);
-  const later = await readLines(token, room, ids);
-  const newest = Math.max(from, ...later.map((m) => m.id));
-  return newest === from ? from : newestLine(token, room, newest);
-}
-
-/**
- * A page of the whole room: its main conversation and every thread. deco.chat
- * numbers a room's lines in the order they are said, whatever their thread,
- * so the page is read by id: it costs the same however many threads there are.
- */
-async function wholePage(
-  target: ChannelTarget,
-  room: string,
-  token: string,
-  {
-    before = Number.POSITIVE_INFINITY,
-    limit,
-  }: { before?: number; limit: number },
-): Promise<RoomPage> {
-  let snapshot = await snapshotOf(target, room, token);
-  if (before > snapshot.newest) {
-    // Kept with the snapshot, so the older pages don't look for it again.
-    snapshot.newest = await newestLine(token, room, snapshot.newest);
-  }
-  const end = Math.min(before, snapshot.newest + 1);
-  const start = Math.max(1, end - MAX_PAGE);
-  const ids = Array.from({ length: end - start }, (_, i) => start + i);
-  const found = ids.length > 0 ? await readLines(token, room, ids) : [];
-  // A thread the snapshot doesn't have was deleted, or opened after it.
-  const { at, threads } = snapshot;
-  if (found.some((m) => m.ts >= at && !threads.has(m.thread))) {
-    snapshot = await snapshotOf(target, room, token, true);
-  }
-  const shown = found
-    .filter((m) => snapshot.threads.has(m.thread))
-    .sort((a, b) => b.id - a.id);
-  const lines = shown.slice(0, limit);
-  const older = shown.length > limit ? (lines.at(-1)?.id ?? start) : start;
-  return { lines, older: older > 1 ? older : null, people: snapshot };
-}
-
-/**
- * How a line starts when the reader's own coding agent asks them for a
- * permission or an answer. In deco.chat only the reader sees it, and nothing
- * else in the line says so.
- */
-const PRIVATE_ASK = /^(?:⏸|❓) Seu Claude/;
-
-/** `lines` without what the reader's agent asked them, and their answers. */
-function withoutAsks(lines: DecoChatMessage[]): DecoChatMessage[] {
-  const asks = new Set(
-    lines
-      .filter((m) => m.kind === "agent" && PRIVATE_ASK.test(m.text))
-      .map((m) => m.id),
-  );
-  return lines.filter((m) => !asks.has(m.id) && !asks.has(m.reply_to ?? 0));
-}
-
-/** Why a room is read from storage only, when the bot isn't in it. */
+/** Why a room is read from storage only. */
 export const BOT_NOT_IN_ROOM =
-  "This channel's bot isn't installed in this room in deco.chat, so Studio doesn't read it live: only the lines it stored are shown.";
-
-/** Why a room is read from storage only, when the reader isn't in it. */
-export const READER_NOT_IN_ROOM =
-  "Studio reads this channel's rooms with one person's deco.chat login, and they aren't in this room: only the lines sent to the bot are shown. Add them to the room in deco.chat, or disconnect their login and add the bot to the room again with someone who is in it.";
+  "This channel's bot isn't in this room in deco.chat, or its access was changed there: only the lines Studio stored are shown. To read the room, add the bot to it again here.";
+export const BOT_NOT_ALLOWED =
+  "Nobody let this channel's bot read this room: only the lines sent to it are shown. To read the room, add the bot to it again here.";
 
 /**
- * A page of the room, newest first, as the reader sees it: the whole room,
- * or the thread `threadId` names (`thread:<id>`). Only a room the channel's
- * bot is installed in is read, so a conversation row alone never opens
- * another of the reader's rooms. Null with no bot or no reader, or one
- * deco.chat no longer takes; a notice when the reader or the bot isn't in
- * the room. Either way Studio reads what it stored instead.
+ * A page of the room, newest first, read as the bot: the whole room, or the
+ * thread `threadId` names (`thread:<id>`). Null with no bot, and a notice
+ * when it may not read the room: Studio then reads what it stored instead.
  */
 async function readRoom({
   ctx,
@@ -1064,40 +665,19 @@ async function readRoom({
   if (before !== undefined && !/^\d{1,18}$/.test(before)) {
     throw new Error("`before` isn't a cursor of this deco.chat conversation.");
   }
-  const query = {
-    limit: Math.min(limit, MAX_PAGE),
-    ...(before !== undefined ? { before: Number(before) } : {}),
-  };
   const bot = await botOf(ctx, target);
   if (!bot) return null;
-  let read: RoomPage | "no-bot" | null;
-  try {
-    read = await asReader(ctx, target, async (token) => {
-      if (!(await botSeated(target, conversationId, token, bot.id))) {
-        return "no-bot" as const;
-      }
-      return threadId === undefined
-        ? wholePage(target, conversationId, token, query)
-        : threadPage(target, conversationId, token, { ...query, thread });
-    });
-  } catch (error) {
-    if (!(error instanceof ReaderNotInRoom)) throw error;
-    console.warn(
-      JSON.stringify({
-        event: "channels_chat_reader_not_in_room",
-        connection_id: target.connectionId,
-      }),
-    );
-    return { notice: READER_NOT_IN_ROOM };
-  }
-  if (!read) return null;
-  if (read === "no-bot") return { notice: BOT_NOT_IN_ROOM };
-  const { lines, older, people } = read;
+  const page = await botRead(bot, conversationId, {
+    limit: Math.min(limit, MAX_PAGE),
+    ...(before !== undefined ? { before: Number(before) } : {}),
+    ...(threadId !== undefined ? { thread } : {}),
+  });
+  if (page === "not_in_room") return { notice: BOT_NOT_IN_ROOM };
+  if (page === "not_allowed") return { notice: BOT_NOT_ALLOWED };
+  const oldest = page.messages.at(-1);
   return {
-    messages: withoutAsks(lines).flatMap(
-      (m) => messageOf(target, conversationId, m, people) ?? [],
-    ),
-    nextBefore: older === null ? null : String(older),
+    messages: page.messages.map((m) => messageOf(target, conversationId, m)),
+    nextBefore: page.more && oldest ? String(oldest.id) : null,
   };
 }
 
@@ -1146,6 +726,11 @@ export function signInStateOf(state: string) {
 
 /** The purpose of a person's login while they pick a room for the bot. */
 const SIGN_IN = "sign-in";
+/**
+ * The purpose of the login that read the rooms before the bot did. Delete
+ * this once no `chat` connection has a `reader` credential.
+ */
+const OLD_READER = "reader";
 
 /** How a sign-in ended: `refused` by the person in deco.chat, or `failed`. */
 type SignInOutcome = "done" | "refused" | "failed";
@@ -1224,7 +809,7 @@ export async function endChatLogins(
   target: ChannelTarget,
 ): Promise<void> {
   await Promise.all(
-    [SIGN_IN, "reader"].map((purpose) => endLogin(ctx, target, purpose)),
+    [SIGN_IN, OLD_READER].map((purpose) => endLogin(ctx, target, purpose)),
   );
 }
 
@@ -1272,37 +857,32 @@ async function asSignedIn<T>(
   try {
     return await run(signIn);
   } catch (error) {
-    if (!(error instanceof ReaderRefused)) throw error;
+    if (!(error instanceof SignInRefused)) throw error;
     await endSignIn(ctx, target, signIn);
     throw notSignedIn();
   }
 }
 
-/** Keeps the caller's login as the channel's `purpose`; ends it when there is one. */
-async function keepOrEnd(
+/** Puts back the sign-in the caller took, or ends it when there is a newer one. */
+async function putBack(
   ctx: StudioContext,
   target: ChannelTarget,
-  purpose: string,
-  login: StoredDownstreamToken,
+  signIn: StoredDownstreamToken,
 ): Promise<void> {
   const { credentials } = ctx.storage;
-  if (await credentials.read({ ...target, purpose })) {
-    return revoke(target, login);
-  }
-  await credentials.save(
-    { ...target, purpose },
-    {
-      type: "oauth",
-      secret: login.accessToken,
-      refreshToken: login.refreshToken,
-      scope: login.scope,
-      expiresAt: login.expiresAt ? new Date(login.expiresAt) : null,
-      clientId: login.clientId,
-      clientSecret: login.clientSecret,
-      tokenEndpoint: login.tokenEndpoint,
-      createdBy: getUserId(ctx) ?? null,
-    },
-  );
+  const use = { ...target, purpose: SIGN_IN };
+  if (await credentials.read(use)) return revoke(target, signIn);
+  await credentials.save(use, {
+    type: "oauth",
+    secret: signIn.accessToken,
+    refreshToken: signIn.refreshToken,
+    scope: signIn.scope,
+    expiresAt: signIn.expiresAt ? new Date(signIn.expiresAt) : null,
+    clientId: signIn.clientId,
+    clientSecret: signIn.clientSecret,
+    tokenEndpoint: signIn.tokenEndpoint,
+    createdBy: getUserId(ctx) ?? null,
+  });
 }
 
 /** The room as a conversation, by its name in deco.chat. */
@@ -1314,8 +894,7 @@ const namedRoom = ({ id, title }: { id: string; title: string }) =>
 
 /**
  * Puts the channel's bot in one of the caller's rooms, with their sign-in,
- * which ends with it, unless the channel has no login to read its rooms with:
- * then it is that one.
+ * which ends with it.
  */
 function addToRoom(ctx: StudioContext, target: ChannelTarget, roomId: string) {
   return asSignedIn(ctx, target, async (signIn) => {
@@ -1336,22 +915,21 @@ function addToRoom(ctx: StudioContext, target: ChannelTarget, roomId: string) {
       ]);
       const welcome = (await chatPolicy(ctx, target))?.welcome_message;
       if (welcome) await sayWelcome(ctx, target, roomId, welcome);
-      await keepOrEnd(ctx, target, "reader", signIn);
+      await endLogin(ctx, target, OLD_READER);
+      await revoke(target, signIn);
       return { ok: true, room, bot_name: bot.name };
     } catch (error) {
-      if (!(error instanceof ReaderRefused)) {
-        await keepOrEnd(ctx, target, SIGN_IN, signIn);
-      }
+      if (!(error instanceof SignInRefused)) await putBack(ctx, target, signIn);
       throw error;
     }
   });
 }
 
 /**
- * The bot in the room, as `person`: the first room makes it, the next ones
- * get the same. In a room that already has it, it gets a new token and
- * signing secret, which is how a channel whose bot stopped working is
- * connected again.
+ * The bot in the room, as `person`, who also lets it read there: the first
+ * room makes it, the next ones get the same. In a room that already has it,
+ * it gets a new token and signing secret, which is how a channel whose bot
+ * stopped working is connected again.
  */
 async function putBot(
   ctx: StudioContext,
@@ -1388,6 +966,7 @@ async function putBot(
       await saveBot(ctx, target, renewed);
       return renewed;
     };
+    await letBotRead(person, roomId, here.id);
     // The token last: until it changes, the saved one still proves who asks.
     await renew("secret");
     // deco.chat keeps both in one KV entry, which takes one write a second.
@@ -1401,18 +980,11 @@ async function putBot(
   } else if (saved) {
     const { id: bot_id, token } = saved;
     bot = await installBot(person, roomId, { name, bot_id, token });
-    if (!bot) {
-      // Another bot would leave that one's rooms without an answer.
-      const roomsOf = (login: string) => readBotRooms(login, bot_id);
-      const [other] = [
-        ...(await roomsOf(person)),
-        ...((await asReader(ctx, target, roomsOf)) ?? []),
-      ];
-      if (other) {
-        throw new InvalidInputError(
-          `The bot's access was changed in deco.chat. Someone in ${other.title}, where it already is, has to pick that room here first, to connect it again.`,
-        );
-      }
+    const [other] = bot ? [] : await readBotRooms(person, bot_id);
+    if (other) {
+      throw new InvalidInputError(
+        `The bot's access was changed in deco.chat. Pick ${other.title} first, where it already is, to connect it again.`,
+      );
     }
   }
   if (!bot) {
@@ -1443,44 +1015,34 @@ const MAX_ROOMS = 50;
 
 /**
  * The rooms the bot is in, by their names in deco.chat now: there a room can
- * be renamed and the bot removed. Asked with the login the channel's rooms
- * are read with; a room that person isn't in, and every room when deco.chat
- * doesn't say, is as Studio stored it.
+ * be renamed and the bot removed. One the bot may not read, or deco.chat
+ * doesn't answer for, is as Studio stored it.
  */
 async function botRooms(
   ctx: StudioContext,
   target: ChannelTarget,
-  botId: string,
+  bot: { id: string; token: string },
 ): Promise<{ id: string; title: string | null }[]> {
-  const stored = (
-    await ctx.storage.channels.listConversations(target.organizationId, {
-      connectionId: target.connectionId,
-      limit: MAX_ROOMS,
-    })
-  ).conversations.map(({ id, title }) => ({ id, title }));
-  const asked = await inTime(
-    asReader(ctx, target, async (token) => {
-      const [now, { rooms }] = await Promise.all([
-        readBotRooms(token, botId, LOOKUP_WAIT_MS),
-        readMe(token, LOOKUP_WAIT_MS),
+  const { channels } = ctx.storage;
+  const { conversations } = await channels.listConversations(
+    target.organizationId,
+    { connectionId: target.connectionId, limit: MAX_ROOMS },
+  );
+  const rooms = await Promise.all(
+    conversations.map(async ({ id, title }) => {
+      const page = await botRead(bot, id, { limit: 1 }, LOOKUP_WAIT_MS).catch(
+        (error) => logLookupFailure(target, "title", error),
+      );
+      if (page === "not_in_room") return [];
+      const now = typeof page === "object" ? label(page.room.title) : undefined;
+      if (!now || now === title) return [{ id, title }];
+      await channels.ingest(target.organizationId, target.connectionId, [
+        namedRoom({ id, title: now }),
       ]);
-      // One of that person's rooms without the bot lost it.
-      const known = new Set([...now, ...rooms].map((room) => room.id));
-      return { now, others: stored.filter((room) => !known.has(room.id)) };
-    }).catch(() => null),
+      return [{ id, title: now }];
+    }),
   );
-  if (!asked || asked === "timeout") return stored;
-  const renamed = asked.now.filter((room) =>
-    stored.some((s) => s.id === room.id && s.title !== room.title),
-  );
-  if (renamed.length > 0) {
-    await ctx.storage.channels.ingest(
-      target.organizationId,
-      target.connectionId,
-      renamed.map(namedRoom),
-    );
-  }
-  return [...asked.now, ...asked.others];
+  return rooms.flat();
 }
 
 // ---------------------------------------------------------------------------
@@ -1553,16 +1115,13 @@ const inRoom = (args: readonly string[], share?: readonly string[]) => ({
 const ACTIONS: Record<string, ChatAction> = {
   setup_status: action(
     { scope: "channels:manage", args: [] },
-    "How the channel is set up: whether it has a bot, the rooms it is in (`rooms`) and the Studio user id of who connected it, whether you are signed in to deco.chat to put it in a room (`sign_in`), whether it has a login to read its rooms with, and whose, and its reply settings (`save_settings`; null is off).",
+    "How the channel is set up: whether it has a bot, the rooms it is in (`rooms`) and the Studio user id of who connected it, whether you are signed in to deco.chat to put it in a room (`sign_in`), and its reply settings (`save_settings`; null is off).",
     z.object({}).strict(),
     async (ctx, target) => {
-      const { credentials } = ctx.storage;
       const bot = await botOf(ctx, target);
-      // First: a login deco.chat no longer takes is forgotten here.
-      const rooms = bot ? await botRooms(ctx, target, bot.id) : [];
-      const [token, reader, signIn, policy] = await Promise.all([
-        credentials.read({ ...target, purpose: "api" }),
-        credentials.read({ ...target, purpose: "reader" }),
+      const [rooms, token, signIn, policy] = await Promise.all([
+        bot ? botRooms(ctx, target, bot) : [],
+        ctx.storage.credentials.read({ ...target, purpose: "api" }),
         signInOf(ctx, target),
         chatPolicy(ctx, target),
       ]);
@@ -1571,11 +1130,8 @@ const ACTIONS: Record<string, ChatAction> = {
         bot_saved: !!bot,
         bot_id: bot?.id ?? null,
         rooms,
-        // The oldest bots were saved without who did it.
-        connected_by: token?.createdBy ?? reader?.createdBy ?? null,
+        connected_by: token?.createdBy ?? null,
         signed_in: !!signIn,
-        reader_connected: !!reader,
-        reader_connected_by: reader?.createdBy ?? null,
         welcome_message: settings.welcome,
         allowed_email_domains: settings.allowedDomains,
         allowlist_mode: settings.allowlistMode,
@@ -1602,25 +1158,16 @@ const ACTIONS: Record<string, ChatAction> = {
   ),
   add_to_room: action(
     { scope: "channels:manage", args: ["room"] },
-    "Put the bot in one of your rooms (`room`, an id `list_rooms` gives). The first room makes the bot, named after the channel; the next rooms get the same one. In a room that already has it, its token and signing secret are changed, which connects again a bot that stopped working. Your sign-in ends with it, unless the channel has no login to read its rooms with: then it keeps yours (`disconnect_reader` forgets it). Needs your `sign_in`.",
+    "Put the bot in one of your rooms (`room`, an id `list_rooms` gives). The first room makes the bot, named after the channel; the next rooms get the same one. In a room that already has it, its token and signing secret are changed, which connects again a bot that stopped working. You also let the bot read the room, which deco.chat shows there. Your sign-in ends with it. Needs your `sign_in`.",
     z.object({ room: z.string().regex(ROOM_ID) }).strict(),
     (ctx, target, args) => addToRoom(ctx, target, args.room),
-  ),
-  disconnect_reader: action(
-    { scope: "channels:manage", args: ["confirm"] },
-    "End the deco.chat login the channel's rooms are read with: Studio shows only the lines sent to the bot until someone adds it to a room again.",
-    z.object({ confirm: z.literal(true) }).strict(),
-    async (ctx, target) => {
-      await endLogin(ctx, target, "reader");
-      return { disconnected: true };
-    },
   ),
   save_settings: action(
     {
       scope: "channels:manage",
       args: ["welcome_message", "allowed_email_domains", "allowlist_mode"],
     },
-    `How the bot replies; each is off when null. They are the connection's policy (CHANNELS_CONNECTION_POLICY_GET shows it whole). \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the first line it answers in a room it never heard from. \`allowed_email_domains\`: the bot answers only emails at one of these domains (exact, no subdomains). \`allowlist_mode\` says whose: \`room\` (the default) answers a line only when, as it arrives, every person in its room is at one of the domains (bots don't count; a person's agent counts as that person), asking deco.chat with the bot's token (up to ${MAX_MEMBER_DOMAINS} domains) and else with the reader's login, and the bot says in the room, at most once a minute, why it doesn't answer; \`author\` answers a line whose author is at one of them, read back with the reader's login. Either way, with no answer (no reader, a reader outside the room, any failure) the line isn't answered; it is stored all the same. Each argument left out keeps what is saved.`,
+    `How the bot replies; each is off when null. They are the connection's policy (CHANNELS_CONNECTION_POLICY_GET shows it whole). \`welcome_message\`: a line (up to ${MAX_WELCOME} characters) the bot says in a room when it is added there, or on the first line it answers in a room it never heard from. \`allowed_email_domains\`: the bot answers only emails at one of these domains (exact, no subdomains). \`allowlist_mode\` says whose: \`room\` (the default) answers a line only when, as it arrives, every person in its room is at one of the domains (bots don't count; a person's agent counts as that person), and the bot says in the room, at most once a minute, why it doesn't answer; \`author\` answers a line whose author is at one of them, in a room the bot may read. deco.chat is asked each time: with no answer the line isn't answered; it is stored all the same. Each argument left out keeps what is saved.`,
     z
       .object({
         welcome_message: z
@@ -1851,6 +1398,10 @@ export const chatProvider: ChannelProvider = {
   handleWebhook: handleDelivery,
   readMessages: readRoom,
   policyIdentity: chatIdentity,
+  policyRefusal: ({ block }) =>
+    block?.emails
+      ? "deco.chat never tells Studio someone's email, so it can't be blocked there. Block its domain (`email_domains`) instead."
+      : null,
   policyApplied: chatPolicyApplied,
 };
 

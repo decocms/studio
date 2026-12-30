@@ -95,13 +95,22 @@ describe("the connection policy tools", () => {
 
     const policy = {
       allow: { email_domains: ["example.com"], scope: "author" as const },
-      block: { emails: ["someone@example.com"] },
+      block: { email_domains: ["example.org"] },
     };
     expect(await set(policy)).toEqual({ policy });
     expect(await get()).toEqual({ policy });
 
     expect(await set(null)).toEqual({ policy: {} });
     expect(await get()).toEqual({ policy: {} });
+  });
+
+  it("refuses a policy its channel can't apply, and keeps the one it had", async () => {
+    const policy = { addressed_only: true };
+    await set(policy);
+    await expect(
+      set({ block: { emails: ["someone@example.com"] } }),
+    ).rejects.toThrow("Block its domain");
+    expect(await get()).toEqual({ policy });
   });
 
   it("refuses a member without channels:manage, and another organization's connection", async () => {

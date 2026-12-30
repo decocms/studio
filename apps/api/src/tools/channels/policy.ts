@@ -118,7 +118,8 @@ export const ChannelPolicySchema = z
 
 export type ChannelPolicy = z.output<typeof ChannelPolicySchema>;
 export type PolicyAllow = NonNullable<ChannelPolicy["allow"]>;
-type PolicyBlock = NonNullable<ChannelPolicy["block"]>;
+/** People, by what a policy names them by: the block list, or the allowlist. */
+export type PolicyList = NonNullable<ChannelPolicy["block"]>;
 
 /** A list normalized, without repeats; undefined when empty. */
 const listed = (
@@ -218,26 +219,21 @@ const listsPhone = (list: string[] | undefined, who: PolicyIdentity) => {
   return phonesOf(who).some((p) => phones.has(p));
 };
 
-/** Whether anything a list could match is known of someone. */
-const identified = (who: PolicyIdentity) =>
-  who.emails.some((e) => e.trim()) || phonesOf(who).length > 0;
-
-/** Whether someone matches the allowlist: an email at a domain, or a phone. */
-export function allowedBy(allow: PolicyAllow, who: PolicyIdentity): boolean {
-  const domains = allow.email_domains ?? [];
+/**
+ * Whether someone is on `list`: an email, an email at a domain, or a phone.
+ * Null when nothing a list could match is known of them.
+ */
+export function isListed(
+  list: PolicyList,
+  who: PolicyIdentity,
+): boolean | null {
+  if (!who.emails.some((e) => e.trim()) && phonesOf(who).length === 0) {
+    return null;
+  }
   return (
-    who.emails.some((e) => emailAtDomains(e, domains)) ||
-    listsPhone(allow.phones, who)
-  );
-}
-
-/** Whether someone is on the block list. */
-function blockedBy(block: PolicyBlock, who: PolicyIdentity): boolean {
-  const emails = block.emails ?? [];
-  return (
-    who.emails.some((e) => emails.includes(normalizeEmail(e))) ||
-    who.emails.some((e) => emailAtDomains(e, block.email_domains ?? [])) ||
-    listsPhone(block.phones, who)
+    who.emails.some((e) => list.emails?.includes(normalizeEmail(e))) ||
+    who.emails.some((e) => emailAtDomains(e, list.email_domains ?? [])) ||
+    listsPhone(list.phones, who)
   );
 }
 
@@ -254,8 +250,8 @@ export type PolicyVerdict =
 
 /** How a provider says who people are, for one connection and batch. */
 export interface PolicyIdentitySource {
-  /** Who wrote the message; null when it can't say. */
-  author(message: InsertedMessage): Promise<PolicyIdentity | null>;
+  /** Whether who wrote the message is on `list`; null when it can't say. */
+  author(message: InsertedMessage, list: PolicyList): Promise<boolean | null>;
   /**
    * Whether everyone in the message's conversation matches `allow` (its
    * bots and the connection's own account aside); null when it can't say.
@@ -286,19 +282,16 @@ export async function judgeMessage(
   ) {
     return "not_addressed";
   }
-  let author: PolicyIdentity | null | undefined;
   if (policy.block) {
-    author = await who.author(message);
-    if (!author || !identified(author)) return "unknown_author";
-    if (blockedBy(policy.block, author)) return "blocked";
+    const blocked = await who.author(message, policy.block);
+    if (blocked === null) return "unknown_author";
+    if (blocked) return "blocked";
   }
-  const allow = policy.allow;
+  const { allow } = policy;
   if (!allowOn(allow)) return "allowed";
-  if (allow.scope === "author") {
-    if (author === undefined) author = await who.author(message);
-    if (!author) return "unchecked";
-    return allowedBy(allow, author) ? "allowed" : "not_allowed";
-  }
-  const all = await who.room(message, allow);
-  return all === null ? "unchecked" : all ? "allowed" : "not_allowed";
+  const answered =
+    allow.scope === "author"
+      ? await who.author(message, allow)
+      : await who.room(message, allow);
+  return answered === null ? "unchecked" : answered ? "allowed" : "not_allowed";
 }
