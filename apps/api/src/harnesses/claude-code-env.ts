@@ -323,6 +323,9 @@ export function claudeCodeEnvFromCredential(
     CLAUDE_CODE_MAX_TURNS: maxTurns === null ? null : `${maxTurns}`,
     ENABLE_TOOL_SEARCH: TOOL_SEARCH,
     FORCE_PROMPT_CACHING_5M: PROMPT_CACHE_5M,
+    // A thread's next turn can bill another person's plan or the org's key, and
+    // from 2.1.341 the CLI can refuse to continue a session across accounts.
+    CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1",
     // Only Copilot sets it; null clears a previous Copilot run's header.
     ANTHROPIC_CUSTOM_HEADERS: null,
   };
