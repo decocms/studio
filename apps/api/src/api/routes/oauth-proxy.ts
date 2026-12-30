@@ -495,12 +495,12 @@ export const protectedResourceMetadataHandler = async (c: {
     );
   }
 
-  // `self` is the org's built-in management MCP alias, not a persisted
-  // connection row. Its OAuth resource is Studio itself, so both RFC 9728
-  // discovery shapes (`/mcp/self/.well-known/...` and the origin-anchored
-  // `/.well-known/.../api/:org/mcp/self`) must return Better Auth metadata
-  // instead of falling through to a connection lookup for id "self".
-  if (connectionId === "self") {
+  // `self` is the org's built-in management MCP alias, and `board` its task
+  // board, not persisted connection rows. Their OAuth resource is Studio
+  // itself, so both RFC 9728 discovery shapes (`/mcp/self/.well-known/...` and
+  // the origin-anchored `/.well-known/.../api/:org/mcp/self`) must return
+  // Better Auth metadata instead of falling through to a connection lookup.
+  if (connectionId === "self" || connectionId === "board") {
     return studioProtectedResourceMetadata(
       protectedResourceUrlFromDiscovery(requestUrl),
     );
@@ -614,6 +614,12 @@ export const protectedResourceMetadataHandler = async (c: {
   }
 };
 
+/** The same metadata for the task board of the projects an address names. */
+export const boardResourceMetadataHandler = (c: { req: { url: string } }) =>
+  studioProtectedResourceMetadata(
+    protectedResourceUrlFromDiscovery(fixProtocol(new URL(c.req.url))),
+  );
+
 /**
  * Legacy `.well-known/oauth-protected-resource` routes for the pre-org-scoped
  * server URL shape (`/mcp/:id`). Mounted at the URL root with a deprecation
@@ -655,6 +661,10 @@ export const createOrgScopedWellKnownProtectedResourceRoutes = () => {
   const app = new Hono<HonoEnv>();
   app.get("/mcp/:connectionId/.well-known/oauth-protected-resource", (c) =>
     protectedResourceMetadataHandler(c),
+  );
+  app.get(
+    "/mcp/board/:projectIds/.well-known/oauth-protected-resource",
+    boardResourceMetadataHandler,
   );
   return app;
 };

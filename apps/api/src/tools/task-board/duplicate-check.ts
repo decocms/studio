@@ -29,10 +29,7 @@
 
 import { generateText } from "ai";
 import { z } from "zod";
-import {
-  isCardInVisibleProject,
-  resolveHiddenProjectIds,
-} from "@/core/project-scope";
+import { resolveCardFilter } from "@/core/project-scope";
 import type { StudioContext } from "@/core/studio-context";
 import { openJev } from "@/core/evaluate-decisions";
 import {
@@ -668,11 +665,11 @@ export async function findDuplicateTask(
   orgId: string,
   draft: TaskDraft,
 ): Promise<DuplicateOutcome> {
-  const [board, hidden] = await Promise.all([
+  const [board, isVisible] = await Promise.all([
     ctx.storage.taskBoard.list(orgId),
-    resolveHiddenProjectIds(ctx),
+    resolveCardFilter(ctx),
   ]);
-  const items = board.filter((item) => isCardInVisibleProject(hidden, item));
+  const items = isVisible ? board.filter(isVisible) : board;
   const candidates = selectDuplicateCandidates(items, draft);
   if (candidates.length === 0) return { status: "no_match" };
   const decided = await askDecisionModel(

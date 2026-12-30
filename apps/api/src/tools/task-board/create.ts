@@ -2,6 +2,7 @@ import { resolveTaskRunModel } from "./task-run-harness";
 import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { assertCardInAddress } from "@/core/project-scope";
 import {
   getUserId,
   requireAuth,
@@ -176,10 +177,20 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
     if (input.sprintId) {
       await assertPlannableSprint(ctx, organizationId, input.sprintId);
     }
-    const project = input.virtualMcpId
-      ? await resolveCardProject(ctx, organizationId, input.virtualMcpId)
+    // At an address of some projects, a card that names none goes to the first.
+    const { virtualMcpId, repo } =
+      ctx.addressedProjects && !input.virtualMcpId && !input.repo
+        ? { virtualMcpId: ctx.addressedProjects[0], repo: undefined }
+        : input;
+    const project = virtualMcpId
+      ? await resolveCardProject(ctx, organizationId, virtualMcpId)
       : undefined;
-    const checkout = cardCheckout({ project, repo: input.repo });
+    const checkout = cardCheckout({ project, repo });
+    await assertCardInAddress(ctx, {
+      virtualMcpId: project?.id ?? null,
+      repo: checkout.repo ?? null,
+      threads: [],
+    });
 
     let duplicateCheck: DuplicateOutcome | null = null;
     if (input.onDuplicate === "return_existing") {

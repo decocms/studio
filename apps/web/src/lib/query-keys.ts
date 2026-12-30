@@ -49,6 +49,9 @@ export const KEYS = {
   // Task board items (scoped by org)
   taskBoardItems: (locator: ProjectLocator) =>
     [locator, "task-board-items"] as const,
+  /** One card with its description, as of `updatedAt` (src/board-app). */
+  taskBoardItem: (locator: ProjectLocator, itemId: string, updatedAt: string) =>
+    [locator, "task-board-item", itemId, updatedAt] as const,
   /** The rules a board runs when a card lands in a column — not the
    *  event/cron automations, which key off `automations`. */
 

@@ -163,6 +163,7 @@ import {
 import { createVirtualMcpRoutes } from "./routes/virtual-mcp";
 import {
   assertOriginEndpointIsSafe,
+  boardResourceMetadataHandler,
   createLegacyWellKnownProtectedResourceRoutes,
   createWellKnownAuthServerRoutes,
   fetchAuthorizationServerMetadata,
@@ -1825,6 +1826,10 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.get(
     "/.well-known/oauth-protected-resource/api/:org/mcp/:connectionId",
     protectedResourceMetadataHandler,
+  );
+  app.get(
+    "/.well-known/oauth-protected-resource/api/:org/mcp/board/:projectIds",
+    boardResourceMetadataHandler,
   );
 
   // Auth-server metadata stays at the legacy global path indefinitely —

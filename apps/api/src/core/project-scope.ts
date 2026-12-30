@@ -13,6 +13,9 @@
  *   - built-in roles (owner/admin/user have no organizationRole row),
  *   - API-key principals (authorized by their own allowlist, a separate lane),
  *   - any role whose stored permission omits the `projects` key.
+ *
+ * A request whose address names projects (`ctx.addressedProjects`) reaches
+ * only those, whoever the caller is.
  */
 
 import {
@@ -31,10 +34,21 @@ import {
 import { z } from "zod";
 import type { SSEEvent } from "../event-bus";
 import type { TaskBoardItem } from "../storage/types";
+import { cardProjectFinder } from "./card-project";
 import { fetchRolePermissions } from "./context-factory";
+import { InvalidInputError } from "./invalid-input-error";
 import type { StudioContext } from "./studio-context";
 
 export async function resolveCallerProjectScope(
+  ctx: StudioContext,
+): Promise<string[] | null> {
+  const scope = await resolveRoleProjectScope(ctx);
+  return ctx.addressedProjects
+    ? ctx.addressedProjects.filter((id) => isProjectAllowed(scope, id))
+    : scope;
+}
+
+async function resolveRoleProjectScope(
   ctx: StudioContext,
 ): Promise<string[] | null> {
   // API keys are authorized by their own allowlist, not a member role.
@@ -88,14 +102,14 @@ export async function callerMayReachProject(
 const NO_HIDDEN_PROJECTS: ReadonlySet<string> = new Set();
 
 /**
- * The org's projects the caller may not see. Lists filter on this rather than
+ * The org's projects the caller's role hides. Lists filter on this rather than
  * on the scope itself, so things filed under an agent that is not a project
  * (or under nothing) stay visible to a role scoped to a few projects.
  */
 export async function resolveHiddenProjectIds(
   ctx: StudioContext,
 ): Promise<ReadonlySet<string>> {
-  const filter = projectScopeFilter(await resolveCallerProjectScope(ctx));
+  const filter = projectScopeFilter(await resolveRoleProjectScope(ctx));
   if (filter.kind === "all") return NO_HIDDEN_PROJECTS;
   if (filter.kind === "except") return new Set(filter.names);
 
@@ -139,34 +153,79 @@ export function isCardInVisibleProject(
 }
 
 /**
- * The card, or null when the organization has none by this id or the caller's
- * role hides it: a tool answers both as a card that doesn't exist.
+ * Whether the caller sees a card, or null when they see every card: outside
+ * the projects their role hides and, when the address names projects, inside
+ * one of those.
+ */
+export async function resolveCardFilter(
+  ctx: StudioContext,
+): Promise<((card: ProjectAttributedCard) => boolean) | null> {
+  const addressed = ctx.addressedProjects;
+  const organizationId = ctx.organization?.id;
+  const [hidden, projects] = await Promise.all([
+    resolveHiddenProjectIds(ctx),
+    addressed && organizationId
+      ? ctx.storage.virtualMcps.list(organizationId)
+      : [],
+  ]);
+  if (!addressed) {
+    if (hidden.size === 0) return null;
+    return (card) => isCardInVisibleProject(hidden, card);
+  }
+  const projectOf = cardProjectFinder(projects);
+  return (card) => {
+    const project = projectOf(card);
+    return (
+      project !== null &&
+      addressed.includes(project) &&
+      isCardInVisibleProject(hidden, card)
+    );
+  };
+}
+
+/**
+ * Refuses to file a card outside the projects the address names: whoever made
+ * it on that board would see it disappear.
+ */
+export async function assertCardInAddress(
+  ctx: StudioContext,
+  card: ProjectAttributedCard,
+): Promise<void> {
+  if (!ctx.addressedProjects) return;
+  const isVisible = await resolveCardFilter(ctx);
+  if (isVisible && !isVisible(card)) {
+    throw new InvalidInputError("Choose one of this board's projects.");
+  }
+}
+
+/**
+ * The card, or null when the organization has none by this id or the caller
+ * doesn't see it: a tool answers both as a card that doesn't exist.
  */
 export async function getVisibleCard(
   ctx: StudioContext,
   id: string,
   organizationId: string,
 ): Promise<TaskBoardItem | null> {
-  const [card, hidden] = await Promise.all([
+  const [card, isVisible] = await Promise.all([
     ctx.storage.taskBoard.getById(id, organizationId),
-    resolveHiddenProjectIds(ctx),
+    resolveCardFilter(ctx),
   ]);
-  return card && isCardInVisibleProject(hidden, card) ? card : null;
+  return card && (isVisible?.(card) ?? true) ? card : null;
 }
 
 /**
- * Whether the caller's role hides a card, for a tool that has no other use for
- * the card itself. Nothing is loaded for a role that hides nothing, and a card
- * that doesn't exist isn't hidden: the tool's own query finds nothing for it.
+ * Whether a card is hidden from the caller, for a tool that has no other use
+ * for the card itself. Nothing is loaded for a caller who sees every card, and
+ * a card that doesn't exist isn't hidden: the tool's own query finds nothing
+ * for it.
  */
 export function isCardHidden(
   ctx: StudioContext,
   id: string,
   organizationId: string,
 ): Promise<boolean> {
-  return roleHides(ctx, () =>
-    ctx.storage.taskBoard.getById(id, organizationId),
-  );
+  return isHidden(ctx, () => ctx.storage.taskBoard.getById(id, organizationId));
 }
 
 /** `isCardHidden`, for the card a comment is on. */
@@ -176,7 +235,7 @@ export function isCommentHidden(
   organizationId: string,
 ): Promise<boolean> {
   const { taskBoard } = ctx.storage;
-  return roleHides(ctx, async () => {
+  return isHidden(ctx, async () => {
     const comment = await taskBoard.getComment(commentId, organizationId);
     return comment
       ? taskBoard.getById(comment.taskBoardItemId, organizationId)
@@ -184,14 +243,14 @@ export function isCommentHidden(
   });
 }
 
-async function roleHides(
+async function isHidden(
   ctx: StudioContext,
   load: () => Promise<TaskBoardItem | null>,
 ): Promise<boolean> {
-  const hidden = await resolveHiddenProjectIds(ctx);
-  if (hidden.size === 0) return false;
+  const isVisible = await resolveCardFilter(ctx);
+  if (!isVisible) return false;
   const card = await load();
-  return card !== null && !isCardInVisibleProject(hidden, card);
+  return card !== null && !isVisible(card);
 }
 
 /**

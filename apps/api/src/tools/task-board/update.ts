@@ -3,7 +3,7 @@ import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
-import { getVisibleCard } from "@/core/project-scope";
+import { assertCardInAddress, getVisibleCard } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { TaskBoardActivityAction, TaskBoardItem } from "@/storage/types";
 import {
@@ -325,6 +325,11 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       if (!thread || thread.created_by !== getUserId(ctx)) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
+      // A card that names no project is in its newest chat's.
+      await assertCardInAddress(ctx, {
+        ...card,
+        threads: [{ virtualMcpId: thread.virtual_mcp_id }, ...card.threads],
+      });
       await ctx.storage.taskBoard.linkThread(
         input.id,
         input.linkThreadId,
@@ -353,6 +358,15 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       repo: input.repo,
       previousRepo: previous?.repo,
     });
+    if (input.virtualMcpId !== undefined || checkout.repo !== undefined) {
+      await assertCardInAddress(ctx, {
+        ...card,
+        ...(input.virtualMcpId !== undefined && {
+          virtualMcpId: input.virtualMcpId,
+        }),
+        ...(checkout.repo !== undefined && { repo: checkout.repo }),
+      });
+    }
 
     // Read only when the move could close a review, which is the one case
     // the guard below cares who is asking.

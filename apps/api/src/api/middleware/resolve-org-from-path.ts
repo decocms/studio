@@ -103,6 +103,7 @@ const SERVICE_TOKEN_ROUTES: readonly (readonly string[])[] = [
 const ANONYMOUS_ROUTES: readonly (readonly string[])[] = [
   ["mcp"],
   ["mcp", "*"],
+  ["mcp", "board", "*"],
   ["mcp", "gateway", "*"],
   ["mcp", "virtual-mcp", "*"],
   ["mcp", "thread", "*"],
