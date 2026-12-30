@@ -86,21 +86,37 @@ export function followUpContext(
 }
 
 /** The conversation's latest messages, oldest first. */
-async function recentMessages(followUp: DueFollowUp): Promise<RecentMessage[]> {
+export async function recentMessages(
+  followUp: Pick<
+    DueFollowUp,
+    "organizationId" | "createdBy" | "connectionId" | "conversationId"
+  >,
+): Promise<RecentMessage[]> {
   const ctx = await requireRuntime().contextFactory(
     followUp.organizationId,
     followUp.createdBy,
   );
   // Gone from the org: the fire skips it too (`creator_invalid`).
   if (!ctx) return [];
-  const { messages } = await CHANNELS_MESSAGE_LIST.execute(
-    {
-      connection_id: followUp.connectionId,
-      conversation_id: followUp.conversationId,
-      limit: RECENT_MESSAGES,
-    },
-    ctx,
-  );
+  const latest = async (threadId?: string) => {
+    const { messages } = await CHANNELS_MESSAGE_LIST.execute(
+      {
+        connection_id: followUp.connectionId,
+        conversation_id: followUp.conversationId,
+        limit: RECENT_MESSAGES,
+        thread_id: threadId,
+      },
+      ctx,
+    );
+    return messages;
+  };
+  let messages = await latest();
+  // A deco.chat room read live comes with its threads, and a reply to a line
+  // goes to that line's thread. A follow-up is for the main conversation.
+  if (messages.some((m) => m.thread_id?.startsWith("thread:"))) {
+    const main = await latest("thread:main");
+    if (main.length > 0) messages = main;
+  }
   return messages.reverse().map((m) => ({
     id: m.id,
     ts: m.ts,

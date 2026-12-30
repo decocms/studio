@@ -145,7 +145,8 @@ function fakeDecoChat(answer: (seen: Seen) => Response) {
 
 /**
  * A fake deco.chat room: its bots (this channel's by default), title,
- * members and pages, by path; `override` answers first when it returns.
+ * snapshot (`people`), pages of a thread and lines by id, by path; `override`
+ * answers first when it returns.
  */
 function fakeRoom(
   opts: {
@@ -153,6 +154,7 @@ function fakeRoom(
     title?: string;
     people?: Record<string, unknown>;
     page?: unknown;
+    lines?: { id: number }[];
     override?: (seen: Seen) => Response | undefined;
   } = {},
 ) {
@@ -168,7 +170,14 @@ function fakeRoom(
     if (path.endsWith("/link")) {
       return Response.json({ kind: "room", title: opts.title ?? "" });
     }
-    if (path.endsWith("/room")) return Response.json(opts.people ?? {});
+    if (path.endsWith("/room")) {
+      return Response.json({ at: 0, countsAt: 0, epics: [], ...opts.people });
+    }
+    if (path === "/api/rpc") {
+      const { id, params } = JSON.parse(seen.body);
+      const items = opts.lines?.filter((m) => params.ids.includes(m.id)) ?? [];
+      return Response.json({ jsonrpc: "2.0", id, result: { items } });
+    }
     return Response.json(opts.page ?? { messages: [], more: false });
   });
 }
@@ -899,17 +908,20 @@ describe("the chat provider", () => {
 });
 
 describe("the reader", () => {
+  const AT = Date.parse("2026-12-01T10:00:00.000Z");
+  const line = (id: number, over: Record<string, unknown> = {}) => ({
+    id,
+    thread: "main",
+    author: "person@example.com",
+    ts: AT + id,
+    text: `line ${id}`,
+    ...over,
+  });
   const page = (ids: number[], more: boolean) => ({
     thread: "main",
     acks: [],
     more,
-    messages: ids.map((id) => ({
-      id,
-      thread: "main",
-      author: "person@example.com",
-      ts: Date.parse("2026-12-01T10:00:00.000Z") + id,
-      text: `line ${id}`,
-    })),
+    messages: ids.map((id) => line(id)),
   });
 
   test("connect_reader needs a signed-in Studio user", async () => {
@@ -936,13 +948,137 @@ describe("the reader", () => {
       ...opts,
     });
 
-  test("reads a page of the room, newest first, with a cursor to older lines", async () => {
+  /** `read`, where the room must be read live. */
+  const live = async (...args: Parameters<typeof read>) => {
+    const got = await read(...args);
+    if (!got || !("messages" in got)) throw new Error("no live page");
+    return got;
+  };
+  const idsOf = (got: { messages: { id: string }[] }) =>
+    got.messages.map((m) => m.id);
+
+  test("reads the whole room, each thread's lines too, newest first, with a cursor to older ones", async () => {
+    const room = nextRoom();
+    const seen = fakeRoom({
+      lines: [
+        line(5),
+        line(6, { thread: "a1b2c3d4" }),
+        line(7, { thread: "e5f6a7b8" }),
+        line(8),
+      ],
+      people: {
+        at: AT + 9,
+        countsAt: 8,
+        epics: [{ id: "a1b2c3d4" }, { id: "e5f6a7b8" }],
+        names: { "person@example.com": "Ana" },
+      },
+    });
+    const { ctx } = fakeContext({ reader: true });
+    const got = await live(ctx, room, { limit: 3 });
+    expect(
+      got.messages.map((m) => [m.id, m.thread_id, m.author_name, m.ts]),
+    ).toEqual([
+      ["8", null, "Ana", "2026-12-01T10:00:00.008Z"],
+      ["7", "thread:e5f6a7b8", "Ana", "2026-12-01T10:00:00.007Z"],
+      ["6", "thread:a1b2c3d4", "Ana", "2026-12-01T10:00:00.006Z"],
+    ]);
+    expect(got.nextBefore).toBe("6");
+    const older = await live(ctx, room, { before: "6" });
+    expect(idsOf(older)).toEqual(["5"]);
+    expect(older.nextBefore).toBeNull();
+    expect(seen.every((s) => s.auth === "Bearer access-1")).toBe(true);
+  });
+
+  test("finds the newest line in a few reads, in a room with hundreds of finished threads", async () => {
+    const room = nextRoom();
+    const threads = Array.from({ length: 400 }, (_, i) => ({ id: `t${i}` }));
+    const seen = fakeRoom({
+      // The snapshot leaves out a finished thread's lines.
+      lines: Array.from({ length: 5_000 }, (_, i) =>
+        line(i + 1, { thread: threads[i % 400]?.id }),
+      ),
+      people: { at: AT + 9_000, countsAt: 10, epics: threads },
+    });
+    const { ctx } = fakeContext({ reader: true });
+    const got = await live(ctx, room, { limit: 500 });
+    expect(got.messages).toHaveLength(100);
+    expect(got.messages[0]?.id).toBe("5000");
+    expect(got.nextBefore).toBe("4901");
+    expect(seen.length).toBeLessThan(10);
+    // An older page is one read.
+    const asked = seen.length;
+    const older = await live(ctx, room, { before: "4901" });
+    expect(older.messages[0]?.id).toBe("4900");
+    expect(seen).toHaveLength(asked + 1);
+    // A cursor past the newest line starts at it.
+    expect((await live(ctx, room, { before: "9000" })).messages[0]?.id).toBe(
+      "5000",
+    );
+  });
+
+  test("a deleted thread's lines stay out, and a thread opened meanwhile is in", async () => {
+    const room = nextRoom();
+    const lines = [line(1), line(2, { thread: "deleted1" })];
+    const people = { at: AT + 10, countsAt: 1, epics: [{ id: "a1b2c3d4" }] };
+    const seen = fakeRoom({ lines, people });
+    const { ctx } = fakeContext({ reader: true });
+    const snapshots = () =>
+      pathsOf(seen).filter((p) => p.endsWith("/room")).length;
+    expect(idsOf(await live(ctx, room))).toEqual(["1"]);
+    expect(idsOf(await live(ctx, room))).toEqual(["1"]);
+    expect(snapshots()).toBe(1);
+
+    lines.push(line(20, { thread: "e5f6a7b8" }));
+    people.at = AT + 21;
+    people.epics.push({ id: "e5f6a7b8" });
+    expect(idsOf(await live(ctx, room))).toEqual(["20", "1"]);
+    expect(snapshots()).toBe(2);
+  });
+
+  test("what the reader's own agent asks them, and their answer, are left out", async () => {
+    const room = nextRoom();
+    fakeRoom({
+      lines: [
+        line(1, { kind: "agent", text: "⏸ Seu Claude pede permissão: x" }),
+        line(2, { reply_to: 1, text: "Aprovar" }),
+        line(3, { kind: "agent", text: "❓ Seu Claude pergunta: which one?" }),
+        line(4, { text: "⏸ Seu Claude is what it says" }),
+        line(5, { reply_to: 4 }),
+      ],
+      people: { at: AT + 9, countsAt: 5 },
+    });
+    const { ctx } = fakeContext({ reader: true });
+    expect(idsOf(await live(ctx, room))).toEqual(["5", "4"]);
+  });
+
+  test("a room deco.chat no longer shows the reader gives the notice; another refusal, its words", async () => {
+    const room = nextRoom();
+    let error = { code: -32001, message: "not a member of this room" };
+    fakeRoom({
+      override: (seen) =>
+        seen.url.endsWith("/api/rpc")
+          ? Response.json({ jsonrpc: "2.0", id: 1, error })
+          : undefined,
+    });
+    const { ctx, store } = fakeContext({ reader: true });
+    expect(await read(ctx, room)).toEqual({ notice: READER_NOT_IN_ROOM });
+    expect(store.secrets.get("reader")).toBe("access-1");
+    error = { code: -32603, message: "internal error" };
+    await expect(read(ctx, room)).rejects.toThrow(
+      "deco.chat refused the read (internal error).",
+    );
+  });
+
+  test("reads the main conversation alone, a page at a time", async () => {
     const room = nextRoom();
     const seen = fakeRoom({ page: page([5, 6, 7], true) });
     const { ctx } = fakeContext({ reader: true });
-    const got = await read(ctx, room, { limit: 500, before: "8" });
-    if (!got || !("messages" in got)) throw new Error("no live page");
-    expect(got.messages.map((m) => m.id)).toEqual(["7", "6", "5"]);
+    const got = await live(ctx, room, {
+      limit: 500,
+      before: "8",
+      threadId: "thread:main",
+    });
+    expect(idsOf(got)).toEqual(["7", "6", "5"]);
     expect(got.nextBefore).toBe("5");
     const messages = seen.find((s) => s.url.includes("/messages"));
     expect(messages?.url).toBe(
@@ -951,16 +1087,18 @@ describe("the reader", () => {
     expect(messages?.auth).toBe("Bearer access-1");
   });
 
-  test("a thread is read by its id; a cursor that isn't one is refused", async () => {
+  test("a thread is read by its id, the main conversation too; a cursor that isn't one is refused", async () => {
     const room = nextRoom();
     const seen = fakeRoom({ page: page([1], false) });
     const { ctx } = fakeContext({ reader: true });
     const got = await read(ctx, room, { threadId: "thread:a1b2c3d4" });
     expect(got).toMatchObject({ nextBefore: null });
-    const messages = seen.find((s) => s.url.includes("/messages"));
-    expect(new URL(messages?.url ?? "").searchParams.get("thread")).toBe(
-      "a1b2c3d4",
-    );
+    await read(ctx, room, { threadId: "thread:main" });
+    expect(
+      seen
+        .filter((s) => s.url.includes("/messages"))
+        .map((s) => new URL(s.url).searchParams.get("thread")),
+    ).toEqual(["a1b2c3d4", "main"]);
     await expect(
       read(ctx, room, { before: "eyJ0cyI6IjIwMjYifQ" }),
     ).rejects.toThrow("isn't a cursor");
@@ -977,13 +1115,13 @@ describe("the reader", () => {
       },
     });
     const { ctx } = fakeContext({ reader: true });
-    const first = await read(ctx, room);
-    if (!first || !("messages" in first)) throw new Error("no live page");
+    const thread = { threadId: "thread:a1b2c3d4" };
+    const first = await live(ctx, room, thread);
     expect(first.messages.map((m) => [m.author_name, m.author_id])).toEqual([
       ["Ana", "u123"],
       ["Ana", "u123"],
     ]);
-    await read(ctx, room);
+    await read(ctx, room, thread);
     expect(pathsOf(seen)).toEqual([
       `/api/books/${room}/bots`,
       `/api/books/${room}/messages`,

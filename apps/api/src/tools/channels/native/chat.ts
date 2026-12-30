@@ -75,8 +75,8 @@ import {
   botRoomAllMatch,
   botThread,
   type DecoChatMessage,
-  type DecoChatPage,
   type DecoChatPeople,
+  type DecoChatRoom,
   decoSignedAt,
   exchangeCode,
   MAX_MEMBER_DOMAINS,
@@ -86,9 +86,10 @@ import {
   ReaderRefused,
   randomToken,
   readBotIds,
+  readLines,
   readMemberEmails,
   readMessages,
-  readPeople,
+  readSnapshot,
   readTitle,
   registerClient,
   signedEventId,
@@ -906,22 +907,122 @@ async function botSeated(
   return seated;
 }
 
-/** The room's members' names, kept 5 minutes. */
-const peopleKept = roomCache<DecoChatPeople>(5 * 60_000);
+/** The rooms' members and threads, kept 5 minutes. */
+const snapshots = roomCache<DecoChatRoom>(5 * 60_000);
 
-/** The room's members' names, for the lines' authors: best effort. */
-async function peopleOf(
+async function snapshotOf(
   target: ChannelTarget,
   room: string,
   token: string,
-): Promise<DecoChatPeople> {
+  fresh = false,
+): Promise<DecoChatRoom> {
   const key = roomKey(target, room);
-  const kept = peopleKept.get(key);
+  const kept = fresh ? undefined : snapshots.get(key);
   if (kept) return kept;
-  const people = await readPeople(token, room).catch(() => null);
-  if (!people) return NO_PEOPLE;
-  peopleKept.set(key, people);
-  return people;
+  const snapshot = await readSnapshot(token, room);
+  snapshots.set(key, snapshot);
+  return snapshot;
+}
+
+interface RoomPage {
+  /** Newest first. */
+  lines: DecoChatMessage[];
+  /** The next page has the lines before this id; null when there is none. */
+  older: number | null;
+  people: DecoChatPeople;
+}
+
+async function threadPage(
+  target: ChannelTarget,
+  room: string,
+  token: string,
+  query: { thread: string; before?: number; limit: number },
+): Promise<RoomPage> {
+  const page = await readMessages(token, room, query);
+  const lines = [...page.messages].sort((a, b) => b.id - a.id);
+  const unnamed = lines.some((m) => !m.agent_name?.trim());
+  return {
+    lines,
+    older: page.more ? (lines.at(-1)?.id ?? null) : null,
+    // Best effort: a line without its author's name still shows.
+    people: unnamed
+      ? await snapshotOf(target, room, token).catch(() => NO_PEOPLE)
+      : NO_PEOPLE,
+  };
+}
+
+/**
+ * How far past a known line to look for newer ones: each of the next 60 ids,
+ * then further and further apart, up to some 88,000 on. The snapshot's newest
+ * line can be old: it leaves out finished threads' and is kept 5 minutes.
+ */
+const AHEAD = Array.from({ length: MAX_PAGE }, (_, i) =>
+  i < 60 ? i + 1 : Math.round(60 * 1.2 ** (i - 59)),
+);
+
+/** The room's newest line, starting from a known one: a few reads. */
+async function newestLine(
+  token: string,
+  room: string,
+  from: number,
+): Promise<number> {
+  const ids = AHEAD.map((step) => from + step);
+  const later = await readLines(token, room, ids);
+  const newest = Math.max(from, ...later.map((m) => m.id));
+  return newest === from ? from : newestLine(token, room, newest);
+}
+
+/**
+ * A page of the whole room: its main conversation and every thread. deco.chat
+ * numbers a room's lines in the order they are said, whatever their thread,
+ * so the page is read by id: it costs the same however many threads there are.
+ */
+async function wholePage(
+  target: ChannelTarget,
+  room: string,
+  token: string,
+  {
+    before = Number.POSITIVE_INFINITY,
+    limit,
+  }: { before?: number; limit: number },
+): Promise<RoomPage> {
+  let snapshot = await snapshotOf(target, room, token);
+  if (before > snapshot.newest) {
+    // Kept with the snapshot, so the older pages don't look for it again.
+    snapshot.newest = await newestLine(token, room, snapshot.newest);
+  }
+  const end = Math.min(before, snapshot.newest + 1);
+  const start = Math.max(1, end - MAX_PAGE);
+  const ids = Array.from({ length: end - start }, (_, i) => start + i);
+  const found = ids.length > 0 ? await readLines(token, room, ids) : [];
+  // A thread the snapshot doesn't have was deleted, or opened after it.
+  const { at, threads } = snapshot;
+  if (found.some((m) => m.ts >= at && !threads.has(m.thread))) {
+    snapshot = await snapshotOf(target, room, token, true);
+  }
+  const shown = found
+    .filter((m) => snapshot.threads.has(m.thread))
+    .sort((a, b) => b.id - a.id);
+  const lines = shown.slice(0, limit);
+  const older = shown.length > limit ? (lines.at(-1)?.id ?? start) : start;
+  return { lines, older: older > 1 ? older : null, people: snapshot };
+}
+
+/**
+ * How a line starts when the reader's own coding agent asks them for a
+ * permission or an answer. In deco.chat only the reader sees it, and nothing
+ * else in the line says so.
+ */
+const PRIVATE_ASK = /^(?:⏸|❓) Seu Claude/;
+
+/** `lines` without what the reader's agent asked them, and their answers. */
+function withoutAsks(lines: DecoChatMessage[]): DecoChatMessage[] {
+  const asks = new Set(
+    lines
+      .filter((m) => m.kind === "agent" && PRIVATE_ASK.test(m.text))
+      .map((m) => m.id),
+  );
+  return lines.filter((m) => !asks.has(m.id) && !asks.has(m.reply_to ?? 0));
 }
 
 /** Why a room is read from storage only, when the bot isn't in it. */
@@ -933,12 +1034,12 @@ export const READER_NOT_IN_ROOM =
   "deco.chat refused to show this room to the channel's reader: they aren't a member of it. Only the lines sent to the bot are shown. Add the reader (the person who connected it with `connect_reader`) to the room in deco.chat, or connect a reader who is in it.";
 
 /**
- * A page of the room, newest first, as the reader sees it: `main` without
- * `threadId`, else the thread it names (`thread:<id>`). Only a room the
- * channel's bot is installed in is read, so a conversation row alone never
- * opens another of the reader's rooms. Null with no bot or no reader, or
- * one deco.chat no longer takes; a notice when the reader or the bot isn't
- * in the room. Either way Studio reads what it stored instead.
+ * A page of the room, newest first, as the reader sees it: the whole room,
+ * or the thread `threadId` names (`thread:<id>`). Only a room the channel's
+ * bot is installed in is read, so a conversation row alone never opens
+ * another of the reader's rooms. Null with no bot or no reader, or one
+ * deco.chat no longer takes; a notice when the reader or the bot isn't in
+ * the room. Either way Studio reads what it stored instead.
  */
 async function readRoom({
   ctx,
@@ -954,26 +1055,20 @@ async function readRoom({
     throw new Error("`before` isn't a cursor of this deco.chat conversation.");
   }
   const query = {
-    thread,
     limit: Math.min(limit, MAX_PAGE),
     ...(before !== undefined ? { before: Number(before) } : {}),
   };
   const bot = await botOf(ctx, target);
   if (!bot) return null;
-  let read: { page: DecoChatPage; people: DecoChatPeople } | "no-bot" | null;
+  let read: RoomPage | "no-bot" | null;
   try {
     read = await asReader(ctx, target, async (token) => {
       if (!(await botSeated(target, conversationId, token, bot.id))) {
         return "no-bot" as const;
       }
-      const page = await readMessages(token, conversationId, query);
-      const unnamed = page.messages.some((m) => !m.agent_name?.trim());
-      return {
-        page,
-        people: unnamed
-          ? await peopleOf(target, conversationId, token)
-          : NO_PEOPLE,
-      };
+      return threadId === undefined
+        ? wholePage(target, conversationId, token, query)
+        : threadPage(target, conversationId, token, { ...query, thread });
     });
   } catch (error) {
     if (!(error instanceof ReaderNotInRoom)) throw error;
@@ -987,14 +1082,12 @@ async function readRoom({
   }
   if (!read) return null;
   if (read === "no-bot") return { notice: BOT_NOT_IN_ROOM };
-  const { page, people } = read;
-  const lines = [...page.messages].sort((a, b) => b.id - a.id);
-  const oldest = lines.at(-1);
+  const { lines, older, people } = read;
   return {
-    messages: lines.flatMap(
+    messages: withoutAsks(lines).flatMap(
       (m) => messageOf(target, conversationId, m, people) ?? [],
     ),
-    nextBefore: page.more && oldest ? String(oldest.id) : null,
+    nextBefore: older === null ? null : String(older),
   };
 }
 
