@@ -390,7 +390,7 @@ async function tidyStep(connectionId: string, files: BatchFiles) {
   const connection = await channels.connectionById(connectionId);
   if (!connection) return;
   await tidyChannelFiles(
-    { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+    { db, channels, orgFs: channelOrgFs(db, connection.organizationId) },
     connectionId,
     files,
   );
@@ -582,8 +582,9 @@ let stopping = false;
  * The process is shutting down (`markShuttingDown`). `DBOS.shutdown()` waits
  * for every running workflow (dbos-sdk 4.21.6: `DBOSExecutor.destroy` →
  * `awaitRunningWorkflows`) and a `DBOS.sleep` doesn't wake for it, so a run
- * retrying would hold shutdown for up to an hour. Instead, at its next wait,
- * it leaves (`leaveIfStopping`).
+ * retrying would hold shutdown for up to an hour, and a turn that waits for
+ * files for up to a minute. Instead, at its next wait, it leaves
+ * (`leaveIfStopping`).
  */
 export function stopChannelEventRetries(stop = true): void {
   stopping = stop;
@@ -600,7 +601,8 @@ function leaveIfStopping(): void {
     throw new DBOSError.DBOSWorkflowCancelledError(DBOS.workflowID ?? "");
 }
 
-async function pause(ms: number): Promise<void> {
+/** A durable wait that leaves the run when the process shuts down. */
+export async function pause(ms: number): Promise<void> {
   leaveIfStopping();
   await DBOS.sleep(ms);
   leaveIfStopping();

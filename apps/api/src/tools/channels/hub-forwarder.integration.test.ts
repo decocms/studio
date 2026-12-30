@@ -67,6 +67,7 @@ describe("hub forwarder", () => {
     opts: {
       limit?: number;
       files?: ForwarderFiles;
+      removeCopies?: (dirs: string[]) => Promise<void>;
       maxRemovals?: number;
     } = {},
   ) => forwardConnection(channels, source, await syncOf(id), opts);
@@ -920,7 +921,19 @@ describe("hub forwarder", () => {
         deleted: true,
       });
       await message("gone-group", "m2", 5, { text: null, withheld: true });
-      expect(await forward(id, { files: home() })).toEqual({ forwarded: 2 });
+      const copies: string[] = [];
+      expect(
+        await forward(id, {
+          files: home(),
+          removeCopies: async (dirs) => {
+            copies.push(...dirs);
+          },
+        }),
+      ).toEqual({ forwarded: 2 });
+      expect(copies.sort()).toEqual([
+        dirOf("gone-group", "m1"),
+        dirOf("gone-group", "m2"),
+      ]);
 
       expect(await there(dirOf("gone-group", "m1"))).toBe(false);
       expect(await there(gone)).toBe(false);

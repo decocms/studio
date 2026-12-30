@@ -32,6 +32,10 @@
  * Each turn is claimed against the hourly caps of the segment, the
  * automation and the organization (`claimTurn`); a turn over a cap is
  * dropped.
+ *
+ * A message comes before its files (`channel-files.ts`): while one of the
+ * next turn's is on its way the turn takes nothing, so what is said
+ * meanwhile goes in it too.
  */
 
 import { DBOS, Debouncer, SchedulerMode } from "@dbos-inc/dbos-sdk";
@@ -73,6 +77,13 @@ import { DEFAULT_WINDOW_SIZE } from "@/harnesses/lib/decopilot/prompt-constants"
 import { DEX_SYSTEM_KEY } from "./builtin";
 import { buildStreamRequest } from "./build-stream-request";
 import {
+  FILE_LOOK_MS,
+  FILE_WAIT_MS,
+  filesOnTheWay,
+  MAX_FILE_LOOKS,
+  turnFiles,
+} from "./channel-files";
+import {
   channelMessageConfig,
   channelMessageDispatch,
   messageTrigger,
@@ -112,9 +123,14 @@ export interface ChannelSegmentTurnRuntime {
     | "claimTurn"
     | "pendingSegments"
     | "conversationEventTriggers"
+    | "nextTurn"
   >;
-  /** Where the sweep finds messages never offered. */
-  channels: Pick<ChannelsStorage, "unofferedMessages">;
+  /** Where the sweep finds messages never offered, and a turn the files it
+   *  waits for. */
+  channels: Pick<
+    ChannelsStorage,
+    "unofferedMessages" | "messagesWithFiles" | "repliedTo"
+  >;
   automations: Pick<
     AutomationsStorage,
     | "findById"
@@ -427,12 +443,24 @@ export async function deliverTurn(
   const instruction = firstTurn
     ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
     : [];
+  const shown = await turnMessages(rt, automation, config, messages);
   const parts = segmentTurnParts({
     instruction,
     connectionId: segment.connectionId,
     conversationId: segment.conversationId,
     segmentKey: segment.segmentKey,
-    messages: await turnMessages(rt, automation, config, messages),
+    messages: shown,
+    // After the caps, so a turn they refuse copies nothing.
+    files: await turnFiles(
+      ctx,
+      {
+        organizationId: automation.organization_id,
+        connectionId: segment.connectionId,
+        conversationId: segment.conversationId,
+        from,
+      },
+      shown,
+    ),
     finalTextAnswers: dexDm,
   });
   const message: {
@@ -548,13 +576,29 @@ async function oldPumpLive(segmentId: string): Promise<boolean> {
   );
 }
 
+/** What a take answers, taking nothing, while files are on their way. */
+const FILES_ON_THE_WAY = "files_on_the_way";
+
 /** Take the segment's next turn, past what its trigger no longer takes as
  *  news (`max_age_s` since it was placed, plus `STALE_GRACE_MS`): a turn the
- *  sweep debounces days late doesn't answer it. */
-async function takeStep(segmentId: string): Promise<TakenTurn | null> {
+ *  sweep debounces days late doesn't answer it. `mayWait`: not while a file
+ *  of its messages is on its way. */
+async function takeStep(
+  segmentId: string,
+  mayWait: boolean,
+): Promise<TakenTurn | typeof FILES_ON_THE_WAY | null> {
   const rt = runtime;
   if (!rt) return null;
   const segment = await rt.segments.turnSegment(segmentId);
+  let limit = TURN_MESSAGES;
+  if (segment && mayWait) {
+    const next = await rt.segments.nextTurn(segmentId, limit, FILE_WAIT_MS);
+    if (await filesOnTheWay(rt.channels, segment, next.recent)) {
+      return FILES_ON_THE_WAY;
+    }
+    // One that arrived since is left to a turn that looks for its files.
+    limit = next.size;
+  }
   const trigger = segment?.triggerId
     ? await rt.automations.findTriggerById(segment.triggerId)
     : null;
@@ -565,7 +609,7 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
     )?.max_age_s ?? DEFAULT_MAX_AGE_S;
   return rt.segments.take(
     segmentId,
-    TURN_MESSAGES,
+    limit,
     new Date(Date.now() - maxAgeS * 1000 - STALE_GRACE_MS),
   );
 }
@@ -574,11 +618,11 @@ async function takeStep(segmentId: string): Promise<TakenTurn | null> {
  * How long past its trigger's `max_age_s` a placed message is still taken.
  * `max_age_s` is judged when the message arrives (`offerIngestedMessages`);
  * a turn takes it later: after the debounce (`max_wait_ms`, at most 2
- * minutes), a wait for a previous version's pump (at most 5), or, when its
- * debounce was lost, the sweep that finds it (every 5 minutes; a stopped
- * take once it is `STALE_MS` old). Without this a trigger whose `max_age_s`
- * is under its debounce would drop every turn, and the sweep would drop
- * what it exists to deliver.
+ * minutes), a wait for a previous version's pump (at most 5), one for its
+ * files (at most 1), or, when its debounce was lost, the sweep that finds it
+ * (every 5 minutes; a stopped take once it is `STALE_MS` old). Without this a
+ * trigger whose `max_age_s` is under its debounce would drop every turn, and
+ * the sweep would drop what it exists to deliver.
  */
 const STALE_GRACE_MS = 30 * 60_000;
 
@@ -595,11 +639,22 @@ async function channelSegmentTurnWorkflowFn(
   ) {
     await DBOS.sleep(OLD_PUMP.waitMs);
   }
+  let looks = 0;
   for (let turn = 0; turn < MAX_TURNS_PER_RUN; turn++) {
-    const taken: TakenTurn | null = await DBOS.runStep(
-      () => takeStep(input.segmentId),
-      { name: "takeSegmentTurn", retriesAllowed: true, maxAttempts: 3 },
-    );
+    const take = () =>
+      DBOS.runStep(() => takeStep(input.segmentId, looks < MAX_FILE_LOOKS), {
+        name: "takeSegmentTurn",
+        retriesAllowed: true,
+        maxAttempts: 3,
+      });
+    let taken = await take();
+    while (taken === FILES_ON_THE_WAY) {
+      looks++;
+      // Not a static import: that module imports this one.
+      const { pause } = await import("./channel-event-workflow");
+      await pause(FILE_LOOK_MS);
+      taken = await take();
+    }
     let outcome: TurnOutcome;
     if (!taken) {
       outcome = await DBOS.runStep(() => segmentGone(input), {
