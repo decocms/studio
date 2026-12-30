@@ -34,6 +34,7 @@ import {
   CLAUDE_OPUS,
   CLAUDE_SONNET,
   claudeDefaultEffort,
+  PREVIOUS_CLAUDE_OPUS,
 } from "@decocms/shared/sdk/lib/claude-lineup";
 
 /**
@@ -94,7 +95,12 @@ export function copilotModelId(modelId: string): string | null {
   // Copilot's ids carry no release date; left on, it reads as the version.
   const id = modelId.replace(/^anthropic\//, "").replace(/-\d{8}$/, "");
   if (!id.startsWith("claude-")) return null;
-  return id.replace(/-(\d+)-(\d+)$/, "-$1.$2");
+  const copilotId = id.replace(/-(\d+)-(\d+)$/, "-$1.$2");
+  // GitHub keeps Opus 5.6 off on Copilot Business and Enterprise until an admin
+  // turns it on, and a model that is off fails the run with a 400.
+  return copilotId === CLAUDE_OPUS.copilot
+    ? PREVIOUS_CLAUDE_OPUS.copilot
+    : copilotId;
 }
 
 /**

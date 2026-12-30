@@ -319,13 +319,13 @@ describe("resolveDefaultChatTier", () => {
       providerKeys: [anthropicKey],
       models: {
         k1: [
-          { modelId: "claude-sonnet-5-5", title: "Claude Sonnet 5.5" },
-          { modelId: "claude-opus-5-5", title: "Claude Opus 5.5" },
+          { modelId: "claude-sonnet-5-6", title: "Claude Sonnet 5.6" },
+          { modelId: "claude-opus-5-6", title: "Claude Opus 5.6" },
         ],
       },
     });
-    expect((await resolveDefaultChatTier(ctx)).modelId).toBe("claude-opus-5-5");
-    expect((await resolveTier(ctx, "smart")).modelId).toBe("claude-sonnet-5-5");
+    expect((await resolveDefaultChatTier(ctx)).modelId).toBe("claude-opus-5-6");
+    expect((await resolveTier(ctx, "smart")).modelId).toBe("claude-sonnet-5-6");
   });
 
   it("falls back to Smart for an org with no Thinking model", async () => {

@@ -26,8 +26,12 @@ function claudeModelIds(
   };
 }
 
-export const CLAUDE_OPUS = claudeModelIds("opus", 5, 5);
-export const CLAUDE_SONNET = claudeModelIds("sonnet", 5, 5);
+export const CLAUDE_OPUS = claudeModelIds("opus", 5, 6);
+export const CLAUDE_SONNET = claudeModelIds("sonnet", 5, 6);
+
+/** The versions before those, for a catalog or a plan that lacks the current. */
+export const PREVIOUS_CLAUDE_OPUS = claudeModelIds("opus", 5, 5);
+export const PREVIOUS_CLAUDE_SONNET = claudeModelIds("sonnet", 5, 5);
 
 const CLAUDE_FAMILY_EFFORT = { opus: "medium", sonnet: "high" } as const;
 const OTHER_MODEL_EFFORT = "medium";

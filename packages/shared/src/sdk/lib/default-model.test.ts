@@ -88,7 +88,36 @@ describe("current Claude lineup in the chat tiers", () => {
     return { smart: chat.smart?.modelId, thinking: chat.thinking?.modelId };
   }
 
-  it("puts Sonnet 5.5 on Smart and Opus 5.5 on Thinking", () => {
+  it("puts Sonnet 5.6 on Smart and Opus 5.6 on Thinking", () => {
+    expect(
+      tiers("anthropic", [
+        "claude-sonnet-5",
+        "claude-opus-4-8",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+      ]),
+    ).toEqual({ smart: "claude-sonnet-5-6", thinking: "claude-opus-5-6" });
+
+    for (const providerId of ["openrouter", "deco"] as const) {
+      expect(
+        tiers(providerId, [
+          "anthropic/claude-sonnet-5",
+          "anthropic/claude-opus-4.8",
+          "anthropic/claude-opus-5.5",
+          "anthropic/claude-sonnet-5.5",
+          "anthropic/claude-opus-5.6",
+          "anthropic/claude-sonnet-5.6",
+        ]),
+      ).toEqual({
+        smart: "anthropic/claude-sonnet-5.6",
+        thinking: "anthropic/claude-opus-5.6",
+      });
+    }
+  });
+
+  it("takes the 5.5 models from a catalog without the 5.6 ones", () => {
     expect(
       tiers("anthropic", [
         "claude-sonnet-5",
@@ -113,26 +142,26 @@ describe("current Claude lineup in the chat tiers", () => {
     }
   });
 
-  it("keeps Smart off Opus when the catalog has no Sonnet 5.5", () => {
+  it("keeps Smart off Opus when the catalog has no current Sonnet", () => {
     expect(
       tiers("anthropic", [
         "claude-sonnet-5",
         "claude-opus-4-8",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
       ]),
-    ).toEqual({ smart: "claude-sonnet-5", thinking: "claude-opus-5-5" });
+    ).toEqual({ smart: "claude-sonnet-5", thinking: "claude-opus-5-6" });
   });
 
   it("matches dated ids of the current lineup", () => {
     expect(
       tiers("anthropic", [
         "claude-sonnet-4-6",
-        "claude-sonnet-5-5-20261001",
-        "claude-opus-5-5-20261001",
+        "claude-sonnet-5-6-20261201",
+        "claude-opus-5-6-20261201",
       ]),
     ).toEqual({
-      smart: "claude-sonnet-5-5-20261001",
-      thinking: "claude-opus-5-5-20261001",
+      smart: "claude-sonnet-5-6-20261201",
+      thinking: "claude-opus-5-6-20261201",
     });
   });
 });
