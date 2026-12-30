@@ -459,7 +459,8 @@ interface TaskEditorProps {
     priority: TaskBoardItemPriority;
     type: TaskBoardItemType;
     assigneeId: string | null;
-    repo: string | null;
+    /** Absent: the project's own. */
+    repo?: string | null;
     virtualMcpId: string | null;
     dueDate: string | null;
     tagIds: string[];

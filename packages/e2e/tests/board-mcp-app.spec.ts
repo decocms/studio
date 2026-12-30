@@ -192,7 +192,9 @@ test.describe("the task board in an MCP host", () => {
     const create = async (title: string) => {
       await app.getByRole("button", { name: "New task", exact: true }).click();
       // The address's first project.
-      await expect(dialog.getByRole("button", { name: "Blog" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Blog" })).toBeVisible(
+        soon,
+      );
       await dialog.getByPlaceholder("Task title...").fill(title);
       await dialog.getByRole("button", { name: "Create task" }).click();
     };

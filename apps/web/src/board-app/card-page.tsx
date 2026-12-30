@@ -5,7 +5,6 @@
  * descriptions, and the page saves the form it was opened with.
  */
 import { type ComponentProps, useState } from "react";
-import { NO_TASKS, useProjectIndex } from "@/hooks/use-project-index";
 import { useTaskBoardEvents } from "@/hooks/use-task-board-events";
 import { PanelLoading } from "@/layouts/main-panel-boundary";
 import type { TaskBoardItem } from "@/layouts/task-board/config";
@@ -14,7 +13,6 @@ import {
   TaskBoardItemDialog as WebNewCard,
 } from "@/layouts/task-board/task-dialog";
 import { taskSharePath } from "@/layouts/task-board/task-route";
-import { entryForFilter, stampFor } from "@/lib/project-index";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
@@ -36,32 +34,32 @@ export * from "@/layouts/task-board/task-dialog";
  * as it asks for the card, so a card that wasn't created opens here again.
  */
 export function TaskBoardItemDialog(props: ComponentProps<typeof WebNewCard>) {
-  const index = useProjectIndex(NO_TASKS);
   const unsaved = useUnsavedCard();
   // Not over a card the person is writing.
   const draft = props.open ? undefined : unsaved;
   const drop = () => draft && dropUnsavedCard(draft.id);
   const { projects } = boardSession();
   const chosen = draft?.card ?? props.defaultProject;
-  const { repo, virtualMcpId } =
-    projects?.[0] && !chosen?.virtualMcpId && !chosen?.repo
-      ? stampFor(entryForFilter(projects[0].id, index) ?? null)
-      : { repo: null, virtualMcpId: null, ...chosen };
+  const repo = chosen?.repo ?? null;
+  const first = repo ? null : (projects?.[0]?.id ?? null);
+  const project = { repo, virtualMcpId: chosen?.virtualMcpId ?? first };
   return (
     <WebNewCard
       {...props}
       key={draft?.id}
       open={props.open || draft !== undefined}
-      defaultProject={{ repo, virtualMcpId }}
+      defaultProject={project}
       projectRequired={projects !== null}
-      draft={draft && { ...draft.card, repo, virtualMcpId }}
+      draft={draft && { ...draft.card, ...project }}
       onClose={() => {
         drop();
         props.onClose();
       }}
       onSubmit={(input) => {
         drop();
-        props.onSubmit({ ...draft?.card, ...input });
+        // Without a repository of its own, the card takes its project's.
+        const card = { ...draft?.card, ...input };
+        props.onSubmit({ ...card, repo: card.repo ?? undefined });
       }}
     />
   );
