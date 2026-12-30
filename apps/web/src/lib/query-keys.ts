@@ -775,6 +775,10 @@ export const KEYS = {
   // A deco.chat connection's setup (`setup_status`): under its connection's key.
   channelsChatSetup: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId, "chat-setup"] as const,
+  // The deco.chat rooms its bot can be put in (`list_rooms`). Not under the
+  // org's channels: the sign-in it is read with ends when one is picked.
+  channelsChatRooms: (orgId: string, connectionId: string) =>
+    ["channels-chat-rooms", orgId, connectionId] as const,
   // A Jira connection's boards (its `board:` conversations), for backfills.
   channelsJiraBoards: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,

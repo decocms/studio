@@ -88,52 +88,45 @@ export const channels = {
   "channels.jira.webhook.step5":
     "Save. Studio takes only deliveries signed with this secret.",
   "channels.chat.formDescription":
-    "Studio receives what is sent to a deco.chat bot and reads its rooms. Next you get the webhook URL to install the bot with.",
+    "Studio puts a bot in a deco.chat room. What people send it can start your automations, and the room can be read here. Next you sign in to deco.chat and pick the room.",
+  "channels.chat.name": "Bot's name",
+  "channels.chat.nameHint": "What people call it in the room.",
   "channels.chat.setupTitle": "deco.chat bot",
   "channels.chat.setupDescription":
-    "This channel is one bot. Each room it is installed in becomes a conversation here.",
-  "channels.chat.botLabel": "Bot",
-  "channels.chat.botSaved": "Saved · {id}",
-  "channels.chat.botNotSaved": "Not saved yet",
-  "channels.chat.readerLabel": "Reader",
-  "channels.chat.readerOn": "Connected",
-  "channels.chat.readerOff": "Not connected",
-  "channels.chat.webhookUrl": "Webhook URL",
-  "channels.chat.step1":
-    "In deco.chat, add a bot to a room and paste the webhook URL above.",
-  "channels.chat.step2":
-    "deco.chat shows the bot's id, token and signing secret once. Paste them below.",
-  "channels.chat.step3":
-    "Mention the bot in the room: the room shows up here with that line.",
-  "channels.chat.replaceTitle": "Replace the bot's credentials",
-  "channels.chat.replaceDescription":
-    "When deco.chat gives the bot a new token or signing secret, save them here.",
-  "channels.chat.botId": "Bot id",
-  "channels.chat.botToken": "Bot token",
-  "channels.chat.signingSecret": "Signing secret",
-  "channels.chat.secretHint":
-    "Stored encrypted and never shown again. The secret has at least 32 characters.",
-  "channels.chat.saveBot": "Save bot",
-  "channels.chat.replaceBot": "Replace",
-  "channels.chat.saving": "Saving…",
-  "channels.chat.botSavedToast": "Bot saved",
-  "channels.chat.readerTitle": "Reader",
-  "channels.chat.readerDescription":
-    "Studio reads each room live, as the reader sees it in deco.chat. Without a reader, a room shows only the lines sent to the bot.",
-  "channels.chat.readerConnectedBy": "Connected by {name} {time}",
-  "channels.chat.readerConnectedByName": "Connected by {name}",
-  "channels.chat.readerConnectedAt": "Connected {time}",
-  "channels.chat.readerNone": "No reader connected",
-  "channels.chat.readerLinkHint":
-    "Sign in to deco.chat as the person whose rooms Studio reads. The link works for 10 minutes.",
-  "channels.chat.readerOpenLink": "Open the sign-in link",
-  "channels.chat.connectReader": "Connect reader",
-  "channels.chat.reconnectReader": "Connect another reader",
-  "channels.chat.disconnectReader": "Disconnect reader",
-  "channels.chat.disconnectTitle": "Disconnect the reader?",
+    "This channel is one bot. Each room it is in becomes a conversation here.",
+  "channels.chat.signInDescription":
+    "Sign in to deco.chat and pick the room: Studio puts the bot there, and keeps your login to read the bot's rooms.",
+  "channels.chat.signIn": "Sign in to deco.chat",
+  "channels.chat.addRoom": "Add to another room",
+  "channels.chat.signInRefused":
+    "You didn't allow Studio in deco.chat: sign in again and allow it.",
+  "channels.chat.signInFailed":
+    "deco.chat didn't finish the sign-in: try again in a few minutes.",
+  "channels.chat.pickTitle": "Pick a room for {name}",
+  "channels.chat.searchRooms": "Search your rooms",
+  "channels.chat.pickHint": "Direct messages and private rooms aren't listed.",
+  "channels.chat.alreadyHere":
+    "The bot is already here. Pick it to connect it again.",
+  "channels.chat.noRoomMatches": "No room matches “{query}”",
+  "channels.chat.noRoomToPick":
+    "You aren't in any deco.chat room that can have a bot: create one there, or ask to be added to one, and check again.",
+  "channels.chat.checkAgain": "Check again",
+  "channels.chat.added": "@{bot} is in {room}",
+  "channels.chat.rooms": "Rooms",
+  "channels.chat.noRooms": "The bot isn't in any room now",
+  "channels.chat.unnamedRoom": "Unnamed room",
+  "channels.chat.connectedBy": "Connected by",
+  "channels.chat.readWith": "Read with",
+  "channels.chat.loginOf": "{name}'s deco.chat login",
+  "channels.chat.someLogin": "A person's deco.chat login",
+  "channels.chat.noLogin":
+    "Studio shows only the lines sent to the bot. To read its rooms whole, add it to one of them again.",
+  "channels.chat.disconnect": "Disconnect",
+  "channels.chat.disconnectTitle": "Disconnect this login?",
   "channels.chat.disconnectDescription":
-    "Studio forgets the reader's deco.chat login. Rooms show only the lines sent to the bot until someone connects again.",
-  "channels.chat.readerDisconnected": "Reader disconnected",
+    "Studio ends this login in deco.chat and shows only the lines sent to the bot, until someone adds the bot to a room again.",
+  "channels.chat.disconnected": "Login disconnected",
+  "channels.chat.saving": "Saving…",
   "channels.chat.repliesTitle": "Replies",
   "channels.chat.repliesDescription":
     "The agent of an automation that listens to this channel answers the lines sent to the bot. Both settings stay off until you turn them on.",
@@ -152,14 +145,14 @@ export const channels = {
   "channels.chat.allowlistModeAuthor": "Whoever wrote the line",
   "channels.chat.allowlistModeAuthorDescription":
     "The bot answers a line when its author is at one of these domains, whoever else is in the room.",
-  "channels.chat.allowlistRoomNoReader":
-    "With more than 10 domains, Studio checks the room with the reader's login. Connect a reader first: without one, the bot answers no one.",
+  "channels.chat.allowlistRoomNoLogin":
+    "With more than 10 domains, Studio checks the room with a person's deco.chat login, and this channel has none: the bot answers no one until someone adds it to a room again.",
   "channels.chat.allowlistRoomHint":
-    "Studio asks deco.chat with the bot's token (up to 10 domains), or with the reader's login when deco.chat can't say. When neither can tell, the bot doesn't answer and says why in the room, at most once a minute.",
+    "Studio asks deco.chat who is in the room. When it can't tell, the bot doesn't answer and says why in the room, at most once a minute.",
   "channels.chat.allowlistHint":
-    "Studio checks each author with the reader's deco.chat login, so the reader must be in the room. When it can't check, the bot doesn't answer.",
-  "channels.chat.allowlistNoReader":
-    "Connect a reader first: Studio checks each author with the reader's login. Without one, the bot answers no one.",
+    "Studio checks each author with the login it reads the rooms with, so that person must be in the room. When it can't check, the bot doesn't answer.",
+  "channels.chat.allowlistNoLogin":
+    "Studio checks each author with a person's deco.chat login, and this channel has none: the bot answers no one until someone adds it to a room again.",
   "channels.chat.saveSettings": "Save settings",
   "channels.chat.settingsSaved": "Settings saved",
   "channels.token.title": "{name} is connected",

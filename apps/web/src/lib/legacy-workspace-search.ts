@@ -79,6 +79,8 @@ export const librarySearchShape = {
   /** Channels: the open connection, and the conversation inside it. */
   connection: z.string().optional(),
   conversation: z.string().optional(),
+  /** Why a deco.chat sign-in, back on its channel's page, gave no login. */
+  sign_in: z.enum(["refused", "failed"]).optional().catch(undefined),
 };
 
 /** Exact payload accepted by the retired `/agents/{-$panel}` route. */

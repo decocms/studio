@@ -183,14 +183,11 @@ describe("connectInput", () => {
     ).toEqual({ source: "slack", external_id: "T01", name: undefined });
   });
 
-  test("a deco.chat bot sends only its name", () => {
+  test("a deco.chat bot sends only its name, which it needs", () => {
     expect(
       connectInput("chat", { ...fields, externalId: "ignored", name: " Bot " }),
     ).toEqual({ source: "chat", name: "Bot" });
-    expect(connectInput("chat", { ...fields, name: "" })).toEqual({
-      source: "chat",
-      name: undefined,
-    });
+    expect(connectInput("chat", { ...fields, name: " " })).toBeNull();
   });
 });
 

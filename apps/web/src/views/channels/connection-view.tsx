@@ -48,7 +48,11 @@ import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
 import { ChatPanel } from "./chat-panel.tsx";
-import { type Connection, studioAddress } from "./connection-dialogs.tsx";
+import {
+  type Connection,
+  connectionMeta,
+  studioAddress,
+} from "./connection-dialogs.tsx";
 import {
   ActiveFilters,
   BulkBar,
@@ -465,9 +469,7 @@ function Overview({
             {channelConnectionLabel(connection)}
           </h2>
           <p className="truncate text-sm text-muted-foreground">
-            {connection.virtual
-              ? channelName(connection.source)
-              : `${channelName(connection.source)} · ${connection.external_id}`}
+            {connectionMeta(connection)}
           </p>
         </div>
       </header>
@@ -531,15 +533,16 @@ function Overview({
             t("channels.neverEvent")
           )}
         </Fact>
-        {!connection.virtual && connection.source !== "jira" && (
-          <Fact label={t("channels.fact.sync")}>
-            {data?.sync.source_cursor_at
-              ? t("channels.sync.upTo", {
-                  time: ago(data.sync.source_cursor_at),
-                })
-              : t("channels.sync.none")}
-          </Fact>
-        )}
+        {!connection.virtual &&
+          connection.credential === "connection-token" && (
+            <Fact label={t("channels.fact.sync")}>
+              {data?.sync.source_cursor_at
+                ? t("channels.sync.upTo", {
+                    time: ago(data.sync.source_cursor_at),
+                  })
+                : t("channels.sync.none")}
+            </Fact>
+          )}
         <Fact label={t("channels.fact.created")}>
           {new Date(connection.created_at).toLocaleDateString(language, {
             dateStyle: "medium",
