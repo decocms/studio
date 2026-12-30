@@ -29,6 +29,7 @@ import {
   RunDetachedError,
   RunSupersededError,
   SandboxUnreachableError,
+  streamSilence,
 } from "./sandbox-dispatch-client";
 import { runAccessFor } from "./run-access";
 import {
@@ -1280,50 +1281,6 @@ describe("dispatchWithContinuation", () => {
     expect(attempts).toBe(3);
   });
 
-  // A VM without network: the continuation's ensure never comes back, and the
-  // chat used to wait on it with nothing on screen.
-  test("a sandbox that does not come back fails the run in time and stops its run", async () => {
-    let attempts = 0;
-    let unreachable = 0;
-    let cancelled = 0;
-    let gaveUp: AbortSignal | undefined;
-    const run = dispatchWithContinuation({
-      runId: "run_1",
-      resume: null,
-      aborted: () => false,
-      maxUnreachableMs: 50,
-      onUnreachable: () => unreachable++,
-      cancelRun: async () => {
-        cancelled++;
-      },
-      dispatchOnce: (_resume, _revalidate, _recover, _reattach, signal) => {
-        attempts++;
-        if (attempts === 1) {
-          return dispatch(
-            [chunk("start")],
-            new SandboxUnreachableError("no output from the sandbox for 90s"),
-          )();
-        }
-        gaveUp = signal;
-        // An ensure that takes far longer than the run may wait.
-        return (async function* () {
-          await new Promise((resolve) => setTimeout(resolve, 2_000));
-          yield* dispatch(
-            [],
-            new Error("sandbox daemon did not answer /health within 120s"),
-          )();
-        })();
-      },
-    });
-    await expect(collect(run)).rejects.toThrow(
-      "[SANDBOX_UNREACHABLE] the sandbox has not answered for 0 min, so it may have lost its network access — no output from the sandbox for 90s",
-    );
-    expect(attempts).toBe(2);
-    expect(unreachable).toBe(1);
-    expect(cancelled).toBe(1);
-    expect(gaveUp?.aborted).toBe(true);
-  });
-
   // A displaced attempt must NOT continue: continuing re-dispatches the same
   // runId, which takes the run back off the successor that displaced us — the
   // two attempts would trade it back and forth until maxAttempts.
@@ -2175,5 +2132,178 @@ describe("sandboxContextInstruction", () => {
         sandboxContextInstruction({ warmPoolAdopted: false, ...args }),
       ).toBe(sandboxStateInstruction(false, args.workspace));
     }
+  });
+});
+
+describe("a sandbox that goes silent, by the keepalive its daemon advertises", () => {
+  test("2s keepalives: silent after 6s, and the run gives up 10s after the last byte", () => {
+    const headers = new Headers({ "x-sandbox-keepalive-ms": "2000" });
+    expect(streamSilence(headers)).toEqual({
+      silenceMs: 6_000,
+      giveUpAfterMs: 10_000,
+    });
+  });
+
+  test("a daemon that advertises nothing, or nonsense, keeps the 90s and the continuation", () => {
+    for (const value of [null, "", "abc", "0", "-2000", "1.5"]) {
+      const headers = new Headers();
+      if (value !== null) headers.set("x-sandbox-keepalive-ms", value);
+      expect(streamSilence(headers)).toEqual({ silenceMs: 90_000 });
+    }
+  });
+
+  /** A body that sends one keepalive, then nothing ever again. */
+  const stalled = () =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("\n"));
+      },
+    });
+
+  test("a stalled stream from a fast daemon is called silent, with when to give up", async () => {
+    const startedAt = Date.now();
+    let error: unknown;
+    try {
+      for await (const _ of ndjsonLines(stalled(), undefined, {
+        silenceMs: 30,
+        giveUpAfterMs: 50,
+      }))
+        void _;
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(SandboxUnreachableError);
+    const lost = error as SandboxUnreachableError;
+    expect(lost.giveUpBy).toBeGreaterThanOrEqual(startedAt + 50);
+    expect(lost.giveUpBy).toBeLessThan(startedAt + 1_000);
+  });
+
+  test("an old daemon's stalled stream is not called silent on the short timeout", async () => {
+    let close = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("\n"));
+        close = () => controller.close();
+      },
+    });
+    const reading = (async () => {
+      for await (const _ of ndjsonLines(
+        body,
+        undefined,
+        streamSilence(new Headers()),
+      ))
+        void _;
+      return "ended";
+    })().catch(() => "failed");
+    const outcome = await Promise.race([
+      reading,
+      new Promise((resolve) => setTimeout(() => resolve("waiting"), 200)),
+    ]);
+    expect(outcome).toBe("waiting");
+    close();
+    expect(await reading).toBe("ended");
+  });
+
+  const silentFast = (giveUpBy: number) =>
+    new SandboxUnreachableError(
+      "no output from the sandbox for 6s (3 keepalives missed)",
+      undefined,
+      { silentSince: giveUpBy - 10_000, giveUpBy },
+    );
+
+  test("a sandbox that lost its network fails the run by the deadline, with no restart or replacement", async () => {
+    const startedAt = Date.now();
+    const giveUpBy = startedAt + 100;
+    let attempts = 0;
+    let cancelled = 0;
+    let gaveUp: AbortSignal | undefined;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      releaseLostStream: async () => true,
+      cancelRun: async () => {
+        cancelled++;
+      },
+      dispatchOnce: (_resume, _revalidate, _recover, _reattach, attempt) => {
+        attempts++;
+        if (attempts === 1) {
+          return dispatch([chunk("start")], silentFast(giveUpBy))();
+        }
+        gaveUp = attempt.signal;
+        // The re-attach never gets a byte back.
+        return (async function* () {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          yield* dispatch([], new Error("not reached in time"))();
+        })();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow(
+      "[SANDBOX_UNREACHABLE] the sandbox stopped answering, so it may have lost its network access — no output from the sandbox for 6s (3 keepalives missed)",
+    );
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(attempts).toBe(2);
+    expect(cancelled).toBe(1);
+    expect(gaveUp?.aborted).toBe(true);
+  });
+
+  test("a daemon that does not answer the detach fails the run without a second dispatch", async () => {
+    let attempts = 0;
+    let cancelled = 0;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      releaseLostStream: () => new Promise(() => {}),
+      cancelRun: async () => {
+        cancelled++;
+      },
+      dispatchOnce: () => {
+        attempts++;
+        return dispatch([chunk("start")], silentFast(Date.now() + 50))();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow(
+      "may have lost its network access",
+    );
+    expect(attempts).toBe(1);
+    expect(cancelled).toBe(1);
+  });
+
+  // A stream that stalled in the proxy path while the run kept going.
+  test("a re-attach that hears from the daemon in time carries on with the run", async () => {
+    let attempts = 0;
+    const chunks = await collect(
+      dispatchWithContinuation({
+        runId: "run_1",
+        resume: null,
+        aborted: () => false,
+        releaseLostStream: async () => true,
+        dispatchOnce: (_resume, _revalidate, _recover, reattach, attempt) => {
+          attempts++;
+          if (attempts === 1) {
+            return dispatch(
+              [chunk("start"), chunk("text-delta")],
+              silentFast(Date.now() + 100),
+            )();
+          }
+          expect(reattach).toBe(true);
+          return (async function* () {
+            attempt.onRead();
+            // Quiet past the deadline: the keepalive already proved it alive.
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            yield chunk("text-delta");
+            yield chunk("finish");
+          })();
+        },
+      }),
+    );
+    expect(attempts).toBe(2);
+    expect(chunks.map((c) => c.type)).toEqual([
+      "start",
+      "text-delta",
+      "text-delta",
+      "finish",
+    ]);
   });
 });

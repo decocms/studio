@@ -209,15 +209,44 @@ const MAX_TOTAL_REATTACHES = 10;
 const DAEMON_SILENCE_TIMEOUT_MS = 90_000;
 
 /**
- * How long a run keeps trying to get its sandbox back, counted from when Studio
- * saw it go, before the turn fails. The re-attaches and continuations each have
- * their own limits, but one ensure of an unreachable Freestyle VM (pause, start,
- * reboot, then replace, each with its own timeout) can take many minutes by
- * itself, with nothing on screen. When the VMs lost their network, runs sat like
- * that for up to 14 minutes. Ten matches the daemon's `detachGrace`: past it, a
- * run the daemon saw its client leave is cancelled there anyway.
+ * Response header in which the daemon names its keepalive interval, in ms. A
+ * daemon that sends it is held to a few missed keepalives instead of
+ * `DAEMON_SILENCE_TIMEOUT_MS`, so a sandbox that lost its network fails its run
+ * in seconds rather than after the long ensure chain. Older daemons do not send
+ * it and keep the 90s and the continuation. Go half: `keepaliveHeader` in
+ * daemon-go/internal/dispatch.
  */
-const MAX_UNREACHABLE_MS = 10 * 60_000;
+const KEEPALIVE_HEADER = "x-sandbox-keepalive-ms";
+
+/** Keepalives in a row a stream may miss before it counts as silent. */
+const MISSED_KEEPALIVES = 3;
+
+/**
+ * After an advertised-keepalive stream goes silent, the time for ONE re-attach
+ * to show the sandbox is alive: the detach, the re-dispatch and its first byte.
+ * A stream that stalled in the proxy path comes back within it. Past it the run
+ * fails: 2s keepalives give 6s of silence plus this, 10s from the last byte.
+ */
+const QUICK_REATTACH_MS = 4_000;
+
+/**
+ * How long a stream may go without a byte, and for a daemon that advertised
+ * its keepalive, how long after the last byte the run gives up.
+ */
+export function streamSilence(headers: Headers): {
+  silenceMs: number;
+  giveUpAfterMs?: number;
+} {
+  const keepaliveMs = Number(headers.get(KEEPALIVE_HEADER) ?? NaN);
+  if (!Number.isInteger(keepaliveMs) || keepaliveMs <= 0) {
+    return { silenceMs: DAEMON_SILENCE_TIMEOUT_MS };
+  }
+  const silenceMs = Math.min(
+    keepaliveMs * MISSED_KEEPALIVES,
+    DAEMON_SILENCE_TIMEOUT_MS,
+  );
+  return { silenceMs, giveUpAfterMs: silenceMs + QUICK_REATTACH_MS };
+}
 
 /**
  * Ceiling on one buffered-but-unterminated NDJSON line, in UTF-16 code units
@@ -247,6 +276,12 @@ export class SandboxUnreachableError extends Error {
   readonly silentSince?: number;
 
   /**
+   * Set when the silent stream's daemon advertised its keepalive: when the run
+   * gives up on the sandbox, epoch ms. One quick re-attach may happen before.
+   */
+  readonly giveUpBy?: number;
+
+  /**
    * The daemon had the run and its stream to Studio stopped delivering (silence,
    * a broken socket, a body cut short). The run may still be going in the pod,
    * so a re-attach is worth trying before a continuation.
@@ -256,7 +291,11 @@ export class SandboxUnreachableError extends Error {
   constructor(
     reason: string,
     infra?: string,
-    opts: { silentSince?: number; streamLost?: boolean } = {},
+    opts: {
+      silentSince?: number;
+      streamLost?: boolean;
+      giveUpBy?: number;
+    } = {},
   ) {
     // Prefixed in the CONSTRUCTOR, so the marker `isTransientRunFailure` reads
     // downstream cannot be forgotten by a new throw site. See
@@ -267,13 +306,11 @@ export class SandboxUnreachableError extends Error {
     this.name = "SandboxUnreachableError";
     this.reason = reason;
     this.silentSince = opts.silentSince;
+    this.giveUpBy = opts.giveUpBy;
     this.streamLost =
       opts.streamLost === true || opts.silentSince !== undefined;
   }
 }
-
-/** The sandbox was still not back when `MAX_UNREACHABLE_MS` ran out. */
-class SandboxDeadlineError extends SandboxUnreachableError {}
 
 /**
  * A newer dispatch of this run took the sandbox over, so THIS attempt is no
@@ -921,7 +958,7 @@ export class SandboxDispatchClient {
       revalidate: boolean,
       recover: EnsureOptions["recover"],
       reattach: boolean,
-      gaveUp: AbortSignal,
+      attempt: DispatchAttempt,
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
         recovered = undefined;
@@ -966,7 +1003,7 @@ export class SandboxDispatchClient {
           await pushSandboxEnv(provider, sandbox.sandboxHandle, runEnv);
         else await pushEnvIfChanged(provider, sandbox, runEnv);
         markTurn(runId, "env-pushed");
-        if (gaveUp.aborted) return;
+        if (attempt.signal.aborted) return;
         // Assembled HERE, not at enqueue: the prompt is written before a pod
         // exists, and which kind this run gets is decided by the claim above.
         const boundInput = {
@@ -1007,8 +1044,9 @@ export class SandboxDispatchClient {
                 input: resume ? { ...boundInput, resume } : boundInput,
                 runId,
                 signal: input.signal
-                  ? AbortSignal.any([input.signal, gaveUp])
-                  : gaveUp,
+                  ? AbortSignal.any([input.signal, attempt.signal])
+                  : attempt.signal,
+                onRead: attempt.onRead,
               }),
               harnessRunContextRejection,
             ),
@@ -1038,16 +1076,10 @@ export class SandboxDispatchClient {
           handle === null
             ? null
             : describeTermination(await provider.lastTermination(handle)),
-        onUnreachable: () =>
-          void publishRunStatusStage({
-            streamBuffer,
-            harnessId,
-            taskId: runId,
-            stage: "sandbox-unreachable",
-          }),
-        cancelRun: async () => {
-          if (lastHandle) await cancelDaemonRun(provider, lastHandle, runId);
-        },
+        cancelRun: () =>
+          lastHandle
+            ? cancelDaemonRun(provider, lastHandle, runId)
+            : Promise.resolve(),
       });
     } catch (err) {
       detached = err instanceof RunDetachedError;
@@ -1112,6 +1144,14 @@ export class SandboxDispatchClient {
  * have their own budget and spend none of the continuation's; only once they
  * fail does the loss count as an attempt without progress.
  */
+/** What `dispatchWithContinuation` hands each dispatch attempt. */
+interface DispatchAttempt {
+  /** Aborted once the run gave up on this attempt: it must not dispatch then. */
+  signal: AbortSignal;
+  /** Call on every byte from the daemon, keepalives included. */
+  onRead: () => void;
+}
+
 export async function* dispatchWithContinuation(args: {
   runId: string;
   /** Set when the CALLER already knows this run is a continuation. */
@@ -1124,8 +1164,7 @@ export async function* dispatchWithContinuation(args: {
     recover: EnsureOptions["recover"],
     /** Re-attach to the daemon's run on the sandbox that just lost the stream. */
     reattach: boolean,
-    /** Aborted once the run gave up on this attempt: it must not dispatch then. */
-    signal: AbortSignal,
+    attempt: DispatchAttempt,
   ) => AsyncIterable<UIMessageChunk>;
   /**
    * Ask the daemon behind the failed attempt to let go of the lost stream, so
@@ -1156,12 +1195,8 @@ export async function* dispatchWithContinuation(args: {
   maxAttempts?: number;
   /** Dispatches allowed in total, progress or not. */
   maxTotalAttempts?: number;
-  /** See `MAX_UNREACHABLE_MS`. */
-  maxUnreachableMs?: number;
-  /** The sandbox stopped answering and the run is waiting for it. Best-effort. */
-  onUnreachable?: () => void;
   /**
-   * Stop the run on the sandbox once the turn gives up on it, so a sandbox that
+   * Stop the run on the sandbox when the turn gives up on it, so a sandbox that
    * comes back does not keep working on a turn that already failed.
    */
   cancelRun?: () => Promise<void>;
@@ -1170,7 +1205,6 @@ export async function* dispatchWithContinuation(args: {
   const maxTotalAttempts = args.maxTotalAttempts ?? MAX_TOTAL_DISPATCH_ATTEMPTS;
   const maxReattaches = args.maxReattaches ?? MAX_REATTACHES;
   const maxTotalReattaches = args.maxTotalReattaches ?? MAX_TOTAL_REATTACHES;
-  const maxUnreachableMs = args.maxUnreachableMs ?? MAX_UNREACHABLE_MS;
   let resume = args.resume;
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
@@ -1180,26 +1214,27 @@ export async function* dispatchWithContinuation(args: {
   let reattachesInARow = 0;
   let reattaches = 0;
   let reattach = false;
-  /** Since when the sandbox has given us nothing, while it has not. */
-  let unreachableSince: number | null = null;
-  let lostReason = "";
+  /** While the quick re-attach runs: when the run gives up on the sandbox. */
+  let giveUpBy: number | null = null;
+  let silence = "";
 
   // `attempt` counts provisioning dispatches only; a re-attach is not one.
   for (let attempt = 1; ; ) {
     let progressed = false;
     const startedAt = Date.now();
     const giveUp = new AbortController();
+    const read = Promise.withResolvers<void>();
     const chunks = args.dispatchOnce(
       resume,
       !reattach && (attempt > 1 || args.resume !== null),
       reattach ? undefined : recover,
       reattach,
-      giveUp.signal,
+      { signal: giveUp.signal, onRead: () => read.resolve() },
     );
     try {
-      for await (const chunk of unreachableSince === null
+      for await (const chunk of giveUpBy === null
         ? chunks
-        : firstChunkBy(chunks, unreachableSince + maxUnreachableMs, giveUp)) {
+        : aliveBy(chunks, read.promise, giveUpBy, giveUp)) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
           if (forwardedStart) continue;
@@ -1210,23 +1245,41 @@ export async function* dispatchWithContinuation(args: {
       return;
     } catch (err) {
       if (args.aborted()) throw err;
-      if (progressed) reattachesInARow = 0;
-      if (err instanceof SandboxUnreachableError) {
-        if (progressed || unreachableSince === null) {
-          unreachableSince = Date.now();
-          args.onUnreachable?.();
+      if (progressed) {
+        reattachesInARow = 0;
+        giveUpBy = null;
+      }
+      // Silence from a daemon that advertised its keepalive: one quick
+      // re-attach, and no restart or replacement after it — the run fails.
+      if (
+        err instanceof SandboxUnreachableError &&
+        (giveUpBy !== null || err.giveUpBy !== undefined)
+      ) {
+        if (giveUpBy === null && err.giveUpBy !== undefined) {
+          silence = err.reason;
+          if (
+            args.releaseLostStream &&
+            (await within(err.giveUpBy - Date.now(), args.releaseLostStream()))
+          ) {
+            giveUpBy = err.giveUpBy;
+            console.warn(
+              "[sandbox-dispatch] stream silent but the daemon answers; re-attaching",
+              { runId: args.runId, attempt, reason: err.message },
+            );
+            if (forwardedStart) {
+              resume = { reason: resumeReason(err.message, null) };
+            }
+            reattach = true;
+            continue;
+          }
         }
-        if (!(err instanceof SandboxDeadlineError)) lostReason = err.reason;
-        if (
-          err instanceof SandboxDeadlineError ||
-          Date.now() - unreachableSince >= maxUnreachableMs
-        ) {
-          await args.cancelRun?.().catch(() => {});
-          throw new SandboxUnreachableError(
-            `the sandbox has not answered for ${Math.round(maxUnreachableMs / 60_000)} min, so it may have lost its network access`,
-            lostReason,
-          );
-        }
+        // Not awaited: an unreachable daemon would hold the failure for the
+        // DELETE's whole timeout. It never throws.
+        void args.cancelRun?.();
+        throw new SandboxUnreachableError(
+          "the sandbox stopped answering, so it may have lost its network access",
+          silence,
+        );
       }
       if (
         err instanceof SandboxUnreachableError &&
@@ -1316,23 +1369,39 @@ export async function* dispatchWithContinuation(args: {
   }
 }
 
+/** `call`'s answer, or false once `ms` pass first. */
+async function within(ms: number, call: Promise<boolean>): Promise<boolean> {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([
+      call.catch(() => false),
+      sleep(Math.max(0, ms), { signal: timer.signal }).then(() => false),
+    ]);
+  } finally {
+    timer.abort();
+  }
+}
+
 /**
- * `chunks`, unless `deadline` passes before the first one: then the attempt is
- * abandoned through `giveUp` and this throws `SandboxDeadlineError`. Its ensure
- * cannot be interrupted, so it may finish later; `giveUp` keeps it from
+ * `chunks`, unless `deadline` passes before the daemon sends a byte (`read`)
+ * or a chunk: then the attempt is abandoned through `giveUp` and this throws.
+ * Its ensure cannot be interrupted and may finish later; `giveUp` keeps it from
  * dispatching then.
  */
-async function* firstChunkBy(
+async function* aliveBy(
   chunks: AsyncIterable<UIMessageChunk>,
+  read: Promise<void>,
   deadline: number,
   giveUp: AbortController,
 ): AsyncIterable<UIMessageChunk> {
   const it = chunks[Symbol.asyncIterator]();
+  const next = it.next();
   const timer = new AbortController();
-  let first: IteratorResult<UIMessageChunk> | "expired";
+  let first: IteratorResult<UIMessageChunk> | "read" | "expired";
   try {
     first = await Promise.race([
-      it.next(),
+      next,
+      read.then(() => "read" as const),
       sleep(Math.max(0, deadline - Date.now()), {
         signal: timer.signal,
       }).then(() => "expired" as const),
@@ -1343,8 +1412,9 @@ async function* firstChunkBy(
   if (first === "expired") {
     giveUp.abort();
     void Promise.resolve(it.return?.()).catch(() => {});
-    throw new SandboxDeadlineError("the sandbox did not come back in time");
+    throw new SandboxUnreachableError("the sandbox did not answer in time");
   }
+  if (first === "read") first = await next;
   if (first.done) return;
   yield first.value;
   yield* { [Symbol.asyncIterator]: () => it };
@@ -1780,6 +1850,8 @@ export async function* dispatchToDaemon(args: {
   runId: string;
   input: HarnessStreamInput;
   signal?: AbortSignal;
+  /** Called on every byte the daemon sends, keepalives included. */
+  onRead?: () => void;
 }): AsyncIterable<UIMessageChunk> {
   // Another worker may have recovered this run already. Dispatching would take
   // it over from that healthy worker only to leave it right after.
@@ -1870,7 +1942,10 @@ export async function* dispatchToDaemon(args: {
   let frames = 0;
   let firstToken = false;
   try {
-    for await (const line of ndjsonLines(res.body, args.signal)) {
+    for await (const line of ndjsonLines(res.body, args.signal, {
+      ...streamSilence(res.headers),
+      onRead: args.onRead,
+    })) {
       const parsed = harnessRunResultSchema.safeParse(line);
       if (!parsed.success) {
         throw new Error(
@@ -2038,6 +2113,14 @@ function isFirstTokenChunk(chunk: unknown): chunk is { type: string } {
 export async function* ndjsonLines(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  {
+    silenceMs = DAEMON_SILENCE_TIMEOUT_MS,
+    giveUpAfterMs,
+    onRead,
+  }: ReturnType<typeof streamSilence> & {
+    /** Called on every byte read, keepalives included. */
+    onRead?: () => void;
+  } = { silenceMs: DAEMON_SILENCE_TIMEOUT_MS },
 ): AsyncIterable<unknown> {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -2070,7 +2153,7 @@ export async function* ndjsonLines(
         idle.abort();
         return r;
       });
-      const timeout = sleep(DAEMON_SILENCE_TIMEOUT_MS, { signal: idle.signal })
+      const timeout = sleep(silenceMs, { signal: idle.signal })
         .then(() => "silent" as const)
         .catch(() => "read-won" as const);
       const step = await Promise.race([next, timeout]).catch((err: unknown) => {
@@ -2092,15 +2175,23 @@ export async function* ndjsonLines(
       if (step === "silent") {
         if (signal?.aborted) return;
         throw new SandboxUnreachableError(
-          `no output from the sandbox for ${DAEMON_SILENCE_TIMEOUT_MS / 1000}s ` +
-            `(its keepalive is every 15s)`,
+          `no output from the sandbox for ${silenceMs / 1000}s ` +
+            (giveUpAfterMs === undefined
+              ? "(its keepalive is every 15s)"
+              : `(${MISSED_KEEPALIVES} keepalives missed)`),
           undefined,
-          { silentSince: lastRead },
+          {
+            silentSince: lastRead,
+            ...(giveUpAfterMs !== undefined && {
+              giveUpBy: lastRead + giveUpAfterMs,
+            }),
+          },
         );
       }
       // The read resolved first and aborted the timer; loop for the next one.
       if (step === "read-won") continue;
       if (step.done) break;
+      onRead?.();
       buffer += decoder.decode(step.value, { stream: true });
       yield* drain(true);
       if (buffer.length > MAX_NDJSON_LINE_CHARS) {

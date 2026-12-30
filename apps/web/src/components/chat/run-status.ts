@@ -15,9 +15,6 @@ export const RUN_STATUS_STAGE_ORDER = [
   // monotonic.
   "starting-sandbox",
   "choosing-next-steps",
-  // Mid-run too: the sandbox stopped answering and Studio is waiting for it.
-  // Above the sandbox boot, which a continuation re-announces while it waits.
-  "sandbox-unreachable",
   // Last on purpose: the harness retries a provider rejection only before the
   // turn produces content, so this always supersedes the stage it interrupts.
   "retrying-provider",
@@ -77,10 +74,6 @@ const RUN_STATUS_I18N_KEYS: Record<
   "choosing-next-steps": {
     label: "chat.runStatus.choosingNextStepsLabel",
     detail: "chat.runStatus.choosingNextStepsDetail",
-  },
-  "sandbox-unreachable": {
-    label: "chat.runStatus.sandboxUnreachableLabel",
-    detail: "chat.runStatus.sandboxUnreachableDetail",
   },
   "retrying-provider": {
     label: "chat.runStatus.retryingProviderLabel",

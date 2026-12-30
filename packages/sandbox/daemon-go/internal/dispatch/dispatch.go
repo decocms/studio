@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,8 +109,21 @@ const maxPendingBytes = 32 * 1024 * 1024
 // exists at its end, so a long tool call or a slow model puts zero bytes on the
 // wire for minutes; Studio's fetch then dies on the transport's idle timeout and
 // the run surfaces as a bare "operation timed out" with nothing in the log to
-// attribute it. Variable only so the test can shorten it.
-var dispatchHeartbeat = 15 * time.Second
+// attribute it.
+//
+// It is also how Studio tells a quiet run from a sandbox it cannot reach: the
+// interval goes out in `keepaliveHeader`, and Studio calls the stream lost after
+// a few missed keepalives, so a sandbox that lost its network fails its run in
+// seconds. Variable only so the test can shorten it.
+var dispatchHeartbeat = 2 * time.Second
+
+// Response header naming `dispatchHeartbeat` in milliseconds. A daemon without
+// it keepalives every 15s, and Studio keeps its long silence timeout for that.
+// TypeScript half: `KEEPALIVE_HEADER` in apps/api's sandbox-dispatch-client.ts.
+const keepaliveHeader = "X-Sandbox-Keepalive-Ms"
+
+// How often a quiet run logs that it is still waiting.
+const waitingLogEvery = 15 * time.Second
 
 type Deps struct {
 	DaemonToken func() string
@@ -815,7 +829,11 @@ func (reg *Registry) HandleDispatch(w http.ResponseWriter, r *http.Request, deps
 		return
 	}
 	if fresh {
+		// A takeover can wait for the displaced harness to exit, past
+		// several keepalives, and the headers are already out.
+		stopKeepalive := startKeepalive(entry.ctx, entry, runId)
 		awaitTakeover()
+		stopKeepalive()
 		go reg.runHarness(entry.ctx, deps, runId, entry, rebaseInput(input, deps.AppRoot))
 	}
 
@@ -867,8 +885,8 @@ func (reg *Registry) runHarness(
 
 	// The keepalive starts FIRST — before `BeforeRun`, not after it.
 	//
-	// Studio calls the pod gone after `DAEMON_SILENCE_TIMEOUT_MS` (90s) without
-	// a byte, and `BeforeRun` legitimately waits on org-fs for up to its own
+	// Studio calls the pod gone after a few keepalives without a byte, and
+	// `BeforeRun` legitimately waits on org-fs for up to its own
 	// ~90s budget plus a session copy. Preparing the workspace before writing
 	// anything spent that budget as silence on the wire, so a sandbox whose home
 	// volume was late lost its first turn to a "the pod died" verdict and had
@@ -1039,6 +1057,7 @@ func startKeepalive(
 		ticker := time.NewTicker(dispatchHeartbeat)
 		defer ticker.Stop()
 		startedAt := time.Now()
+		loggedAt := startedAt
 		for {
 			select {
 			case <-ctx.Done():
@@ -1050,8 +1069,11 @@ func startKeepalive(
 				// A quiet run is still a live run — see the frame callback's
 				// note on the idle reaper.
 				activity.Bump()
-				slog.Info("dispatch waiting", "harness", entry.harness, "run_id", runId,
-					"elapsed_s", int(time.Since(startedAt).Seconds()))
+				if time.Since(loggedAt) >= waitingLogEvery {
+					loggedAt = time.Now()
+					slog.Info("dispatch waiting", "harness", entry.harness, "run_id", runId,
+						"elapsed_s", int(time.Since(startedAt).Seconds()))
+				}
 			}
 		}
 	}()
@@ -1066,6 +1088,7 @@ func writeResultHeaders(w http.ResponseWriter) {
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set(keepaliveHeader, strconv.FormatInt(dispatchHeartbeat.Milliseconds(), 10))
 	w.WriteHeader(200)
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()

@@ -50,6 +50,16 @@ func TestKeepaliveWritesWhitespaceWhileQuiet(t *testing.T) {
 	}
 }
 
+// Studio derives its silence timeout from this header; without it, it waits
+// as long as it does for a daemon that keepalives every 15s.
+func TestResultHeadersAdvertiseTheKeepalive(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeResultHeaders(rec)
+	if got := rec.Header().Get("X-Sandbox-Keepalive-Ms"); got != "2000" {
+		t.Fatalf("keepalive header = %q, want 2000", got)
+	}
+}
+
 // Once the consumer is gone, further writes must be swallowed — never a panic.
 func TestBodyWriterSwallowsWritesAfterAFailure(t *testing.T) {
 	body := newBodyWriter(&failingWriter{})
