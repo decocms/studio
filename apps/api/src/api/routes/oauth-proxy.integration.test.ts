@@ -334,9 +334,10 @@ describe("MCP OAuth Proxy E2E", () => {
       // No session or key: the proxy mounts accept anonymous callers.
       expect((await register({})).status).toBe(401);
 
-      // The mocked API key belongs to a user who is not a member yet.
+      // The mocked API key belongs to a user who is not a member yet, so it
+      // opens nothing.
       const apiKey = { Authorization: "Bearer test-api-key" };
-      expect((await register(apiKey)).status).toBe(403);
+      expect((await register(apiKey)).status).toBe(401);
 
       const now = new Date().toISOString();
       await sql`

@@ -59,9 +59,6 @@ import {
   openShareKey,
   originFiles,
   resolveVirtual,
-  SHARE_KEY_FEED_TOOL,
-  SHARE_KEY_SEND_TOOL,
-  SHARE_KEY_TOOLS,
   type ShareScope,
   shareKeyMetadata,
   type VirtualOrigin,
@@ -73,6 +70,11 @@ import {
   eventReadSource,
 } from "./virtual";
 import { keepSentGrantMessage } from "./sent-grant-message";
+import {
+  SHARE_KEY_FEED_TOOL,
+  SHARE_KEY_SEND_TOOL,
+  SHARE_KEY_TOOLS,
+} from "./share-key-tools";
 import { Cron } from "croner";
 import { normalizeMessages } from "../automations/normalize-messages";
 import { followUpInstruction } from "./follow-up-instruction";

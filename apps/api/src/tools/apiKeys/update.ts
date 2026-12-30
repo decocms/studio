@@ -5,6 +5,7 @@
  * Only allows updating keys that belong to the current organization.
  */
 
+import { callerKeyMetadata } from "../../auth/org-held-keys";
 import { defineTool } from "../../core/define-tool";
 import { getUserId, requireAuth } from "../../core/studio-context";
 import { ApiKeyUpdateInputSchema, ApiKeyUpdateOutputSchema } from "./schema";
@@ -71,19 +72,14 @@ export const API_KEY_UPDATE = defineTool({
     }
 
     // Update the API key via Better Auth
-    // Preserve the organization in metadata to prevent org change, and a
-    // channels share key's scope: dropping it would widen the key to the
-    // whole org (see CHANNELS_SHARE_KEY_CREATE).
-    const stored = targetKey.metadata as Record<string, unknown> | undefined;
+    // Preserve the organization in metadata to prevent org change, and what
+    // marks the key as the organization's.
     const result = await ctx.boundAuth.apiKey.update({
       keyId: input.keyId,
       name: input.name,
       permissions: input.permissions,
       metadata: {
-        ...input.metadata,
-        ...(stored?.channelsScope !== undefined
-          ? { channelsScope: stored.channelsScope }
-          : {}),
+        ...callerKeyMetadata(input.metadata, targetKey.metadata),
         organization: ctx.organization, // Preserve org context
         // What binds a run's key to its run is set when the key is minted (see
         // `mcpKeyMetadata`): always the stored value, also when there is none.

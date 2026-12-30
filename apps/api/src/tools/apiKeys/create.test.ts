@@ -65,3 +65,18 @@ describe("API_KEY_CREATE expiry", () => {
     expect(calls).toEqual([{ expiresIn: 7 * DAY }]);
   });
 });
+
+it("refuses to mark a caller's key as the organization's", async () => {
+  const { ctx, calls } = contextRecordingCreate();
+  await expect(
+    API_KEY_CREATE.handler(
+      {
+        name: "k",
+        permissions: { self: ["CHANNELS_MESSAGE_LIST"] },
+        metadata: { channelsScope: { labelValueIds: ["chlv_x"] } },
+      },
+      ctx,
+    ),
+  ).rejects.toThrow("Only Studio");
+  expect(calls).toEqual([]);
+});

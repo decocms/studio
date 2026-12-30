@@ -17,6 +17,7 @@ import { getSettings } from "../settings";
 import { auth } from "./index";
 import { enqueueInstallStudioPack } from "./install-studio-pack-workflow";
 import { mintGatewayJwt } from "./jwt";
+import { ORG_CONNECTION_KEY_PURPOSE } from "./org-held-keys";
 
 interface MCPCreationSpec {
   data: ConnectionCreateData;
@@ -91,7 +92,7 @@ export async function reissueSelfConnection(
       rateLimitEnabled: false,
       metadata: {
         organization: { id: organizationId },
-        purpose: "default-org-connections",
+        purpose: ORG_CONNECTION_KEY_PURPOSE,
       },
     },
   });
@@ -135,7 +136,7 @@ export async function seedOrgDb(organizationId: string, createdBy: string) {
               rateLimitEnabled: false,
               metadata: {
                 organization: { id: organizationId },
-                purpose: "default-org-connections",
+                purpose: ORG_CONNECTION_KEY_PURPOSE,
               },
             },
           });

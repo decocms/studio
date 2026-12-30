@@ -57,9 +57,9 @@ import {
   eventReadSource,
   eventShares,
   forgetOpenedShareKeys,
-  SHARE_KEY_TOOLS,
   shareKeyMetadata,
 } from "../tools/channels/virtual";
+import { SHARE_KEY_TOOLS } from "../tools/channels/share-key-tools";
 import { defaultKeyHasher } from "@better-auth/api-key";
 import { ensureDexAutomation } from "./builtin";
 import { filesOnTheWay, messageFiles } from "./channel-files";
