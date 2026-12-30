@@ -40,6 +40,7 @@ type IdPrefixes =
   | "chlr"
   | "chs"
   | "chfu"
+  | "chcw"
   | "cred"
   | "prq";
 

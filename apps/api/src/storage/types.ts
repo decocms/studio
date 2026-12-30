@@ -2242,6 +2242,19 @@ export interface ChannelFollowUpTable {
   created_at: ColumnType<Date, Date | string | undefined, never>;
 }
 
+/** A connect link sent from a segment, kept until it expires — see migration 339. */
+export interface ChannelConnectWaitTable {
+  id: string;
+  organization_id: string;
+  segment_id: string;
+  kind: "connection" | "wordpress" | "repository";
+  /** Set only for a `connection`. */
+  connection_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  resumed_at: ColumnType<Date | null, never, Date | string | null>;
+}
+
 /** One fire claimed per (trigger, event) — see migration 241. */
 export interface AutomationTriggerFireTable {
   trigger_id: string;
@@ -3563,6 +3576,7 @@ export interface Database {
   channel_handovers: ChannelHandoverTable;
   channel_segment_turns: ChannelSegmentTurnTable;
   channel_follow_ups: ChannelFollowUpTable;
+  channel_connect_waits: ChannelConnectWaitTable;
 
   // Trigger callback tokens (for external MCP → Studio callbacks)
   trigger_callback_tokens: TriggerCallbackTokenTable;

@@ -13,6 +13,7 @@ import {
   type ChannelProvider,
   providerOf,
   runProviderCall,
+  setConnectWaitsResumer,
   workerProvider,
 } from "./provider";
 import { ChannelRefusal } from "./refusal";
@@ -69,6 +70,36 @@ describe("announceConnected", () => {
   afterEach(() => {
     delete jiraProvider.onConnected;
     delete chatProvider.onConnected;
+    setConnectWaitsResumer(null);
+  });
+
+  test("tells the sources only when no conversation in Studio waited, or the lookup failed", async () => {
+    const heard: string[] = [];
+    chatProvider.onConnected = async (_org, connectionId) => {
+      heard.push(connectionId);
+    };
+    const asked: unknown[] = [];
+    setConnectWaitsResumer(async (connected) => {
+      asked.push(connected);
+      if (connected.connectionId === "conn_down") throw new Error("down");
+      return connected.connectionId === "conn_waited";
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await announceConnected("org_1", "conn_waited", "repository", "host/a/b");
+      await announceConnected("org_1", "conn_unknown");
+      await announceConnected("org_1", "conn_down");
+      expect(asked[0]).toEqual({
+        organizationId: "org_1",
+        connectionId: "conn_waited",
+        app: "repository",
+        name: "host/a/b",
+      });
+      expect(heard).toEqual(["conn_unknown", "conn_down"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("a source that fails, at once or later, is logged and never rejects; the others still hear", async () => {

@@ -23,6 +23,9 @@
  * and debouncing) and cancels debouncers and turns that outlived any
  * process that could run them.
  *
+ * A notice to a segment's thread (`deliverNotice`) goes the way a turn does,
+ * on the same queue.
+ *
  * The run acts as the automation's creator, who must still read the
  * conversation. Its harness is chosen as for any automation run
  * (`dbos-workflow.ts`): the thread is created on claude-code when chats run
@@ -56,7 +59,7 @@ import type {
   UndeliveredMessage,
 } from "@/storage/channel-segments";
 import type { ChannelsStorage, InsertedMessage } from "@/storage/channels";
-import type { Automation } from "@/storage/types";
+import type { Automation, AutomationTrigger, Thread } from "@/storage/types";
 import {
   currentDmInstructions,
   dexLibraryFiles,
@@ -110,6 +113,7 @@ export interface ChannelSegmentTurnRuntime {
     | "finishTake"
     | "bindThread"
     | "claimTurn"
+    | "resumed"
     | "pendingSegments"
     | "conversationEventTriggers"
   >;
@@ -284,18 +288,22 @@ async function segmentGone(input: SegmentTurnInput): Promise<TurnOutcome> {
   return { skipped: "segment_gone" };
 }
 
-/** Deliver the messages the turn took (`take`) as one turn. A refusal
- *  drops them; only a failure to retry throws. */
-export async function deliverTurn(
-  input: SegmentTurnInput,
-  taken: TurnRange,
-): Promise<TurnOutcome> {
-  const rt = runtime;
-  if (!rt) return { skipped: "not_wired" };
-  const segment = await rt.segments.turnSegment(input.segmentId);
-  if (!segment) return segmentGone(input);
-  const through = taken.through;
+/** Who runs a segment's turns, and where they read its conversation. */
+interface SegmentRun {
+  segment: TurnSegment;
+  automation: Automation;
+  trigger: AutomationTrigger;
+  config: ChannelMessageTriggerConfig;
+  ctx: StudioContext;
+  from: ReadSource;
+}
 
+/** The segment's run as it is now, or why it has none: its automation is
+ *  off, or its creator no longer reads the conversation. */
+async function segmentRun(
+  rt: ChannelSegmentTurnRuntime,
+  segment: TurnSegment,
+): Promise<SegmentRun | { skipped: string }> {
   const automation = await rt.automations.findById(
     segment.automationId,
     segment.organizationId,
@@ -314,8 +322,6 @@ export async function deliverTurn(
     !trigger ||
     !config
   ) {
-    // Nobody to run it: what was said is dropped, not kept for later.
-    turnDropped(rt, segment, through.id);
     return { skipped: "automation_off" };
   }
   const ctx = await rt.studioContextFactory(
@@ -323,10 +329,29 @@ export async function deliverTurn(
     automation.created_by,
   );
   const from = ctx ? await readSource(ctx, segment) : null;
-  if (!ctx || !from) {
+  if (!ctx || !from) return { skipped: "channel_unreadable" };
+  return { segment, automation, trigger, config, ctx, from };
+}
+
+/** Deliver the messages the turn took (`take`) as one turn. A refusal
+ *  drops them; only a failure to retry throws. */
+export async function deliverTurn(
+  input: SegmentTurnInput,
+  taken: TurnRange,
+): Promise<TurnOutcome> {
+  const rt = runtime;
+  if (!rt) return { skipped: "not_wired" };
+  const segment = await rt.segments.turnSegment(input.segmentId);
+  if (!segment) return segmentGone(input);
+  const through = taken.through;
+
+  const run = await segmentRun(rt, segment);
+  if ("skipped" in run) {
+    // Nobody to run it: what was said is dropped, not kept for later.
     turnDropped(rt, segment, through.id);
-    return { skipped: "channel_unreadable" };
+    return run;
   }
+  const { automation, trigger, config, ctx, from } = run;
   const messages = await rt.segments.undelivered(
     segment.id,
     TURN_MESSAGES,
@@ -371,11 +396,77 @@ export async function deliverTurn(
     );
     if (!thread) throw new Error(`segment ${segment.id} has no thread`);
   }
+  await deliverToSegment(rt, run, thread, messageId, async (told) =>
+    segmentTurnParts({
+      // It opens the thread's first turn.
+      instruction: firstTurn ? told.instruction : [],
+      connectionId: segment.connectionId,
+      conversationId: segment.conversationId,
+      segmentKey: segment.segmentKey,
+      messages: await turnMessages(rt, automation, config, messages),
+      finalTextAnswers: told.dexDm,
+    }),
+  );
+  return { delivered: messages.length, threadId: thread.id };
+}
+
+/**
+ * Deliver a text of Studio's to a segment's thread as a turn of its own, by
+ * a turn's rules: its automation is on, its creator still reads the
+ * conversation, and the hourly caps. `id` names it, so a retried delivery
+ * collapses onto the one already queued. The answer to what the run then
+ * says continues the segment. Nothing is delivered when the thread was
+ * deleted.
+ */
+export async function deliverNotice(
+  segmentId: string,
+  id: string,
+  text: (ctx: StudioContext) => Promise<string>,
+): Promise<TurnOutcome> {
+  const rt = runtime;
+  if (!rt) return { skipped: "not_wired" };
+  const segment = await rt.segments.turnSegment(segmentId);
+  if (!segment) return { skipped: "segment_gone" };
+  const run = await segmentRun(rt, segment);
+  if ("skipped" in run) return run;
+  const thread = segment.threadId
+    ? await run.ctx.storage.threads.get(segment.threadId)
+    : null;
+  if (!thread) return { skipped: "thread_gone" };
+  const messageId = turnMessageId(segment.segmentKey, id);
+  const turn = await rt.segments.claimTurn({
+    turnId: messageId,
+    segmentId: segment.id,
+    automationId: run.automation.id,
+    organizationId: run.automation.organization_id,
+  });
+  if (!turn.claimed) return { skipped: turn.why };
+  const said = await text(run.ctx);
+  await deliverToSegment(rt, run, thread, messageId, async () => [
+    { type: "text", text: said },
+  ]);
+  await rt.segments.resumed(segment.id);
+  return { delivered: 1, threadId: thread.id };
+}
+
+/** Deliver one message to a segment's thread, with the automation's model
+ *  and prompt. `partsOf` builds its parts, given the automation's own
+ *  instruction and whether this is Dex's DM automation. */
+async function deliverToSegment(
+  rt: ChannelSegmentTurnRuntime,
+  { segment, automation, trigger, config, ctx }: SegmentRun,
+  thread: Thread,
+  messageId: string,
+  partsOf: (told: {
+    dexDm: boolean;
+    instruction: ContextMessagePart[];
+  }) => Promise<ContextMessagePart[]>,
+): Promise<void> {
   const threadId = thread.id;
   const harnessId =
     thread.harness_id === "claude-code" ? "claude-code" : "decopilot";
 
-  // Dex's DM automation: Studio sends the turn's final text (`dm-answer.ts`).
+  // Dex's DM automation, which speaks only through tools (`dm-answer.ts`).
   const dexDm = isDexDmTrigger(
     automation.created_by,
     config,
@@ -385,7 +476,7 @@ export async function deliverTurn(
   const { abortSignal: _local, ...base } = buildStreamRequest(
     // A founder's chat on Dex's built-in is told the chat's instructions in
     // place of the built-in's prompt, which is every channel's.
-    dexDm && builtin === DEX_SYSTEM_KEY
+    dexDm && automation.system_key === DEX_SYSTEM_KEY
       ? {
           ...automation,
           messages: dmInstructions(
@@ -400,8 +491,7 @@ export async function deliverTurn(
     undefined,
     harnessId,
   );
-  // The automation's system prompt on every turn; its instruction opens the
-  // thread's first turn.
+  // The automation's system prompt, on every turn.
   const system = base.messages
     .filter((m) => m.role === "system")
     .map((m, i) => ({
@@ -424,16 +514,11 @@ export async function deliverTurn(
           }
         : {}),
     }));
-  const instruction = firstTurn
-    ? textParts(base.messages.find((m) => m.role !== "system")?.parts ?? [])
-    : [];
-  const parts = segmentTurnParts({
-    instruction,
-    connectionId: segment.connectionId,
-    conversationId: segment.conversationId,
-    segmentKey: segment.segmentKey,
-    messages: await turnMessages(rt, automation, config, messages),
-    finalTextAnswers: dexDm,
+  const parts = await partsOf({
+    dexDm,
+    instruction: textParts(
+      base.messages.find((m) => m.role !== "system")?.parts ?? [],
+    ),
   });
   const message: {
     id: string;
@@ -504,7 +589,6 @@ export async function deliverTurn(
   await rt.automations
     .updateTriggerLastRunAt(trigger.id, new Date().toISOString())
     .catch(() => {});
-  return { delivered: messages.length, threadId: thread.id };
 }
 
 /** A failed turn's messages, taken and so not delivered again. */
@@ -740,9 +824,10 @@ const STALE_MS = 15 * 60_000;
 /**
  * Cancel this automation's debouncers and turns no process will run: a
  * debouncer past its deadline (its process died, or it is of a version no
- * process runs) holds its segment's key, and a turn of another version
- * dequeued long ago holds its segment's partition. What they would have
- * delivered stays placed or taken; the sweep debounces it again.
+ * process runs) holds its segment's key, and a turn of another version (or a
+ * notice, on the same queue) dequeued long ago holds its segment's partition.
+ * What a turn would have delivered stays placed or taken; the sweep debounces
+ * it again.
  */
 export async function cancelStaleSegmentWorkflows(): Promise<void> {
   const before = new Date(Date.now() - STALE_MS).toISOString();
@@ -753,7 +838,6 @@ export async function cancelStaleSegmentWorkflows(): Promise<void> {
     loadInput: true,
   });
   const turns = await DBOS.listWorkflows({
-    workflowName: TURN_WORKFLOW_NAME,
     queueName: CHANNEL_SEGMENTS_QUEUE,
     status: ["PENDING"],
     dequeuedBefore: before,

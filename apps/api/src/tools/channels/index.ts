@@ -72,6 +72,7 @@ import {
   virtualMessages,
   eventReadSource,
 } from "./virtual";
+import { keepConnectWaits } from "./connect-links";
 import { keepSentGrantMessage } from "./sent-grant-message";
 import { Cron } from "croner";
 import { normalizeMessages } from "../automations/normalize-messages";
@@ -2386,17 +2387,18 @@ export const CHANNELS_ACTION_SEND = defineTool({
       input.connection_id,
     );
     const [virtual] = rows;
-    if (virtual) {
-      return sendThroughVirtual(input, ctx, origins.get(virtual.id));
-    }
-    // `channels:read` actions run for whoever runs sends: no new access.
-    return runAction(input, ctx, org.id, (spec) => {
-      if (spec.scope === "channels:manage") {
-        throw new Error(
-          `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
-        );
-      }
-    });
+    const result = virtual
+      ? await sendThroughVirtual(input, ctx, origins.get(virtual.id))
+      : // `channels:read` actions run for whoever runs sends: no new access.
+        await runAction(input, ctx, org.id, (spec) => {
+          if (spec.scope === "channels:manage") {
+            throw new Error(
+              `'${input.tool}' is a setup action: run it with CHANNELS_ACTION_CALL.`,
+            );
+          }
+        });
+    await keepConnectWaits(ctx, org, input);
+    return result;
   },
 });
 

@@ -862,6 +862,16 @@ export class ChannelSegmentsStorage {
     return row?.thread_id ?? threadId;
   }
 
+  /** The segment's run goes on now, by itself: what is said next continues
+   *  it, by its own idle gap, however old its last message is. */
+  async resumed(segmentId: string, at: Date = new Date()): Promise<void> {
+    await this.db
+      .updateTable("channel_segments")
+      .set({ last_message_at: sql<Date>`greatest(last_message_at, ${at})` })
+      .where("id", "=", segmentId)
+      .execute();
+  }
+
   /** Dex's DM automation took this hand-over (its claim key). Kept apart
    *  from the trigger, whose claims go with it, so a retry still finds it
    *  once the trigger or automation is deleted. The first take stands: one

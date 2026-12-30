@@ -69,6 +69,7 @@ import * as migration331channelconversationnotreceiving from "./331-channel-conv
 import * as migration332credentials from "./332-credentials";
 import * as migration333guardusedsiteslugs from "./333-guard-used-site-slugs";
 import * as migration337channellabelrules from "./337-channel-label-rules";
+import * as migration339channelconnectwaits from "./339-channel-connect-waits";
 import * as migration254codexsubscriptions from "./254-codex-subscriptions";
 import * as migration255ordermonitor from "./255-order-monitor";
 import * as migration228orgvoiceconfig from "./228-org-voice-config";
@@ -702,6 +703,7 @@ const migrations: Record<string, Migration> = {
   "332-credentials": migration332credentials,
   "333-guard-used-site-slugs": migration333guardusedsiteslugs,
   "337-channel-label-rules": migration337channellabelrules,
+  "339-channel-connect-waits": migration339channelconnectwaits,
 };
 
 export default migrations;

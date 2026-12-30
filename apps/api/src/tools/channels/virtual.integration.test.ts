@@ -32,8 +32,10 @@ import { CredentialVault } from "../../encryption/credential-vault";
 import { OrgFs } from "../../file-storage/org-fs";
 import { DevObjectStorage } from "../../object-storage/dev-object-storage";
 import { getSettings, setGlobalSettings } from "../../settings";
+import { createAutomationsStorage } from "../../storage/automations";
 import { ChannelsStorage } from "../../storage/channels";
 import { OrgFsEntryStorage } from "../../storage/org-fs";
+import { SqlThreadStorage } from "../../storage/threads";
 import type { Permission } from "../../storage/types";
 import { UserStorage } from "../../storage/user";
 import {
@@ -1311,6 +1313,62 @@ describe("a channel added with a share key", () => {
             },
           },
         ]);
+      });
+
+      it("a connect link sent through it waits in the org that sent it, and only for that org's links", async () => {
+        const automation = await createAutomationsStorage(database.db).create({
+          organization_id: RECEIVER,
+          name: "Assistant",
+          created_by: RECEIVER_USER,
+          messages: "[]",
+          models: "{}",
+          virtual_mcp_id: "vir_1",
+        });
+        const thread = await new SqlThreadStorage(database.db).create({
+          organization_id: RECEIVER,
+          created_by: RECEIVER_USER,
+        });
+        await database.db
+          .insertInto("channel_segments")
+          .values({
+            id: "chseg_1",
+            organization_id: RECEIVER,
+            automation_id: automation.id,
+            segment_key: "chseg:1",
+            connection_id: sending,
+            conversation_id: "client@g.us",
+            anchor_message_id: "m-hello",
+            native_thread: false,
+            thread_id: thread.id,
+            last_message_at: new Date(),
+          })
+          .execute();
+        const baseUrl = "https://studio.example.com";
+        const ctx = makeCtx(RECEIVER, "CHANNELS_ACTION_SEND");
+        forgetOpenedShareKeys();
+        await CHANNELS_ACTION_SEND.handler(
+          {
+            connection_id: sending,
+            tool: "bot_say",
+            arguments: {
+              chat: "client@g.us",
+              text: `${baseUrl}/connect-app/${RECEIVER}/conn_1 ${baseUrl}/connect-app/${OWNER}/conn_2`,
+            },
+          },
+          {
+            ...ctx,
+            baseUrl,
+            auth: { ...ctx.auth, boundThreadId: thread.id },
+          } as StudioContext,
+        );
+        const waits = (organizationId: string, connectionId: string) =>
+          channels.connectWaits({ organizationId, connectionId, next: null });
+        expect(await waits(RECEIVER, "conn_1")).toEqual([
+          { id: expect.any(String), segmentId: "chseg_1", resumed: false },
+        ]);
+        expect(await waits(OWNER, "conn_1")).toEqual([]);
+        expect(await waits(OWNER, "conn_2")).toEqual([]);
+        expect(await waits(RECEIVER, "conn_2")).toEqual([]);
       });
 
       it("refuses an image sent in base64", async () => {
