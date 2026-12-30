@@ -1053,6 +1053,13 @@ describe("shareSendResult", () => {
       ok: true,
     });
     expect(
+      shareSendResult({ ok: true, id: "9", repeat: true, bot: "account-1" }),
+    ).toEqual({ ok: true, id: "9", repeat: true });
+    expect(
+      shareSendResult({ ok: true, thread: "t-1", created: false, by: "bot-1" }),
+    ).toEqual({ ok: true, thread: "t-1", created: false });
+    expect(shareSendResult({ thread: { bot: "account-1" } })).toEqual({});
+    expect(
       shareSendResult({ invitee: "5521999999999", invites_left: 2 }),
     ).toEqual({ invites_left: 2 });
     expect(shareSendResult({ invitee: "5521", invites_left: null })).toEqual({
