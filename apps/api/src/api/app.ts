@@ -183,6 +183,7 @@ import reportsRoutes from "./routes/reports";
 import { stripeWebhookRoutes } from "./routes/stripe-webhook";
 import { createGithubWebhookRoutes } from "./routes/github-webhook";
 import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential-push";
+import { registerCodingSessionDraftSweepWorkflow } from "@/sandbox/dbos-coding-session-draft-sweep";
 import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
 import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
@@ -2311,6 +2312,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerTaskBoardGithubReadWorkflow();
   registerTokenRefreshWorkflow();
   registerSandboxCredentialPushWorkflow();
+  registerCodingSessionDraftSweepWorkflow();
   setPlanEngineContextFactory(automationContextFactory);
   registerPlanUxDiagnosisWorkflow();
 
