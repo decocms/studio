@@ -494,11 +494,40 @@ export function useContentSyncState(
   orgSlug: string,
   virtualMcpId: string,
 ): ContentSyncState {
+  return useContentSyncValue(orgSlug, virtualMcpId, (state) => state);
+}
+
+/**
+ * One part of the state: the component renders again only when that part
+ * changes, not on every step of a save. `select` returns a primitive or an
+ * object of the state as it is (`reload` keeps its identity between bumps).
+ */
+function useContentSyncValue<T>(
+  orgSlug: string,
+  virtualMcpId: string,
+  select: (state: ContentSyncState) => T,
+): T {
   const scope = contentSyncScope(orgSlug, virtualMcpId);
   const subscribe = (listener: () => void) =>
     subscribeContentSync(scope, listener);
-  const read = () => getContentSyncState(scope);
+  const read = () => select(getContentSyncState(scope));
   return useSyncExternalStore(subscribe, read, read);
+}
+
+/** The last reload a content change asked the preview for. */
+export function useContentSyncReload(
+  orgSlug: string,
+  virtualMcpId: string,
+): ContentSyncState["reload"] {
+  return useContentSyncValue(orgSlug, virtualMcpId, (state) => state.reload);
+}
+
+/** See {@link ContentSyncState.epoch}. */
+export function useContentSyncEpoch(
+  orgSlug: string,
+  virtualMcpId: string,
+): number {
+  return useContentSyncValue(orgSlug, virtualMcpId, (state) => state.epoch);
 }
 
 /** Floor for how long an indicator stays up, so a fast change can't flash. */
@@ -512,6 +541,10 @@ export function useContentSyncBusy(
   orgSlug: string,
   virtualMcpId: string,
 ): boolean {
-  const { phase } = useContentSyncState(orgSlug, virtualMcpId);
-  return useMinimumDuration(phase !== "idle", INDICATOR_MIN_MS);
+  const busy = useContentSyncValue(
+    orgSlug,
+    virtualMcpId,
+    (state) => state.phase !== "idle",
+  );
+  return useMinimumDuration(busy, INDICATOR_MIN_MS);
 }

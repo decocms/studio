@@ -71,6 +71,27 @@ export function extractMatcherGlobals(
   meta: LiveMeta,
   decofile: Record<string, unknown>,
 ): MatcherGlobalEntry[] {
+  const known = matcherGlobals.get(decofile);
+  if (known?.meta === meta) return known.globals;
+  const globals = buildMatcherGlobals(meta, decofile);
+  matcherGlobals.set(decofile, { meta, globals });
+  return globals;
+}
+
+/**
+ * The last list of each decofile (and the meta it was built with): the
+ * editor renders many times over the same decofile, and each list scans
+ * every block of the site.
+ */
+const matcherGlobals = new WeakMap<
+  Record<string, unknown>,
+  { meta: LiveMeta; globals: MatcherGlobalEntry[] }
+>();
+
+function buildMatcherGlobals(
+  meta: LiveMeta,
+  decofile: Record<string, unknown>,
+): MatcherGlobalEntry[] {
   return listSavedMatcherBlocks(meta, decofile).map((block) => {
     const raw = (decofile[block.blockKey] ?? {}) as Record<string, unknown>;
     const inlined = inlineMatcherRule(
