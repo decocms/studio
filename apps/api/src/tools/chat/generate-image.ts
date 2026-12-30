@@ -26,6 +26,7 @@ import {
 import { getSettings } from "@/settings";
 import { fsObjectKey } from "@/file-storage/org-fs-path";
 import { SANDBOX_ORG_ROOT } from "@decocms/shared/organization/home-mount";
+import { requireImageAccess } from "./image-access";
 
 const GenerateImageToolInputSchema = GenerateImageInputSchema.extend({
   provider: z
@@ -135,6 +136,7 @@ export const GENERATE_IMAGE = defineTool({
     requireAuth(ctx);
     const organization = requireOrganization(ctx);
     await ctx.access.check();
+    requireImageAccess(ctx, input.referenceImages);
     if (!ctx.objectStorage) {
       throw new Error(
         "Object storage is unavailable; cannot persist the generated image.",

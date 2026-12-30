@@ -53,9 +53,9 @@ describe("mediaViewSigner", () => {
 
   test("refuses a path that climbs out of the engine's prefix", async () => {
     const sign = mediaViewSigner(storage);
-    await expect(sign("ux/../secrets.jpg")).rejects.toThrow(
-      /invalid media path/,
-    );
+    for (const path of ["ux/../a.jpg", "ux/%2e%2e/%2e%2e/a.jpg"]) {
+      await expect(sign(path)).rejects.toThrow(/invalid media path/);
+    }
   });
 });
 

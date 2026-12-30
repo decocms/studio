@@ -100,6 +100,42 @@ describe("generate_text", () => {
     expect(calls).toEqual([]);
   });
 
+  it("reads images of the caller, the organization and the chat", async () => {
+    const requests: LanguageModelV4CallOptions[] = [];
+    const ctx = contextWithTextModel([], requests);
+    const keys = [
+      "_fs/home/users/user_1/photo.png",
+      "_fs/home/brand/logo.png",
+      "generated-images/photo.png",
+    ];
+    for (const key of keys) await ctx.objectStorage!.put(key, PNG_BYTES);
+    await GENERATE_TEXT.handler(
+      {
+        prompt: "What are these?",
+        images: keys.map((key) => ({ uri: `studio-storage://${key}` })),
+      },
+      ctx,
+    );
+
+    expect(requests[0]!.prompt[0]!.content).toHaveLength(1 + keys.length);
+  });
+
+  it("refuses an image in another member's folder, stored or not", async () => {
+    const calls: string[] = [];
+    const ctx = contextWithTextModel(calls);
+    await ctx.objectStorage!.put("_fs/home/users/user_2/photo.png", PNG_BYTES);
+    for (const name of ["photo.png", "missing.png"]) {
+      const uri = `studio-storage://_fs/home/users/user_2/${name}`;
+      await expect(
+        GENERATE_TEXT.handler(
+          { prompt: "What is this?", images: [{ uri }] },
+          ctx,
+        ),
+      ).rejects.toThrow("Image 1 is in another member's folder");
+    }
+    expect(calls).toEqual([]);
+  });
+
   it("runs the requested model on the org's key of a provider", async () => {
     const calls: string[] = [];
     const keys = [

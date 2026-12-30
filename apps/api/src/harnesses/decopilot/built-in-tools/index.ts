@@ -79,11 +79,15 @@ import { createGenerateImageTool } from "./generate-image";
 import { makeBackgroundable } from "@/harnesses/lib/decopilot/built-in-tools/backgroundable";
 import { registerFlip } from "@/harnesses/decopilot/flip-registry";
 import type { BackgroundDispatcher } from "@/harnesses/lib/decopilot/built-in-tools/backgroundable";
-import { GenerateImageInputSchema } from "@/harnesses/lib/decopilot/built-in-tools/portable-media-tools";
+import {
+  type GenerateImageInput,
+  GenerateImageInputSchema,
+} from "@/harnesses/lib/decopilot/built-in-tools/portable-media-tools";
 import {
   createWebSearchTool,
   DEEP_RESEARCH_DESCRIPTION,
 } from "@/harnesses/lib/decopilot/built-in-tools/web-search";
+import { requireImageAccess } from "@/tools/chat/image-access";
 import { createClusterResearchJob } from "@/tools/chat/research-job";
 import type { PendingImage } from "@/harnesses/lib/decopilot/built-in-tools/vm-tools/types";
 import { buildPortableBuiltInTools } from "@/harnesses/lib/decopilot/built-in-tools/portable-built-ins";
@@ -398,7 +402,7 @@ async function buildAllTools(
     // the thread keeps accepting messages; the job delivers the image + a
     // reaction turn later. Without a dispatcher it runs inline (today's
     // behavior).
-    tools.generate_image = makeBackgroundable(
+    const generateImageTool = makeBackgroundable(
       "generate_image",
       GenerateImageInputSchema,
       createGenerateImageTool(writer, {
@@ -408,7 +412,20 @@ async function buildAllTools(
         allowHttpExternalUrls: getSettings().localMode,
       }),
       backgroundDispatcher,
-    ) as ReturnType<typeof createGenerateImageTool>;
+    );
+    const generateImage = generateImageTool.execute as (
+      input: GenerateImageInput,
+      options: unknown,
+    ) => unknown;
+    tools.generate_image = {
+      ...generateImageTool,
+      // Checked before the call splits into inline and background, so a job
+      // only gets images its caller may open.
+      execute: async (input: GenerateImageInput, options: unknown) => {
+        requireImageAccess(ctx, input.referenceImages);
+        return generateImage(input, options);
+      },
+    };
   }
   // web_search (quick) and deep_research (deep) both consume the cluster-built
   // research job. The provider/DB lifecycle lives in

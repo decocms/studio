@@ -17,6 +17,7 @@ import { requireAuth, requireOrganization } from "@/core/studio-context";
 import { fetchImageBytes } from "@/harnesses/lib/decopilot/built-in-tools/portable-media-tools";
 import { getSettings } from "@/settings";
 import { providerKeyId } from "./generate-image";
+import { requireImageAccess } from "./image-access";
 
 const MAX_IMAGES = 10;
 
@@ -82,6 +83,7 @@ export const GENERATE_TEXT = defineTool({
     requireAuth(ctx);
     const organization = requireOrganization(ctx);
     await ctx.access.check();
+    requireImageAccess(ctx, input.images);
 
     let credentialId: string;
     let modelId: string;

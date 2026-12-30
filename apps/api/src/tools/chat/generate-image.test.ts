@@ -1,10 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { MockImageModelV4 } from "ai/test";
-import { parseStudioStorageKey } from "@/harnesses/lib/decopilot/studio-storage-uri";
+import {
+  parseStudioStorageKey,
+  toStudioStorageUri,
+} from "@/harnesses/lib/decopilot/studio-storage-uri";
 import { GENERATE_IMAGE } from "./generate-image";
 import { chatToolContext } from "./test-helpers";
 
-const PNG_BASE64 = Buffer.from("png-bytes").toString("base64");
+const PNG_BYTES = Buffer.from("png-bytes");
+const PNG_BASE64 = PNG_BYTES.toString("base64");
 
 function contextWithImageModel(
   calls: string[],
@@ -127,6 +131,43 @@ describe("generate_image", () => {
         ctx,
       ),
     ).rejects.toThrow(/private network/);
+  });
+
+  it("uses reference images of the caller, the organization and the chat", async () => {
+    const requests: unknown[] = [];
+    const ctx = contextWithImageModel([], requests);
+    const keys = [
+      "_fs/home/users/user_1/photo.png",
+      "_fs/home/brand/logo.png",
+      "generated-images/photo.png",
+    ];
+    for (const key of keys) await ctx.objectStorage!.put(key, PNG_BYTES);
+    const result = await GENERATE_IMAGE.handler(
+      {
+        prompt: "like these",
+        referenceImages: keys.map((key) => ({ uri: toStudioStorageUri(key) })),
+      },
+      ctx,
+    );
+
+    expect(result.usedReferenceImages).toBe(3);
+    expect((requests[0] as { files: unknown[] }).files).toHaveLength(3);
+  });
+
+  it("refuses a reference image in another member's folder, stored or not", async () => {
+    const calls: string[] = [];
+    const ctx = contextWithImageModel(calls);
+    await ctx.objectStorage!.put("_fs/home/users/user_2/photo.png", PNG_BYTES);
+    for (const name of ["photo.png", "missing.png"]) {
+      const uri = toStudioStorageUri(`_fs/home/users/user_2/${name}`);
+      await expect(
+        GENERATE_IMAGE.handler(
+          { prompt: "like this", referenceImages: [{ uri }] },
+          ctx,
+        ),
+      ).rejects.toThrow("Image 1 is in another member's folder");
+    }
+    expect(calls).toEqual([]);
   });
 
   it("fails before generating when there is no object storage", async () => {

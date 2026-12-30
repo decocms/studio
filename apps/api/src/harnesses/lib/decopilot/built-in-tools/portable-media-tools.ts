@@ -200,6 +200,14 @@ async function readFromObjectStorage(
   return bytes;
 }
 
+/** The storage key an image address names; null for one outside the org's storage. */
+export function imageStorageKey(url: string): string | null {
+  return (
+    parseStudioStorageKey(url) ?? url.match(FILES_URL_PATTERN)?.[1] ?? null
+  );
+}
+
+/** Reads the image at `url`. Callers check a stored one with `requireImageAccess` first. */
 export async function fetchImageBytes(
   url: string,
   params: {
@@ -208,14 +216,9 @@ export async function fetchImageBytes(
     abortSignal?: AbortSignal;
   },
 ): Promise<Uint8Array> {
-  const storageKey = parseStudioStorageKey(url);
+  const storageKey = imageStorageKey(url);
   if (storageKey !== null) {
     return readFromObjectStorage(storageKey, params.objectStorage);
-  }
-
-  const filesMatch = url.match(FILES_URL_PATTERN);
-  if (filesMatch) {
-    return readFromObjectStorage(filesMatch[1]!, params.objectStorage);
   }
 
   if (url.startsWith("data:")) {
