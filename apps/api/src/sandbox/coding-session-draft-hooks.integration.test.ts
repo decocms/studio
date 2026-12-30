@@ -50,7 +50,7 @@ describe("branchStillInUse", () => {
         branch: string;
         created_by: string;
         virtual_mcp_id: string;
-        hidden: boolean | null;
+        hidden: boolean;
       }> = {},
     ) => ({
       id,
@@ -60,7 +60,7 @@ describe("branchStillInUse", () => {
       status: "completed" as const,
       virtual_mcp_id: PROJECT,
       branch: BRANCH,
-      hidden: null,
+      hidden: false,
       created_at: now,
       updated_at: now,
       ...over,
