@@ -11,8 +11,11 @@
  *   one of its own lines in main, and ask whether
  *   every person in the room is at some email domains (a yes or a no). The
  *   token does nothing else: it reads no history and no member.
- * - The reader's calls: a person's OAuth token (scope `person`, the one who
- *   connected the channel's reader) reads a room's messages, by thread or by
+ * - A person's calls, with the OAuth token of their sign-in (scope
+ *   `person`): the rooms they are in, and the bot's install in one of them
+ *   and its new credentials.
+ * - The reader's calls: the person whose sign-in the channel keeps. The same
+ *   kind of token reads a room's messages, by thread or by
  *   id, as that person sees them, its members' names, its threads and its
  *   title. None of them marks anything as read for that person.
  *   deco.chat answers 401 to a token it no longer takes and 403 (or, for a
@@ -25,6 +28,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import { ChannelRefusal } from "../refusal";
 import { hmacSha256Matches } from "./webhook";
 
@@ -32,8 +36,8 @@ const DECO_CHAT_ORIGIN = "https://chat.decocms.com";
 
 /** deco.chat takes a line of up to 16 KB; the worker cut at this. */
 export const MAX_TEXT = 15_000;
-/** The reader's scope: acts as the person on `/api/*`, never on `/mcp`. */
-const READER_SCOPE = "person offline_access";
+/** A sign-in's scope: acts as the person on `/api/*`, never on `/mcp`. */
+const SIGN_IN_SCOPE = "person offline_access";
 
 const TIMEOUT_MS = 10_000;
 
@@ -335,12 +339,10 @@ export interface DecoChatPage {
   more: boolean;
 }
 
-/** Thrown when the reader's token is refused: connect the reader again. */
+/** Thrown when deco.chat no longer takes a person's token. */
 export class ReaderRefused extends Error {
   constructor() {
-    super(
-      "deco.chat refused this channel's reader: connect it again with `connect_reader`.",
-    );
+    super("deco.chat no longer takes this sign-in.");
     this.name = "ReaderRefused";
   }
 }
@@ -528,12 +530,22 @@ export async function readMemberEmails(
   return body.data.members;
 }
 
-/** The ids of the bots installed in the room (`GET /api/books/:room/bots`). */
-export async function readBotIds(
+const RoomBots = z.object({
+  bots: z.array(
+    z.object({
+      id: z.string(),
+      /** Where its events go. */
+      url: z.string().nullish(),
+    }),
+  ),
+});
+
+/** The bots installed in the room (`GET /api/books/:room/bots`). */
+export async function readBots(
   accessToken: string,
   room: string,
   timeoutMs?: number,
-): Promise<string[]> {
+) {
   const r = await readerAnswer(
     await call(`/api/books/${encodeURIComponent(room)}/bots`, {
       method: "GET",
@@ -542,12 +554,7 @@ export async function readBotIds(
     }),
     "the room's bots",
   );
-  const body = (await r.json().catch(() => null)) as {
-    bots?: { id?: unknown }[];
-  } | null;
-  return Array.isArray(body?.bots)
-    ? body.bots.flatMap((b) => (typeof b?.id === "string" ? [b.id] : []))
-    : [];
+  return RoomBots.safeParse(await r.json().catch(() => null)).data?.bots ?? [];
 }
 
 /**
@@ -578,7 +585,199 @@ export async function readTitle(
 }
 
 // ---------------------------------------------------------------------------
-// The reader's OAuth: deco.chat's /oauth/register, /authorize, /oauth/token.
+// Putting the bot in a room, as a person who is in it.
+// ---------------------------------------------------------------------------
+
+const MyRooms = z.object({
+  books: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      /** Set on a direct message. */
+      dm: z.unknown().optional(),
+      /** Set on a private room, made for sensitive subjects. */
+      private: z.unknown().optional(),
+    }),
+  ),
+});
+/** A person's smart Inbox. */
+const SMART_INBOX = /^si[0-9a-f]{20}$/;
+
+/**
+ * The rooms the person is in that can have the bot. deco.chat refuses a bot
+ * in a direct message and in a smart Inbox; a private room is left out
+ * because what is said there should stay there.
+ */
+export async function readRooms(
+  accessToken: string,
+): Promise<{ id: string; title: string }[]> {
+  const r = await readerAnswer(
+    await call("/api/me", { method: "GET", token: accessToken }),
+    "the list of rooms",
+  );
+  const body = MyRooms.safeParse(await r.json().catch(() => null));
+  if (!body.success) throw new Error("deco.chat gave no list of rooms.");
+  return body.data.books
+    .filter((b) => !b.dm && !b.private && !SMART_INBOX.test(b.id))
+    .map(({ id, title }) => ({ id, title }));
+}
+
+/** A call about a room's bots, as the person. A 403 keeps deco.chat's reason. */
+async function asPerson(
+  accessToken: string,
+  room: string,
+  path: string,
+  init: RequestInit,
+): Promise<Response> {
+  const r = await call(`/api/books/${encodeURIComponent(room)}/bots${path}`, {
+    ...init,
+    token: accessToken,
+  });
+  if (r.status === 401) throw new ReaderRefused();
+  return r;
+}
+
+const Bot = z.object({
+  id: z.string().regex(/^[0-9a-f]{16}$/),
+  /** What people mention it by. */
+  name: z.string(),
+  /** Each only in the answer that made it. */
+  token: z.string().min(1).optional(),
+  signing_secret: z.string().min(1).optional(),
+});
+export type DecoChatBot = z.infer<typeof Bot>;
+
+/** deco.chat's longest bot name. */
+export const MAX_BOT_NAME = 40;
+
+/** A 409 for a name someone else has; null for any other answer. */
+async function nameTaken(r: Response) {
+  if (r.status !== 409) return null;
+  const body = await r
+    .clone()
+    .json()
+    .catch(() => null);
+  return (
+    z
+      .object({
+        error: z.literal("handle_taken"),
+        handle: z.string(),
+        /** A free one like it; none for a reserved word. */
+        suggestion: z.string().optional(),
+      })
+      .safeParse(body).data ?? null
+  );
+}
+
+/**
+ * Installs a bot in the room: a new one, with its token and signing secret,
+ * or one more room for a bot whose token is given. Null when deco.chat
+ * doesn't take that token: someone changed it, or the bot left its last
+ * room. Names are deco.chat's, the same for everyone in it: a new bot whose
+ * name is taken gets one like it.
+ */
+export async function installBot(
+  accessToken: string,
+  room: string,
+  bot: { name: string } & ({ url: string } | { bot_id: string; token: string }),
+) {
+  const install = (name: string) =>
+    asPerson(accessToken, room, "", {
+      method: "POST",
+      body: JSON.stringify({ ...bot, name }),
+    });
+  let r = await install(bot.name);
+  let taken = await nameTaken(r);
+  if ("bot_id" in bot) {
+    if (r.status === 404) return null;
+    if (taken) {
+      throw new InvalidInputError(
+        `Someone in this room is already called ${taken.handle}, the bot's name. Rename them in deco.chat, then add the bot again.`,
+      );
+    }
+  } else {
+    if (taken) {
+      r = await install(taken.suggestion ?? `${taken.handle}-bot`);
+      taken = await nameTaken(r);
+    }
+    if (taken) {
+      // deco.chat keeps the first 24 characters of a name.
+      r = await install(
+        `${taken.handle.slice(0, 19)}-${randomBytes(2).toString("hex")}`,
+      );
+    }
+  }
+  if (!r.ok) throw await refusal(r, "the bot");
+  return Bot.parse(await r.json());
+}
+
+/**
+ * Changes the token or the signing secret of a bot in the room; the old one
+ * stops at once. When the bot is in more than one room, deco.chat takes this
+ * only from the person who created it, or with its token.
+ */
+export async function rotateBot(
+  accessToken: string,
+  room: string,
+  bot: { id: string; token?: string },
+  what: "token" | "secret",
+) {
+  const r = await asPerson(accessToken, room, `/${bot.id}/rotate-${what}`, {
+    method: "POST",
+    headers: bot.token ? { "x-bot-token": bot.token } : {},
+  });
+  if (!r.ok) throw await refusal(r, `the bot's new ${what}`);
+  return Bot.parse(await r.json());
+}
+
+/**
+ * Has deco.chat send the bot one signed event now: whether this channel took
+ * it. One that failed too many times in a row was paused; this turns it on.
+ */
+export async function testBot(
+  accessToken: string,
+  room: string,
+  botId: string,
+): Promise<boolean> {
+  const r = await asPerson(accessToken, room, `/${botId}/test`, {
+    method: "POST",
+  });
+  if (!r.ok) throw await refusal(r, "the bot's test");
+  return z.object({ ok: z.boolean() }).parse(await r.json()).ok;
+}
+
+const MyBots = z.object({
+  bots: z.array(
+    z.object({
+      id: z.string(),
+      rooms: z.array(z.object({ room: z.string(), title: z.string() })),
+    }),
+  ),
+});
+
+/** The rooms the bot is in, of the ones the person is in (`GET /api/me/bots`). */
+export async function readBotRooms(
+  accessToken: string,
+  botId: string,
+  timeoutMs?: number,
+): Promise<{ id: string; title: string }[]> {
+  const r = await readerAnswer(
+    await call("/api/me/bots", {
+      method: "GET",
+      token: accessToken,
+      timeoutMs,
+    }),
+    "the bot's rooms",
+  );
+  const { bots } = MyBots.parse(await r.json());
+  return (bots.find((b) => b.id === botId)?.rooms ?? []).map((b) => ({
+    id: b.room,
+    title: b.title,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// The sign-in: deco.chat's /oauth/register, /authorize, /oauth/token.
 // ---------------------------------------------------------------------------
 
 const b64url = (bytes: Buffer) => bytes.toString("base64url");
@@ -621,17 +820,17 @@ export function authorizeUrl(params: {
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", params.clientId);
   url.searchParams.set("redirect_uri", params.redirectUri);
-  url.searchParams.set("scope", READER_SCOPE);
+  url.searchParams.set("scope", SIGN_IN_SCOPE);
   url.searchParams.set("state", params.state);
   url.searchParams.set("code_challenge", pkceChallenge(params.verifier));
   url.searchParams.set("code_challenge_method", "S256");
   return url.toString();
 }
 
-/** Where the reader's token is refreshed (`oauth/token-refresh.ts`). */
+/** Where a login is refreshed (`oauth/token-refresh.ts`). */
 export const tokenEndpoint = () => `${origin}/oauth/token`;
 
-/** A sign-in's code for the reader's grant, as `ctx.storage.credentials` saves it. */
+/** A sign-in's code for its grant, as `ctx.storage.credentials` saves it. */
 export async function exchangeCode(params: {
   clientId: string;
   code: string;
@@ -666,10 +865,28 @@ export async function exchangeCode(params: {
     secret: body.access_token,
     refreshToken:
       typeof body.refresh_token === "string" ? body.refresh_token : null,
-    scope: READER_SCOPE,
+    scope: SIGN_IN_SCOPE,
     expiresAt: new Date(Date.now() + expiresIn * 1000),
     clientId: params.clientId,
     clientSecret: null,
     tokenEndpoint: tokenEndpoint(),
   };
+}
+
+/** Ends a sign-in at deco.chat: its refresh token and its access tokens. */
+export async function revokeSignIn(grant: {
+  refreshToken: string | null;
+  clientId: string | null;
+}): Promise<void> {
+  if (!grant.refreshToken || !grant.clientId) return;
+  const r = await call("/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      token: grant.refreshToken,
+      token_type_hint: "refresh_token",
+      client_id: grant.clientId,
+    }).toString(),
+  });
+  if (!r.ok) throw await refusal(r, "to end the sign-in");
 }

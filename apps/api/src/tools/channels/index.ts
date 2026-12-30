@@ -518,7 +518,7 @@ const NOT_FOUND = "Channel connection not found";
 export const CHANNELS_CONNECTION_CREATE = defineTool({
   name: "CHANNELS_CONNECTION_CREATE",
   description:
-    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential. A deco.chat bot (`chat`) takes neither: the new channel's `setup_status` action gives the webhook URL to install the bot with in deco.chat, and `save_bot` saves what deco.chat shows.",
+    "Connect an account at a channel source (a WhatsApp number, a Discord bot…) so its worker can push conversations into Studio. Returns the worker's ingestion token, shown only this once. A Jira site is connected with `credentials` ({ site_url, email, api_token }, checked against Jira) instead of `external_id`, and returns no token: Studio reads it itself; pick its boards with the `save_board_selection` action. Connecting the same site again updates its credential. A deco.chat bot (`chat`) takes neither: on the new channel, the `sign_in` action gives a link to sign in to deco.chat, and `add_to_room` puts the bot, named after the channel, in one of your rooms.",
   annotations: {
     title: "Create Channel Connection",
     readOnlyHint: false,
@@ -543,7 +543,7 @@ export const CHANNELS_CONNECTION_CREATE = defineTool({
     if (input.source === "chat") {
       if (input.credentials || input.external_id !== undefined) {
         throw new Error(
-          "A chat channel takes no `credentials` nor `external_id`: install the bot in deco.chat with the URL its `setup_status` action gives, then run `save_bot`.",
+          "A chat channel takes no `credentials` nor `external_id`: once it is created, run its `sign_in` action, then `add_to_room`.",
         );
       }
       const userId = getUserId(ctx);
@@ -1263,20 +1263,15 @@ function attachmentSummary(attachment: unknown) {
   };
 }
 
-/** Where a conversation opens in Studio, for a caller of this org. */
-function conversationUrl(
+/** Where a channel, or a conversation of it, opens in Studio for its org. */
+export function channelUrl(
   ctx: StudioContext,
   orgSlug: string | undefined,
-  connectionId: string,
-  conversationId: string,
+  search: { connection: string } & Record<string, string>,
 ): string | null {
   if (!ctx.baseUrl || !orgSlug) return null;
-  const search = new URLSearchParams({
-    section: "channels",
-    connection: connectionId,
-    conversation: conversationId,
-  });
-  return `${ctx.baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/library?${search}`;
+  const query = new URLSearchParams({ section: "channels", ...search });
+  return `${ctx.baseUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/library?${query}`;
 }
 
 const FEED_DESCRIPTION = `Read channel messages across conversations in one call, in time order: the way to ask "what was said, where, since when". Filters combine (AND): a time window (since inclusive, until exclusive, ISO 8601), label values (any of them, ids from CHANNELS_LABEL_LIST), connections, conversation ids, source, author (a piece of their name or id, any case), query (full-text over text and transcriptions, web-search syntax: quotes, OR, -word), message kinds, and replies_only. Oldest first by default (order: "asc"), so pages run forward from since; order "desc" reads back from now. Each message carries its conversation (id, title, source, connection_id); \`conversations\` counts this page's messages per conversation with a link to open it in Studio. Long texts are cut (truncated: true; read the whole message with CHANNELS_MESSAGE_LIST). Deleted messages are left out; withheld ones come with withheld: true and no content. When next_cursor is not null, call again with the same filters and cursor set to it. max_bytes bounds a page by size: messages stop before the one that would pass it (the first always comes), and max_bytes_reached: true says the page was cut there. It reads exactly what CHANNELS_MESSAGE_LIST reads for you, but of a deco.chat (\`chat\`) room only the lines sent to its bot: read the room with CHANNELS_MESSAGE_LIST.
@@ -1626,7 +1621,10 @@ export const CHANNELS_MESSAGE_FEED = defineTool({
         // A share key's caller is another org: it has no Studio page here.
         url: scope
           ? null
-          : conversationUrl(ctx, org.slug, c.connection_id, c.id),
+          : channelUrl(ctx, org.slug, {
+              connection: c.connection_id,
+              conversation: c.id,
+            }),
       })),
       next_cursor:
         more && last

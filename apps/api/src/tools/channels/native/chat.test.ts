@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import type { StudioContext } from "@/core/studio-context";
 // `chat.ts` imports it at its first use, which here is a lookup with a time limit.
 import "@/oauth/token-refresh";
-import type { InsertedMessage } from "@/storage/channels";
+import type { ChannelEvent, InsertedMessage } from "@/storage/channels";
 import { bindAction, inventory } from "../action-binding";
 import { ChannelEventsBodySchema } from "../ingest-events";
 import {
@@ -50,26 +50,32 @@ const signed = (body: string, timestamp: number, secret = SECRET) =>
   });
 
 /**
- * A context with only what the provider reads: the connection's bot, its
- * reader (whose token hasn't expired and can't be renewed), its policy, and
- * whether Studio holds a room already.
+ * A context with only what the provider uses: the connection's bot, its
+ * reader (whose token hasn't expired and can't be renewed), the caller's
+ * sign-in, its policy, and the rooms Studio holds, by title.
  */
 function fakeContext(
   opts: {
     bot?: boolean;
     reader?: boolean;
+    signedIn?: boolean;
+    name?: string;
     policy?: ChannelPolicy;
     held?: string[];
   } = {},
 ) {
-  const { bot = true, reader = false, held = [] } = opts;
+  const { bot = true, reader = false, signedIn = false, held = [] } = opts;
   const store = {
     policy: opts.policy ?? null,
+    externalId: bot ? BOT_ID : "bot-example",
+    rooms: new Map<string, string | null>(held.map((id) => [id, null])),
     /** The credentials by purpose, which here is their id too. */
     secrets: new Map<string, string>([
       ...(bot ? [["api", "bot-token-example"] as const] : []),
       ...(reader ? [["reader", "access-1"] as const] : []),
+      ...(signedIn ? [["sign-in", "access-2"] as const] : []),
     ]),
+    savedAt: new Date(),
   };
   const ctx = {
     baseUrl: BASE,
@@ -79,11 +85,23 @@ function fakeContext(
         holdsConversation: async (
           _org: string,
           target: { conversationId: string },
-        ) => held.includes(target.conversationId),
+        ) => store.rooms.has(target.conversationId),
+        listConversations: async () => ({
+          conversations: [...store.rooms].map(([id, title]) => ({ id, title })),
+        }),
+        ingest: async (_org: string, _conn: string, events: ChannelEvent[]) => {
+          for (const e of events) {
+            if (e.type !== "conversation.upsert") continue;
+            store.rooms.set(e.conversation.id, e.conversation.title ?? null);
+          }
+        },
+        getConnection: async () => ({
+          connection: { name: opts.name ?? "Example bot" },
+        }),
         connectionPolicy: async () => ({
           organizationId: TARGET.organizationId,
           source: "chat",
-          externalId: bot ? BOT_ID : "bot-example",
+          externalId: store.externalId,
           virtual: false,
           policy: store.policy,
         }),
@@ -101,13 +119,40 @@ function fakeContext(
         read: async ({ purpose }: { purpose: string }) => {
           const secret = store.secrets.get(purpose);
           return secret
-            ? { id: purpose, secret, createdBy: USER, createdAt: new Date() }
+            ? { id: purpose, secret, createdBy: USER, createdAt: store.savedAt }
             : null;
         },
         get: async (id: string) => {
           const accessToken = store.secrets.get(id);
-          return accessToken ? { connectionId: id, accessToken } : null;
+          return accessToken
+            ? {
+                connectionId: id,
+                accessToken,
+                refreshToken: `refresh-of-${accessToken}`,
+                clientId: "client-example",
+              }
+            : null;
         },
+        save: async (
+          { purpose }: { purpose: string },
+          { secret }: { secret: string },
+        ) => {
+          store.secrets.set(purpose, secret);
+          return purpose;
+        },
+        saveAccount: async (
+          _target: unknown,
+          externalId: string,
+          credentials: Record<string, { secret: string }>,
+        ) => {
+          store.externalId = externalId;
+          for (const [purpose, { secret }] of Object.entries(credentials)) {
+            store.secrets.set(purpose, secret);
+          }
+          return true;
+        },
+        remove: async ({ purpose }: { purpose: string }) =>
+          store.secrets.delete(purpose),
         deleteIfUnchanged: async ({ connectionId }: { connectionId: string }) =>
           store.secrets.delete(connectionId),
       },
@@ -541,8 +586,9 @@ describe("the chat provider", () => {
     const tools = (await chatProvider.listTools()).map((t) => t.name);
     expect(tools).toEqual([
       "setup_status",
-      "save_bot",
-      "connect_reader",
+      "sign_in",
+      "list_rooms",
+      "add_to_room",
       "disconnect_reader",
       "save_settings",
       "send_message",
@@ -558,8 +604,9 @@ describe("the chat provider", () => {
         ]),
     ).toEqual([
       ["setup_status", "channels:manage"],
-      ["save_bot", "channels:manage"],
-      ["connect_reader", "channels:manage"],
+      ["sign_in", "channels:manage"],
+      ["list_rooms", "channels:manage"],
+      ["add_to_room", "channels:manage"],
       ["disconnect_reader", "channels:manage"],
       ["save_settings", "channels:manage"],
       ["send_message", "channels:send"],
@@ -631,15 +678,16 @@ describe("the chat provider", () => {
     ).toThrow();
   });
 
-  test("before save_bot, setup gives the webhook URL and nothing is sent; save_bot takes only a bot", async () => {
+  test("before the bot is in a room, setup says so and nothing is sent", async () => {
     const { ctx } = fakeContext({ bot: false });
     expect(await call(ctx, "setup_status", {})).toEqual({
-      webhook_url: `${BASE}/api/_channels/native/chat/${TARGET.connectionId}/webhook`,
       bot_saved: false,
       bot_id: null,
+      rooms: [],
+      connected_by: null,
+      signed_in: false,
       reader_connected: false,
       reader_connected_by: null,
-      reader_connected_at: null,
       // Both reply settings start off.
       welcome_message: null,
       allowed_email_domains: null,
@@ -648,21 +696,6 @@ describe("the chat provider", () => {
     await expect(
       call(ctx, "send_message", { conversation_id: ROOM, text: "hi" }),
     ).rejects.toThrow("no bot yet");
-    await expect(
-      call(ctx, "save_bot", {
-        bot_id: "not-a-bot",
-        token: "x",
-        signing_secret: "y",
-      }),
-    ).rejects.toThrow("arguments");
-    // Shorter than deco.chat's secrets (43 characters) and the 32 minimum.
-    await expect(
-      call(ctx, "save_bot", {
-        bot_id: BOT_ID,
-        token: "bot-token-example",
-        signing_secret: "x".repeat(31),
-      }),
-    ).rejects.toThrow("arguments");
   });
 
   test("send_message posts as the bot, in the thread, answering the line", async () => {
@@ -907,6 +940,326 @@ describe("the chat provider", () => {
   });
 });
 
+describe("putting the bot in a room", () => {
+  const WEBHOOK = `${BASE}/api/_channels/native/chat/${TARGET.connectionId}/webhook`;
+
+  /**
+   * A fake deco.chat with the person's rooms, by title, and their bots. The
+   * first `taken` names asked for are someone else's.
+   */
+  function fakeRooms(
+    books: Record<string, unknown>[],
+    { taken = 0 }: { taken?: number } = {},
+  ) {
+    interface FakeBot {
+      id: string;
+      url: string;
+      token: string;
+      rooms: Set<string>;
+      /** Its events failed too many times in a row; `down`: they still do. */
+      status?: "active" | "paused" | "down";
+    }
+    const bots: FakeBot[] = [];
+    let made = 0;
+    let names = 0;
+    const no = (status: number, error: string) =>
+      Response.json({ error }, { status });
+    const seen = fakeDecoChat(({ url, method, auth, body }) => {
+      const path = new URL(url).pathname;
+      if (path === "/oauth/token") return Response.json({});
+      if (path.startsWith("/bot/")) return Response.json({ ok: true, id: 1 });
+      if (!["Bearer access-1", "Bearer access-2"].includes(auth ?? "")) {
+        return no(401, "unauthenticated");
+      }
+      if (path === "/api/me") return Response.json({ books });
+      if (path === "/api/me/bots") {
+        return Response.json({
+          bots: bots.map((b) => ({
+            id: b.id,
+            rooms: books
+              .filter((r) => b.rooms.has(String(r.id)))
+              .map((r) => ({ room: r.id, title: r.title, status: "active" })),
+          })),
+        });
+      }
+      const [, room = "", id, what] =
+        /^\/api\/books\/([^/]+)\/bots(?:\/(\w+)\/([\w-]+))?$/.exec(path) ?? [];
+      if (!books.some((r) => r.id === room)) return no(403, "forbidden");
+      const here = bots.filter((b) => b.rooms.has(room));
+      if (method === "GET") {
+        return Response.json({
+          bots: here.map(({ id, url }) => ({ id, url })),
+        });
+      }
+      if (what) {
+        const bot = here.find((b) => b.id === id);
+        if (!bot) return no(404, "bot not found");
+        if (what === "test") {
+          const ok = bot.status !== "down";
+          if (ok) bot.status = "active";
+          return Response.json({ ok });
+        }
+        if (what === "rotate-token") bot.token = `token-${++made}`;
+        return Response.json({
+          id,
+          name: "example-bot",
+          ...(what === "rotate-token" ? { token: bot.token } : {}),
+          ...(what === "rotate-secret" ? { signing_secret: "new-secret" } : {}),
+        });
+      }
+      const asked = JSON.parse(body);
+      if (asked.bot_id) {
+        const bot = bots.find(
+          (b) => b.id === asked.bot_id && b.token === asked.token,
+        );
+        if (!bot) return no(404, "bot not found");
+        bot.rooms.add(room);
+        return Response.json({ id: bot.id, name: "example-bot" });
+      }
+      const handle = asked.name.toLowerCase().replaceAll(" ", "-");
+      if (++names <= taken) {
+        return Response.json(
+          { error: "handle_taken", taken_by: "bot", handle },
+          { status: 409 },
+        );
+      }
+      const bot = {
+        id: String(++made).padStart(16, "0"),
+        url: asked.url,
+        token: `token-${made}`,
+        rooms: new Set([room]),
+      };
+      bots.push(bot);
+      return Response.json({
+        id: bot.id,
+        name: handle,
+        token: bot.token,
+        signing_secret: "secret-example",
+      });
+    });
+    return { seen, bots };
+  }
+  const ROOMS = [
+    { id: "room-a", title: "First room" },
+    { id: "room-b", title: "Second room" },
+  ];
+  /** What was asked of deco.chat, but for the reads. */
+  const changes = (seen: Seen[]) =>
+    seen
+      .filter((s) => s.method !== "GET")
+      .map((s) => new URL(s.url).pathname)
+      .filter((path) => !path.startsWith("/bot/"));
+
+  test("lists the rooms that can have a bot, for the person who signed in only", async () => {
+    fakeRooms([
+      ...ROOMS,
+      { id: "dm-1", title: "Someone", dm: { with: "someone" } },
+      { id: "room-p", title: "Sensitive", private: 1 },
+      { id: `si${"0".repeat(20)}`, title: "Inbox" },
+    ]);
+    const { ctx, store } = fakeContext({ bot: false, signedIn: true });
+    expect(await call(ctx, "list_rooms", {})).toEqual({ rooms: ROOMS });
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      signed_in: true,
+    });
+
+    // Another person of the organization doesn't act as them.
+    const other = { ...ctx, auth: { user: { id: "user_other" } } };
+    for (const [tool, args] of [
+      ["list_rooms", {}],
+      ["add_to_room", { room: "room-a" }],
+    ] as const) {
+      await expect(
+        call(other as unknown as StudioContext, tool, args),
+      ).rejects.toThrow("You aren't signed in to deco.chat");
+    }
+    expect(store.secrets.get("sign-in")).toBe("access-2");
+
+    // An hour later nobody does: it is ended at deco.chat too.
+    store.savedAt = new Date(Date.now() - 3_600_000);
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      signed_in: false,
+    });
+    expect(store.secrets.size).toBe(0);
+  });
+
+  test("two rooms in a row: one bot, named after the channel, and one login kept", async () => {
+    const { seen, bots } = fakeRooms(ROOMS);
+    const { ctx, store } = fakeContext({ bot: false, signedIn: true });
+    expect(await call(ctx, "add_to_room", { room: "room-a" })).toEqual({
+      ok: true,
+      room: ROOMS[0],
+      bot_name: "example-bot",
+    });
+    expect(bots).toMatchObject([{ url: WEBHOOK, rooms: new Set(["room-a"]) }]);
+    expect(store.externalId).toBe(bots[0]?.id ?? "");
+    expect(Object.fromEntries(store.secrets)).toEqual({
+      api: "token-1",
+      webhook: "secret-example",
+      reader: "access-2",
+    });
+    expect(await call(ctx, "setup_status", {})).toMatchObject({
+      bot_saved: true,
+      rooms: [ROOMS[0]],
+      connected_by: USER,
+      signed_in: false,
+      reader_connected_by: USER,
+    });
+
+    store.secrets.set("sign-in", "access-1");
+    seen.length = 0;
+    await call(ctx, "add_to_room", { room: "room-b" });
+    expect(bots).toHaveLength(1);
+    expect(store.secrets.get("api")).toBe("token-1");
+    // The second sign-in ends, at deco.chat too; the first still reads.
+    expect(store.secrets.get("reader")).toBe("access-2");
+    expect(store.secrets.has("sign-in")).toBe(false);
+    expect(changes(seen)).toEqual(["/api/books/room-b/bots", "/oauth/token"]);
+    expect(seen.at(-1)?.body).toContain("refresh-of-access-1");
+    expect(await call(ctx, "setup_status", {})).toMatchObject({ rooms: ROOMS });
+  });
+
+  test("a room renamed in deco.chat, and a bot removed there, show as they are now", async () => {
+    const rooms = ROOMS.map((r) => ({ ...r }));
+    const { bots } = fakeRooms(rooms);
+    const { ctx, store } = fakeContext({ bot: false, signedIn: true });
+    await call(ctx, "add_to_room", { room: "room-a" });
+    store.secrets.set("sign-in", "access-1");
+    await call(ctx, "add_to_room", { room: "room-b" });
+
+    if (rooms[0]) rooms[0].title = "Renamed room";
+    bots[0]?.rooms.delete("room-b");
+    // One the person who signed in isn't in keeps the name Studio has.
+    store.rooms.set("room-c", "Their room");
+    const status = async () =>
+      ((await call(ctx, "setup_status", {})) as { rooms: unknown }).rooms;
+    expect(await status()).toEqual([
+      { id: "room-a", title: "Renamed room" },
+      { id: "room-c", title: "Their room" },
+    ]);
+    expect(store.rooms.get("room-a")).toBe("Renamed room");
+
+    // With no login to ask with, what Studio has.
+    store.secrets.delete("reader");
+    expect(await status()).toEqual([
+      { id: "room-a", title: "Renamed room" },
+      { id: "room-b", title: "Second room" },
+      { id: "room-c", title: "Their room" },
+    ]);
+  });
+
+  test("a bot that left its last room is made again", async () => {
+    const { bots } = fakeRooms(ROOMS);
+    const { ctx, store } = fakeContext({ signedIn: true });
+    await call(ctx, "add_to_room", { room: "room-a" });
+    expect(bots).toHaveLength(1);
+    expect(store.externalId).toBe(bots[0]?.id ?? "");
+    expect(store.secrets.get("api")).toBe("token-1");
+  });
+
+  test("in a room that already has it, the bot is renewed, tested and turned on", async () => {
+    const { seen, bots } = fakeRooms(ROOMS);
+    bots.push({
+      id: BOT_ID,
+      url: WEBHOOK,
+      token: "bot-token-example",
+      rooms: new Set(["room-a"]),
+      status: "paused",
+    });
+    // Saved, or with this channel's URL when its install's answer got lost.
+    for (const bot of [true, false]) {
+      seen.length = 0;
+      const { ctx, store } = fakeContext({ bot, signedIn: true });
+      await call(ctx, "add_to_room", { room: "room-a" });
+      expect(changes(seen).slice(0, 3)).toEqual([
+        `/api/books/room-a/bots/${BOT_ID}/rotate-secret`,
+        `/api/books/room-a/bots/${BOT_ID}/rotate-token`,
+        `/api/books/room-a/bots/${BOT_ID}/test`,
+      ]);
+      expect(bots).toHaveLength(1);
+      expect(bots[0]?.status).toBe("active");
+      expect(store.externalId).toBe(BOT_ID);
+      expect(store.secrets.get("api")).toBe(bots[0]?.token ?? "");
+      expect(store.secrets.get("webhook")).toBe("new-secret");
+    }
+
+    // Its events still don't arrive: said, with the way to try again.
+    if (bots[0]) bots[0].status = "down";
+    const { ctx, store } = fakeContext({ signedIn: true });
+    store.secrets.set("api", bots[0]?.token ?? "");
+    await expect(call(ctx, "add_to_room", { room: "room-a" })).rejects.toThrow(
+      "Pick the room again",
+    );
+    expect(store.secrets.get("api")).toBe(bots[0]?.token ?? "");
+    expect(store.secrets.has("sign-in")).toBe(true);
+  });
+
+  test("a token changed in deco.chat is renewed where the bot is, before another room", async () => {
+    const { bots } = fakeRooms(ROOMS);
+    bots.push({
+      id: BOT_ID,
+      url: WEBHOOK,
+      token: "changed-by-hand",
+      rooms: new Set(["room-a"]),
+    });
+    const { ctx } = fakeContext({ signedIn: true });
+    await expect(call(ctx, "add_to_room", { room: "room-b" })).rejects.toThrow(
+      "Pick First room first",
+    );
+    expect(bots).toHaveLength(1);
+  });
+
+  test("a name someone else has never stops it: it gets one like it", async () => {
+    const { seen } = fakeRooms(ROOMS, { taken: 2 });
+    const { ctx } = fakeContext({
+      bot: false,
+      signedIn: true,
+      name: "Support",
+    });
+    const { bot_name } = (await call(ctx, "add_to_room", {
+      room: "room-a",
+    })) as { bot_name: string };
+    expect(bot_name).toMatch(/^support-bot-[0-9a-f]{4}$/);
+    expect(
+      seen
+        .filter((s) => s.url.endsWith("/bots") && s.method === "POST")
+        .map((s) => JSON.parse(s.body).name),
+    ).toEqual(["Support", "support-bot", bot_name]);
+  });
+
+  test("a room the person isn't in, or a refusal, changes nothing here and keeps the sign-in", async () => {
+    const { seen } = fakeRooms(ROOMS);
+    const { ctx, store } = fakeContext({ bot: false, signedIn: true });
+    await expect(call(ctx, "add_to_room", { room: "room-x" })).rejects.toThrow(
+      "pick another one",
+    );
+    expect(changes(seen)).toEqual([]);
+
+    fakeDecoChat(({ url, method }) =>
+      method === "POST"
+        ? Response.json({ error: "at most 10 bots in a room" }, { status: 400 })
+        : Response.json(url.endsWith("/me") ? { books: ROOMS } : { bots: [] }),
+    );
+    await expect(call(ctx, "add_to_room", { room: "room-a" })).rejects.toThrow(
+      "at most 10 bots in a room",
+    );
+    expect([...store.secrets.keys()]).toEqual(["sign-in"]);
+  });
+
+  test("disconnect_reader ends the login at deco.chat and here", async () => {
+    const { seen } = fakeRooms(ROOMS);
+    const { ctx, store } = fakeContext({ reader: true });
+    await call(ctx, "disconnect_reader", { confirm: true });
+    expect(store.secrets.has("reader")).toBe(false);
+    expect(seen).toMatchObject([
+      {
+        url: "https://chat.example.com/oauth/token",
+        body: "token=refresh-of-access-1&token_type_hint=refresh_token&client_id=client-example",
+      },
+    ]);
+  });
+});
+
 describe("the reader", () => {
   const AT = Date.parse("2026-12-01T10:00:00.000Z");
   const line = (id: number, over: Record<string, unknown> = {}) => ({
@@ -922,14 +1275,6 @@ describe("the reader", () => {
     acks: [],
     more,
     messages: ids.map((id) => line(id)),
-  });
-
-  test("connect_reader needs a signed-in Studio user", async () => {
-    const { ctx } = fakeContext();
-    (ctx as unknown as { auth: object }).auth = {};
-    await expect(call(ctx, "connect_reader", {})).rejects.toThrow(
-      "signed-in Studio user",
-    );
   });
 
   let n = 0;

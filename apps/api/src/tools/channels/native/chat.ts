@@ -9,15 +9,20 @@
  * addressed to the bot (a mention or a reply to one of its lines, from a
  * person or a person's agent, never from a bot), stored as they arrive so
  * the message triggers start on them. The rest of a room is read
- * live (`readMessages`), with the OAuth token of the person who connected
- * the channel's reader: it shows what that person sees, never more. With no
- * reader, or a reader who isn't in the room, Studio shows what it stored.
- * The same token reads a room's title when the room is first seen.
+ * live (`readMessages`), with the login of the channel's reader, a person
+ * who put the bot in a room: it shows what that person sees, never more.
+ * With no reader, or a reader who isn't in the room, Studio shows what it
+ * stored. The same token reads a room's title when the room is first seen.
+ *
+ * Nobody copies anything between the two products: a person signs in to
+ * deco.chat (`sign_in`, finished by the OAuth callback route), picks one of
+ * their rooms (`list_rooms`), and Studio puts the bot there with their login
+ * (`add_to_room`), the same bot in every room.
  *
  * The connection's `external_id` is the bot's id. Its credentials
  * (`ctx.storage.credentials`) are the bot's token (`api`) and signing secret
- * (`webhook`), all three saved by `save_bot`, and the reader's OAuth grant
- * (`reader`: `connect_reader`, finished by the OAuth callback route). The
+ * (`webhook`), which deco.chat gives in the install, a person's login
+ * until they pick the room (`sign-in`), and the reader's (`reader`). The
  * reply settings (`save_settings`: a welcome line and an allowlist of email
  * domains, checked on the whole room or on each line's author) are the
  * connection's policy (`../policy.ts`), which Studio applies to every line
@@ -28,13 +33,16 @@
  * only reads.
  */
 import { createHash } from "node:crypto";
+import { delay } from "@decocms/shared/std";
 import { z } from "zod";
+import { InvalidInputError } from "@/core/invalid-input-error";
 import { getUserId, type StudioContext } from "@/core/studio-context";
 import type {
   ChannelEvent,
   ChannelMessage,
   InsertedMessage,
 } from "@/storage/channels";
+import type { NewCredential } from "@/storage/credentials";
 import { STATE_TTL_MS } from "@/storage/oauth-pkce-states";
 import type { ActionInventory, ActionSpec, FileArg } from "../action-binding";
 import {
@@ -74,25 +82,33 @@ import {
   botPost,
   botRoomAllMatch,
   botThread,
+  type DecoChatBot,
   type DecoChatMessage,
   type DecoChatPeople,
   type DecoChatRoom,
   decoSignedAt,
   exchangeCode,
+  installBot,
+  MAX_BOT_NAME,
   MAX_MEMBER_DOMAINS,
   MAX_TEXT,
   MAX_THREAD_TITLE,
   ReaderNotInRoom,
   ReaderRefused,
   randomToken,
-  readBotIds,
+  readBotRooms,
+  readBots,
   readLines,
   readMemberEmails,
   readMessages,
+  readRooms,
   readSnapshot,
   readTitle,
   registerClient,
+  revokeSignIn,
+  rotateBot,
   signedEventId,
+  testBot,
 } from "./chat-client";
 
 export const CHAT_SOURCE = "chat";
@@ -101,22 +117,15 @@ export const CHAT_SOURCE = "chat";
 const ROOM_ID = /^[\w-]{1,64}$/;
 /** A deco.chat thread: `main` (the room's own conversation) or an epic's id. */
 const THREAD_ID = /^[\w-]{1,64}$/;
-/** deco.chat's bot ids. */
-const BOT_ID = /^[0-9a-f]{16}$/;
 /** A message's `thread_id` for a line of a thread other than `main`. */
 const THREAD_PREFIX = "thread:";
 /** deco.chat answers at most this many lines a page. */
 const MAX_PAGE = 100;
-/**
- * The shortest signing secret `save_bot` takes. deco.chat's are 32 random
- * bytes in base64url (43 characters), so a real one always passes.
- */
-const MIN_SIGNING_SECRET = 32;
 
 const webhookUrl = (baseUrl: string, connectionId: string) =>
   `${baseUrl.replace(/\/+$/, "")}/api/_channels/native/chat/${encodeURIComponent(connectionId)}/webhook`;
 
-const readerRedirectUri = (baseUrl: string) =>
+const signInRedirectUri = (baseUrl: string) =>
   `${baseUrl.replace(/\/+$/, "")}/api/_channels/native/chat/oauth/callback`;
 
 /** A deco.chat thread as a message's `thread_id`: none for `main`. */
@@ -131,7 +140,7 @@ export function threadOfId(threadId: string | undefined): string | null {
   return THREAD_ID.test(thread) ? thread : null;
 }
 
-/** The connection's bot, null before `save_bot`: `external_id` is then a placeholder. */
+/** The connection's bot; null until it is in a room: `external_id` is then a placeholder. */
 async function botOf(
   ctx: NativeWebhookScope,
   target: ChannelTarget,
@@ -149,7 +158,7 @@ async function requireBot(ctx: NativeWebhookScope, target: ChannelTarget) {
   const bot = await botOf(ctx, target);
   if (!bot) {
     throw new Error(
-      "This deco.chat channel has no bot yet: save its id, token and signing secret with `save_bot`.",
+      "This deco.chat channel has no bot yet: `sign_in` to deco.chat and put it in a room with `add_to_room`.",
     );
   }
   return bot;
@@ -294,10 +303,10 @@ async function roomTitle(
   const lookup = asReader(ctx, target, async (token) => {
     const [title, bots, bot] = await Promise.all([
       readTitle(token, room, TITLE_WAIT_MS),
-      readBotIds(token, room, TITLE_WAIT_MS),
+      readBots(token, room, TITLE_WAIT_MS),
       requireBot(ctx, target),
     ]);
-    return bots.includes(bot.id) ? title : null;
+    return bots.some((b) => b.id === bot.id) ? title : null;
   }).then(label, (error: unknown) => {
     console.warn(
       JSON.stringify({
@@ -543,7 +552,7 @@ function chatIdentity({ ctx, target }: PolicyContext): PolicyIdentitySource {
 export const ROOM_NOT_ALLOWED_NOTICE =
   "I don't answer in this room: someone in it isn't at one of the email domains this bot answers.";
 export const ROOM_UNCHECKED_NOTICE =
-  "I couldn't check who is in this room, so I didn't answer. If this keeps happening, whoever set up this bot in Studio should check its deco.chat reader.";
+  "I couldn't check who is in this room, so I didn't answer. If this keeps happening, whoever set up this bot in Studio should add it to this room again there.";
 
 /** A `client_id` for a bot's line: `prefix` and a hash of `parts`, at most 64 characters. */
 function botClientId(prefix: string, ...parts: string[]): string {
@@ -841,7 +850,7 @@ async function asReader<T>(
     // The refresh deletes a grant deco.chat refused for good.
     if (state === "refresh_failed" && (await credentials.get(reader.id))) {
       throw new Error(
-        "deco.chat didn't renew the login of this channel's reader. Try again in a few minutes; if it keeps failing, connect it again with `connect_reader`.",
+        "deco.chat didn't renew the login this channel's rooms are read with. Try again in a few minutes; if it keeps failing, disconnect it and add the bot to its room again.",
       );
     }
     if (!accessToken) break;
@@ -902,7 +911,7 @@ async function botSeated(
   const key = `${roomKey(target, room)}:${botId}`;
   const kept = seats.get(key);
   if (kept !== undefined) return kept;
-  const seated = (await readBotIds(token, room)).includes(botId);
+  const seated = (await readBots(token, room)).some((b) => b.id === botId);
   seats.set(key, seated);
   return seated;
 }
@@ -1031,7 +1040,7 @@ export const BOT_NOT_IN_ROOM =
 
 /** Why a room is read from storage only, when the reader isn't in it. */
 export const READER_NOT_IN_ROOM =
-  "deco.chat refused to show this room to the channel's reader: they aren't a member of it. Only the lines sent to the bot are shown. Add the reader (the person who connected it with `connect_reader`) to the room in deco.chat, or connect a reader who is in it.";
+  "Studio reads this channel's rooms with one person's deco.chat login, and they aren't in this room: only the lines sent to the bot are shown. Add them to the room in deco.chat, or disconnect their login and add the bot to the room again with someone who is in it.";
 
 /**
  * A page of the room, newest first, as the reader sees it: the whole room,
@@ -1092,22 +1101,20 @@ async function readRoom({
 }
 
 // ---------------------------------------------------------------------------
-// The reader's OAuth.
+// Connecting: a person signs in to deco.chat and picks a room for the bot.
 // ---------------------------------------------------------------------------
 
 /**
- * A link that signs someone in to deco.chat and makes them this channel's
- * reader. Its `state` is `<connection id>.<state id>.<client id>`: the PKCE
- * verifier is kept under the state id for 10 minutes, for the Studio user who
- * asked. Only that user's Studio session finishes it, so a link sent to
- * someone else connects nothing.
+ * A link that signs the caller in to deco.chat. Its `state` is
+ * `<connection id>.<state id>.<client id>`: the PKCE verifier is kept under
+ * the state id for 10 minutes, for the Studio user who asked. Only that
+ * user's Studio session finishes it, so a link sent to someone else connects
+ * nothing.
  */
-async function connectReader(ctx: StudioContext, target: ChannelTarget) {
+async function startSignIn(ctx: StudioContext, target: ChannelTarget) {
   const userId = getUserId(ctx);
-  if (!userId) {
-    throw new Error("connect_reader needs a signed-in Studio user.");
-  }
-  const redirectUri = readerRedirectUri(ctx.baseUrl);
+  if (!userId) throw new Error("sign_in needs a signed-in Studio user.");
+  const redirectUri = signInRedirectUri(ctx.baseUrl);
   const clientId = await registerClient(redirectUri);
   const verifier = `${target.connectionId}.${randomToken()}`;
   const stateId = await ctx.storage.oauthPkceStates.create(
@@ -1123,12 +1130,12 @@ async function connectReader(ctx: StudioContext, target: ChannelTarget) {
       verifier,
     }),
     expires_in_s: STATE_TTL_MS / 1000,
-    note: "Open the link in the browser where you are signed in to Studio, then sign in to deco.chat as the person whose rooms this channel reads: Studio reads each room as they see it.",
+    note: "Open the link in the browser where you are signed in to Studio. After it, `list_rooms` gives your deco.chat rooms and `add_to_room` puts the bot in one.",
   };
 }
 
 /** What a callback's `state` names, or null for one that isn't a state. */
-export function readerStateOf(state: string) {
+export function signInStateOf(state: string) {
   const [, connectionId, stateId, clientId] =
     /^([\w-]+)\.([\w-]+)\.(.+)$/.exec(state) ?? [];
   return connectionId && stateId && clientId
@@ -1136,33 +1143,289 @@ export function readerStateOf(state: string) {
     : null;
 }
 
+/** The purpose of a person's login while they pick a room for the bot. */
+const SIGN_IN = "sign-in";
+/** How long it can be used: what deco.chat's access token lasts. */
+const SIGN_IN_TTL_MS = 60 * 60_000;
+
+/** How a sign-in ended: `refused` by the person in deco.chat, or `failed`. */
+type SignInOutcome = "done" | "refused" | "failed";
+
 /**
- * The OAuth callback: the code for the reader's grant, when `userId`'s Studio
- * session finishes the link they asked for, once and in time. Throws when it
- * can't.
+ * The OAuth callback: the code for the person's login, when `userId`'s Studio
+ * session finishes a link they asked for, once and in time. Null for any
+ * other link; from there on, how deco.chat's sign-in ended.
  */
-export async function finishReaderConnect(
+export async function finishSignIn(
   ctx: StudioContext,
   target: ChannelTarget,
-  params: { stateId: string; clientId: string; code: string; userId: string },
-): Promise<void> {
-  const { clientId, code, userId } = params;
-  const verifier = await ctx.storage.oauthPkceStates.consume(
-    params.stateId,
-    target.organizationId,
-    userId,
-  );
+  link: {
+    stateId: string;
+    clientId: string;
+    code?: string;
+    /** deco.chat's `error`, when it gives no code. */
+    error?: string;
+    userId: string;
+  },
+): Promise<SignInOutcome | null> {
+  const { clientId, code, userId } = link;
+  const verifier = await ctx.storage.oauthPkceStates
+    .consume(link.stateId, target.organizationId, userId)
+    .catch(() => null);
   // Another connection's sign-in, or another flow's (an AI provider's).
-  if (!verifier.startsWith(`${target.connectionId}.`)) {
-    throw new Error("The sign-in isn't this connection's.");
+  if (!verifier?.startsWith(`${target.connectionId}.`)) return null;
+  if (!code) return link.error === "access_denied" ? "refused" : "failed";
+  try {
+    const redirectUri = signInRedirectUri(ctx.baseUrl);
+    const grant = await exchangeCode({ clientId, code, redirectUri, verifier });
+    await endLogin(ctx, target, SIGN_IN);
+    await ctx.storage.credentials.save(
+      { ...target, purpose: SIGN_IN },
+      { ...grant, createdBy: userId },
+    );
+    return "done";
+  } catch (error) {
+    logLogin(target, "channels_chat_sign_in_failed", error);
+    return "failed";
   }
-  const redirectUri = readerRedirectUri(ctx.baseUrl);
-  const grant = await exchangeCode({ clientId, code, redirectUri, verifier });
-  const saved = await ctx.storage.credentials.save(
-    { ...target, purpose: "reader" },
-    { ...grant, createdBy: userId },
+}
+
+function logLogin(target: ChannelTarget, event: string, error: unknown) {
+  console.warn(
+    JSON.stringify({
+      event,
+      connection_id: target.connectionId,
+      detail: error instanceof Error ? error.message.slice(0, 300) : "error",
+    }),
   );
-  if (!saved) throw new Error("Channel connection not found");
+}
+
+/** Ends a person's login: at deco.chat, when it answers, and here. */
+async function endLogin(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  purpose: string,
+): Promise<void> {
+  const { credentials } = ctx.storage;
+  const login = await credentials.read({ ...target, purpose });
+  const grant = login && (await credentials.get(login.id));
+  if (grant) {
+    await revokeSignIn(grant).catch((error) =>
+      logLogin(target, "channels_chat_revoke_failed", error),
+    );
+  }
+  await credentials.remove({ ...target, purpose });
+}
+
+/**
+ * The caller's own sign-in, while it can be used. Nobody acts in deco.chat as
+ * someone else: another person of the organization signs in themself.
+ */
+async function signInOf(ctx: StudioContext, target: ChannelTarget) {
+  const signIn = await ctx.storage.credentials.read({
+    ...target,
+    purpose: SIGN_IN,
+  });
+  if (!signIn) return null;
+  if (Date.now() - signIn.createdAt.getTime() >= SIGN_IN_TTL_MS) {
+    await endLogin(ctx, target, SIGN_IN);
+    return null;
+  }
+  return signIn.createdBy === getUserId(ctx) ? signIn : null;
+}
+
+/** `run` with the token of the caller's sign-in; asks for one when there is none. */
+async function asSignedIn<T>(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  run: (accessToken: string) => Promise<T>,
+): Promise<T> {
+  const signIn = await signInOf(ctx, target);
+  try {
+    if (signIn) return await run(signIn.secret);
+  } catch (error) {
+    if (!(error instanceof ReaderRefused)) throw error;
+    await endLogin(ctx, target, SIGN_IN);
+  }
+  throw new InvalidInputError(
+    "You aren't signed in to deco.chat, or the sign-in ended. Sign in again.",
+  );
+}
+
+/**
+ * The bot is in the room: the sign-in ends, unless the channel has no login
+ * to read its rooms with. Then it is that one.
+ */
+async function settleSignIn(ctx: StudioContext, target: ChannelTarget) {
+  const { credentials } = ctx.storage;
+  const [signIn, reader] = await Promise.all([
+    credentials.read({ ...target, purpose: SIGN_IN }),
+    credentials.read({ ...target, purpose: "reader" }),
+  ]);
+  const grant = signIn && (await credentials.get(signIn.id));
+  if (!grant || reader) return endLogin(ctx, target, SIGN_IN);
+  await credentials.save(
+    { ...target, purpose: "reader" },
+    {
+      type: "oauth",
+      secret: grant.accessToken,
+      refreshToken: grant.refreshToken,
+      scope: grant.scope,
+      expiresAt: grant.expiresAt,
+      clientId: grant.clientId,
+      clientSecret: grant.clientSecret,
+      tokenEndpoint: grant.tokenEndpoint,
+      createdBy: signIn.createdBy,
+    },
+  );
+  await credentials.remove({ ...target, purpose: SIGN_IN });
+}
+
+/** The room as a conversation, by its name in deco.chat. */
+const namedRoom = ({ id, title }: { id: string; title: string }) =>
+  ({
+    type: "conversation.upsert",
+    conversation: { id, kind: "room", title },
+  }) satisfies ChannelEvent;
+
+/**
+ * Puts the channel's bot in one of the caller's rooms, with their sign-in:
+ * the first room makes the bot, the next ones get the same. In a room that
+ * already has it, it gets a new token and signing secret, which is how a
+ * channel whose bot stopped working is connected again.
+ */
+async function addToRoom(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  roomId: string,
+) {
+  const { channels } = ctx.storage;
+  const added = await asSignedIn(ctx, target, async (person) => {
+    const room = (await readRooms(person)).find((r) => r.id === roomId);
+    if (!room) {
+      throw new InvalidInputError(
+        "You aren't in that room any more, or it can't have a bot: pick another one.",
+      );
+    }
+    const [saved, bots, channel] = await Promise.all([
+      botOf(ctx, target),
+      readBots(person, roomId),
+      channels.getConnection(target.organizationId, target.connectionId),
+    ]);
+    const url = webhookUrl(ctx.baseUrl, target.connectionId);
+    const name =
+      channel?.connection.name?.trim().slice(0, MAX_BOT_NAME) || "bot";
+    // With none saved, one with this channel's URL: its answer got lost.
+    const here = bots.find((b) => (saved ? b.id === saved.id : b.url === url));
+    let bot: DecoChatBot | null = null;
+    if (here) {
+      const known = { id: here.id, token: saved?.token };
+      const renew = async (what: "token" | "secret") => {
+        const renewed = await rotateBot(person, roomId, known, what);
+        await saveBot(ctx, target, renewed);
+        return renewed;
+      };
+      // The token last: until it changes, the saved one still proves who asks.
+      await renew("secret");
+      // deco.chat keeps both in one KV entry, which takes one write a second.
+      await delay(1_100);
+      bot = await renew("token");
+      if (!(await testBot(person, roomId, here.id))) {
+        throw new InvalidInputError(
+          "deco.chat couldn't reach this channel with the bot's new access. Pick the room again in a minute.",
+        );
+      }
+    } else if (saved) {
+      const { id: bot_id, token } = saved;
+      bot = await installBot(person, roomId, { name, bot_id, token });
+      const [other] = bot ? [] : await readBotRooms(person, bot_id);
+      if (other) {
+        throw new InvalidInputError(
+          `The bot's access was changed in deco.chat. Pick ${other.title} first, where it already is, to connect it again.`,
+        );
+      }
+    }
+    if (!bot) {
+      bot = await installBot(person, roomId, { name, url });
+      if (!bot) throw new Error("deco.chat made no bot.");
+      await saveBot(ctx, target, bot);
+    }
+    return { room, bot };
+  });
+  // deco.chat says once that the bot was installed, maybe before its secret
+  // is saved here: what that delivery does is done now too.
+  await channels.ingest(target.organizationId, target.connectionId, [
+    namedRoom(added.room),
+  ]);
+  const welcome = (await chatPolicy(ctx, target))?.welcome_message;
+  if (welcome) await sayWelcome(ctx, target, roomId, welcome);
+  await settleSignIn(ctx, target);
+  return { ok: true, room: added.room, bot_name: added.bot.name };
+}
+
+/** Saves what deco.chat just gave of the bot: its token, signing secret or both. */
+async function saveBot(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  { id, token, signing_secret }: DecoChatBot,
+): Promise<void> {
+  const createdBy = getUserId(ctx) ?? null;
+  const given: Record<string, NewCredential> = {};
+  if (token) given.api = { type: "token", secret: token, createdBy };
+  if (signing_secret) {
+    given.webhook = { type: "webhook", secret: signing_secret, createdBy };
+  }
+  await ctx.storage.credentials.saveAccount(target, id, given);
+}
+
+/** The most rooms `setup_status` names. */
+const MAX_ROOMS = 50;
+
+/**
+ * The rooms the bot is in, by their names in deco.chat now: there a room can
+ * be renamed and the bot removed. Asked with the login the channel's rooms
+ * are read with; a room that person isn't in, and every room when deco.chat
+ * doesn't say, is as Studio stored it.
+ */
+async function botRooms(
+  ctx: StudioContext,
+  target: ChannelTarget,
+  botId: string,
+): Promise<{ id: string; title: string | null }[]> {
+  const stored = (
+    await ctx.storage.channels.listConversations(target.organizationId, {
+      connectionId: target.connectionId,
+      limit: MAX_ROOMS,
+    })
+  ).conversations.map(({ id, title }) => ({ id, title }));
+  const asked = await inTime(
+    asReader(ctx, target, async (token) => {
+      const now = await readBotRooms(token, botId, LOOKUP_WAIT_MS);
+      const others = await Promise.all(
+        stored
+          .filter((room) => !now.some((r) => r.id === room.id))
+          .map(async (room) => {
+            const bots = await readBots(token, room.id, LOOKUP_WAIT_MS).catch(
+              () => null,
+            );
+            return !bots || bots.some((b) => b.id === botId) ? [room] : [];
+          }),
+      );
+      return { now, others: others.flat() };
+    }).catch(() => null),
+  );
+  if (!asked || asked === "timeout") return stored;
+  const renamed = asked.now.filter((room) =>
+    stored.some((s) => s.id === room.id && s.title !== room.title),
+  );
+  if (renamed.length > 0) {
+    await ctx.storage.channels.ingest(
+      target.organizationId,
+      target.connectionId,
+      renamed.map(namedRoom),
+    );
+  }
+  return [...asked.now, ...asked.others];
 }
 
 // ---------------------------------------------------------------------------
@@ -1235,70 +1498,61 @@ const inRoom = (args: readonly string[], share?: readonly string[]) => ({
 const ACTIONS: Record<string, ChatAction> = {
   setup_status: action(
     { scope: "channels:manage", args: [] },
-    "How the channel is set up: the webhook URL to install the bot with in deco.chat (type it as is), whether its id, token and signing secret are saved, whether a reader is connected (with the Studio user id of who connected it, and when), and its reply settings (`save_settings`; null is off).",
+    "How the channel is set up: whether it has a bot, the rooms it is in (`rooms`) and the Studio user id of who connected it, whether you are signed in to deco.chat to put it in a room (`sign_in`), whether it has a login to read its rooms with, and whose, and its reply settings (`save_settings`; null is off).",
     z.object({}).strict(),
     async (ctx, target) => {
-      const [bot, reader, policy] = await Promise.all([
-        botOf(ctx, target),
-        ctx.storage.credentials.read({ ...target, purpose: "reader" }),
+      const { credentials } = ctx.storage;
+      const bot = await botOf(ctx, target);
+      // First: a login deco.chat no longer takes is forgotten here.
+      const rooms = bot ? await botRooms(ctx, target, bot.id) : [];
+      const [token, reader, signIn, policy] = await Promise.all([
+        credentials.read({ ...target, purpose: "api" }),
+        credentials.read({ ...target, purpose: "reader" }),
+        signInOf(ctx, target),
         chatPolicy(ctx, target),
       ]);
       const settings = chatSettingsOf(policy);
       return {
-        webhook_url: webhookUrl(ctx.baseUrl, target.connectionId),
         bot_saved: !!bot,
         bot_id: bot?.id ?? null,
+        rooms,
+        // The oldest bots were saved without who did it.
+        connected_by: token?.createdBy ?? reader?.createdBy ?? null,
+        signed_in: !!signIn,
         reader_connected: !!reader,
         reader_connected_by: reader?.createdBy ?? null,
-        reader_connected_at: reader?.createdAt.toISOString() ?? null,
         welcome_message: settings.welcome,
         allowed_email_domains: settings.allowedDomains,
         allowlist_mode: settings.allowlistMode,
       };
     },
   ),
-  save_bot: action(
-    {
-      scope: "channels:manage",
-      args: ["bot_id", "token", "signing_secret"],
-    },
-    "Save the bot deco.chat made when it was installed with this channel's webhook URL: its id, its token and its signing secret (deco.chat shows the last two once). Saving again replaces them (a rotation).",
-    z
-      .object({
-        bot_id: z.string().regex(BOT_ID),
-        token: z.string().trim().min(8).max(1000),
-        signing_secret: z.string().trim().min(MIN_SIGNING_SECRET).max(1000),
-      })
-      .strict(),
-    async (ctx, target, args) => {
-      const createdBy = getUserId(ctx) ?? null;
-      const saved = await ctx.storage.credentials.saveAccount(
-        target,
-        args.bot_id,
-        {
-          api: { type: "token", secret: args.token, createdBy },
-          webhook: { type: "webhook", secret: args.signing_secret, createdBy },
-        },
-      );
-      if (!saved) throw new Error("Channel connection not found");
-      return {
-        saved: true,
-        webhook_url: webhookUrl(ctx.baseUrl, target.connectionId),
-      };
-    },
-  ),
-  connect_reader: action(
+  sign_in: action(
     { scope: "channels:manage", args: [] },
-    "A link to sign in to deco.chat (valid 10 minutes) that makes that person this channel's reader: Studio then reads the bot's rooms live, as that person sees them. Without a reader, only the lines sent to the bot are shown.",
+    "A link to sign in to deco.chat (valid 10 minutes), to put the bot in one of your rooms. After it, `list_rooms` and `add_to_room` run as you, for an hour or until the bot is in the room.",
     z.object({}).strict(),
-    (ctx, target) => connectReader(ctx, target),
+    (ctx, target) => startSignIn(ctx, target),
+  ),
+  list_rooms: action(
+    { scope: "channels:manage", args: [] },
+    "Your deco.chat rooms, to pick the bot's from. Direct messages and private rooms aren't listed. Needs your `sign_in`.",
+    z.object({}).strict(),
+    async (ctx, target) => ({
+      rooms: await asSignedIn(ctx, target, readRooms),
+    }),
+  ),
+  add_to_room: action(
+    { scope: "channels:manage", args: ["room"] },
+    "Put the bot in one of your rooms (`room`, an id `list_rooms` gives). The first room makes the bot, named after the channel; the next rooms get the same one. In a room that already has it, its token and signing secret are changed, which connects again a bot that stopped working. Your sign-in ends with it, unless the channel has no login to read its rooms with: then it keeps yours (`disconnect_reader` forgets it). Needs your `sign_in`.",
+    z.object({ room: z.string().regex(ROOM_ID) }).strict(),
+    (ctx, target, args) => addToRoom(ctx, target, args.room),
   ),
   disconnect_reader: action(
     { scope: "channels:manage", args: ["confirm"] },
-    "Forget the reader's deco.chat login: Studio shows only the lines sent to the bot until someone connects again.",
+    "End the deco.chat login the channel's rooms are read with: Studio shows only the lines sent to the bot until someone adds it to a room again.",
     z.object({ confirm: z.literal(true) }).strict(),
     async (ctx, target) => {
-      await ctx.storage.credentials.remove({ ...target, purpose: "reader" });
+      await endLogin(ctx, target, "reader");
       return { disconnected: true };
     },
   ),
@@ -1542,10 +1796,10 @@ export const chatProvider: ChannelProvider = {
 };
 
 /**
- * A new deco.chat channel: a connection with no credential yet. Install the
- * bot in deco.chat with its webhook URL (`setup_status`), then save what
- * deco.chat shows (`save_bot`). Each connection is one bot; its external id
- * is Studio's until then, since deco.chat names the bot only on the install.
+ * A new deco.chat channel: a connection with no credential yet, until its
+ * bot is put in a room (`add_to_room`). Each connection is one bot; its
+ * external id is Studio's until then, since deco.chat names the bot only on
+ * the install.
  */
 export async function connectChatChannel(
   ctx: StudioContext,

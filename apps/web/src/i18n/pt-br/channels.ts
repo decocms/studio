@@ -89,52 +89,46 @@ export const channels = {
   "channels.jira.webhook.step5":
     "Salve. O Studio só aceita entregas assinadas com esse secret.",
   "channels.chat.formDescription":
-    "O Studio recebe o que é enviado a um bot do deco.chat e lê as salas dele. Em seguida você recebe a URL de webhook para instalar o bot.",
+    "O Studio coloca um bot em uma sala do deco.chat. O que enviarem a ele pode iniciar suas automações, e a sala pode ser lida aqui. Em seguida você entra no deco.chat e escolhe a sala.",
+  "channels.chat.name": "Nome do bot",
+  "channels.chat.nameHint": "Como as pessoas chamam o bot na sala.",
   "channels.chat.setupTitle": "Bot do deco.chat",
   "channels.chat.setupDescription":
-    "Este canal é um bot. Cada sala em que ele está instalado vira uma conversa aqui.",
-  "channels.chat.botLabel": "Bot",
-  "channels.chat.botSaved": "Salvo · {id}",
-  "channels.chat.botNotSaved": "Ainda não salvo",
-  "channels.chat.readerLabel": "Leitor",
-  "channels.chat.readerOn": "Conectado",
-  "channels.chat.readerOff": "Não conectado",
-  "channels.chat.webhookUrl": "URL de webhook",
-  "channels.chat.step1":
-    "No deco.chat, adicione um bot a uma sala e cole a URL de webhook acima.",
-  "channels.chat.step2":
-    "O deco.chat mostra o id, o token e o segredo de assinatura do bot uma única vez. Cole-os abaixo.",
-  "channels.chat.step3":
-    "Mencione o bot na sala: a sala aparece aqui com essa mensagem.",
-  "channels.chat.replaceTitle": "Trocar as credenciais do bot",
-  "channels.chat.replaceDescription":
-    "Quando o deco.chat der ao bot um novo token ou segredo de assinatura, salve-os aqui.",
-  "channels.chat.botId": "Id do bot",
-  "channels.chat.botToken": "Token do bot",
-  "channels.chat.signingSecret": "Segredo de assinatura",
-  "channels.chat.secretHint":
-    "Guardado criptografado e nunca mais mostrado. O segredo tem pelo menos 32 caracteres.",
-  "channels.chat.saveBot": "Salvar bot",
-  "channels.chat.replaceBot": "Trocar",
-  "channels.chat.saving": "Salvando…",
-  "channels.chat.botSavedToast": "Bot salvo",
-  "channels.chat.readerTitle": "Leitor",
-  "channels.chat.readerDescription":
-    "O Studio lê cada sala ao vivo, como o leitor a vê no deco.chat. Sem leitor, uma sala mostra só as mensagens enviadas ao bot.",
-  "channels.chat.readerConnectedBy": "Conectado por {name} {time}",
-  "channels.chat.readerConnectedByName": "Conectado por {name}",
-  "channels.chat.readerConnectedAt": "Conectado {time}",
-  "channels.chat.readerNone": "Nenhum leitor conectado",
-  "channels.chat.readerLinkHint":
-    "Entre no deco.chat como a pessoa cujas salas o Studio lê. O link vale por 10 minutos.",
-  "channels.chat.readerOpenLink": "Abrir o link de login",
-  "channels.chat.connectReader": "Conectar leitor",
-  "channels.chat.reconnectReader": "Conectar outro leitor",
-  "channels.chat.disconnectReader": "Desconectar leitor",
-  "channels.chat.disconnectTitle": "Desconectar o leitor?",
+    "Este canal é um bot. Cada sala em que ele está vira uma conversa aqui.",
+  "channels.chat.signInDescription":
+    "Entre no deco.chat e escolha a sala: o Studio coloca o bot lá e guarda o seu login para ler as salas do bot.",
+  "channels.chat.signIn": "Entrar no deco.chat",
+  "channels.chat.addRoom": "Adicionar a outra sala",
+  "channels.chat.signInRefused":
+    "Você não autorizou o Studio no deco.chat: entre de novo e autorize.",
+  "channels.chat.signInFailed":
+    "O deco.chat não concluiu o login: tente de novo em alguns minutos.",
+  "channels.chat.pickTitle": "Escolha a sala do bot",
+  "channels.chat.searchRooms": "Buscar nas suas salas",
+  "channels.chat.pickHint":
+    "Mensagens diretas e salas privadas não aparecem aqui.",
+  "channels.chat.alreadyHere":
+    "O bot já está aqui. Escolha para conectar de novo.",
+  "channels.chat.noRoomMatches": "Nenhuma sala com “{query}”",
+  "channels.chat.noRoomToPick":
+    "Você não está em nenhuma sala do deco.chat que possa ter um bot: crie uma lá, ou peça para entrar em uma, e verifique de novo.",
+  "channels.chat.checkAgain": "Verificar de novo",
+  "channels.chat.added": "@{bot} está em {room}",
+  "channels.chat.rooms": "Salas",
+  "channels.chat.noRooms": "O bot não está em nenhuma sala agora",
+  "channels.chat.unnamedRoom": "Sala sem nome",
+  "channels.chat.connectedBy": "Conectado por",
+  "channels.chat.readWith": "Lidas com",
+  "channels.chat.loginOf": "o login de {name} no deco.chat",
+  "channels.chat.someLogin": "o login de uma pessoa no deco.chat",
+  "channels.chat.noLogin":
+    "O Studio mostra só as mensagens enviadas ao bot. Para ler as salas inteiras, adicione o bot de novo a uma delas.",
+  "channels.chat.disconnect": "Desconectar",
+  "channels.chat.disconnectTitle": "Desconectar este login?",
   "channels.chat.disconnectDescription":
-    "O Studio esquece o login do leitor no deco.chat. As salas mostram só as mensagens enviadas ao bot até alguém conectar de novo.",
-  "channels.chat.readerDisconnected": "Leitor desconectado",
+    "O Studio encerra esse login no deco.chat e mostra só as mensagens enviadas ao bot, até alguém adicionar o bot de novo a uma sala.",
+  "channels.chat.disconnected": "Login desconectado",
+  "channels.chat.saving": "Salvando…",
   "channels.chat.repliesTitle": "Respostas",
   "channels.chat.repliesDescription":
     "O agente de uma automação que escuta este canal responde as mensagens enviadas ao bot. As duas opções ficam desligadas até você ligar.",
@@ -153,14 +147,14 @@ export const channels = {
   "channels.chat.allowlistModeAuthor": "Quem escreveu a mensagem",
   "channels.chat.allowlistModeAuthorDescription":
     "O bot responde uma mensagem quando quem escreveu é de um destes domínios, não importa quem mais está na sala.",
-  "channels.chat.allowlistRoomNoReader":
-    "Com mais de 10 domínios, o Studio confere a sala com o login do leitor. Conecte um leitor antes: sem leitor, o bot não responde ninguém.",
+  "channels.chat.allowlistRoomNoLogin":
+    "Com mais de 10 domínios, o Studio confere a sala com o login de uma pessoa no deco.chat, e este canal não tem nenhum: o bot não responde ninguém até alguém adicioná-lo de novo a uma sala.",
   "channels.chat.allowlistRoomHint":
-    "O Studio pergunta ao deco.chat com o token do bot (até 10 domínios), ou com o login do leitor quando o deco.chat não responde. Quando nenhum dos dois consegue dizer, o bot não responde e explica na sala, no máximo uma vez por minuto.",
+    "O Studio pergunta ao deco.chat quem está na sala. Quando não consegue saber, o bot não responde e explica na sala, no máximo uma vez por minuto.",
   "channels.chat.allowlistHint":
-    "O Studio confere cada autor com o login do leitor no deco.chat, então o leitor precisa estar na sala. Quando não consegue conferir, o bot não responde.",
-  "channels.chat.allowlistNoReader":
-    "Conecte um leitor antes: o Studio confere cada autor com o login dele. Sem leitor, o bot não responde ninguém.",
+    "O Studio confere cada autor com o login que usa para ler as salas, então essa pessoa precisa estar na sala. Quando não consegue conferir, o bot não responde.",
+  "channels.chat.allowlistNoLogin":
+    "O Studio confere cada autor com o login de uma pessoa no deco.chat, e este canal não tem nenhum: o bot não responde ninguém até alguém adicioná-lo de novo a uma sala.",
   "channels.chat.saveSettings": "Salvar",
   "channels.chat.settingsSaved": "Configurações salvas",
   "channels.token.title": "{name} está conectado",
