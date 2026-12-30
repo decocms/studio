@@ -17,7 +17,8 @@ import {
 import type { StudioToolInput } from "@decocms/shared/tools/tool-io";
 import { createCallQueue } from "./call-queue";
 import { callBoard, linkUpload, openLink, studioOrigin } from "./host";
-import { rememberImages, withoutSignedImages } from "./images";
+import { withoutSignedImages } from "./image-address";
+import { rememberImages } from "./images";
 import { keepUnsavedCard } from "./unsaved-cards";
 
 type Answer = BoardAppAnswers["results"][number];
@@ -145,8 +146,9 @@ const TOOLS: ReadonlySet<string> = new Set([
 async function answerRequest(path: string, body: unknown): Promise<Answer> {
   const tool = /^\/api\/[^/]+\/tools\/([^/]+)$/.exec(path)?.[1];
   if (tool && TOOLS.has(tool)) {
-    const input = JSON.parse(withoutSignedImages(String(body)));
-    return answerTool({ tool, input });
+    const { slug } = session.organization;
+    const text = withoutSignedImages(String(body), studioOrigin, slug);
+    return answerTool({ tool, input: JSON.parse(text) });
   }
   if (path === "/api/config") {
     return { status: 200, body: { success: true, config: session.config } };
