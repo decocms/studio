@@ -2,8 +2,8 @@
  * Events into one connection, the same way for every source: a worker posts
  * them (`POST …/events`, `channels-events.ts`, through the `channelEvent`
  * workflow), a native source's webhook delivers them (the native webhook
- * route, through the same workflow; Jira's too), and Jira's sweeps, backfill
- * and write read-backs write them themselves (`jira/channel-ingest.ts`). A
+ * route, through the same workflow; Jira's too), and Jira's backfill and
+ * write read-backs write them themselves (`jira/channel-ingest.ts`). A
  * blocked organization's writes are refused;
  * every file path an event names is checked against the one Studio builds
  * (`resolveEventFiles`); people's pictures are noted and the folders of

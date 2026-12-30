@@ -405,7 +405,7 @@ import type { GitProviderAccountCredentialStorage } from "@/storage/git-provider
 import type { RepositoryStorage } from "@/storage/repositories";
 import type { GithubConnectFlowStorage } from "@/storage/github-connect-flows";
 import type { GitProviderOAuthStateStorage } from "@/storage/git-provider-oauth-states";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { JiraConnectionStorage } from "@/storage/jira-connections";
 import { TaskBoardPromptStorage } from "@/storage/task-board-prompts";
 import type { TaskBoardAnalyticsStorage } from "@/storage/task-board-analytics";
 import type { ThreadAnalyticsStorage } from "@/storage/thread-analytics";
@@ -478,7 +478,7 @@ export interface StudioStorage {
   gitProviderOAuthStates: GitProviderOAuthStateStorage;
   githubConnectFlows: GithubConnectFlowStorage;
   repositories: RepositoryStorage;
-  jiraIntegrations: JiraIntegrationStorage;
+  jiraConnections: JiraConnectionStorage;
   taskBoard: TaskBoardStorage;
   demoBoard: DemoBoardStorage;
   taskBoardPrompts: TaskBoardPromptStorage;

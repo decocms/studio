@@ -516,8 +516,9 @@ export function jiraPeopleEvents(parsed: JiraParsedIssue): ChannelEvent[] {
 
 /**
  * The board as its conversation. `scopeJqlAt` dates the scope so ingestion
- * knows when to read it again. `cursor`, how far the backfill and the sweep
- * read (`channel-sync.ts`), is carried over: the event replaces `raw` whole.
+ * knows when to read it again. `cursor`, how far the backfill read
+ * (`dbos-jira-channel-sync.ts`), is carried over: the event replaces `raw`
+ * whole.
  */
 export function boardConversationEvent(
   site: { host: string },

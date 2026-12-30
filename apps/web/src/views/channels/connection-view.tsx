@@ -153,7 +153,8 @@ export function ConnectionView({
   };
 
   return (
-    <>
+    // The panes' container is around them: an element can't query its own width.
+    <div className="@container flex min-h-0 flex-1 flex-col">
       {/* The open conversation's crumb, named once the list has its row. */}
       <Page.Breadcrumbs
         after="channels-connection"
@@ -170,7 +171,7 @@ export function ConnectionView({
       />
       <div
         className={cn(
-          "@container flex min-h-0 flex-1 flex-col border-t @2xl:flex-row @2xl:overflow-hidden",
+          "flex min-h-0 flex-1 flex-col border-t @2xl:flex-row @2xl:overflow-hidden",
           !open && "@max-2xl:overflow-y-auto",
         )}
       >
@@ -404,7 +405,7 @@ export function ConnectionView({
           )}
         </section>
       </div>
-    </>
+    </div>
   );
 }
 
@@ -437,6 +438,10 @@ function Overview({
         : "—"
       : n.toLocaleString(language);
 
+  const noBoard =
+    connection.source === "jira" &&
+    !!data?.connection.webhook_verified_at &&
+    data.counts.conversations === 0;
   const status = error
     ? { tone: "bg-destructive", label: t("channels.status.failing") }
     : lastEvent
@@ -444,7 +449,12 @@ function Overview({
           tone: "bg-success",
           label: t("channels.status.receiving", { time: ago(lastEvent) }),
         }
-      : { tone: "bg-muted-foreground/40", label: t("channels.status.waiting") };
+      : {
+          tone: "bg-muted-foreground/40",
+          label: t(
+            noBoard ? "channels.status.noBoard" : "channels.status.waiting",
+          ),
+        };
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 @2xl:overflow-y-auto @2xl:p-8">
@@ -521,7 +531,7 @@ function Overview({
             t("channels.neverEvent")
           )}
         </Fact>
-        {!connection.virtual && (
+        {!connection.virtual && connection.source !== "jira" && (
           <Fact label={t("channels.fact.sync")}>
             {data?.sync.source_cursor_at
               ? t("channels.sync.upTo", {
@@ -544,6 +554,9 @@ function Overview({
       {!connection.virtual &&
         canManage &&
         !!data?.sync.linked_at &&
+        // Jira's boards come after its webhook (`JiraPanel`).
+        (connection.source !== "jira" ||
+          !!data.connection.webhook_verified_at) &&
         PICKER_SOURCES.has(connection.source) && (
           <IngestPanel connection={connection} />
         )}

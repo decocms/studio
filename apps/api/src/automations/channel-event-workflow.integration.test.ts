@@ -23,6 +23,7 @@ import {
   seedCommonTestPgFixtures,
 } from "@/database/test-db-pg";
 import { buildDbosConfig } from "@/dbos/config";
+import { stopPausedRuns } from "@/dbos/pause";
 import {
   CHANNEL_EVENTS_QUEUE,
   CHANNEL_SEGMENTS_QUEUE,
@@ -45,7 +46,6 @@ import { STUDIO_PACK_AGENTS } from "@/tools/virtual/studio-pack";
 import { offerIngestedMessages } from "./channel-message";
 import {
   registerChannelEventWorkflow,
-  stopChannelEventRetries,
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
@@ -675,7 +675,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     try {
       expect((await post(batch("m-1"))).status).toBe(200);
       await until(async () => tries > 0);
-      stopChannelEventRetries();
+      stopPausedRuns();
       const left = tries;
       // Still trying, it would have tried again by now (1s, then 2s).
       await new Promise((r) => setTimeout(r, 5_000));
@@ -686,7 +686,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
     } finally {
       setChannelEventRuntime({ db: database.db });
       // This process is the live pod now.
-      stopChannelEventRetries(false);
+      stopPausedRuns(false);
     }
     // What the hand-off does (`resumeWorkflows`), for a live executor.
     await (await DBOS.resumeWorkflow(id)).getResult();
@@ -1257,7 +1257,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
       await until(async () => (await takes(segment.id)) > 1);
       let id: string;
       try {
-        stopChannelEventRetries();
+        stopPausedRuns();
         await new Promise((r) => setTimeout(r, 3_000));
         const left = await takes(segment.id);
         // Still waiting, it would have looked again by now.
@@ -1267,7 +1267,7 @@ describe("channel ingest through channelEventWorkflow (real Postgres, real DBOS)
         expect(run?.status).toBe("PENDING");
         id = run!.workflowID;
       } finally {
-        stopChannelEventRetries(false);
+        stopPausedRuns(false);
       }
       await photoArrives(chat, "p-3");
       await DBOS.resumeWorkflow(id);

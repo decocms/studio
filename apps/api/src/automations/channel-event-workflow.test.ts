@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
-import { neverStores } from "./channel-event-workflow";
+import { SourceUnavailableError } from "@/tools/channels/native/webhook";
+import { neverStores, nextTry } from "./channel-event-workflow";
 
 describe("neverStores", () => {
   it("gives up only on what no retry of the same batch passes", () => {
@@ -27,5 +28,35 @@ describe("neverStores", () => {
       ),
     ).toBe(false);
     expect(neverStores(new Error("an object store error"))).toBe(false);
+  });
+});
+
+describe("nextTry", () => {
+  const run = { attempt: 1, waited: 0, ahead: 0 };
+  const unavailable = (retryAfterMs: number) =>
+    new SourceUnavailableError(retryAfterMs, null);
+
+  it("waits a minute or more for the source, never less than it asked, and not the same for every run", () => {
+    for (const [asked, least] of [
+      [0, 60_000],
+      [300_000, 300_000],
+    ] as const) {
+      const waits = Array.from({ length: 50 }, () => {
+        const next = nextTry(unavailable(asked), run);
+        return "wait" in next ? next.wait : 0;
+      });
+      expect(Math.min(...waits)).toBeGreaterThanOrEqual(least);
+      expect(Math.max(...waits)).toBeLessThanOrEqual(least * 1.5);
+      expect(new Set(waits).size).toBeGreaterThan(1);
+    }
+  });
+
+  it("doesn't come once the time is spent, or while 500 runs of the connection wait", () => {
+    const err = unavailable(0);
+    expect(nextTry(err, { ...run, ahead: 499 })).toHaveProperty("wait");
+    expect(nextTry(err, { ...run, ahead: 500 })).toHaveProperty("stop");
+    expect(nextTry(err, { ...run, waited: 135 * 60_000 })).toHaveProperty(
+      "stop",
+    );
   });
 });

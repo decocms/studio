@@ -124,6 +124,17 @@ export function webhookScope(
   };
 }
 
+/** Thrown by `handleWebhook` when the source can't be read now: the delivery
+ *  is mapped again in minutes, `retryAfterMs` from now at the earliest. */
+export class SourceUnavailableError extends Error {
+  constructor(
+    readonly retryAfterMs: number,
+    cause: unknown,
+  ) {
+    super("The source can't be read now", { cause });
+  }
+}
+
 /** What `handleWebhook` runs with: the connection's org is `target`'s. */
 export interface NativeWebhookContext {
   ctx: NativeWebhookScope;

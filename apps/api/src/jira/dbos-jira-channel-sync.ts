@@ -1,31 +1,19 @@
 /**
- * The Jira channel's bulk reads, durable (`channel-sync.ts` does the work):
+ * The backfill of a board, durable (`channel-sync.ts` does the work): one
+ * workflow per board and window, a step per page of issues, keyed by the
+ * conversation, the window and the hour it was asked for, so a double click
+ * joins the run going. One backfill per connection runs at a time.
  *
- * - the backfill: one workflow per board and window, a step per page of
- *   issues, keyed by the conversation, the window and the hour it was asked
- *   for, so a double click joins the run going. One backfill per site runs
- *   at a time (a queue partitioned by integration).
- * - the reconciliation sweep, every five minutes: each board's issues
- *   updated since its cursor. It covers webhooks Jira dropped or nobody
- *   configured. Same shape as `dbos-jira-trigger-sweep.ts`, which stays a
- *   separate concern: one step per connection that never throws.
- * - the delete sweep, weekly: threads of issues gone from their board.
- *
- * A 429 or 5xx is retried after a durable sleep of what `Retry-After` asked.
+ * A failure that passes is retried after a durable sleep of what `Retry-After`
+ * asked. A shutdown hands the run to a live pod between two pages.
  */
 
-import { DBOS, SchedulerMode } from "@dbos-inc/dbos-sdk";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { debounceTurns, placingTurns } from "@/automations/channel-step-turns";
-import { CredentialVault } from "@/encryption/credential-vault";
-import { JiraIntegrationStorage } from "@/storage/jira-integrations";
+import { leaveIfStopping, pause } from "@/dbos/pause";
+import { JIRA_BACKFILL_QUEUE } from "@/dispatch-queue/queue-names";
 import type { Board } from "./channel-ingest";
-import {
-  backfillJql,
-  readBoards,
-  sweepJiraConnection,
-  sweepJiraDeletes,
-  syncBoardPage,
-} from "./channel-sync";
+import { backfillJql, readBoards, syncBoardPage } from "./channel-sync";
 import { jiraRateLimitReason, jiraRetryDelayMs } from "./client";
 import {
   type JiraChannelJob,
@@ -34,12 +22,6 @@ import {
   requireJiraChannelRuntime,
 } from "./dbos-jira-channel";
 
-export const JIRA_BACKFILL_QUEUE = "jira-channel-backfill";
-
-const SWEEP_CRONTAB = "*/5 * * * *";
-/** Sundays, 03:17 UTC: off the hour, away from the other weekly jobs. */
-const DELETE_SWEEP_CRONTAB = "17 3 * * 0";
-
 const MAX_ATTEMPTS = 5;
 const MIN_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 15 * 60 * 1000;
@@ -47,11 +29,9 @@ const MAX_RETRY_MS = 15 * 60 * 1000;
 /** 100 issues a page: a board's backfill stops past 100k issues. */
 const MAX_BACKFILL_PAGES = 1_000;
 
-/** Pending files the sweep copies per board per tick. */
-const PENDING_MEDIA_PER_BOARD = 20;
-
 export interface JiraBackfillArgs {
-  integrationId: string;
+  organizationId: string;
+  connectionId: string;
   conversationId: string;
   days: number;
 }
@@ -71,7 +51,7 @@ export type JiraBackfillOutcome =
 const message = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
 
-/** A failure folded for a step's output: a 429 or 5xx is retried. */
+/** A failure folded for a step's output: one that passes is retried. */
 function failed(err: unknown): JiraBackfillOutcome {
   const reason = jiraRateLimitReason(err);
   const error = reason
@@ -99,8 +79,7 @@ function boardOf(boards: Board[], conversationId: string): Board | null {
 
 /**
  * One page of a board's backfill, folded to an outcome — the step body must
- * never throw. The board's `raw.cursor.backfill` records how far it got;
- * the last page moves `raw.cursor.at` to when the backfill started.
+ * never throw. The board's `raw.cursor.backfill` records how far it got.
  */
 async function runJiraBackfillPage(
   rt: JiraChannelRuntime,
@@ -114,7 +93,7 @@ async function runJiraBackfillPage(
   opts: { avatars?: boolean; media?: boolean } = {},
 ): Promise<JiraBackfillOutcome> {
   try {
-    const job = await jiraChannelJob(rt, args.integrationId, opts);
+    const job = await jiraChannelJob(rt, args, opts);
     if ("skipped" in job) return { status: "skipped", reason: job.skipped };
     const deps = { ...job.deps, channels: job.channels };
     const { boards, errors } = await readBoards(deps, job.target, new Date());
@@ -149,7 +128,6 @@ async function runJiraBackfillPage(
           finishedAt: done ? new Date().toISOString() : null,
           issues,
         },
-        ...(done ? { at: args.startedAt } : {}),
       },
     );
     return {
@@ -209,7 +187,7 @@ export async function runJiraBackfill(
   }
   if (outcome.status === "retry" || outcome.status === "error") {
     console.warn(
-      `[jira-channel] backfill of ${args.conversationId} (integration ${args.integrationId}) failed: ${outcome.error}`,
+      `[jira-channel] backfill of ${args.conversationId} (connection ${args.connectionId}) failed: ${outcome.error}`,
     );
   } else if (outcome.status === "page") {
     console.warn(
@@ -221,11 +199,12 @@ export async function runJiraBackfill(
 
 const dbosIO: JiraSyncIO = {
   runStep: async (name, fn) => {
+    leaveIfStopping();
     const { result, turns } = await DBOS.runStep(placingTurns(fn), { name });
     await debounceTurns(turns);
     return result;
   },
-  sleep: (ms) => DBOS.sleep(ms),
+  sleep: pause,
 };
 
 async function jiraBackfillWorkflowFn(args: JiraBackfillArgs): Promise<void> {
@@ -235,10 +214,7 @@ async function jiraBackfillWorkflowFn(args: JiraBackfillArgs): Promise<void> {
 }
 
 /** The backfill's workflow id: a second ask in the same hour joins the first. */
-function jiraBackfillWorkflowId(
-  args: JiraBackfillArgs & { connectionId: string },
-  now: Date,
-): string {
+function jiraBackfillWorkflowId(args: JiraBackfillArgs, now: Date): string {
   const hour = now.toISOString().slice(0, 13);
   return `jira-backfill:${args.connectionId}:${args.conversationId}:${args.days}d:${hour}`;
 }
@@ -250,7 +226,7 @@ let registeredBackfill: typeof jiraBackfillWorkflowFn | null = null;
  * Called from a tool, never from a step. Returns the workflow id.
  */
 export async function enqueueJiraBackfill(
-  args: JiraBackfillArgs & { connectionId: string },
+  args: JiraBackfillArgs,
 ): Promise<string> {
   if (!registeredBackfill) {
     throw new Error("[jira-channel] backfill workflow is not registered");
@@ -259,148 +235,10 @@ export async function enqueueJiraBackfill(
   await DBOS.startWorkflow(registeredBackfill, {
     workflowID,
     queueName: JIRA_BACKFILL_QUEUE,
-    enqueueOptions: { queuePartitionKey: args.integrationId },
-  })({
-    integrationId: args.integrationId,
-    conversationId: args.conversationId,
-    days: args.days,
-  });
+    enqueueOptions: { queuePartitionKey: args.connectionId },
+  })(args);
   return workflowID;
 }
-
-/** One connection's sweep, folded to a result — the step body never throws. */
-export async function sweepJiraChannel(
-  rt: JiraChannelRuntime,
-  integrationId: string,
-  opts: { avatars?: boolean; media?: boolean } = {},
-): Promise<{ integrationId: string; written: number; error?: string }> {
-  let job: JiraChannelJob | { skipped: string };
-  try {
-    job = await jiraChannelJob(rt, integrationId, opts);
-  } catch (err) {
-    return { integrationId, written: 0, error: message(err) };
-  }
-  if ("skipped" in job) return { integrationId, written: 0 };
-  const { channels, deps, target } = job;
-  try {
-    const result = await sweepJiraConnection({ ...deps, channels }, target, {
-      sprintFieldId: await sprintFieldOf(job),
-      copyPending: async (board) => {
-        if (!deps.copyMedia) return;
-        const ids = await channels.listPendingMediaMessages(
-          target.organizationId,
-          target.connectionId,
-          board.conversationId,
-          PENDING_MEDIA_PER_BOARD,
-        );
-        if (ids.length) await deps.copyMedia(board.conversationId, ids);
-      },
-    });
-    if (result.errors.length) {
-      await channels.recordSourceError(
-        target.connectionId,
-        result.errors.join("; "),
-      );
-      return {
-        integrationId,
-        written: result.written,
-        error: result.errors.join("; "),
-      };
-    }
-    await channels.recordSourceSync(
-      target.connectionId,
-      result.cursorAt ? { at: result.cursorAt, id: null } : null,
-    );
-    return { integrationId, written: result.written };
-  } catch (err) {
-    const error = failed(err);
-    const text = "error" in error ? error.error : message(err);
-    await channels.recordSourceError(target.connectionId, text).catch(() => {});
-    return { integrationId, written: 0, error: text };
-  }
-}
-
-/** One connection's delete sweep — the step body never throws. */
-async function sweepJiraChannelDeletes(
-  rt: JiraChannelRuntime,
-  integrationId: string,
-): Promise<{ integrationId: string; removed: number; error?: string }> {
-  try {
-    const job = await jiraChannelJob(rt, integrationId, { media: false });
-    if ("skipped" in job) return { integrationId, removed: 0 };
-    const result = await sweepJiraDeletes(
-      { ...job.deps, channels: job.channels },
-      job.target,
-    );
-    return {
-      integrationId,
-      removed: result.removed,
-      ...(result.errors.length ? { error: result.errors.join("; ") } : {}),
-    };
-  } catch (err) {
-    return { integrationId, removed: 0, error: message(err) };
-  }
-}
-
-function storage(rt: JiraChannelRuntime): JiraIntegrationStorage {
-  return new JiraIntegrationStorage(
-    rt.db,
-    new CredentialVault(rt.encryptionKey),
-  );
-}
-
-async function jiraChannelSweepWorkflowFn(
-  _scheduledTime: Date,
-  _currentTime: Date,
-): Promise<void> {
-  const rt = requireJiraChannelRuntime();
-  const ids = await DBOS.runStep(() => storage(rt).listChannelIds(), {
-    name: "loadJiraChannels",
-  });
-  const swept = await Promise.all(
-    ids.map((id) =>
-      DBOS.runStep(
-        placingTurns(() => sweepJiraChannel(rt, id, { avatars: true })),
-        { name: `sweepJiraChannel:${id}` },
-      ),
-    ),
-  );
-  // After every step, in order: a replay starts them the same way.
-  await debounceTurns(swept.flatMap((s) => s.turns));
-  for (const { result } of swept) {
-    if (result.error) {
-      console.warn(
-        `[jira-channel] sweep of integration ${result.integrationId}: ${result.error}`,
-      );
-    }
-  }
-}
-
-async function jiraChannelDeleteSweepWorkflowFn(
-  _scheduledTime: Date,
-  _currentTime: Date,
-): Promise<void> {
-  const rt = requireJiraChannelRuntime();
-  const ids = await DBOS.runStep(() => storage(rt).listChannelIds(), {
-    name: "loadJiraChannels",
-  });
-  for (const id of ids) {
-    const result = await DBOS.runStep(() => sweepJiraChannelDeletes(rt, id), {
-      name: `sweepJiraChannelDeletes:${id}`,
-    });
-    if (result.error) {
-      console.warn(
-        `[jira-channel] delete sweep of integration ${id}: ${result.error}`,
-      );
-    } else if (result.removed > 0) {
-      console.log(
-        `[jira-channel] delete sweep of integration ${id} removed ${result.removed} issue thread(s)`,
-      );
-    }
-  }
-}
-
-let registeredSweeps = false;
 
 /**
  * Must run before DBOS.launch(). Guarded so HMR repeats don't re-register.
@@ -409,26 +247,9 @@ let registeredSweeps = false;
  * step, or change a step's recorded I/O) requires bumping
  * DBOS_WORKFLOW_VERSION — see apps/api/src/dbos/workflow-version.ts.
  */
-export function registerJiraChannelSyncWorkflows(): void {
-  if (registeredBackfill || registeredSweeps) return;
+export function registerJiraBackfillWorkflow(): void {
+  if (registeredBackfill) return;
   registeredBackfill = DBOS.registerWorkflow(jiraBackfillWorkflowFn, {
     name: "jiraChannelBackfillWorkflow",
   });
-  const sweep = DBOS.registerWorkflow(jiraChannelSweepWorkflowFn, {
-    name: "jiraChannelSweepWorkflow",
-  });
-  DBOS.registerScheduled(sweep, {
-    name: "jiraChannelSweepWorkflow",
-    crontab: SWEEP_CRONTAB,
-    mode: SchedulerMode.ExactlyOncePerIntervalWhenActive,
-  });
-  const deletes = DBOS.registerWorkflow(jiraChannelDeleteSweepWorkflowFn, {
-    name: "jiraChannelDeleteSweepWorkflow",
-  });
-  DBOS.registerScheduled(deletes, {
-    name: "jiraChannelDeleteSweepWorkflow",
-    crontab: DELETE_SWEEP_CRONTAB,
-    mode: SchedulerMode.ExactlyOncePerIntervalWhenActive,
-  });
-  registeredSweeps = true;
 }

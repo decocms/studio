@@ -57,6 +57,8 @@ export const CHANNEL_EVENTS_QUEUE = "channel-events";
  *  per item at a time (`ChannelEventInput.native.serial`): a run that read
  *  the item earlier never stores over one that read it later. */
 export const CHANNEL_EVENTS_SERIAL_QUEUE = "channel-events-serial";
+/** Jira boards' histories (`jira/dbos-jira-channel-sync.ts`). */
+export const JIRA_BACKFILL_QUEUE = "jira-channel-backfill";
 /** The order monitor's model forecasts (`monitoring/dbos-order-monitor.ts`):
  *  tens of seconds of the forecasting service's CPU each, one at a time. */
 export const ORDER_FORECAST_QUEUE = "order-forecasts";

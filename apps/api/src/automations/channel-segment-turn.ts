@@ -45,6 +45,7 @@ import type {
 } from "@decocms/shared/automations/channel-message";
 import { conversationTriggerConfig } from "@decocms/shared/automations/channel-trigger";
 import type { StudioContext } from "@/core/studio-context";
+import { pause } from "@/dbos/pause";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import { deliverToThread } from "@/dispatch-queue/deliver-to-thread";
 import { CHANNEL_SEGMENTS_QUEUE } from "@/dispatch-queue/queue-names";
@@ -650,8 +651,6 @@ async function channelSegmentTurnWorkflowFn(
     let taken = await take();
     while (taken === FILES_ON_THE_WAY) {
       looks++;
-      // Not a static import: that module imports this one.
-      const { pause } = await import("./channel-event-workflow");
       await pause(FILE_LOOK_MS);
       taken = await take();
     }
