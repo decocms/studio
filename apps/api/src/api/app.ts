@@ -109,6 +109,7 @@ import {
   prometheusExporter,
   tracer,
   tracingMiddleware,
+  withoutUrlSecrets,
 } from "../observability";
 import { posthog } from "../posthog";
 import authRoutes from "./routes/auth";
@@ -493,6 +494,21 @@ export function resolveCorsOrigin(
   }
   return null;
 }
+
+/** `PUT /api/:org/fs/:volume/upload/:token` (routes/org-fs.ts). */
+const isUploadLink = (path: string) =>
+  /^\/api\/[^/]+\/fs\/[^/]+\/upload\/[^/]+$/.test(path);
+
+/**
+ * The one route that answers any origin: the token in its path is its whole
+ * authentication. The task board's MCP app sends a file to it from the origin
+ * of the product that shows it. No cookie comes along.
+ */
+const uploadLinkCors = cors({
+  origin: "*",
+  allowMethods: ["PUT"],
+  allowHeaders: ["Content-Type"],
+});
 
 /**
  * Decide whether `redirectUrl` may receive the `/authorize` proxy's
@@ -1510,21 +1526,21 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.use("*", tracingMiddleware);
 
   // CORS middleware
-  app.use(
-    "/*",
-    cors({
-      origin: (origin, c) =>
-        resolveCorsOrigin(origin, {
-          baseUrl: getSettings().baseUrl,
-          requestOrigin: new URL(c.req.url).origin,
-        }),
-      credentials: true,
-      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
-      // Expose WWW-Authenticate so OAuth discovery works from cross-origin
-      // clients, and the MCP app iframe `allow` value next to its HTML.
-      exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
-    }),
+  const studioCors = cors({
+    origin: (origin, c) =>
+      resolveCorsOrigin(origin, {
+        baseUrl: getSettings().baseUrl,
+        requestOrigin: new URL(c.req.url).origin,
+      }),
+    credentials: true,
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
+    // Expose WWW-Authenticate so OAuth discovery works from cross-origin
+    // clients, and the MCP app iframe `allow` value next to its HTML.
+    exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
+  });
+  app.use("/*", (c, next) =>
+    isUploadLink(c.req.path) ? uploadLinkCors(c, next) : studioCors(c, next),
   );
 
   app.use("*", async (c, next) => {
@@ -1551,8 +1567,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (c.res.status >= 500) {
       const clonedRes = c.res.clone();
       const body = await clonedRes.text();
+      const { pathname } = withoutUrlSecrets(c.req.url);
       console.error(
-        `[5xx Response] ${c.req.method} ${c.req.path} - ${c.res.status}:`,
+        `[5xx Response] ${c.req.method} ${pathname} - ${c.res.status}:`,
         body,
       );
     }

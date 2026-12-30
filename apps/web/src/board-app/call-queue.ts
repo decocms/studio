@@ -3,6 +3,7 @@
  * them, some to 30 times a minute: the calls of one moment travel together, and
  * after a burst of 8 one request leaves every 3 seconds, with all that gathered.
  */
+import { sleep } from "@decocms/shared/std";
 import {
   BOARD_APP_MAX_CALLS,
   BOARD_APP_READ_TOOL,
@@ -30,6 +31,8 @@ interface Queued {
 const GATHER_MS = 10;
 const BURST = 8;
 const MS_PER_CALL = 3_000;
+/** For how long a request may be put off to leave some to the others. */
+const PATIENCE_MS = 5_000;
 
 const WRITES: ReadonlySet<string> = new Set(BOARD_APP_WRITES);
 /** These wait on another service, and the calls beside them would too. */
@@ -41,15 +44,21 @@ const SLOW: ReadonlySet<string> = new Set([
 const isWrite = ({ call }: Queued) => WRITES.has(call.tool);
 const isSlow = ({ call }: Queued) => SLOW.has(call.tool);
 
-export function createCallQueue(
-  send: Send,
-): (call: BoardAppCall) => Promise<Answer> {
+export function createCallQueue(send: Send) {
   let queue: Queued[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let allowance = BURST;
   let allowanceAt = Date.now();
   /** The cards with a change on its way. */
   const changing = new Set<string>();
+
+  /** How long until a request may leave with `spare` others still allowed. */
+  function msUntilTurn(spare = 0): number {
+    const now = Date.now();
+    allowance = Math.min(BURST, allowance + (now - allowanceAt) / MS_PER_CALL);
+    allowanceAt = now;
+    return Math.max(0, (1 + spare - allowance) * MS_PER_CALL);
+  }
 
   /** A card's next change waits for the answer to the one before. */
   const isHeld = (queued: Queued) =>
@@ -70,14 +79,10 @@ export function createCallQueue(
 
   function schedule(): void {
     if (timer || queue.every(isHeld)) return;
-    const now = Date.now();
-    allowance = Math.min(BURST, allowance + (now - allowanceAt) / MS_PER_CALL);
-    allowanceAt = now;
-    const wait = Math.max(GATHER_MS, (1 - allowance) * MS_PER_CALL);
-    timer = setTimeout(run, wait);
+    timer = setTimeout(sendNext, Math.max(GATHER_MS, msUntilTurn()));
   }
 
-  async function run(): Promise<void> {
+  async function sendNext(): Promise<void> {
     timer = undefined;
     const batch = takeBatch();
     const [first] = batch;
@@ -99,15 +104,33 @@ export function createCallQueue(
         else reject(new Error("No answer"));
       });
     } catch (error) {
+      // The host may be refusing them: no burst for now.
+      allowance = Math.min(allowance, 0);
       for (const { reject } of batch) reject(error);
     }
     for (const card of cards) changing.delete(card);
     schedule();
   }
 
-  return (call) =>
-    new Promise((resolve, reject) => {
-      queue.push({ call, resolve, reject });
-      schedule();
-    });
+  return {
+    run: (call: BoardAppCall) =>
+      new Promise<Answer>((resolve, reject) => {
+        queue.push({ call, resolve, reject });
+        schedule();
+      }),
+    /** Resolves when a request of another kind may leave, and counts it. For
+     *  a while it waits for a moment that leaves `spare` more to the others. */
+    takeTurn: async (spare = 0): Promise<void> => {
+      const end = Date.now() + PATIENCE_MS;
+      for (;;) {
+        const ms = Math.min(
+          msUntilTurn(spare),
+          Math.max(msUntilTurn(), end - Date.now()),
+        );
+        if (ms <= 0) break;
+        await sleep(ms);
+      }
+      allowance -= 1;
+    },
+  };
 }

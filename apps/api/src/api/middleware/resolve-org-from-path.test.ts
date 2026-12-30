@@ -118,6 +118,7 @@ describe("isAnonymousOrgRoute", () => {
       "/api/acme/internal/task-board/import",
       "/api/acme/fs/vol/read",
       "/api/acme%2Fco/fs/vol/read",
+      "/api/acme/fs/vol/image/tok",
     ]) {
       expect(anonymousAllowed(path)).toBe(true);
     }

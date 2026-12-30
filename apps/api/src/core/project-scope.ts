@@ -255,21 +255,35 @@ async function isHidden(
 
 /**
  * What a listener whose role hides `hidden` receives for a live event, or null
- * for nothing. A hidden card's update arrives as its removal, so a card moved
- * into a hidden project leaves an open board.
+ * for nothing.
  */
 export function boardEventForListener(
   hidden: ReadonlySet<string>,
   event: SSEEvent,
 ): SSEEvent | null {
   if (hidden.size === 0) return event;
-  const isVisible = (card: unknown) => {
+  return boardEventForViewer(
+    (card) => isCardInVisibleProject(hidden, card),
+    event,
+  );
+}
+
+/**
+ * What someone who sees the cards of `isVisible` receives for a live event, or
+ * null for nothing. A hidden card's update arrives as its removal, so a card
+ * moved into a hidden project leaves an open board.
+ */
+export function boardEventForViewer(
+  isVisible: (card: ProjectAttributedCard) => boolean,
+  event: SSEEvent,
+): SSEEvent | null {
+  const mayShow = (card: unknown) => {
     const parsed = ProjectAttributedCardSchema.safeParse(card);
-    return parsed.success && isCardInVisibleProject(hidden, parsed.data);
+    return parsed.success && isVisible(parsed.data);
   };
   switch (event.type) {
     case TASK_BOARD_ITEM_UPDATED_EVENT:
-      return isVisible(event.data)
+      return mayShow(event.data)
         ? event
         : {
             ...event,
@@ -277,7 +291,7 @@ export function boardEventForListener(
             data: { id: event.subject },
           };
     case TASK_BOARD_ITEM_PRS_UPDATED_EVENT:
-      return isVisible((event.data as { card?: unknown } | null)?.card)
+      return mayShow((event.data as { card?: unknown } | null)?.card)
         ? event
         : null;
     default:

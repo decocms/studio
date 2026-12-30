@@ -18,7 +18,7 @@ const listTags: BoardAppCall = { tool: "TAGS_LIST", input: {} };
 function newQueue() {
   const sent: string[][] = [];
   const answers: PromiseWithResolvers<BoardAppAnswers>[] = [];
-  const call = createCallQueue((name, { calls }) => {
+  const { run, takeTurn } = createCallQueue((name, { calls }) => {
     const answer = Promise.withResolvers<BoardAppAnswers>();
     sent.push([
       name,
@@ -27,7 +27,7 @@ function newQueue() {
     answers.push(answer);
     return answer.promise;
   });
-  return { call, sent, answers };
+  return { call: run, takeTurn, sent, answers };
 }
 
 /** Lets `ms` go by, with what the promises of that time do. */
@@ -77,13 +77,13 @@ describe("the page's calls", () => {
       [WRITE, "TASK_BOARD_ITEM_PRS_GET"],
     ]);
 
-    answers[0]?.reject(new Error("the host gave up"));
-    await expect(first).rejects.toThrow("the host gave up");
+    const answer = { status: 200, body: {} };
+    answers[0]?.resolve({ results: [answer] });
+    expect(await first).toEqual(answer);
     await pass(10);
     expect(sent.at(-1)).toEqual([WRITE, "a2"]);
-    const answer = { status: 200, body: {} };
-    answers.at(-1)?.resolve({ results: [answer] });
-    expect(await second).toEqual(answer);
+    answers.at(-1)?.reject(new Error("the host gave up"));
+    await expect(second).rejects.toThrow("the host gave up");
   });
 
   it("leave every 3 seconds after a burst of 8", async () => {
@@ -95,5 +95,42 @@ describe("the page's calls", () => {
     expect(sent).toHaveLength(8);
     await pass(3_000);
     expect(sent).toHaveLength(9);
+  });
+
+  it("leave after 3 seconds when the host refused the one before", async () => {
+    const { call, sent, answers } = newQueue();
+    const refused = call(listTags);
+    await pass(10);
+    answers[0]?.reject(new Error("Too many calls"));
+    await expect(refused).rejects.toThrow("Too many calls");
+    void call(listTags);
+    await pass(2_900);
+    expect(sent).toHaveLength(1);
+    await pass(100);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("stay under 30 a minute with the waits, which leave some to the person", async () => {
+    const { call, takeTurn, sent } = newQueue();
+    let waits = 0;
+    const keepWaiting = async (): Promise<void> => {
+      await takeTurn(4);
+      waits += 1;
+      return keepWaiting();
+    };
+    void keepWaiting();
+    await pass(60_000);
+    for (let click = 0; click < 4; click++) {
+      void call(listTags);
+      await pass(10);
+    }
+    expect(sent).toHaveLength(4);
+    expect(waits).toBeGreaterThan(15);
+    expect(waits + sent.length).toBeLessThan(30);
+
+    // Nor do the person's calls put a wait off for long.
+    const before = waits;
+    await pass(5_500);
+    expect(waits).toBeGreaterThan(before);
   });
 });

@@ -2,11 +2,16 @@
  * The product this page is open in. It makes the page's tool calls for the
  * person and opens its links.
  */
-import type {
-  BOARD_APP_READ_TOOL,
-  BOARD_APP_WRITE_TOOL,
-  BoardAppAnswers,
-  BoardAppCalls,
+import {
+  BOARD_APP_CHANGES_TOOL,
+  type BOARD_APP_READ_TOOL,
+  BOARD_APP_UPLOAD_TOOL,
+  type BOARD_APP_WRITE_TOOL,
+  type BoardAppAnswers,
+  type BoardAppCalls,
+  type BoardAppChanges,
+  type BoardAppCursor,
+  type BoardAppUpload,
 } from "@decocms/shared/task-board-app";
 import { App } from "@modelcontextprotocol/ext-apps";
 
@@ -33,22 +38,32 @@ export async function connectHost(): Promise<void> {
   }
 }
 
-export async function callBoard(
-  tool: typeof BOARD_APP_READ_TOOL | typeof BOARD_APP_WRITE_TOOL,
-  calls: BoardAppCalls,
-): Promise<BoardAppAnswers> {
-  const answer = await host.callServerTool({
-    name: tool,
-    arguments: { ...calls },
-  });
+async function callTool(name: string, input: object): Promise<unknown> {
+  const answer = await host.callServerTool({ name, arguments: { ...input } });
   if (answer.isError) throw new Error("Studio refused the call");
-  const { gzip } = answer.structuredContent as { gzip: string };
+  return answer.structuredContent;
+}
+
+/** What `pack` in apps/api/src/board-app/tools.ts wrote. */
+async function unpack<T>(answer: unknown): Promise<T> {
+  const { gzip } = answer as { gzip: string };
   const packed = Uint8Array.from(atob(gzip), (char) => char.charCodeAt(0));
   const json = new Blob([packed])
     .stream()
     .pipeThrough(new DecompressionStream("gzip"));
-  return new Response(json).json() as Promise<BoardAppAnswers>;
+  return new Response(json).json() as Promise<T>;
 }
+
+export const callBoard = async (
+  tool: typeof BOARD_APP_READ_TOOL | typeof BOARD_APP_WRITE_TOOL,
+  calls: BoardAppCalls,
+) => unpack<BoardAppAnswers>(await callTool(tool, calls));
+
+export const waitForChanges = async (cursor: BoardAppCursor) =>
+  unpack<BoardAppChanges>(await callTool(BOARD_APP_CHANGES_TOOL, { cursor }));
+
+export const linkUpload = async ({ name, type }: File) =>
+  (await callTool(BOARD_APP_UPLOAD_TOOL, { name, type })) as BoardAppUpload;
 
 /** Opens a page of Studio, or a link of a card, outside this page. */
 export function openLink(href: string): void {

@@ -16,7 +16,9 @@ import {
 } from "@decocms/shared/task-board-app";
 import type { StudioToolInput } from "@decocms/shared/tools/tool-io";
 import { createCallQueue } from "./call-queue";
-import { callBoard, openLink, studioOrigin } from "./host";
+import { callBoard, linkUpload, openLink, studioOrigin } from "./host";
+import { withoutSignedImages } from "./image-address";
+import { rememberImages } from "./images";
 import { keepUnsavedCard } from "./unsaved-cards";
 
 type Answer = BoardAppAnswers["results"][number];
@@ -34,14 +36,20 @@ export async function loadSession(): Promise<void> {
   session = answers.session;
 }
 
-const queueCall = createCallQueue(callBoard);
+/** Everything the page asks of the host waits its turn here. */
+export const calls = createCallQueue(callBoard);
 
 /** What the host didn't bring to Studio, or back, is a failed call too. */
-const runTool = (call: BoardAppCall): Promise<Answer> =>
-  queueCall(call).catch(() => ({
-    status: 502,
-    body: { error: translate("taskBoard.taskBoard.actionError") },
-  }));
+async function runTool(call: BoardAppCall): Promise<Answer> {
+  try {
+    const answer = await calls.run(call);
+    rememberImages(answer.images ?? {});
+    return answer;
+  } catch {
+    const error = translate("taskBoard.taskBoard.actionError");
+    return { status: 502, body: { error } };
+  }
+}
 
 /** The web asks again every 2 seconds while GitHub hasn't answered. */
 const PRS_REUSE_MS = 10_000;
@@ -57,11 +65,28 @@ function readPrs(call: BoardAppCall): Promise<Answer> {
 }
 
 /** The board's list comes without what only an open card shows (see
- *  apps/api/src/board-app/calls.ts); a card read or saved here is whole. */
-const wholeCards = new Map<string, TaskBoardItem>();
+ *  apps/api/src/board-app/calls.ts); a card read, saved or pushed is whole. */
+const wholeCards = new Map<string, { card: TaskBoardItem; at: number }>();
+/** The addresses of a card's images work for ten minutes at least. */
+const CARD_REUSE_MS = 8 * 60_000;
 let boardCards: TaskBoardItem[] = [];
 
-export const wholeCard = (id: string) => wholeCards.get(id);
+export function rememberCard(card: TaskBoardItem): void {
+  wholeCards.set(card.id, { card, at: Date.now() });
+  if (!isOnBoard(card.id)) boardCards = [card, ...boardCards];
+}
+
+export const wholeCard = (id: string) => wholeCards.get(id)?.card;
+
+export const isRecentCard = (id: string) =>
+  Date.now() - (wholeCards.get(id)?.at ?? 0) < CARD_REUSE_MS;
+
+/** A change reaches the page a moment later, and the person's own next one may
+ *  be ahead of it. */
+export function isOutdated(card: TaskBoardItem): boolean {
+  const known = wholeCard(card.id) ?? findTaskByKeyOrId(boardCards, card.id);
+  return known !== undefined && known.updatedAt > card.updatedAt;
+}
 
 export const isOnBoard = (keyOrId: string) =>
   findTaskByKeyOrId(boardCards, keyOrId) !== undefined;
@@ -69,7 +94,7 @@ export const isOnBoard = (keyOrId: string) =>
 /** `card` with the body of `whole`, an earlier read of it. */
 export function withBody(
   card: TaskBoardItem,
-  whole = wholeCards.get(card.id),
+  whole = wholeCard(card.id),
 ): TaskBoardItem {
   if (!whole) return card;
   const messages = new Map(
@@ -100,15 +125,14 @@ async function answerTool(call: BoardAppCall): Promise<Answer> {
   if (tool === "TASK_BOARD_ITEM_LIST") {
     const items = answer.body.items as TaskBoardItem[];
     if (input.ids) {
-      for (const card of items) wholeCards.set(card.id, card);
+      for (const card of items) rememberCard(card);
       return answer;
     }
     boardCards = items.map((card) => withBody(card));
     return { status: 200, body: { ...answer.body, items: boardCards } };
   }
   if (tool === "TASK_BOARD_ITEM_CREATE" || tool === "TASK_BOARD_ITEM_UPDATE") {
-    const item = answer.body.item as TaskBoardItem;
-    wholeCards.set(item.id, item);
+    rememberCard(answer.body.item as TaskBoardItem);
   }
   return answer;
 }
@@ -122,7 +146,9 @@ const TOOLS: ReadonlySet<string> = new Set([
 async function answerRequest(path: string, body: unknown): Promise<Answer> {
   const tool = /^\/api\/[^/]+\/tools\/([^/]+)$/.exec(path)?.[1];
   if (tool && TOOLS.has(tool)) {
-    return answerTool({ tool, input: JSON.parse(String(body)) });
+    const { slug } = session.organization;
+    const text = withoutSignedImages(String(body), studioOrigin, slug);
+    return answerTool({ tool, input: JSON.parse(text) });
   }
   if (path === "/api/config") {
     return { status: 200, body: { success: true, config: session.config } };
@@ -140,9 +166,25 @@ async function answerRequest(path: string, body: unknown): Promise<Answer> {
   return { status: 404, body: { error: `Not in the board app: ${path}` } };
 }
 
+const browserFetch = globalThis.fetch;
+
 globalThis.fetch = (async (target: RequestInfo | URL, init?: RequestInit) => {
   const url = target instanceof Request ? target.url : target;
   const { pathname } = new URL(url, studioOrigin);
   const { status, body } = await answerRequest(pathname, init?.body);
   return Response.json(body, { status });
 }) as typeof fetch;
+
+/** The one request that leaves this page: a tool call can't carry a file. */
+export async function storeFile(file: File): Promise<string> {
+  await calls.takeTurn();
+  const { uploadUrl, path, images } = await linkUpload(file);
+  const stored = await browserFetch(uploadUrl, {
+    method: "PUT",
+    body: file,
+    credentials: "omit",
+  });
+  if (!stored.ok) throw new Error(`Upload refused: ${stored.status}`);
+  rememberImages(images);
+  return path;
+}

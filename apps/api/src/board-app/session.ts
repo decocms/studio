@@ -10,11 +10,14 @@ import {
   requireOrganization,
   type StudioContext,
 } from "@/core/studio-context";
+import { boardCursor } from "./changes";
 
 export async function readBoardSession(
   ctx: StudioContext,
 ): Promise<BoardAppSession> {
   const organization = requireOrganization(ctx);
+  // Before anything is read, so that no change falls between the two.
+  const changes = boardCursor(organization.id);
   const userId = getUserId(ctx);
   const role = organization.role ?? null;
   // A person sees every member, as on the web. A key, or a token narrowed to
@@ -63,5 +66,6 @@ export async function readBoardSession(
         return project ? [{ id, title: project.title }] : [];
       }) ?? null,
     config: publicConfig(),
+    changes,
   };
 }

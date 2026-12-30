@@ -19,8 +19,6 @@ export interface AppHost {
   app: FrameLocator;
   /** The addresses the page asked to open. */
   opened: string[];
-  /** Fails the page's next calls of a tool, as a host that limits them does. */
-  failNext: (tool: string, calls?: number) => void;
   close: () => Promise<void>;
 }
 
@@ -56,15 +54,21 @@ export async function openMcpApp(
     token,
     uri,
     theme = "light",
+    failing,
   }: {
     endpoint: string;
     token: string;
     uri: string;
     theme?: "light" | "dark";
+    /** The tools whose calls fail now, as in a host that limits them. */
+    failing?: Set<string>;
   },
 ): Promise<AppHost> {
+  // A page may leave a call waiting.
+  const closed = new AbortController();
   const ask = async (method: string, params: unknown) => {
     const res = await fetch(endpoint, {
+      signal: closed.signal,
       method: "POST",
       headers: {
         accept: "application/json, text/event-stream",
@@ -98,7 +102,6 @@ export async function openMcpApp(
   await new Promise<void>((resolve) => server.listen(0, resolve));
 
   const opened: string[] = [];
-  const failing: string[] = [];
   await page.exposeFunction(
     "answerApp",
     async (method: string, params: { url?: string; name?: string }) => {
@@ -115,9 +118,7 @@ export async function openMcpApp(
             },
           };
         case "tools/call": {
-          const failure = failing.indexOf(params.name ?? "");
-          if (failure < 0) return ask(method, params);
-          failing.splice(failure, 1);
+          if (!failing?.has(params.name ?? "")) return ask(method, params);
           return {
             isError: true,
             content: [{ type: "text", text: "Too many calls" }],
@@ -136,11 +137,9 @@ export async function openMcpApp(
   return {
     app: page.frameLocator("iframe"),
     opened,
-    failNext: (tool, calls = 1) => {
-      failing.push(...Array<string>(calls).fill(tool));
-    },
     close: () =>
       new Promise((resolve) => {
+        closed.abort();
         server.closeAllConnections();
         server.close(() => resolve());
       }),
