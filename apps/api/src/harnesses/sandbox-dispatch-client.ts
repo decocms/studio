@@ -135,6 +135,7 @@ import {
 } from "@/api/routes/decopilot/run-status-stage";
 import { POD_SHUTDOWN_ABORT_REASON } from "@/api/routes/decopilot/run-registry";
 import { endTurnClock, markTurn } from "./turn-latency";
+import { siteEditorSessionInstructions } from "./lib/site-editor-session";
 import {
   getThreadRepository,
   getCodingAgentProjectMetadata,
@@ -440,6 +441,7 @@ export class SandboxDispatchClient {
      *
      * A task run is the other case: one headless loop, nobody watching, so it
      * stays checkout-only and its pod is dropped as soon as the run settles.
+     * `isPreviewWatched` decides, exceptions included.
      */
     interactive?: boolean;
   }) {
@@ -558,8 +560,12 @@ export class SandboxDispatchClient {
         settingsRead,
       ]);
     // A Blocks v8 project's run also reaches the editor's `edit_open_draft`
-    // (see blocksV8EditorConnection), only as far as the dispatcher may.
-    const editor = await this.blocksV8Editor(ownAgent, organization.id);
+    // (see blocksV8EditorConnection), only as far as the dispatcher may. Not on
+    // a turn the board started: the tool leaves the change to the editor open
+    // beside the chat, and with none there the change would be lost.
+    const editor = this.ctx.metadata?.runMetadata?.taskBoardItemId
+      ? null
+      : await this.blocksV8Editor(ownAgent, organization.id);
     const runCandidates =
       editor && !candidates.some((c) => c.id === editor.id)
         ? [...candidates, editor]
@@ -873,12 +879,6 @@ export class SandboxDispatchClient {
     const { ctx, harnessId, virtualMcpId, branch, interactive, streamBuffer } =
       this;
     const credentialProviderId = this.credential.providerId;
-    // The repo the sandbox pushes to, whose token must outlive a long run.
-    const repository =
-      (await getThreadRepository(ctx, input.threadId)) ??
-      (await getCodingAgentProjectMetadata(ctx, virtualMcpId, agent))
-        ?.repository ??
-      null;
 
     // Provisioning is re-done per attempt on purpose. On the continuation path
     // the pod is gone, and `ensureSandbox` + `pushSandboxEnv` are what put a
@@ -896,6 +896,12 @@ export class SandboxDispatchClient {
     // continuation lands on a replacement pod, which may be the other kind.
     let warmPoolAdopted = false;
     let detached = false;
+    // Only this org's project: the same check `blocksV8Editor` makes.
+    const ownAgent = await agent;
+    const projectMetadata =
+      ownAgent?.organization_id === access.host.id
+        ? ownAgent.metadata
+        : undefined;
     const dispatchOnce = (
       resume: { reason: string } | null,
       revalidate: boolean,
@@ -955,7 +961,12 @@ export class SandboxDispatchClient {
               // First: it is who the agent's own instructions are addressed to.
               identity,
               wireInput.agent.instructions,
-              sandboxStateInstruction(warmPoolAdopted, wireInput.workspace),
+              sandboxContextInstruction({
+                warmPoolAdopted,
+                workspace: wireInput.workspace,
+                interactive,
+                projectMetadata,
+              }),
               recovered === "replaced" && REPLACED_SANDBOX_INSTRUCTION,
               orgOutputFallbackInstruction(input.threadId),
             ]
@@ -963,14 +974,13 @@ export class SandboxDispatchClient {
               .join("\n\n"),
           },
         };
-        const stopGitRotation = repository
-          ? rotateGitCredentialWhileRunning(
-              ctx,
-              provider,
-              sandbox.sandboxHandle,
-              repository,
-            )
-          : () => {};
+        const stopGitRotation = rotateGitCredentialWhileRunning(
+          ctx,
+          provider,
+          sandbox.sandboxHandle,
+          input.threadId,
+          projectMetadata?.repository,
+        );
         try {
           yield* withModelMetadata(
             withRunContext(
@@ -1316,6 +1326,32 @@ export function sandboxStateInstruction(
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/**
+ * What the run is told about its sandbox. A coding session the person watches
+ * (`interactive`) in an "Editor v8" project gets
+ * {@link siteEditorSessionInstructions} instead of {@link sandboxStateInstruction}:
+ * its pod is provisioned with the dev server running, which the Site Editor
+ * previews, so the cold "bare CHECKOUT ... start the server" text would send it
+ * to start a second one. A thread-bound sandbox (`thread:` key) names no draft
+ * (`siteEditorDraftName`) and keeps the state text. Exported for the unit test.
+ */
+export function sandboxContextInstruction(args: {
+  warmPoolAdopted: boolean;
+  workspace: HarnessStreamInput["workspace"];
+  interactive: boolean;
+  projectMetadata: object | null | undefined;
+}): string {
+  const { workspace } = args;
+  const siteEditor =
+    args.interactive &&
+    isEditorV8Project(args.projectMetadata) &&
+    workspace.cwd !== null &&
+    workspace.repo
+      ? siteEditorSessionInstructions(workspace.branch)
+      : null;
+  return siteEditor ?? sandboxStateInstruction(args.warmPoolAdopted, workspace);
 }
 
 /**
@@ -1875,7 +1911,16 @@ export function harnessSessionKey(
         workspace:
           workspace.cwd === null ? null : [workspace.cwd, workspace.branch],
         mcp: mcp.url,
-        orgMcps: orgMcps?.map((server) => [server.name, server.url]) ?? [],
+        // A kept process holds the headers its servers started with. A server
+        // the sandbox signs in to directly carries the user's token there, so
+        // a renewed token needs a new process. The others carry the run's key,
+        // which is new every turn.
+        orgMcps:
+          orgMcps?.map((server) =>
+            signsInFromSandbox(server.url)
+              ? [server.name, server.url, server.headers]
+              : [server.name, server.url],
+          ) ?? [],
       }),
     )
     .digest("hex");

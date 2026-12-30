@@ -17,7 +17,7 @@
  *     apiHost: <authority serving this API>, decofile: {...} }
  *     where decofile keys are the percent-DECODED (until stable) stems of
  *     `.deco/blocks/*.json` files at the branch head.
- *   - ETag = `"<head sha>"`; If-None-Match on it -> 304.
+ *   - If-None-Match on `"<head sha>"` or on a session read's ETag -> 304.
  *   - PATCH writes land as ONE commit per request batch, blocks serialized as
  *     pretty-printed JSON + trailing newline; deleting a key removes EVERY
  *     alias file whose stem decodes to that key.
@@ -284,7 +284,6 @@ test.describe("decofile API", () => {
         "Compre%20Junto",
         "Hero",
       ]);
-      expect(res.headers()["etag"]).toBe(`"${body.version}"`);
 
       // Conditional re-read on the same head: 304, no body.
       const cached = await ctx.get(url, {
@@ -292,6 +291,20 @@ test.describe("decofile API", () => {
       });
       expect(cached.status()).toBe(304);
       expect((await cached.body()).length).toBe(0);
+
+      // The tag as a browser holds it once the edge compressed the response,
+      // answered with a grant of its own: the kept body's may have expired.
+      expect(res.headers()["cache-control"]).toBe("private, no-cache");
+      const kept = await ctx.get(url, {
+        headers: { "if-none-match": `W/${res.headers()["etag"]}` },
+      });
+      expect(kept.status()).toBe(304);
+      const freshToken = kept.headers()["x-deco-draft-token"]!;
+      const pulled = await anon.get(
+        `${url}?token=${encodeURIComponent(freshToken)}`,
+      );
+      expect(pulled.status()).toBe(200);
+      expect(pulled.headers()["cache-control"]).toBe("no-store");
 
       // Anonymous without token: 401.
       const noToken = await anon.get(url);
@@ -1244,13 +1257,16 @@ test.describe("decofile API", () => {
       const cached = await inspectStubRepo(ctx, owner, "site");
       expect(cached.contentsReads).toBe(cold.contentsReads);
       expect(cached.blobReads).toBe(cold.blobReads);
-      expect((await outsider.get(url)).status()).toBe(403);
+      // The tag as a browser holds it once the edge compressed the response.
+      const kept = { "if-none-match": `W/${warm.headers()["etag"]}` };
+      expect((await ctx.get(url, { headers: kept })).status()).toBe(304);
+      expect((await outsider.get(url, { headers: kept })).status()).toBe(403);
 
       const updated = '{"schema":{"updated":true}}\n';
       await commitStubFiles(ctx, owner, "site", "main", {
         ".deco/meta.gen.json": updated,
       });
-      const changed = await ctx.get(url);
+      const changed = await ctx.get(url, { headers: kept });
       expect(changed.status()).toBe(200);
       expect(await changed.text()).toBe(updated);
       const refreshed = await inspectStubRepo(ctx, owner, "site");
@@ -1261,7 +1277,7 @@ test.describe("decofile API", () => {
     }
   });
 
-  test("GET /meta serves committed meta.gen.json, falls back to default branch, 404 when absent", async ({
+  test("GET /meta serves the branch's committed meta.gen.json, the default's before the branch exists, 404 when absent", async ({
     playwright,
   }) => {
     const ctx = await newApiContext(playwright);
@@ -1295,16 +1311,17 @@ test.describe("decofile API", () => {
       expect(onMain.headers()["content-type"]).toContain("application/json");
       expect(await onMain.json()).toEqual(meta);
 
-      // A branch without it falls back to the default branch's committed copy.
-      const onFeature = await ctx.get(metaUrl("feature"));
-      expect(onFeature.status()).toBe(200);
-      expect(await onFeature.json()).toEqual(meta);
+      // A branch without it answers at once: the client reads the deployed one.
+      const before = await inspectStubRepo(ctx, owner, "site");
+      expect((await ctx.get(metaUrl("feature"))).status()).toBe(404);
+      const after = await inspectStubRepo(ctx, owner, "site");
+      expect(after.contentsReads).toBe(before.contentsReads + 1);
 
       const unmaterialized = await ctx.get(metaUrl("not-created-yet"));
       expect(unmaterialized.status()).toBe(200);
       expect(await unmaterialized.json()).toEqual(meta);
 
-      // Neither branch nor default commits it: 404 (client falls to production).
+      // The default branch doesn't commit it either.
       const bare = uniqueOwner();
       const bareProject = await createFastPreviewProject(ctx, user.orgSlug, {
         owner: bare,

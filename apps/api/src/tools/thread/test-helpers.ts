@@ -121,6 +121,7 @@ export async function buildThreadTestContext(): Promise<ThreadTestEnv> {
     boundAuth: createMockBoundAuth(),
     access: {
       granted: () => true,
+      getRole: () => "owner",
       check: async () => {},
       grant: () => {},
       setToolName: () => {},

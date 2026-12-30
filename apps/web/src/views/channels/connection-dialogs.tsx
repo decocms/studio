@@ -38,6 +38,7 @@ import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import { ChannelMark } from "./channel-mark.tsx";
 import { IngestPanel } from "./ingest-panel.tsx";
+import { JiraWebhook, useWebhookVerified } from "./jira-panel.tsx";
 
 export type Connection =
   StudioToolIO["CHANNELS_CONNECTION_LIST"]["output"]["connections"][number];
@@ -50,18 +51,20 @@ export interface Secret {
   rotated: boolean;
 }
 
-/** CHANNELS_CONNECTION_CREATE's sources, in the order the picker offers them. */
-const SOURCES = [
+/** CHANNELS_CONNECTION_CREATE's sources that work once connected: Studio
+ *  talks to them itself. */
+const SOURCES = ["jira", "chat"] as const;
+/** The ones that only give a token, for a worker the organization runs. The
+ *  picker shows them when asked. */
+const WORKER_SOURCES = [
   "whatsapp",
   "discord",
   "slack",
   "gchat",
   "grain",
   "teams",
-  "jira",
-  "chat",
 ] as const;
-type Source = (typeof SOURCES)[number];
+type Source = (typeof SOURCES)[number] | (typeof WORKER_SOURCES)[number];
 
 /** Where Atlassian makes the API token the Jira form asks for. */
 const JIRA_TOKEN_URL =
@@ -99,14 +102,15 @@ const isSiteUrl = (value: string) => {
  * What the form sends, or null while it can't be sent. A worker's source
  * names its account; Jira sends the site's credential, which the server
  * checks against Jira (its error says what was wrong); a deco.chat bot
- * sends only its name, since deco.chat names the bot after its install.
+ * sends only its name: it is made on its page, with a sign-in.
  */
 export function connectInput(
   source: Source,
   fields: ConnectFields,
 ): StudioToolIO["CHANNELS_CONNECTION_CREATE"]["input"] | null {
   if (source === "chat") {
-    return { source, name: fields.name.trim() || undefined };
+    const name = fields.name.trim();
+    return name ? { source, name } : null;
   }
   if (source === "jira") {
     const site_url = fields.siteUrl.trim();
@@ -125,9 +129,10 @@ export function connectInput(
   };
 }
 
-/** Where the connection is at its source, beside its name. */
+/** Where the connection is at its source, beside its name. A deco.chat bot's
+ *  id says nothing to a person. */
 export const connectionMeta = (c: Connection) =>
-  c.virtual || !c.name
+  c.virtual || !c.name || c.source === "chat"
     ? channelName(c.source)
     : `${channelName(c.source)} · ${c.external_id}`;
 
@@ -156,10 +161,13 @@ export function ConnectDialog({
   const { org } = useProjectContext();
   const studio = useStudioTools();
   const queryClient = useQueryClient();
-  const [source, setSource] = useState<Source>("whatsapp");
+  const [source, setSource] = useState<Source>(SOURCES[0]);
+  const [ownWorker, setOwnWorker] = useState(false);
   const [fields, setFields] = useState<ConnectFields>(EMPTY_FIELDS);
-  // A Jira site, once connected: the dialog goes on to its boards.
+  // A Jira site, once connected: the dialog goes on to its webhook and, when
+  // Jira has called it, to its boards.
   const [connected, setConnected] = useState<Connection | null>(null);
+  const { verified } = useWebhookVerified(connected);
   const input = connectInput(source, fields);
   const set =
     (key: keyof ConnectFields) => (e: { target: { value: string } }) => {
@@ -187,8 +195,8 @@ export function ConnectDialog({
         queryKey: KEYS.channelsConnections(org.id),
       });
       if (connection.source === "chat") {
-        // Its webhook URL and bot form are on its page, once the list the
-        // page is found in has it.
+        // Its sign-in is on its page, once the list the page is found in has
+        // it.
         close(false);
         onDone?.(connection);
       }
@@ -209,23 +217,39 @@ export function ConnectDialog({
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
-              {t("channels.jira.boardsTitle", {
-                name: channelConnectionLabel(connected),
-              })}
+              {t(
+                verified
+                  ? "channels.jira.boardsTitle"
+                  : "channels.jira.webhook.registerTitle",
+                { name: channelConnectionLabel(connected) },
+              )}
             </DialogTitle>
             <DialogDescription>
-              {t("channels.jira.boardsDescription")}
+              {t(
+                verified
+                  ? "channels.jira.boardsDescription"
+                  : "channels.jira.webhook.registerDescription",
+              )}
             </DialogDescription>
           </DialogHeader>
-          <IngestPanel connection={connected} />
+          {verified ? (
+            <IngestPanel connection={connected} />
+          ) : (
+            <JiraWebhook connection={connected} />
+          )}
           <DialogFooter>
             <Button
+              variant={verified ? "default" : "outline"}
               onClick={() => {
                 close(false);
                 onDone?.(connected);
               }}
             >
-              {t("channels.token.done")}
+              {t(
+                verified
+                  ? "channels.token.done"
+                  : "channels.jira.webhook.later",
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -259,8 +283,13 @@ export function ConnectDialog({
             <legend className="mb-2 text-sm font-medium">
               {t("channels.form.source")}
             </legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {SOURCES.map((s) => (
+            <div
+              className={cn(
+                "grid grid-cols-2 gap-2",
+                ownWorker && "sm:grid-cols-3",
+              )}
+            >
+              {[...SOURCES, ...(ownWorker ? WORKER_SOURCES : [])].map((s) => (
                 <label
                   key={s}
                   className={cn(
@@ -286,6 +315,15 @@ export function ConnectDialog({
                 </label>
               ))}
             </div>
+            {!ownWorker && (
+              <button
+                type="button"
+                onClick={() => setOwnWorker(true)}
+                className="focus-ring self-start rounded text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              >
+                {t("channels.form.ownWorker")}
+              </button>
+            )}
           </fieldset>
           {source === "jira" ? (
             <>
@@ -344,13 +382,17 @@ export function ConnectDialog({
             </>
           ) : source === "chat" ? (
             <div className="flex flex-col gap-2">
-              <Label htmlFor="channel-name">{t("channels.form.name")}</Label>
+              <Label htmlFor="channel-name">{t("channels.chat.name")}</Label>
               <Input
                 id="channel-name"
-                maxLength={200}
+                required
+                maxLength={40}
                 value={fields.name}
                 onChange={set("name")}
               />
+              <p className="text-xs text-muted-foreground">
+                {t("channels.chat.nameHint")}
+              </p>
             </div>
           ) : (
             <>

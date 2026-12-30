@@ -85,6 +85,8 @@ describe("CredentialStorage", () => {
       id: id!,
       type: "oauth",
       secret: "access-token",
+      createdBy: "user_1",
+      createdAt: expect.any(Date),
     });
     expect(await credentials.get(id!)).toMatchObject({
       accessToken: "access-token",
@@ -94,7 +96,6 @@ describe("CredentialStorage", () => {
       expiresAt: GRANT.expiresAt,
     });
     const [row] = await rows();
-    expect(row!.created_by).toBe("user_1");
     for (const stored of [
       row!.secret,
       row!.refresh_token,
@@ -131,6 +132,39 @@ describe("CredentialStorage", () => {
       expiresAt: null,
       clientSecret: null,
     });
+  });
+
+  it("saves an account with its credentials, or nothing when another connection has it", async () => {
+    const a = await connect("a");
+    const b = await connect("b");
+    const externalIds = async () =>
+      (
+        await database.db
+          .selectFrom("channels.connections")
+          .select("external_id")
+          .orderBy("external_id")
+          .execute()
+      ).map((connection) => connection.external_id);
+
+    expect(
+      await credentials.saveAccount(a, "account", {
+        api: token("a-token"),
+        webhook: token("a-secret"),
+      }),
+    ).toBe(true);
+    expect((await credentials.read(a))?.secret).toBe("a-token");
+
+    await expect(
+      credentials.saveAccount(b, "account", { api: token("b-token") }),
+    ).rejects.toThrow("already connected to account");
+    expect(await credentials.read(b)).toBeNull();
+    const asTheirs = { ...a, organizationId: OTHER_ORG };
+    expect(
+      await credentials.saveAccount(asTheirs, "c", { api: token("c-token") }),
+    ).toBe(false);
+
+    expect(await externalIds()).toEqual(["account", "b"]);
+    expect((await credentials.read(a))?.secret).toBe("a-token");
   });
 
   it("is never read, replaced or removed by another organization", async () => {

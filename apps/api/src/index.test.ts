@@ -19,6 +19,7 @@ describe("DBOS worker queue selection", () => {
       // enqueued one no worker dequeues would block until the workflow timeout
       // — every sweep, forever.
       "GITHUB_READS_QUEUE",
+      "JIRA_BACKFILL_QUEUE",
     ]) {
       expect(runQueues).toContain(queue);
     }
@@ -37,5 +38,6 @@ describe("DBOS worker queue selection", () => {
     expect(handedOff).toContain("THREAD_GATE_QUEUE");
     expect(handedOff).toContain("CHANNEL_EVENTS_QUEUE");
     expect(handedOff).toContain("CHANNEL_SEGMENTS_QUEUE");
+    expect(handedOff).toContain("JIRA_BACKFILL_QUEUE");
   });
 });

@@ -4,9 +4,10 @@
  * `hub-media.ts` builds for every channel). The mapper sends each attachment
  * `pending`; this downloads it from Jira and marks it `copied` with its
  * `path`, or `at_source` (its Jira `url` stays) when it is over
- * `MEDIA_MAX_BYTES`, a page or a script, or failed `MAX_TRIES` times.
+ * `MEDIA_MAX_BYTES`, a page or a script, or failed in `MAX_TRIES` runs.
  */
 
+import { retry, RetryError } from "@decocms/shared/std";
 import type { ChannelAttachment, ChannelsStorage } from "@/storage/channels";
 import { detectContentType } from "@/object-storage/key-utils";
 import {
@@ -15,9 +16,10 @@ import {
   MEDIA_MAX_BYTES,
   mediaFileNames,
 } from "@/tools/channels/hub-media";
-import type { JiraClient } from "./client";
+import { type JiraClient, JiraRequestError, jiraRefusalOf } from "./client";
 
-/** Downloads tried before an attachment is left at the source. */
+/** Downloads of a file tried in place, and runs that failed them all before
+ *  it is left at the source. */
 const MAX_TRIES = 3;
 
 const ATTACHMENT_ID = /^attachment:(\d+)$/;
@@ -74,8 +76,8 @@ async function readCapped(
 
 /**
  * Copies the `pending` files of attachment messages of one conversation.
- * A download that fails stays `pending` with one more `tries`, to be tried
- * when the message is written again or by the sweep. Never throws.
+ * One whose downloads all fail stays `pending` with one more `tries`, to be
+ * tried when the message is written again. Never throws.
  */
 export async function copyJiraMedia(
   deps: JiraMediaDeps,
@@ -133,12 +135,23 @@ export async function copyJiraMedia(
         continue;
       }
       try {
-        const res = await deps.client.downloadAttachment(jiraId);
-        if (!res.ok) {
-          await res.body?.cancel();
-          throw new Error(`Jira answered ${res.status}`);
-        }
-        const bytes = await readCapped(res, MEDIA_MAX_BYTES);
+        const bytes = await retry(
+          async () => {
+            const res = await deps.client.downloadAttachment(jiraId);
+            if (!res.ok) {
+              await res.body?.cancel();
+              throw new JiraRequestError(
+                `Jira answered ${res.status}`,
+                res.status,
+              );
+            }
+            return readCapped(res, MEDIA_MAX_BYTES);
+          },
+          {
+            maxAttempts: MAX_TRIES,
+            isRetriable: (err) => jiraRefusalOf(err) === null,
+          },
+        );
         if (!bytes) {
           settled.push(atSource());
           continue;
@@ -155,8 +168,9 @@ export async function copyJiraMedia(
           result.failed++;
           settled.push({ ...rest, media: { ...media("pending"), tries } });
         }
+        const cause = err instanceof RetryError ? err.cause : err;
         console.warn(
-          `[jira-channel] attachment ${jiraId} of connection ${target.connectionId} not copied (try ${tries}): ${err instanceof Error ? err.message : String(err)}`,
+          `[jira-channel] attachment ${jiraId} of connection ${target.connectionId} not copied (run ${tries}): ${cause instanceof Error ? cause.message : String(cause)}`,
         );
       }
     }

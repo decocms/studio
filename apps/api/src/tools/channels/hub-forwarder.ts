@@ -408,11 +408,13 @@ export async function forwardConnection(
   connection: ChannelSourceSync,
   /**
    * `files`: the org's files, to find and remove message media; without it
-   * neither happens.
+   * neither happens. `removeCopies`: removes what other organizations copied
+   * from a removed folder (`removeSharedMedia`).
    */
   opts: {
     limit?: number;
     files?: ForwarderFiles;
+    removeCopies?: (dirs: string[]) => Promise<void>;
     maxRemovals?: number;
   } = {},
 ): Promise<{ forwarded: number; error?: string }> {
@@ -445,9 +447,12 @@ export async function forwardConnection(
     if (files) {
       const failures: string[] = [];
       for (const dir of remove) {
-        await removeMediaDirs(files, [dir]).catch((err) =>
-          failures.push(err instanceof Error ? err.message : String(err)),
-        );
+        try {
+          await opts.removeCopies?.([dir]);
+          await removeMediaDirs(files, [dir]);
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : String(err));
+        }
       }
       if (failures.length > 0) {
         console.warn(

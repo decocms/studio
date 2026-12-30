@@ -217,7 +217,8 @@ async function applyAll(
 /**
  * The selection's actions. Visibility goes to every selected conversation;
  * labels are picked first (checked = on all, dash = on some) and applied
- * together. A label the channel's source keeps is left where it is.
+ * together. A label the channel's source or a rule keeps is left where
+ * it is.
  */
 export function BulkBar({
   connectionId,
@@ -302,9 +303,9 @@ export function BulkBar({
 
   const setVisibility = (visibility: Visibility) =>
     apply.mutate({
-      changes: selected
-        .filter((c) => c.visibility !== visibility)
-        .map((c) => ({ conversationId: c.id, visibility })),
+      // Also the ones already so: it records a person's choice, which no
+      // label rule changes.
+      changes: selected.map((c) => ({ conversationId: c.id, visibility })),
       kept: 0,
     });
 
@@ -317,7 +318,7 @@ export function BulkBar({
         const has = c.labels.find((l) => l.value_id === id);
         if (want && !has) add.push(id);
         if (!want && has) {
-          if (has.source === "ingest") kept += 1;
+          if (has.source !== "manual" || has.by_rule) kept += 1;
           else remove.push(id);
         }
       }

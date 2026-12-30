@@ -26,8 +26,21 @@ export function revisionIdFloor(nowMs: number): string {
   return (MAX48 - BigInt(nowMs)).toString(16).padStart(12, "0");
 }
 
+/** The millisecond of this process's last id minted on the clock. */
+let lastClockMs = 0;
+
+/**
+ * On the clock, two ids in the same millisecond would sort at random, so an
+ * id never takes a millisecond at or before the previous one: under a burst
+ * it runs at most a few ms ahead, well inside the LIST floor's skew.
+ */
+function clockMs(): number {
+  lastClockMs = Math.max(Date.now(), lastClockMs + 1);
+  return lastClockMs;
+}
+
 export function newRevisionId(
-  nowMs: number = Date.now(),
+  nowMs: number = clockMs(),
   rand: Uint8Array = crypto.getRandomValues(new Uint8Array(10)),
 ): string {
   const b = new Uint8Array(16);

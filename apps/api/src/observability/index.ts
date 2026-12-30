@@ -705,4 +705,4 @@ export function traced<T>(
 /**
  * Export tracing middleware
  */
-export { tracingMiddleware } from "./middleware";
+export { tracingMiddleware, withoutUrlSecrets } from "./middleware";

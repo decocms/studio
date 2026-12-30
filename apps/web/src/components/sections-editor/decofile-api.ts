@@ -11,10 +11,12 @@
  * sandbox SSE `decofile` event.
  */
 
+import { DRAFT_TOKEN_HEADER } from "@decocms/shared/decofile";
 import { useQuery } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { KEYS } from "@/lib/query-keys";
 import { throwContentResponseError } from "./content-response-error";
+import { fetchUnlessStalled } from "./fetch-unless-stalled";
 import type {
   DecofilePatchBody,
   DecofileScopeParams,
@@ -97,9 +99,10 @@ export function getDecofileDraft(
 /**
  * Whether the branch head moved past `version`: the same read as
  * {@link fetchDecofile}, conditional on the head commit (`If-None-Match`), so
- * an unchanged branch answers 304 with no body and no new draft grant (a new
- * grant is a new preview pointer, which reloads the frame). v7 (Fast Preview)
- * only. Failures answer false: the caller asks again on its next tick.
+ * an unchanged branch answers 304 with no body. The grant that answer carries
+ * is left alone (a new grant is a new preview pointer, which reloads the
+ * frame). v7 (Fast Preview) only. Failures answer false: the caller asks again
+ * on its next tick.
  */
 export async function decofileHeadMoved(
   params: DecofileScopeParams,
@@ -133,25 +136,44 @@ export function useDecofileDraft(
   return data ?? null;
 }
 
-/** GET the merged decofile; stashes the draft pointer as a side effect. */
+/**
+ * GET the merged decofile; stashes the draft pointer as a side effect. The
+ * browser keeps the document and asks whether it changed, so opening a draft
+ * again downloads nothing when it didn't. Fails when nothing arrives for
+ * `stallMs`, so the caller's query tries again.
+ */
 export async function fetchDecofile(
   queryClient: QueryClient,
   params: DecofileScopeParams,
+  stallMs: number,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(decofileApiUrl(params), { cache: "no-store" });
-  if (!res.ok) {
-    return throwContentResponseError(res, "Read decofile");
-  }
-  const body = (await res.json()) as {
-    version: string;
-    token?: string;
-    apiHost?: string;
-    decofile: Record<string, unknown>;
+  const read = async (cache: RequestCache) => {
+    const res = await fetchUnlessStalled(
+      decofileApiUrl(params),
+      { cache },
+      stallMs,
+    );
+    if (!res.ok) return throwContentResponseError(res, "Read decofile");
+    // Not `res.json()`: Safari's fails with a DOMException, not a SyntaxError.
+    const body = JSON.parse(await res.text()) as {
+      version: string;
+      token?: string;
+      apiHost?: string;
+      decofile: Record<string, unknown>;
+    };
+    return { res, body };
   };
-  if (body.token) {
+  const { res, body } = await read("no-cache").catch((err) => {
+    // A document cut short on its way can be kept too, and the server would
+    // confirm it as unchanged on every read.
+    if (err instanceof SyntaxError) return read("reload");
+    throw err;
+  });
+  const token = res.headers.get(DRAFT_TOKEN_HEADER) ?? body.token;
+  if (token) {
     setDecofileDraft(queryClient, params, {
       version: body.version,
-      token: body.token,
+      token,
       apiHost: body.apiHost ?? window.location.host,
     });
   }

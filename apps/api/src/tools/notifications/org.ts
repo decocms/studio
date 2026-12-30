@@ -1,3 +1,4 @@
+import { getVisibleCard } from "@/core/project-scope";
 import type { StudioContext } from "@/core/studio-context";
 
 export function requireOrg(ctx: StudioContext): string {
@@ -11,7 +12,8 @@ export function requireOrg(ctx: StudioContext): string {
 }
 
 /**
- * Resolve a task through the caller's org before touching a subscription.
+ * Resolve a task through the caller's org and role before touching a
+ * subscription.
  *
  * Subscribing is a write that grants future reads of task content, so an
  * ungated write is a cross-tenant leak, not a tidiness concern.
@@ -21,10 +23,7 @@ export async function requireTaskInOrg(
   taskBoardItemId: string,
 ): Promise<string> {
   const organizationId = requireOrg(ctx);
-  const item = await ctx.storage.taskBoard.getById(
-    taskBoardItemId,
-    organizationId,
-  );
+  const item = await getVisibleCard(ctx, taskBoardItemId, organizationId);
   if (!item) throw new Error("Task board item not found");
   return organizationId;
 }

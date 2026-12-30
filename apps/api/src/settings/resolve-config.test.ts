@@ -1,5 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import { resolveConfig, resolveShutdownDrainMs } from "./resolve-config";
+describe("resolveConfig analytics key pairs", () => {
+  it("leaves analytics key pairs off unless switched on", () => {
+    expect(resolveConfig({}).analyticsKeyPairsEnabled).toBe(false);
+    expect(
+      resolveConfig({ DECO_ANALYTICS_KEY_PAIRS_ENABLED: "true" })
+        .analyticsKeyPairsEnabled,
+    ).toBe(true);
+  });
+});
+
 describe("resolveConfig agent sandbox availability", () => {
   it("defaults to disabled", () => {
     expect(resolveConfig({}).agentSandboxEnabled).toBe(false);

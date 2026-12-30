@@ -147,8 +147,10 @@ function channelContext(
     channelsScope?: unknown;
     /** The params of the issue_transitioned triggers already there. */
     transitions?: object[];
-    /** The org's Jira integration's channel connection. */
+    /** The org's Jira connection. */
     jiraConnection?: string | null;
+    /** The automation is this built-in. */
+    systemKey?: string;
   } = {},
 ) {
   const added: CreateTriggerInput[] = [];
@@ -173,7 +175,7 @@ function channelContext(
           id,
           organization_id: ORG,
           name: "On messages",
-          system_key: null,
+          system_key: opts.systemKey ?? null,
         }),
         addTrigger: async (input: CreateTriggerInput) => {
           added.push(input);
@@ -194,7 +196,7 @@ function channelContext(
             params: JSON.stringify(params),
           })),
       },
-      jiraIntegrations: {
+      jiraConnections: {
         getByConnection: async (_org: string, connectionId: string) =>
           opts.jiraConnection && opts.jiraConnection === connectionId
             ? { connectionId }
@@ -306,15 +308,41 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       await expect(
         add(ctx, { event_type: event, params: { conversation: "no" } }),
       ).rejects.toThrow(/Invalid params for .*: conversation/);
-      // The bot's own messages can't be told apart yet, conversation or not.
-      await expect(
-        add(ctx, {
-          event_type: event,
-          params: { conversation: false, addressed: "any" },
-        }),
-      ).rejects.toThrow(/can't take every message yet/);
       expect(added).toHaveLength(1);
     }
+  });
+
+  it("takes addressed any on a Jira comment, conversation on or off, and refuses it on a chat message", async () => {
+    const jira = eventContext("jira");
+    await add(jira.ctx, {
+      event_type: "comment_created",
+      params: { addressed: "any" },
+    });
+    await add(jira.ctx, {
+      event_type: "comment_created",
+      params: { conversation: false, addressed: "any" },
+    });
+    expect(jira.added).toEqual([
+      expect.objectContaining({
+        event_type: "comment_created",
+        params: '{"addressed":"any","conversation":true}',
+      }),
+      expect.objectContaining({
+        event_type: "comment_created",
+        params: '{"conversation":false,"addressed":"any"}',
+      }),
+    ]);
+    // A chat group's bot can't be told apart by its id: never every message.
+    const chat = eventContext("whatsapp");
+    for (const conversation of [true, false]) {
+      await expect(
+        add(chat.ctx, {
+          event_type: "message",
+          params: { conversation, addressed: "any" },
+        }),
+      ).rejects.toThrow(/message can't take every message \(addressed any\)/);
+    }
+    expect(chat.added).toHaveLength(0);
   });
 
   it("refuses an event the connection's provider doesn't declare", async () => {
@@ -348,9 +376,6 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
         params: { connection_ids: ["chan_2"] },
       }),
     ).rejects.toThrow(/Invalid params for comment_created/);
-    await expect(
-      add(ctx, { event_type: "comment_created", params: { addressed: "any" } }),
-    ).rejects.toThrow(/can't take every message yet/);
     await expect(
       add(ctx, { event_type: "issue_created", params: { conversation: true } }),
     ).rejects.toThrow(/carries no conversation/);
@@ -432,7 +457,7 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
           event_type: "issue_transitioned",
           params: { to_status: "Doing" },
         }),
-      ).rejects.toThrow(/is not this organization's Jira integration/);
+      ).rejects.toThrow(/is not this organization's Jira site/);
       expect(added).toHaveLength(0);
     }
   });
@@ -487,6 +512,57 @@ describe("AUTOMATION_TRIGGER_ADD channel_trigger", () => {
       params: { conversation_ids: ["group-1"] },
     });
     expect(added).toHaveLength(1);
+  });
+
+  it("on the built-in Dex, takes one that names its conversations and nothing else", async () => {
+    const { ctx, added } = eventContext("whatsapp", { systemKey: "dex" });
+    await add(ctx, {
+      event_type: "message",
+      params: { conversation_ids: ["group-1"] },
+    });
+    expect(added).toEqual([
+      expect.objectContaining({
+        automation_id: "auto_1",
+        connection_id: "chan_1",
+        event_type: "message",
+        params: '{"conversation_ids":["group-1"],"conversation":true}',
+      }),
+    ]);
+    const named = { conversation_ids: ["group-1"] };
+    for (const params of [
+      {},
+      { label_value_ids: ["lbv_1"] },
+      { ...named, conversation: false },
+      { ...named, thread_id: "thrd_1" },
+      { ...named, segmentation: { idle_gap_s: null } },
+      { ...named, instruction_files: ["prompt.md"] },
+    ]) {
+      await expect(add(ctx, { event_type: "message", params })).rejects.toThrow(
+        /Pick the conversations where Dex answers/,
+      );
+    }
+    const jira = eventContext("jira", { systemKey: "dex" });
+    await expect(
+      add(jira.ctx, { event_type: "issue_created", params: named }),
+    ).rejects.toThrow(/Pick the conversations where Dex answers/);
+    await expect(
+      AUTOMATION_TRIGGER_ADD.handler(
+        { automation_id: "auto_1", type: "cron", cron_expression: "0 9 * * *" },
+        ctx,
+      ),
+    ).rejects.toThrow(/built-in automation's starters can't be changed/);
+    expect(added).toHaveLength(1);
+    expect(jira.added).toHaveLength(0);
+  });
+
+  it("refuses one on any other built-in", async () => {
+    const { ctx, added } = eventContext("whatsapp", {
+      systemKey: "implementer",
+    });
+    await expect(add(ctx, { event_type: "message" })).rejects.toThrow(
+      /built-in automation's starters can't be changed/,
+    );
+    expect(added).toHaveLength(0);
   });
 
   it("refuses a message trigger on a tool-call automation", async () => {

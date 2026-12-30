@@ -1,9 +1,9 @@
 /**
  * Real-Postgres coverage for what the Jira trigger leans on in storage.
  *
- * The fence is the point: the webhook, its redelivery and the safety-net poll
- * can all report the same transition, and exactly one of them may fire it. That is a conditional insert on a real unique key, which no
- * in-memory fake can be trusted to model.
+ * The fence is the point: the webhook and its redelivery can both report the
+ * same transition, and exactly one of them may fire it. That is a conditional
+ * insert on a real unique key, which no in-memory fake can be trusted to model.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -16,7 +16,7 @@ import {
 } from "../database/test-db-pg";
 import { CredentialVault } from "../encryption/credential-vault";
 import { createAutomationsStorage } from "../storage/automations";
-import { JiraIntegrationStorage } from "../storage/jira-integrations";
+import { JiraConnectionStorage } from "../storage/jira-connections";
 import { TaskBoardStorage } from "../storage/task-board";
 
 const ORG = "org_jira_trigger";
@@ -24,7 +24,7 @@ const USER = "user_jira_trigger";
 
 describe("Jira trigger storage (real Postgres)", () => {
   let database: StudioDatabase;
-  let jira: JiraIntegrationStorage;
+  let jira: JiraConnectionStorage;
   let taskBoard: TaskBoardStorage;
 
   beforeAll(async () => {
@@ -39,7 +39,7 @@ describe("Jira trigger storage (real Postgres)", () => {
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${USER}, ${"jira-trigger@test"}, false, ${USER}, ${now}, ${now})
     `.execute(database.db);
-    jira = new JiraIntegrationStorage(
+    jira = new JiraConnectionStorage(
       database.db,
       new CredentialVault("0".repeat(64)),
     );

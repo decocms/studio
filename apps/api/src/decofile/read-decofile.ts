@@ -294,7 +294,8 @@ export interface DecofileSnapshot {
 
 /** Bump when the merge output changes so entries written by an older
  * `mergeBlocks` miss instead of being served as-is — notably the pre-drop
- * splice that could cache an INVALID document under a still-current sha. */
+ * splice that could cache an INVALID document under a still-current sha. It
+ * also drops the copies browsers keep. */
 const MERGED_DOC_FORMAT = "3";
 
 /**
@@ -302,9 +303,10 @@ const MERGED_DOC_FORMAT = "3";
  * packagePath), so it's deterministic/content-addressed (restart-warm) yet
  * distinct per set of held saves, per nested project (two can share one repo)
  * and per merge-output format. `part` keys the document's preview members as
- * a sibling entry.
+ * a sibling entry. The document's key is also the tag of the copy a browser
+ * keeps.
  */
-function mergedDocSha(
+export function mergedDocSha(
   version: string,
   packagePath: string | null,
   part: "doc" | "preview",

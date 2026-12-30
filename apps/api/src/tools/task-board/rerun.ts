@@ -33,6 +33,7 @@
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
+import { getVisibleCard } from "@/core/project-scope";
 import {
   getUserId,
   requireAuth,
@@ -361,7 +362,7 @@ export const TASK_BOARD_ITEM_RERUN = defineTool({
       );
     }
 
-    const item = await ctx.storage.taskBoard.getById(id, organizationId);
+    const item = await getVisibleCard(ctx, id, organizationId);
     if (!item) throw new Error(`Task board item not found: ${id}`);
 
     // A re-run is a Super Agent run, so the task must be the Super Agent's.

@@ -125,10 +125,13 @@ export interface DexChannelsView {
   warnings: string[];
 }
 
-/** The effective map of `overrides`, with `connections` the org's. */
+/** The effective map of `overrides`, with `connections` the org's. `added`:
+ *  the starters people added to Dex (`isAddedDexTrigger`), for their
+ *  warnings. */
 export function dexChannelsView(
   overrides: DexOverrides,
   connections: readonly ChannelConnection[],
+  added: readonly { connection_id: string | null }[] = [],
 ): DexChannelsView {
   const warnings: string[] = [];
   const sources = SOURCES.flatMap((source) =>
@@ -169,6 +172,17 @@ export function dexChannelsView(
       };
     },
   );
+  for (const { connection_id: id } of added) {
+    const found = connections.find((c) => c.id === id);
+    if (found && isWorker(found.source)) {
+      warnings.push(
+        workerWarning(
+          `A starter on connection ${found.name ?? id}`,
+          found.source,
+        ),
+      );
+    }
+  }
   return { sources, connections: entries, warnings };
 }
 

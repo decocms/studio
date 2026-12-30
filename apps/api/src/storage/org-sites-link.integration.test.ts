@@ -344,6 +344,21 @@ describe("site slug lifecycle", () => {
       expect(row?.source).toBe("project-create");
     });
 
+    it("never links a reserved slug, nor one in another letter case", async () => {
+      await sql`
+        INSERT INTO org_sites (slug, organization_id, source, created_by, updated_by)
+        VALUES ('held', NULL, 'reserved', ${USER}, ${USER})
+      `.execute(database.db);
+      await create("held");
+      await create("Held").catch(() => {});
+      expect(await sites.getBySlug("held")).toMatchObject({
+        organizationId: null,
+        projectId: null,
+        source: "reserved",
+      });
+      expect(await sites.getBySlug("Held")).toBeNull();
+    });
+
     it("never reuses a deleted org's slug", async () => {
       await claim("gone", OTHER_ORG);
       await sql`DELETE FROM organization WHERE id = ${OTHER_ORG}`.execute(

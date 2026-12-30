@@ -8,7 +8,7 @@
  *   header  {"alg":"EdDSA","typ":"at+jwt","kid":"<thumbprint>"}
  *   payload {"iss":"<Studio public URL>","aud":"deco:editor","sub":"<user id>",
  *            "org":{"id","slug"},"sites":{"<slug>":{"projectId","perms":[],
- *            "settings"?}},"sitesTruncated"?:true,
+ *            "settings"?,"analyticsSiteId"?}},"sitesTruncated"?:true,
  *            "cred":"mcpOAuth|apiKey|session","azp"?,"client_id"?,
  *            "iat","nbf","exp","jti"}
  *
@@ -33,6 +33,12 @@
  * Tokens Studio's proxy mints (every editor tool call) carry it only when they
  * name one site, to keep the header small.
  *
+ * `analyticsSiteId` is only in the tokens of an app that asks for it
+ * (`AppManifest.analyticsSiteId`). Such a token names one site, carries no
+ * `settings`, and isn't issued when the id can't be proven to be the site's,
+ * nor while `analyticsKeyPairsEnabled` is off, except for a site registered by
+ * its domain, whose token carries that registration's id until then.
+ *
  * Not issued (pending product decisions, see the PR): Studio-signed JWTs
  * (`x-studio-token`, the gateway), on-behalf-of API keys, impersonated
  * sessions, and so hosted Decopilot runs. Every other credential gets exactly
@@ -49,6 +55,10 @@ import {
   credentialOrganizationFence,
   DENY,
 } from "@/api/routes/me";
+import {
+  provenAnalyticsSiteId,
+  registeredAnalyticsSiteId,
+} from "@/analytics/site-id";
 import type { StudioContext } from "@/core/studio-context";
 import { getSettings } from "@/settings";
 import type { AppSigner } from "./app-token-key";
@@ -163,6 +173,8 @@ export interface AppTokenSite {
     productionUrl: string | null;
     fastPreviewInPlace: boolean;
   };
+  /** The site's id in Deco Analytics (../analytics/site-id.ts). */
+  analyticsSiteId?: string;
 }
 
 export interface AppTokenClaims {
@@ -185,7 +197,7 @@ export interface AppTokenClaims {
 
 export type AppTokenResult =
   | { token: string; claims: AppTokenClaims }
-  | { status: 401 | 403 | 404 | 422 | 503; error: string; code: string };
+  | { status: 401 | 403 | 404 | 409 | 422 | 503; error: string; code: string };
 
 /**
  * The token of `app` for `ctx`'s credential in the organization `org` (slug,
@@ -247,6 +259,13 @@ export async function issueAppToken(
   if (input.site !== undefined && !isValidSiteSlug(input.site)) {
     return { status: 404, error: "site not found", code: "site_not_found" };
   }
+  if (app.analyticsSiteId && input.site === undefined) {
+    return {
+      status: 422,
+      error: "a token for this app names one site; send `site`",
+      code: "site_required",
+    };
+  }
   const db = ctx.db;
   if (!db || !input.org) return notFound;
   const org = await db
@@ -304,7 +323,7 @@ export async function issueAppToken(
     sites[slug] = {
       projectId: project?.id ?? null,
       perms,
-      ...(project && input.settings !== "single-site"
+      ...(project && input.settings !== "single-site" && !app.analyticsSiteId
         ? {
             settings: {
               previewServerUrl: project.previewServerOrigin,
@@ -318,10 +337,32 @@ export async function issueAppToken(
   if (input.site !== undefined && !Object.hasOwn(sites, input.site)) {
     return { status: 404, error: "site not found", code: "site_not_found" };
   }
+  if (app.analyticsSiteId && input.site !== undefined) {
+    let id: string | null;
+    if (getSettings().analyticsKeyPairsEnabled) {
+      const proven = await provenAnalyticsSiteId(ctx, org.id, input.site);
+      if (!("id" in proven)) return proven;
+      id = proven.id;
+    } else {
+      id = await registeredAnalyticsSiteId(ctx, org.id, input.site);
+    }
+    if (!id) {
+      return {
+        status: 503,
+        error: "Analytics credentials are not enabled on this Studio yet",
+        code: "key_pairs_disabled",
+      };
+    }
+    sites[input.site]!.analyticsSiteId = id;
+  }
   // A one-site token from the proxy still carries that site's settings (the
   // editor's one-time import).
   const only = Object.keys(sites);
-  if (input.settings === "single-site" && only.length === 1) {
+  if (
+    input.settings === "single-site" &&
+    only.length === 1 &&
+    !app.analyticsSiteId
+  ) {
     const project = access.sites[only[0]!]?.project;
     if (project) {
       sites[only[0]!]!.settings = {

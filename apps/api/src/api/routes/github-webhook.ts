@@ -241,26 +241,21 @@ async function refreshPrCardsForRefs(
           link.taskBoardItemId,
           link.organizationId,
         );
+        if (!item) continue;
         // The context is the org's, built from the card's owner: a webhook has
         // no principal of its own, and the GitHub connection it reads through
         // is the organization's.
-        const ctx = item
-          ? await deps.contextFactory()(
-              link.organizationId,
-              item.assignedBy ?? item.createdBy,
-            )
-          : null;
+        const ctx = await deps.contextFactory()(
+          link.organizationId,
+          item.assignedBy ?? item.createdBy,
+        );
         if (!ctx) continue;
         // A demo's frozen card keeps the pull request it was captured with.
         const frozen = await ctx.storage.demoBoard.frozenItemIds(
           link.organizationId,
         );
         if (frozen.has(link.taskBoardItemId)) continue;
-        const cards = await refreshItemPrCards(
-          ctx,
-          link.organizationId,
-          link.taskBoardItemId,
-        );
+        const cards = await refreshItemPrCards(ctx, link.organizationId, item);
         if (cards !== null) refreshed++;
       } catch (err) {
         console.error(

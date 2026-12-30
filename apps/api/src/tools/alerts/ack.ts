@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { getVisibleCard } from "@/core/project-scope";
 import {
   getUserId,
   requireAuth,
@@ -32,7 +33,7 @@ export const ALERT_ACK = defineTool({
     // The link is the tenancy boundary for the task: it must be this org's.
     if (
       input.taskBoardItemId &&
-      !(await ctx.storage.taskBoard.getById(input.taskBoardItemId, org.id))
+      !(await getVisibleCard(ctx, input.taskBoardItemId, org.id))
     ) {
       throw new Error("Task board item not found");
     }

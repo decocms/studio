@@ -153,7 +153,7 @@ function makeCtx(metadata: Record<string, unknown>) {
     organization: { id: "org_1" },
     access: { check: mock(async () => {}) },
     storage: {
-      jiraIntegrations: {
+      jiraConnections: {
         getByOrg: mock(async () => ({
           organizationId: "org_1",
           siteUrl: "https://acme.atlassian.net",

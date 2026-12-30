@@ -2,10 +2,7 @@ import { CANONICAL_COLUMNS } from "@decocms/shared/task-board";
 import { taskKey } from "@decocms/shared/task-key";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
-import {
-  isCardInVisibleProject,
-  resolveHiddenProjectIds,
-} from "@/core/project-scope";
+import { resolveCardFilter } from "@/core/project-scope";
 import { requireAuth } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 import { listRepoScopeLabels } from "@decocms/shared/github-repo-scope";
@@ -54,8 +51,8 @@ const TASK_BOARD_ITEM_LIST_TOOL = defineTool({
   description:
     "List all task board items for the organization, plus the `owner/name` " +
     "repos this organization has imported (the valid values for a task's " +
-    "`repo` field). Narrow it with `parentId` (the cards filed under one " +
-    "card) and `status` (cards in any of these lanes); `fields: " +
+    "`repo` field). Narrow it with `ids`, `parentId` (the cards filed under " +
+    "one card) and `status` (cards in any of these lanes); `fields: " +
     '"compact"` returns each card in a few fields under `compactItems`, ' +
     "with `items` empty.",
   annotations: {
@@ -66,6 +63,12 @@ const TASK_BOARD_ITEM_LIST_TOOL = defineTool({
     openWorldHint: false,
   },
   inputSchema: z.object({
+    ids: z
+      .array(z.string().min(1))
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("Only these cards."),
     parentId: z
       .string()
       .min(1)
@@ -110,21 +113,20 @@ const TASK_BOARD_ITEM_LIST_TOOL = defineTool({
       allItems,
       { items: githubConnections },
       repositories,
-      hidden,
+      isVisible,
       frozen,
     ] = await Promise.all([
       ctx.storage.taskBoard.list(organizationId, {
+        ids: input.ids,
         parentId: input.parentId,
         statuses: input.status,
       }),
       ctx.storage.connections.list(organizationId, { slug: "mcp-github" }),
       ctx.storage.repositories.listByOrg(organizationId),
-      resolveHiddenProjectIds(ctx),
+      resolveCardFilter(ctx),
       ctx.storage.demoBoard.frozenItemIds(organizationId),
     ]);
-    const items = allItems.filter((item) =>
-      isCardInVisibleProject(hidden, item),
-    );
+    const items = isVisible ? allItems.filter(isVisible) : allItems;
     /**
      * Both eras, deduped: the org's first-class repositories and the legacy
      * repo-scoped connections. A GitLab-only org has no connection at all, so
@@ -143,7 +145,7 @@ const TASK_BOARD_ITEM_LIST_TOOL = defineTool({
     // read, and the returned list is deliberately the pre-recovery one (the
     // moves broadcast over SSE, which is how the board already learns them).
     // A narrowed read is not the board being opened.
-    if (input.parentId === undefined && input.status === undefined) {
+    if (!input.ids && input.parentId === undefined && !input.status) {
       void recoverStalledTasks(
         ctx,
         allItems.filter((item) => !frozen.has(item.id)),

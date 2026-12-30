@@ -49,6 +49,9 @@ export const KEYS = {
   // Task board items (scoped by org)
   taskBoardItems: (locator: ProjectLocator) =>
     [locator, "task-board-items"] as const,
+  /** One card with its description, as of `updatedAt` (src/board-app). */
+  taskBoardItem: (locator: ProjectLocator, itemId: string, updatedAt: string) =>
+    [locator, "task-board-item", itemId, updatedAt] as const,
   /** The rules a board runs when a card lands in a column — not the
    *  event/cron automations, which key off `automations`. */
 
@@ -763,12 +766,19 @@ export const KEYS = {
     ["channels", orgId, "connections"] as const,
   channelsConnection: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId] as const,
+  // Under its connection's key.
+  channelsLabelRules: (orgId: string, connectionId: string) =>
+    ["channels", orgId, "connection", connectionId, "label-rules"] as const,
   // Every list of a connection's conversations, whatever its search and filters.
   channelsConversationLists: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId] as const,
   // A deco.chat connection's setup (`setup_status`): under its connection's key.
   channelsChatSetup: (orgId: string, connectionId: string) =>
     ["channels", orgId, "connection", connectionId, "chat-setup"] as const,
+  // The deco.chat rooms its bot can be put in (`list_rooms`). Not under the
+  // org's channels: the sign-in it is read with ends when one is picked.
+  channelsChatRooms: (orgId: string, connectionId: string) =>
+    ["channels-chat-rooms", orgId, connectionId] as const,
   // A Jira connection's boards (its `board:` conversations), for backfills.
   channelsJiraBoards: (orgId: string, connectionId: string) =>
     ["channels", orgId, "conversations", connectionId, "jira-boards"] as const,

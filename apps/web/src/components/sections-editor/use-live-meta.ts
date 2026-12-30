@@ -1,9 +1,16 @@
 import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
 import { contentReadRetryDelay } from "./content-response-error";
+import {
+  fetchUnlessStalled,
+  LONG_WAIT_MS,
+  stallLimitMs,
+} from "./fetch-unless-stalled";
+import { LOCALSTORAGE_KEYS } from "@/lib/localstorage-keys";
 import { KEYS } from "@/lib/query-keys";
 import { buildSandboxUrl, type SandboxProxyRef } from "@/sdk/sandbox-url";
 import { decoRepoPath } from "./deco-repo-path";
 import {
+  type CommittedRead,
   readCommittedJson,
   readCommittedMetaViaGit,
 } from "./read-committed-file";
@@ -84,6 +91,48 @@ export function metaSourceOrder(input: {
 }
 
 /**
+ * The schema of the first source that has one. `together` starts every read at
+ * once and still answers in source order.
+ */
+export async function firstMeta(
+  sources: MetaSource[],
+  read: (source: MetaSource) => Promise<LiveMeta | null>,
+  together: boolean,
+): Promise<LiveMeta | null> {
+  const reads = together ? sources.map(read) : [];
+  // An earlier source may settle it, leaving a later read with no one waiting.
+  for (const started of reads) started.catch(() => {});
+  for (const [i, source] of sources.entries()) {
+    const meta = await (reads[i] ?? read(source));
+    if (meta) return meta;
+  }
+  return null;
+}
+
+function lastSeenCommitted(virtualMcpId: string): boolean {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    return localStorage.getItem(key) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** A read that couldn't tell (`unavailable`) leaves what was known. */
+function rememberCommitted(
+  virtualMcpId: string,
+  kind: CommittedRead<LiveMeta>["kind"],
+): void {
+  try {
+    const key = LOCALSTORAGE_KEYS.cmsSchemaCommitted(virtualMcpId);
+    if (kind === "data") localStorage.setItem(key, "1");
+    if (kind === "absent") localStorage.removeItem(key);
+  } catch {
+    // Quota exceeded or privacy mode: both sources are asked again next time.
+  }
+}
+
+/**
  * How often Local mode re-reads the tunnel's schema. The tunnel is the user's
  * own dev server, which regenerates the schema as they edit section props, and
  * nothing pushes that change to Studio. Visible tabs only.
@@ -134,20 +183,27 @@ export async function fetchLiveMeta(
   previous?: LiveMeta,
   /** What this browser has learned about each runtime; see above. */
   support: ConditionalSupport = conditionalSupport,
+  /** How long to wait with nothing arriving. Only for Studio's own route: a dev server may be compiling. */
+  stallMs?: number,
 ): Promise<LiveMeta | null> {
+  const ask = (headers: Record<string, string>) => {
+    const init: RequestInit = { cache: "no-store", headers };
+    const asked =
+      stallMs === undefined
+        ? fetch(url, init)
+        : fetchUnlessStalled(url, init, stallMs);
+    return asked.catch(() => null);
+  };
   const known = support.get(url);
   const etag = known === "refused" ? undefined : previous?.etag;
-  const first = await fetch(url, {
-    cache: "no-store",
-    headers: etag ? { "If-None-Match": etag } : {},
-  }).catch(() => null);
+  const first = await ask(etag ? { "If-None-Match": etag } : {});
   // Only while it is still unknown. Once a conditional request has worked
   // against this runtime, a failure is the server being unreachable and
   // asking again plainly just doubles the cost of a dev server that is down.
-  const retryPlainly = !first && !!etag && known === undefined;
-  const res = retryPlainly
-    ? await fetch(url, { cache: "no-store", headers: {} }).catch(() => null)
-    : first;
+  // Studio's own route never refuses the header, so there it only stalled.
+  const retryPlainly =
+    !first && !!etag && known === undefined && stallMs === undefined;
+  const res = retryPlainly ? await ask({}) : first;
   if (etag) {
     // The plain request answering where the conditional one could not is the
     // only evidence that the HEADER, not the server, was the problem.
@@ -253,7 +309,10 @@ export function useLiveMeta(
       }
       const readCommitted = () =>
         fastPreviewActive
-          ? readCommittedMetaViaGit<LiveMeta>(params!)
+          ? readCommittedMetaViaGit<LiveMeta>(
+              params!,
+              stallLimitMs(queryClient, queryKey),
+            )
           : readCommittedJson<LiveMeta>(
               params!,
               decoRepoPath(packagePath, ".deco/meta.gen.json"),
@@ -274,11 +333,13 @@ export function useLiveMeta(
               fastPreviewActive,
               pullRequestPreviewReady: pullRequestDraft?.state === "ready",
             });
-      for (const source of sources) {
+      const read = async (source: MetaSource) => {
         if (source.kind === "committed") {
           const committed = await readCommitted();
-          if (committed.kind === "data") return committed.data;
-          continue;
+          if (fastPreviewActive) {
+            rememberCommitted(params!.virtualMcpId, committed.kind);
+          }
+          return committed.kind === "data" ? committed.data : null;
         }
         // Revalidate what we hold whenever the runtime gave us an etag to
         // revalidate WITH. Two reasons, both measured against a sandbox dev
@@ -290,12 +351,30 @@ export function useLiveMeta(
         // build" every couple of seconds. An etag is also what says the
         // runtime is new enough to accept the conditional request at all.
         const held = queryClient.getQueryData<LiveMeta>(queryKey);
-        const meta = await fetchLiveMeta(
+        // With a source behind it, a pull request's preview is asked only once:
+        // it gets the long wait, or a slow start would hand over an older schema.
+        const stallMs =
+          source === sources.at(-1)
+            ? stallLimitMs(queryClient, queryKey)
+            : LONG_WAIT_MS;
+        return fetchLiveMeta(
           metaSourceUrl(source, params!),
           localOverride || held?.etag ? held : undefined,
+          undefined,
+          // A sandbox's lifecycle asks again; without one only a failure does.
+          fastPreviewActive ? stallMs : undefined,
         );
-        if (meta) return meta;
-      }
+      };
+      // Fast Preview's sites often commit no schema, and that "not found" takes
+      // as long as reading the deployed one: ask for both at once. Not when the
+      // project was last seen committing it: the deployed site loads its whole
+      // schema to answer, and the answer would be dropped.
+      const together =
+        fastPreviewActive &&
+        sources[0]?.kind === "committed" &&
+        !lastSeenCommitted(params!.virtualMcpId);
+      const meta = await firstMeta(sources, read, together);
+      if (meta) return meta;
       const err = new Error(
         "live meta unavailable (dev server down, no committed snapshot, no production fallback)",
       );

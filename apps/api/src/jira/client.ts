@@ -76,7 +76,7 @@ const boardsCache = new Map<
 /**
  * `listAllBoards` behind a short cache. Reading 1000 boards is 20 sequential
  * requests, and a picker asks again every time it opens. `key` names the
- * credential (an integration or connection id); `refresh` skips the cache.
+ * credential (a connection id); `refresh` skips the cache.
  * Concurrent callers share one read, and a failed read is not kept.
  */
 export function listAllBoardsCached(
@@ -188,9 +188,6 @@ const ISSUE_FIELDS =
 /** Issues per search page. Jira's own ceiling for a fields-bearing search. */
 const SEARCH_PAGE_SIZE = 100;
 
-/** Ids per page of an ids-only search; Jira's ceiling when only ids are asked. */
-const ID_SEARCH_PAGE_SIZE = 5000;
-
 /** What a channel thread is made of, read by search (`searchChannelIssues`). */
 const CHANNEL_SEARCH_FIELDS =
   "summary,description,status,assignee,reporter,priority,issuetype,labels,created,updated,attachment,parent,comment,project";
@@ -278,9 +275,10 @@ function statusChangeOf(history: {
   };
 }
 
-/** A non-2xx answer from Jira, carrying the status so a caller can react to a
- *  specific one (a 400 means the request body was refused, not the request). */
-class JiraRequestError extends Error {
+/** A request that failed, carrying the status so a caller can react to a
+ *  specific one (a 400 means the request body was refused, not the request).
+ *  0: no whole answer came (the network, a timeout). */
+export class JiraRequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
@@ -304,14 +302,14 @@ function parseRetryAfter(header: string | null): number | null {
 }
 
 /**
- * For a 429 or a 5xx from Jira, how long it asked to wait (0 when it named
- * no time); null for any other failure, which waiting won't fix.
+ * For any failed request but a refusal, how long Jira asked to wait (0 when it
+ * named no time); null for any other failure, which waiting won't fix.
  */
 export function jiraRetryDelayMs(error: unknown): number | null {
   // Reads give up through `retry`, whose RetryError carries the last failure.
   const failure = error instanceof RetryError ? error.cause : error;
   if (!(failure instanceof JiraRequestError)) return null;
-  if (failure.status !== 429 && failure.status < 500) return null;
+  if (jiraRefusalOf(failure) !== null) return null;
   return failure.retryAfterMs ?? 0;
 }
 
@@ -343,13 +341,9 @@ function isRetriableError(error: unknown): boolean {
     if (error.status === 429) {
       return (error.retryAfterMs ?? 0) <= MAX_RETRY_TIMEOUT_MS;
     }
-    return error.status >= 500;
+    return error.status === 0 || error.status >= 500;
   }
-  const message = error instanceof Error ? error.message : String(error);
-  // Malformed JSON is deterministic, not transient — don't retry it.
-  if (/returned invalid JSON/.test(message)) return false;
-  // No status — a raw fetch/network throw. Retry with caution.
-  return true;
+  return false;
 }
 
 /**
@@ -470,6 +464,9 @@ export class JiraClient {
     init?: RequestInit,
     { idempotent = true }: { idempotent?: boolean } = {},
   ): Promise<T> {
+    const unanswered = (cause: unknown) => {
+      throw new JiraRequestError(`Jira ${path} did not answer: ${cause}`, 0);
+    };
     const attempt = async () => {
       const response = await fetch(`${this.baseUrl}${path}`, {
         ...init,
@@ -484,16 +481,9 @@ export class JiraClient {
           ...(init?.headers as Record<string, string> | undefined),
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      let body: string;
-      try {
-        body = await response.text();
-      } catch (cause) {
-        // Distinct from a legit empty body: don't silently coerce to "".
-        throw new Error(`Jira ${path} failed to read response body`, {
-          cause,
-        });
-      }
+      }).catch(unanswered);
+      // Distinct from a legit empty body: don't silently coerce to "".
+      const body = await response.text().catch(unanswered);
       if (!response.ok) {
         throw new JiraRequestError(
           `Jira ${path} failed (${response.status}): ${body.slice(0, 300)}`,
@@ -506,10 +496,10 @@ export class JiraClient {
       if (body === "") return undefined as T;
       try {
         return JSON.parse(body) as T;
-      } catch (cause) {
-        throw new Error(
+      } catch {
+        throw new JiraRequestError(
           `Jira ${path} returned invalid JSON: ${body.slice(0, 300)}`,
-          { cause },
+          response.status,
         );
       }
     };
@@ -524,9 +514,12 @@ export class JiraClient {
     });
   }
 
-  /** Cheapest authenticated call — used to validate credentials on save. */
-  async myself(): Promise<{ accountId: string; displayName: string }> {
-    return this.request("/rest/api/3/myself");
+  /** The credential's own account: the cheapest authenticated call, which
+   *  validates credentials on save. */
+  async myself(): Promise<JiraUser> {
+    const me = asJiraUser(await this.request("/rest/api/3/myself"));
+    if (!me) throw new Error("Jira /myself answered without an accountId");
+    return me;
   }
 
   /**
@@ -688,6 +681,7 @@ export class JiraClient {
         );
         jql = stripOrderBy(filter.jql ?? "");
       } catch (cause) {
+        if (jiraRetryDelayMs(cause) !== null) throw cause;
         throw new Error(
           `Jira board ${id} is driven by filter ${filterId}, which these credentials cannot read — share that filter with the integration's account (reading the board's project instead would include issues that are not on this board)`,
           { cause },
@@ -774,6 +768,8 @@ export class JiraClient {
       jql: narrowJql(scopeJql, `id = ${issueId}`),
       maxResults: "1",
       fields: "id",
+      // The search index runs behind: this has it read the issue as it is.
+      reconcileIssues: issueId,
     });
     const page = await this.request<{ issues?: unknown[] }>(
       `/rest/api/3/search/jql?${query}`,
@@ -785,7 +781,8 @@ export class JiraClient {
    * One issue as its channel thread mirrors it: every field, the schema of
    * each (to find the sprint field, whose id differs per site), its whole
    * changelog and its comments. Null when Jira says it doesn't exist, which
-   * is also what it says to a credential that may no longer see it.
+   * is also what it says to a credential that may no longer see it. Throws
+   * when Jira no longer takes the credential at all.
    */
   async getChannelIssue(issueId: string): Promise<JiraChannelIssueRead | null> {
     const path = `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
@@ -796,8 +793,11 @@ export class JiraClient {
     try {
       issue = await this.request(`${path}?fields=*all&expand=changelog,schema`);
     } catch (err) {
-      if (err instanceof JiraRequestError && err.status === 404) return null;
-      throw err;
+      if (!(err instanceof JiraRequestError && err.status === 404)) throw err;
+      // A revoked or expired token may get a 404 too, as if signed out:
+      // `/myself` answers it with a 401.
+      await this.myself();
+      return null;
     }
     let changelog = issue.changelog?.histories ?? [];
     if ((issue.changelog?.total ?? 0) > changelog.length) {
@@ -846,22 +846,6 @@ export class JiraClient {
   }
 
   /**
-   * The site's cloud id, from its public `/_edge/tenant_info`: what names
-   * the site for good (its host can be renamed). Null when it can't be read.
-   */
-  async tenantCloudId(): Promise<string | null> {
-    try {
-      const info = await this.request<{ cloudId?: unknown }>(
-        "/_edge/tenant_info",
-      );
-      const id = asString(info?.cloudId);
-      return id && /^[0-9a-f-]{8,64}$/i.test(id) ? id.toLowerCase() : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
    * The id of the site's sprint field (a custom field, its id differs per
    * site); null when the site has none.
    */
@@ -906,29 +890,6 @@ export class JiraClient {
         : issue,
     );
     return { issues, nextPageToken: page.nextPageToken ?? null };
-  }
-
-  /** One page of the ids of the issues a JQL matches: the cheapest search. */
-  async searchIssueIds(params: {
-    jql: string;
-    nextPageToken?: string;
-  }): Promise<{ ids: string[]; nextPageToken: string | null }> {
-    const query = new URLSearchParams({
-      jql: params.jql,
-      maxResults: String(ID_SEARCH_PAGE_SIZE),
-      fields: "id",
-    });
-    if (params.nextPageToken) query.set("nextPageToken", params.nextPageToken);
-    const page = await this.request<{
-      issues?: Array<{ id?: unknown }>;
-      nextPageToken?: string | null;
-    }>(`/rest/api/3/search/jql?${query}`);
-    const ids = (page.issues ?? []).flatMap((issue) => {
-      const id =
-        typeof issue.id === "number" ? String(issue.id) : asString(issue.id);
-      return id ? [id] : [];
-    });
-    return { ids, nextPageToken: page.nextPageToken ?? null };
   }
 
   /**

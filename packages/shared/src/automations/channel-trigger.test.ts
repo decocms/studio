@@ -11,6 +11,7 @@ import {
   dexCatchAllOn,
   dexEventOn,
   dexOverrides,
+  isAddedDexTrigger,
 } from "./channel-trigger.ts";
 
 const defaults = ChannelMessageTriggerConfigSchema.parse({});
@@ -66,6 +67,41 @@ describe("conversationOn", () => {
       "{not json",
     ]) {
       expect(conversationOn(params)).toBe(false);
+    }
+  });
+});
+
+describe("isAddedDexTrigger", () => {
+  const params = { conversation: true, conversation_ids: ["group-1"] };
+
+  test("one that names conversations of a connection, its params stored or parsed", () => {
+    expect(isAddedDexTrigger(conversationTrigger(params))).toBe(true);
+    expect(isAddedDexTrigger({ ...conversationTrigger(), params })).toBe(true);
+  });
+
+  test("never one that names none, a label alone included", () => {
+    for (const trigger of [
+      conversationTrigger({ conversation: true }),
+      conversationTrigger({ conversation: true, conversation_ids: [] }),
+      conversationTrigger({ conversation: true, label_value_ids: ["lbv_1"] }),
+    ]) {
+      expect(isAddedDexTrigger(trigger)).toBe(false);
+    }
+  });
+
+  test("never Dex's own on every connection, a direct chat's, one that runs no conversation, or one with chats or instructions of its own", () => {
+    for (const trigger of [
+      { ...conversationTrigger(params), connection_id: null },
+      conversationTrigger({ ...params, thread_id: "thrd_1" }),
+      conversationTrigger({ ...params, segmentation: { idle_gap_s: null } }),
+      conversationTrigger({ ...params, instruction_files: ["prompt.md"] }),
+      conversationTrigger({ ...params, conversation: false }),
+      conversationTrigger({ conversation_ids: ["group-1"] }),
+      conversationTrigger(null),
+      { ...conversationTrigger(), params: "{not json" },
+      { ...conversationTrigger(params), type: "event" },
+    ]) {
+      expect(isAddedDexTrigger(trigger)).toBe(false);
     }
   });
 });

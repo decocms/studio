@@ -35,7 +35,10 @@
         // playwright-ct.config.ts — both are reachable by tooling knip can't
         // trace. The *.ct.tsx specs are already entries via the playwright config.
         "ct/playwright/index.tsx",
-        "ct/harness/stubs/**"
+        "ct/harness/stubs/**",
+        // vite-plugin.ts builds main.tsx and swaps modules of the web for the
+        // others, all by path.
+        "src/board-app/*"
       ]
     },
     "packages/sandbox": {

@@ -30,11 +30,16 @@ import {
   createAutomationsStorage,
 } from "../storage/automations";
 import { ChannelSegmentsStorage } from "../storage/channel-segments";
-import { ChannelsStorage, type InsertedMessage } from "../storage/channels";
+import {
+  ChannelEventSchema,
+  ChannelsStorage,
+  type InsertedMessage,
+} from "../storage/channels";
 import type { AutomationTriggerType } from "../storage/types";
 import { ensureDmAutomation } from "../tools/channel-accounts/dm-channel";
 import { MESSAGE_EVENT_TYPES } from "../tools/channels/trigger-events";
 import { ensureDexAutomation } from "./builtin";
+import { FILE_WAIT_MS } from "./channel-files";
 import { findDexCatchAll, setDexOverrides } from "./dex-channels";
 import {
   type ChannelMessageDeps,
@@ -418,7 +423,7 @@ describe("conversation triggers (real Postgres)", () => {
     const dex = await dexBuiltin();
     const site = await channels.createNativeConnection(ORG, {
       source: "jira",
-      externalId: `site-${++n}`,
+      externalId: "acc-bot",
       name: "Jira",
       kind: "bot",
       createdBy: "user_1",
@@ -436,6 +441,18 @@ describe("conversation triggers (real Postgres)", () => {
         inserted(site.id, "issue:2", base + 1, {
           conversationId: "issue-2",
           kind: "issue",
+        }),
+        // Not mentioning the connection's account: addressed to nobody.
+        inserted(site.id, "comment:3", base + 2, {
+          conversationId: "issue-1",
+          kind: "comment",
+          addressedConnectionId: null,
+        }),
+        // The account's own: Dex's own reply never answers itself.
+        inserted(site.id, "comment:4", base + 3, {
+          conversationId: "issue-1",
+          kind: "comment",
+          authorId: "acc-bot",
         }),
       ],
       base + 10,
@@ -670,6 +687,59 @@ describe("conversation triggers (real Postgres)", () => {
     expect(pumps).toEqual([]);
   });
 
+  it("a plain run knows the message it answers, and how long to wait, when that has files or replies to one that may", async () => {
+    const connection = await connect();
+    await onMessage(connection.id, { conversation: false });
+    const base = Date.now();
+    const said = (id: string, extra: Record<string, unknown> = {}) =>
+      ChannelEventSchema.parse({
+        type: "message.upsert",
+        message: {
+          id,
+          conversation_id: "group-1",
+          ts: new Date(base + Number(id.at(-1))).toISOString(),
+          author_id: "u-1",
+          addressed: true,
+          ...extra,
+        },
+      });
+    const { inserted: stored } = await channels.ingest(ORG, connection.id, [
+      said("m-1", { text: "hi", attachments: [] }),
+      said("m-2", { text: "this one", reply_to: "m-1" }),
+      said("m-3", { attachments: [{ name: "photo.jpg" }] }),
+      // Its source put the file here itself, and says so.
+      said("m-4", {
+        attachments: [{ name: "photo.jpg" }],
+        derived_text: "[Photo saved at /app/org/home/inbox/m-4.jpg]",
+      }),
+    ]);
+    await dispatch(stored, base + 10);
+    const at = { connectionId: connection.id, conversationId: "group-1" };
+    expect(fires.size).toBe(4);
+    const [first, reply, photo, saved] = [...fires.values()].map(
+      (fire) => fire.channelMessage,
+    );
+    expect(first).toBeUndefined();
+    expect(saved).toBeUndefined();
+    expect(reply).toMatchObject({
+      ...at,
+      id: "m-2",
+      replyTo: "m-1",
+      hasFiles: false,
+    });
+    expect(photo).toMatchObject({
+      ...at,
+      id: "m-3",
+      replyTo: null,
+      hasFiles: true,
+    });
+    for (const message of [reply, photo]) {
+      const wait = (message?.filesUntil ?? 0) - base;
+      expect(wait).toBeGreaterThanOrEqual(FILE_WAIT_MS);
+      expect(wait).toBeLessThan(FILE_WAIT_MS + 30_000);
+    }
+  });
+
   it("a plain run holds the filters: old, unaddressed, before the trigger, another connection's", async () => {
     const connection = await connect();
     const other = await connect();
@@ -785,6 +855,68 @@ describe("conversation triggers (real Postgres)", () => {
       { trigger: created.id, message: "issue:1" },
     ]);
     expect(await placedFor(comments.id)).toEqual(["comment:2"]);
+  });
+
+  it("Jira: addressed any takes every comment but the connection's own account's; the default only one mentioning it", async () => {
+    const jira = await connect("jira");
+    const comment = { event_type: "comment_created", connection_id: jira.id };
+    const every = await starter("channel_trigger", comment, {
+      conversation: true,
+      addressed: "any",
+    });
+    const everyPlain = await starter("channel_trigger", comment, {
+      conversation: false,
+      addressed: "any",
+    });
+    const mentioned = await starter("channel_trigger", comment, {
+      conversation: true,
+    });
+    await starter("channel_trigger", {
+      connection_id: jira.id,
+      event_type: "issue_created",
+    });
+    const base = Date.now();
+    const onBoard = {
+      conversationId: "board:42",
+      threadId: "issue:1",
+      addressedConnectionId: null,
+    };
+    const own = { authorId: jira.external_id, authorName: "Studio" };
+    await dispatchChannelMessages(
+      deps,
+      ORG,
+      "jira",
+      [
+        inserted(jira.id, "issue:1", base, {
+          ...onBoard,
+          ...own,
+          kind: "issue",
+        }),
+        inserted(jira.id, "comment:2", base + 1, {
+          ...onBoard,
+          ...own,
+          kind: "comment",
+        }),
+        inserted(jira.id, "comment:3", base + 2, {
+          ...onBoard,
+          kind: "comment",
+        }),
+        inserted(jira.id, "comment:4", base + 3, {
+          ...onBoard,
+          kind: "comment",
+          mentions: [jira.external_id],
+          addressedConnectionId: jira.id,
+        }),
+      ],
+      base + 10,
+    );
+    expect(await placedFor(every.id)).toEqual(["comment:3", "comment:4"]);
+    expect(await placedFor(mentioned.id)).toEqual(["comment:4"]);
+    // The account's own issue starts nothing either.
+    expect(firedMessages()).toEqual([
+      { trigger: everyPlain.id, message: "comment:3" },
+      { trigger: everyPlain.id, message: "comment:4" },
+    ]);
   });
 
   it("make the connection of a trigger with the conversation off one a message trigger listens on", async () => {

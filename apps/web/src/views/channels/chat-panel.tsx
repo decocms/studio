@@ -1,18 +1,17 @@
 /**
- * A deco.chat connection's setup. One connection is one bot: it is installed
- * in deco.chat with the connection's webhook URL, and deco.chat then shows
- * its id, token and signing secret once, which are saved here. The reader is
- * the person whose deco.chat login Studio reads the bot's rooms with; without
- * one, a room shows only the lines sent to the bot. Two reply settings, both
- * off until set: a welcome line for a room the bot joins, and the email
- * domains the bot answers, checked on everyone in the room or on each line's
- * author. All of it goes through the provider's
- * actions: `setup_status`, `save_bot`, `connect_reader`, `disconnect_reader`
- * and `save_settings`.
+ * A deco.chat connection's setup. One connection is one bot, which Studio
+ * puts in rooms itself: the person signs in to deco.chat (`sign_in` gives the
+ * address, and deco.chat sends them back to this page), picks one of their
+ * rooms (`list_rooms`), and `add_to_room` puts the bot there. Studio reads
+ * the rooms with the login of the first who did it, until
+ * `disconnect_reader`. Two reply settings (`save_settings`), both off until
+ * set: a welcome line for a room the bot joins, and the email domains the bot
+ * answers, checked on everyone in the room or on each line's author.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LinkExternal01 } from "@untitledui/icons";
-import { useState } from "react";
+import { useSearch } from "@tanstack/react-router";
+import { AlertCircle, ChevronRight, LinkExternal01 } from "@untitledui/icons";
+import { type ReactNode, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,43 +22,49 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@decocms/ui/components/alert-dialog.tsx";
+import { Alert, AlertDescription } from "@decocms/ui/components/alert.tsx";
 import { Button } from "@decocms/ui/components/button.tsx";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@decocms/ui/components/collapsible.tsx";
 import { Input } from "@decocms/ui/components/input.tsx";
 import { Label } from "@decocms/ui/components/label.tsx";
+import { ListRow } from "@decocms/ui/components/list-row.tsx";
 import {
   RadioGroup,
   RadioGroupItem,
 } from "@decocms/ui/components/radio-group.tsx";
+import { SearchInput } from "@decocms/ui/components/search-input.tsx";
 import { Skeleton } from "@decocms/ui/components/skeleton.tsx";
 import { toast } from "@decocms/ui/components/sonner.tsx";
+import { Spinner } from "@decocms/ui/components/spinner.tsx";
 import { Switch } from "@decocms/ui/components/switch.tsx";
 import { Textarea } from "@decocms/ui/components/textarea.tsx";
 import { cn } from "@decocms/ui/lib/utils.ts";
-import { CopySnippet } from "@/components/connect/copy-snippet.tsx";
 import type { OrgMemberRow } from "@/components/sections-editor/conflict-author";
 import { useMembersQuery } from "@/hooks/use-members.ts";
-import { usePreferences } from "@/hooks/use-preferences.ts";
 import { useT } from "@/i18n/use-t.ts";
-import { formatRelativeTime } from "@/lib/format-time";
+import { channelConnectionLabel } from "@/lib/channel-accounts";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
 import type { Connection } from "./connection-dialogs.tsx";
 
+/** A deco.chat room, by its name there. */
+interface Room {
+  id: string;
+  title: string | null;
+}
+
 /** What `setup_status` answers. */
-export interface ChatSetup {
-  webhook_url: string;
+interface ChatSetup {
   bot_saved: boolean;
-  bot_id: string | null;
+  /** Where the bot is. */
+  rooms?: Room[];
+  /** The Studio user who connected it, when it is known. */
+  connected_by?: string | null;
+  /** Whether this person signed in to deco.chat and can pick a room. */
+  signed_in?: boolean;
+  /** Whether Studio has a login to read the rooms with, and whose. */
   reader_connected: boolean;
-  /** The Studio user who connected the reader, when the API kept it. */
   reader_connected_by?: string | null;
-  reader_connected_at?: string | null;
   /** The welcome line; null (or absent from an older API): off. */
   welcome_message?: string | null;
   /** The email domains answered; null (or absent): anyone's lines. */
@@ -71,19 +76,6 @@ export interface ChatSetup {
 /** Everyone in the room (the default), or each line's author. */
 type AllowlistMode = "room" | "author";
 const ALLOWLIST_MODES: readonly AllowlistMode[] = ["room", "author"];
-
-export interface BotFields {
-  botId: string;
-  token: string;
-  signingSecret: string;
-}
-
-const EMPTY_BOT: BotFields = { botId: "", token: "", signingSecret: "" };
-
-/** deco.chat's bot ids: 16 lowercase hex characters. */
-const BOT_ID = /^[0-9a-f]{16}$/;
-/** The shortest signing secret `save_bot` takes (deco.chat's have 43). */
-const MIN_SIGNING_SECRET = 32;
 
 interface ReplyFields {
   welcomeOn: boolean;
@@ -154,38 +146,25 @@ export function saveSettingsInput(fields: ReplyFields): {
   };
 }
 
-/** `save_bot`'s arguments, trimmed, or null while the form can't be sent. */
-export function saveBotInput(fields: BotFields): {
-  bot_id: string;
-  token: string;
-  signing_secret: string;
-} | null {
-  const bot_id = fields.botId.trim();
-  const token = fields.token.trim();
-  const signing_secret = fields.signingSecret.trim();
-  if (!BOT_ID.test(bot_id)) return null;
-  if (token.length < 8 || signing_secret.length < MIN_SIGNING_SECRET) {
-    return null;
-  }
-  return { bot_id, token, signing_secret };
+/** Runs one of the connection's actions. */
+function useChatAction(connectionId: string) {
+  const studio = useStudioTools();
+  return async <T,>(tool: string, args: Record<string, unknown> = {}) => {
+    const { result } = await studio.call("CHANNELS_ACTION_CALL", {
+      connection_id: connectionId,
+      tool,
+      arguments: args,
+    });
+    return result as T;
+  };
 }
 
 function useChatSetup(connectionId: string) {
   const { org } = useProjectContext();
-  const studio = useStudioTools();
+  const run = useChatAction(connectionId);
   return useQuery({
     queryKey: KEYS.channelsChatSetup(org.id, connectionId),
-    queryFn: async () => {
-      const { result } = await studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connectionId,
-        tool: "setup_status",
-        arguments: {},
-      });
-      return result as ChatSetup;
-    },
-    // The reader signs in in another tab: back here, the status is read
-    // again, however fresh it was.
-    refetchOnWindowFocus: "always",
+    queryFn: () => run<ChatSetup>("setup_status"),
   });
 }
 
@@ -219,9 +198,10 @@ export function ChatPanel({ connection }: { connection: Connection }) {
         </p>
       ) : (
         <>
-          <SetupStatus setup={setup.data} />
-          <Bot connection={connection} setup={setup.data} />
-          <ReaderSetup connection={connection} setup={setup.data} />
+          {setup.data.bot_saved && (
+            <Connected connection={connection} setup={setup.data} />
+          )}
+          <Connect connection={connection} setup={setup.data} />
           {setup.data.bot_saved && (
             <ReplySettings connection={connection} setup={setup.data} />
           )}
@@ -231,241 +211,17 @@ export function ChatPanel({ connection }: { connection: Connection }) {
   );
 }
 
-function Dot({ on }: { on: boolean }) {
+function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <span
-      aria-hidden
-      className={cn(
-        "size-2 shrink-0 rounded-full",
-        on ? "bg-success" : "bg-muted-foreground/40",
-      )}
-    />
+    <div className="flex items-start justify-between gap-4 px-4 py-2.5">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 text-right text-foreground">{children}</dd>
+    </div>
   );
 }
 
-function SetupStatus({ setup }: { setup: ChatSetup }) {
-  const t = useT();
-  return (
-    <dl className="divide-y rounded-xl border text-sm">
-      <div className="flex items-center justify-between gap-4 px-4 py-2.5">
-        <dt className="text-muted-foreground">{t("channels.chat.botLabel")}</dt>
-        <dd className="flex min-w-0 items-center gap-2 text-foreground">
-          <Dot on={setup.bot_saved} />
-          <span className="truncate">
-            {setup.bot_saved && setup.bot_id
-              ? t("channels.chat.botSaved", { id: setup.bot_id })
-              : t("channels.chat.botNotSaved")}
-          </span>
-        </dd>
-      </div>
-      <div className="flex items-center justify-between gap-4 px-4 py-2.5">
-        <dt className="text-muted-foreground">
-          {t("channels.chat.readerLabel")}
-        </dt>
-        <dd className="flex min-w-0 items-center gap-2 text-foreground">
-          <Dot on={setup.reader_connected} />
-          <span className="truncate">
-            {setup.reader_connected
-              ? t("channels.chat.readerOn")
-              : t("channels.chat.readerOff")}
-          </span>
-        </dd>
-      </div>
-    </dl>
-  );
-}
-
-function Bot({
-  connection,
-  setup,
-}: {
-  connection: Connection;
-  setup: ChatSetup;
-}) {
-  const t = useT();
-  // Saved once, the form is a rotation and folds away until asked for.
-  const [open, setOpen] = useState(false);
-
-  if (!setup.bot_saved) {
-    return (
-      <div className="flex flex-col gap-3 rounded-xl border px-4 py-3">
-        <Install webhookUrl={setup.webhook_url} />
-        <BotForm connectionId={connection.id} saved={false} />
-      </div>
-    );
-  }
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className="rounded-xl border"
-    >
-      <CollapsibleTrigger className="focus-ring group flex w-full items-center gap-2 rounded-xl px-4 py-3 text-left">
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-foreground">
-            {t("channels.chat.replaceTitle")}
-          </span>
-          <span className="block text-sm text-muted-foreground">
-            {t("channels.chat.replaceDescription")}
-          </span>
-        </span>
-        <ChevronDown
-          size={16}
-          className="shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
-        />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="flex flex-col gap-3 border-t px-4 py-3">
-          <Install webhookUrl={setup.webhook_url} />
-          <BotForm
-            connectionId={connection.id}
-            saved
-            onSaved={() => setOpen(false)}
-          />
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-/** The webhook URL, and where it goes in deco.chat. */
-function Install({ webhookUrl }: { webhookUrl: string }) {
-  const t = useT();
-  return (
-    <>
-      <div className="rounded-lg border">
-        <CopySnippet label={t("channels.chat.webhookUrl")} code={webhookUrl} />
-      </div>
-      <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-muted-foreground">
-        <li>{t("channels.chat.step1")}</li>
-        <li>{t("channels.chat.step2")}</li>
-        <li>{t("channels.chat.step3")}</li>
-      </ol>
-    </>
-  );
-}
-
-function BotForm({
-  connectionId,
-  saved,
-  onSaved,
-}: {
-  connectionId: string;
-  saved: boolean;
-  onSaved?: () => void;
-}) {
-  const t = useT();
-  const { org } = useProjectContext();
-  const studio = useStudioTools();
-  const queryClient = useQueryClient();
-  const [fields, setFields] = useState<BotFields>(EMPTY_BOT);
-  const input = saveBotInput(fields);
-  const set = (key: keyof BotFields) => (e: { target: { value: string } }) => {
-    const { value } = e.target;
-    setFields((was) => ({ ...was, [key]: value }));
-  };
-
-  const save = useMutation({
-    mutationFn: (args: NonNullable<ReturnType<typeof saveBotInput>>) =>
-      studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connectionId,
-        tool: "save_bot",
-        arguments: args,
-      }),
-    onSuccess: async () => {
-      // The token and the secret leave the page once saved.
-      setFields(EMPTY_BOT);
-      toast.success(t("channels.chat.botSavedToast"));
-      onSaved?.();
-      await queryClient.invalidateQueries({
-        queryKey: KEYS.channelsChatSetup(org.id, connectionId),
-      });
-    },
-  });
-
-  return (
-    <form
-      className="flex flex-col gap-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (input) save.mutate(input);
-      }}
-    >
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`chat-bot-id-${connectionId}`}>
-          {t("channels.chat.botId")}
-        </Label>
-        <Input
-          id={`chat-bot-id-${connectionId}`}
-          required
-          maxLength={64}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder="0123456789abcdef"
-          className="font-mono"
-          value={fields.botId}
-          onChange={set("botId")}
-        />
-      </div>
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`chat-bot-token-${connectionId}`}>
-          {t("channels.chat.botToken")}
-        </Label>
-        <Input
-          id={`chat-bot-token-${connectionId}`}
-          type="password"
-          required
-          maxLength={1000}
-          autoComplete="new-password"
-          data-1p-ignore
-          data-lpignore="true"
-          value={fields.token}
-          onChange={set("token")}
-        />
-      </div>
-      <div className="flex flex-col gap-2">
-        <Label htmlFor={`chat-bot-secret-${connectionId}`}>
-          {t("channels.chat.signingSecret")}
-        </Label>
-        <Input
-          id={`chat-bot-secret-${connectionId}`}
-          type="password"
-          required
-          maxLength={1000}
-          autoComplete="new-password"
-          data-1p-ignore
-          data-lpignore="true"
-          value={fields.signingSecret}
-          onChange={set("signingSecret")}
-        />
-        <p className="text-xs text-muted-foreground">
-          {t("channels.chat.secretHint")}
-        </p>
-      </div>
-      {save.isError && (
-        <p role="alert" className="text-sm text-destructive">
-          {save.error.message}
-        </p>
-      )}
-      <div>
-        <Button
-          type="submit"
-          size="sm"
-          variant={saved ? "outline" : "brand"}
-          disabled={!input || save.isPending}
-        >
-          {save.isPending
-            ? t("channels.chat.saving")
-            : saved
-              ? t("channels.chat.replaceBot")
-              : t("channels.chat.saveBot")}
-        </Button>
-      </div>
-    </form>
-  );
-}
-
-function ReaderSetup({
+/** Where the bot is, who connected it and whose login Studio reads it with. */
+function Connected({
   connection,
   setup,
 }: {
@@ -474,145 +230,66 @@ function ReaderSetup({
 }) {
   const t = useT();
   const { org } = useProjectContext();
-  const studio = useStudioTools();
+  const run = useChatAction(connection.id);
   const queryClient = useQueryClient();
-  const [{ language }] = usePreferences();
   const [confirming, setConfirming] = useState(false);
-  // The last sign-in link, until it expires: shown when the new tab didn't
-  // open, or while no reader is connected yet.
-  const [link, setLink] = useState<{ url: string; blocked: boolean } | null>(
-    null,
-  );
-  const showLink = !!link && (link.blocked || !setup.reader_connected);
-  const by = setup.reader_connected_by ?? null;
   const members: readonly OrgMemberRow[] =
-    useMembersQuery({ enabled: !!by }).data?.data?.members ?? [];
-  const byName = by
-    ? (members.find((m) => m.userId === by)?.user?.name ?? null)
-    : null;
-  const at = setup.reader_connected_at ?? null;
-  const refresh = () =>
-    queryClient.invalidateQueries({
-      queryKey: KEYS.channelsChatSetup(org.id, connection.id),
-    });
+    useMembersQuery().data?.data?.members ?? [];
+  const nameOf = (userId: string | null | undefined) =>
+    members.find((m) => userId && m.userId === userId)?.user?.name;
+  const rooms = setup.rooms ?? [];
+  const by = nameOf(setup.connected_by);
+  const login = nameOf(setup.reader_connected_by);
 
-  const connect = useMutation({
-    mutationFn: async (tab: Window | null) => {
-      const { result } = await studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connection.id,
-        tool: "connect_reader",
-        arguments: {},
-      });
-      const { authorize_url, expires_in_s } = result as {
-        authorize_url: string;
-        expires_in_s?: number;
-      };
-      return { url: authorize_url, ttlS: expires_in_s ?? 600, tab };
-    },
-    onSuccess: ({ url, ttlS, tab }) => {
-      setLink({ url, blocked: !tab });
-      // Past its lifetime the link is dead: drop it, unless a newer one came.
-      setTimeout(
-        () => setLink((was) => (was?.url === url ? null : was)),
-        ttlS * 1000,
-      );
-      if (tab) {
-        // Opened blank on the click (so no popup blocker stops it), then
-        // pointed at deco.chat without a way back to this page.
-        tab.opener = null;
-        tab.location.href = url;
-      }
-    },
-    onError: (error: Error, tab) => {
-      tab?.close();
-      toast.error(error.message);
-    },
-  });
   const disconnect = useMutation({
-    mutationFn: () =>
-      studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connection.id,
-        tool: "disconnect_reader",
-        arguments: { confirm: true },
-      }),
+    mutationFn: () => run("disconnect_reader", { confirm: true }),
     onSuccess: async () => {
-      setLink(null);
-      toast.success(t("channels.chat.readerDisconnected"));
-      await refresh();
+      toast.success(t("channels.chat.disconnected"));
+      await queryClient.invalidateQueries({
+        queryKey: KEYS.channelsChatSetup(org.id, connection.id),
+      });
     },
     onError: (error: Error) => toast.error(error.message),
   });
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border px-4 py-3">
-      <div>
-        <h4 className="text-sm font-medium text-foreground">
-          {t("channels.chat.readerTitle")}
-        </h4>
-        <p className="text-sm text-muted-foreground">
-          {t("channels.chat.readerDescription")}
-        </p>
-      </div>
-      {setup.reader_connected ? (
-        <p className="flex items-center gap-2 text-sm text-foreground">
-          <Dot on />
-          <span className="min-w-0">
-            {byName && at
-              ? t("channels.chat.readerConnectedBy", {
-                  name: byName,
-                  time: formatRelativeTime(new Date(at), language),
-                })
-              : byName
-                ? t("channels.chat.readerConnectedByName", { name: byName })
-                : at
-                  ? t("channels.chat.readerConnectedAt", {
-                      time: formatRelativeTime(new Date(at), language),
-                    })
-                  : t("channels.chat.readerOn")}
-          </span>
-        </p>
-      ) : (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Dot on={false} />
-          {t("channels.chat.readerNone")}
-        </p>
-      )}
-      {showLink && link && (
-        <p className="text-xs text-muted-foreground">
-          {t("channels.chat.readerLinkHint")}{" "}
-          <a
-            href={link.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-foreground underline underline-offset-2"
-          >
-            {t("channels.chat.readerOpenLink")}
-          </a>
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant={setup.reader_connected ? "outline" : "brand"}
-          disabled={connect.isPending}
-          onClick={() => connect.mutate(window.open("about:blank", "_blank"))}
-        >
-          <LinkExternal01 size={14} />
-          {setup.reader_connected
-            ? t("channels.chat.reconnectReader")
-            : t("channels.chat.connectReader")}
-        </Button>
+    <div className="rounded-xl border text-sm">
+      <dl className="divide-y">
+        <Fact label={t("channels.chat.rooms")}>
+          {rooms.length === 0 ? (
+            t("channels.chat.noRooms")
+          ) : (
+            <ul className="flex flex-col gap-1">
+              {rooms.map((room) => (
+                <li key={room.id} className="truncate">
+                  {room.title || t("channels.chat.unnamedRoom")}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Fact>
+        {by && <Fact label={t("channels.chat.connectedBy")}>{by}</Fact>}
         {setup.reader_connected && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disconnect.isPending}
-            onClick={() => setConfirming(true)}
-          >
-            {t("channels.chat.disconnectReader")}
-          </Button>
+          <Fact label={t("channels.chat.readWith")}>
+            {login
+              ? t("channels.chat.loginOf", { name: login })
+              : t("channels.chat.someLogin")}{" "}
+            <button
+              type="button"
+              className="focus-ring rounded text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              disabled={disconnect.isPending}
+              onClick={() => setConfirming(true)}
+            >
+              {t("channels.chat.disconnect")}
+            </button>
+          </Fact>
         )}
-      </div>
+      </dl>
+      {!setup.reader_connected && (
+        <p className="border-t px-4 py-2.5 text-muted-foreground">
+          {t("channels.chat.noLogin")}
+        </p>
+      )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -629,11 +306,215 @@ function ReaderSetup({
               variant="destructive"
               onClick={() => disconnect.mutate()}
             >
-              {t("channels.chat.disconnectReader")}
+              {t("channels.chat.disconnect")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  );
+}
+
+/**
+ * The way to one more room: a sign-in to deco.chat in this tab, which comes
+ * back here, and then the list of the person's rooms.
+ */
+function Connect({
+  connection,
+  setup,
+}: {
+  connection: Connection;
+  setup: ChatSetup;
+}) {
+  const t = useT();
+  const { org } = useProjectContext();
+  const run = useChatAction(connection.id);
+  const queryClient = useQueryClient();
+  const { sign_in: ended } = useSearch({ strict: false }) as {
+    sign_in?: "refused" | "failed";
+  };
+  const first = !setup.rooms?.length;
+
+  const signIn = useMutation({
+    mutationFn: () => run<{ authorize_url: string }>("sign_in"),
+    onSuccess: ({ authorize_url }) => {
+      window.location.href = authorize_url;
+    },
+  });
+  const rooms = useQuery({
+    queryKey: KEYS.channelsChatRooms(org.id, connection.id),
+    queryFn: async () => (await run<{ rooms: Room[] }>("list_rooms")).rooms,
+    enabled: !!setup.signed_in,
+  });
+  const add = useMutation({
+    mutationFn: (room: string) =>
+      run<{ room: Room; bot_name: string }>("add_to_room", { room }),
+    onSuccess: ({ room, bot_name }) => {
+      toast.success(
+        t("channels.chat.added", {
+          bot: bot_name,
+          room: room.title || t("channels.chat.unnamedRoom"),
+        }),
+      );
+    },
+    // Either way: the sign-in ends with the pick, or may have ended before it.
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: KEYS.channels(org.id) }),
+  });
+  const error =
+    add.error?.message ??
+    signIn.error?.message ??
+    (setup.signed_in
+      ? rooms.error?.message
+      : ended === "refused"
+        ? t("channels.chat.signInRefused")
+        : ended && t("channels.chat.signInFailed"));
+
+  return (
+    <>
+      {error && (
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {/* The sign-in is in use, not listed, while the bot is being added. */}
+      {(setup.signed_in || add.isPending) && !rooms.isError ? (
+        rooms.isPending ? (
+          <Skeleton className="h-40 w-full" />
+        ) : (
+          <RoomPicker
+            bot={channelConnectionLabel(connection)}
+            rooms={rooms.data}
+            here={setup.rooms ?? []}
+            adding={add.isPending ? add.variables : null}
+            onPick={(room) => add.mutate(room.id)}
+            onCheckAgain={() => void rooms.refetch()}
+          />
+        )
+      ) : (
+        <div
+          className={cn(
+            "flex flex-col items-start gap-3",
+            first && "rounded-xl border px-4 py-3",
+          )}
+        >
+          {!setup.reader_connected && (
+            <p className="text-sm text-muted-foreground">
+              {t("channels.chat.signInDescription")}
+            </p>
+          )}
+          <Button
+            size="sm"
+            variant={first ? "brand" : "outline"}
+            disabled={signIn.isPending}
+            onClick={() => signIn.mutate()}
+          >
+            <LinkExternal01 size={14} />
+            {first ? t("channels.chat.signIn") : t("channels.chat.addRoom")}
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** For searching: lowercase, without accents. */
+const plain = (text: string) =>
+  text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** The person's rooms; a click on one puts the bot there. */
+function RoomPicker({
+  bot,
+  rooms,
+  here,
+  adding,
+  onPick,
+  onCheckAgain,
+}: {
+  /** The channel's name, which is the bot's. */
+  bot: string;
+  rooms: Room[];
+  /** The ones the bot is already in. */
+  here: Room[];
+  /** The id of the one it is being put in. */
+  adding: string | null;
+  onPick: (room: Room) => void;
+  onCheckAgain: () => void;
+}) {
+  const t = useT();
+  const [search, setSearch] = useState("");
+
+  if (rooms.length === 0) {
+    return (
+      <div className="flex flex-col items-start gap-3 rounded-xl border px-4 py-3">
+        <p className="text-sm text-muted-foreground">
+          {t("channels.chat.noRoomToPick")}
+        </p>
+        <Button size="sm" variant="outline" onClick={onCheckAgain}>
+          {t("channels.chat.checkAgain")}
+        </Button>
+      </div>
+    );
+  }
+  const shown = rooms
+    .map((room) => ({
+      ...room,
+      name: room.title || t("channels.chat.unnamedRoom"),
+    }))
+    .filter(({ name }) => plain(name).includes(plain(search.trim())));
+  return (
+    <div className="flex flex-col rounded-xl border">
+      <div className="flex flex-col gap-2 border-b p-3">
+        <h4 className="px-1 text-sm font-medium text-foreground">
+          {t("channels.chat.pickTitle", { name: bot })}
+        </h4>
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder={t("channels.chat.searchRooms")}
+        />
+      </div>
+      {shown.length === 0 ? (
+        <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+          {t("channels.chat.noRoomMatches", { query: search.trim() })}
+        </p>
+      ) : (
+        <ul className="max-h-80 overflow-y-auto p-1.5">
+          {shown.map((room) => (
+            <li key={room.id}>
+              <ListRow
+                asChild
+                title={room.name}
+                meta={
+                  here.some((r) => r.id === room.id)
+                    ? t("channels.chat.alreadyHere")
+                    : undefined
+                }
+                trailing={
+                  adding === room.id ? (
+                    <Spinner className="size-4 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight
+                      size={16}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  )
+                }
+              >
+                <button
+                  type="button"
+                  disabled={adding !== null}
+                  onClick={() => onPick(room)}
+                />
+              </ListRow>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
+        {t("channels.chat.pickHint")}
+      </p>
     </div>
   );
 }
@@ -647,7 +528,7 @@ function ReplySettings({
 }) {
   const t = useT();
   const { org } = useProjectContext();
-  const studio = useStudioTools();
+  const run = useChatAction(connection.id);
   const queryClient = useQueryClient();
   const saved = replyFieldsOf(setup);
   const [fields, setFields] = useState<ReplyFields>(saved);
@@ -660,11 +541,7 @@ function ReplySettings({
 
   const save = useMutation({
     mutationFn: (args: NonNullable<ReturnType<typeof saveSettingsInput>>) =>
-      studio.call("CHANNELS_ACTION_CALL", {
-        connection_id: connection.id,
-        tool: "save_settings",
-        arguments: args,
-      }),
+      run("save_settings", args),
     onSuccess: async () => {
       toast.success(t("channels.chat.settingsSaved"));
       await queryClient.invalidateQueries({
@@ -791,11 +668,11 @@ function ReplySettings({
               {fields.allowlistMode === "room"
                 ? !setup.reader_connected &&
                   domainsOf(fields.domains).length > MAX_BOT_CHECK_DOMAINS
-                  ? t("channels.chat.allowlistRoomNoReader")
+                  ? t("channels.chat.allowlistRoomNoLogin")
                   : t("channels.chat.allowlistRoomHint")
                 : setup.reader_connected
                   ? t("channels.chat.allowlistHint")
-                  : t("channels.chat.allowlistNoReader")}
+                  : t("channels.chat.allowlistNoLogin")}
             </p>
           </>
         )}

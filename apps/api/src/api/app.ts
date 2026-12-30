@@ -91,6 +91,10 @@ import {
   ContextFactory,
   createStudioContextFactory,
 } from "../core/context-factory";
+import {
+  boardEventForListener,
+  resolveHiddenProjectIds,
+} from "../core/project-scope";
 import type { StudioContext } from "../core/studio-context";
 import { startSSEHub } from "../event-bus";
 import {
@@ -105,6 +109,7 @@ import {
   prometheusExporter,
   tracer,
   tracingMiddleware,
+  withoutUrlSecrets,
 } from "../observability";
 import { posthog } from "../posthog";
 import authRoutes from "./routes/auth";
@@ -114,7 +119,7 @@ import { ME_API_PREFIX, createMeRoutes } from "./routes/me";
 import { APPS_API_PREFIX, createAppRoutes } from "./routes/apps";
 import { createChannelAccountProvisionRoutes } from "./routes/channel-accounts-service";
 import { createChannelIngestRoutes } from "./routes/channels-events";
-import { createChatReaderCallbackRoutes } from "./routes/channels-chat-oauth";
+import { createChatSignInCallbackRoutes } from "./routes/channels-chat-oauth";
 import { createNativeChannelWebhookRoutes } from "./routes/channels-native-webhook";
 import { createUserFsRoutes } from "./routes/user-fs";
 import { USER_FS_API_PREFIX } from "@/file-storage/user-fs";
@@ -159,6 +164,7 @@ import {
 import { createVirtualMcpRoutes } from "./routes/virtual-mcp";
 import {
   assertOriginEndpointIsSafe,
+  boardResourceMetadataHandler,
   createLegacyWellKnownProtectedResourceRoutes,
   createWellKnownAuthServerRoutes,
   fetchAuthorizationServerMetadata,
@@ -186,15 +192,9 @@ import { registerSandboxCredentialPushWorkflow } from "@/sandbox/dbos-credential
 import { registerPlanUxDiagnosisWorkflow } from "@/plan-engine/dbos-ux-diagnosis";
 import { setPlanEngineContextFactory } from "@/plan-engine/run/engine-run";
 import { createJiraAttachmentRoutes } from "./routes/jira-attachments";
-import {
-  registerJiraTriggerSweepWorkflow,
-  setJiraTriggerSweepRuntime,
-} from "@/jira/dbos-jira-trigger-sweep";
+import { registerJiraSettleWorkflow } from "@/jira/dbos-jira-settle";
 import { setJiraChannelRuntime } from "@/jira/dbos-jira-channel";
-import {
-  JIRA_BACKFILL_QUEUE,
-  registerJiraChannelSyncWorkflows,
-} from "@/jira/dbos-jira-channel-sync";
+import { registerJiraBackfillWorkflow } from "@/jira/dbos-jira-channel-sync";
 import { gitProviderCallbackRoutes } from "./routes/git-providers";
 import filesRoutes from "./routes/files";
 import { createThreadOutputsRoutes } from "./routes/thread-outputs";
@@ -295,11 +295,11 @@ import {
   setChannelEventRuntime,
   setChannelEventStarter,
   startChannelEvent,
-  stopChannelEventRetries,
 } from "@/automations/channel-event-workflow";
+import { stopPausedRuns } from "@/dbos/pause";
 import { ChannelSegmentsStorage } from "@/storage/channel-segments";
-import { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelsStorage } from "@/storage/channels";
+import { CredentialStorage } from "@/storage/credentials";
 import { allowedMessages } from "@/tools/channels/policy-gate";
 import { eventShares } from "@/tools/channels/virtual";
 import { decideGrantTaps } from "@/tools/permission-requests/grant-tap";
@@ -339,6 +339,7 @@ import {
   CHANNEL_SEGMENTS_QUEUE,
   DM_TURN_RETRIES_QUEUE,
   GITHUB_READS_QUEUE,
+  JIRA_BACKFILL_QUEUE,
   OAUTH_REFRESH_QUEUE,
   ORDER_FORECAST_QUEUE,
 } from "../dispatch-queue/queue-names";
@@ -488,6 +489,21 @@ export function resolveCorsOrigin(
   }
   return null;
 }
+
+/** `PUT /api/:org/fs/:volume/upload/:token` (routes/org-fs.ts). */
+const isUploadLink = (path: string) =>
+  /^\/api\/[^/]+\/fs\/[^/]+\/upload\/[^/]+$/.test(path);
+
+/**
+ * The one route that answers any origin: the token in its path is its whole
+ * authentication. The task board's MCP app sends a file to it from the origin
+ * of the product that shows it. No cookie comes along.
+ */
+const uploadLinkCors = cors({
+  origin: "*",
+  allowMethods: ["PUT"],
+  allowHeaders: ["Content-Type"],
+});
 
 /**
  * Decide whether `redirectUrl` may receive the `/authorize` proxy's
@@ -1037,6 +1053,11 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   const listenerId = crypto.randomUUID();
+  // Read again with each keepalive: the role's projects can change, and a new
+  // project is hidden from a role that names the ones it sees.
+  let hiddenProjects: ReadonlySet<string> = allOrgs
+    ? new Set()
+    : await resolveHiddenProjectIds(studioContext);
 
   return streamSSE(c, async (stream) => {
     // Send initial connection event
@@ -1055,7 +1076,9 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
       id: listenerId,
       organizationId: listenerKey,
       typePatterns: typePatterns?.length ? typePatterns : null,
-      push: (event: SSEEvent, eventOrgId: string) => {
+      push: (emitted: SSEEvent, eventOrgId: string) => {
+        const event = boardEventForListener(hiddenProjects, emitted);
+        if (!event) return;
         // Write to the SSE stream — fire-and-forget
         stream
           .writeSSE({
@@ -1086,6 +1109,15 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
 
     // Send periodic keepalive comments to detect dead connections
     const keepaliveInterval = setInterval(() => {
+      if (!allOrgs) {
+        resolveHiddenProjectIds(studioContext)
+          .then((hidden) => {
+            hiddenProjects = hidden;
+          })
+          .catch((err) => {
+            console.error("[watch] reading the role's projects failed:", err);
+          });
+      }
       stream.writeSSE({ event: "keepalive", data: "" }).catch(() => {
         // Don't wait for onAbort, which may never fire for a half-closed socket.
         clearInterval(keepaliveInterval);
@@ -1489,21 +1521,21 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.use("*", tracingMiddleware);
 
   // CORS middleware
-  app.use(
-    "/*",
-    cors({
-      origin: (origin, c) =>
-        resolveCorsOrigin(origin, {
-          baseUrl: getSettings().baseUrl,
-          requestOrigin: new URL(c.req.url).origin,
-        }),
-      credentials: true,
-      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
-      // Expose WWW-Authenticate so OAuth discovery works from cross-origin
-      // clients, and the MCP app iframe `allow` value next to its HTML.
-      exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
-    }),
+  const studioCors = cors({
+    origin: (origin, c) =>
+      resolveCorsOrigin(origin, {
+        baseUrl: getSettings().baseUrl,
+        requestOrigin: new URL(c.req.url).origin,
+      }),
+    credentials: true,
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
+    // Expose WWW-Authenticate so OAuth discovery works from cross-origin
+    // clients, and the MCP app iframe `allow` value next to its HTML.
+    exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
+  });
+  app.use("/*", (c, next) =>
+    isUploadLink(c.req.path) ? uploadLinkCors(c, next) : studioCors(c, next),
   );
 
   app.use("*", async (c, next) => {
@@ -1530,8 +1562,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (c.res.status >= 500) {
       const clonedRes = c.res.clone();
       const body = await clonedRes.text();
+      const { pathname } = withoutUrlSecrets(c.req.url);
       console.error(
-        `[5xx Response] ${c.req.method} ${c.req.path} - ${c.res.status}:`,
+        `[5xx Response] ${c.req.method} ${pathname} - ${c.res.status}:`,
         body,
       );
     }
@@ -1806,6 +1839,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/.well-known/oauth-protected-resource/api/:org/mcp/:connectionId",
     protectedResourceMetadataHandler,
   );
+  app.get(
+    "/.well-known/oauth-protected-resource/api/:org/mcp/board/:projectIds",
+    boardResourceMetadataHandler,
+  );
 
   // Auth-server metadata stays at the legacy global path indefinitely —
   // third-party OAuth providers may have this URL registered as a
@@ -1915,14 +1952,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Hourly: the paid tiers whose `subscription.deleted` never arrived.
   setSubscriptionSweepRuntime({ db: database.db });
 
-  // Every 5 minutes: the Jira transitions the webhook may have missed.
-  setJiraTriggerSweepRuntime({
-    db: database.db,
-    encryptionKey: getSettings().encryptionKey,
-  });
-
   // Per Jira webhook delivery: the issue into its site's channel. The
-  // backfill and the channel sweeps run on the same runtime.
+  // settle waits and the backfill run on the same runtime.
   setJiraChannelRuntime({
     db: database.db,
     encryptionKey: getSettings().encryptionKey,
@@ -1986,6 +2017,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       getSettings().databaseUrl,
       getSettings().databasePgSsl,
     ),
+    channels: new ChannelsStorage(database.db),
   });
 
   // The per-thread gate starts the hosted run and lets the consume step write
@@ -2300,8 +2332,8 @@ export async function createApp(options: CreateAppOptions = {}) {
   registerTrafficMonitorWorkflow();
   registerAlertEmailWorkflow();
   registerSubscriptionSweepWorkflow();
-  registerJiraTriggerSweepWorkflow();
-  registerJiraChannelSyncWorkflows();
+  registerJiraSettleWorkflow();
+  registerJiraBackfillWorkflow();
   registerBoardTransitionWorkflows();
   registerChannelSegmentTurnWorkflow();
   registerChannelEventWorkflow();
@@ -2351,7 +2383,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   // Message triggers: ingestion places matched messages in their
   // segments, and each segment's debounced turn delivers them to its thread.
   const channelSegments = new ChannelSegmentsStorage(database.db);
-  const channelCredentials = new ChannelCredentialStorage(
+  const channelCredentials = new CredentialStorage(
     database.db,
     new CredentialVault(getSettings().encryptionKey),
   );
@@ -2775,10 +2807,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   // against the connection's credential, which names the org. Needs the
   // context, so it is mounted here rather than with the other intakes.
   app.route("/api/_channels", createNativeChannelWebhookRoutes());
-  // Where deco.chat sends a `chat` channel's reader back after signing in.
+  // Where deco.chat sends the person connecting a `chat` channel after they
+  // sign in there.
   app.route(
     "/api/_channels/native/chat/oauth",
-    createChatReaderCallbackRoutes(),
+    createChatSignInCallbackRoutes(),
   );
 
   // Provisioning a channel account that has no user: the org doesn't exist
@@ -2859,7 +2892,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const markShuttingDown = () => {
     isShuttingDown = true;
-    stopChannelEventRetries();
+    stopPausedRuns();
   };
 
   const shutdown = async () => {

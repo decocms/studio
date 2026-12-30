@@ -17,7 +17,7 @@
  *      rests, on the issue, one run at a time per issue (`jira/trigger.ts`).
  *   1. `store`: the events into the connection (`storeChannelEvents`); it
  *      returns the messages never offered (`offered_at`) and hand-overs.
- *      Tried again while it fails in a way that passes (`store`). A native
+ *      Tried again while it fails in a way that passes (`retryStep`). A native
  *      delivery's events keep `restore` (`NativeChannelEventsSchema`).
  *   2. `policy`: the connections' policies (`gateChannelMessages`) keep
  *      the messages they refuse from the offer, and mark them offered; a
@@ -51,9 +51,10 @@
  * right after each offer, for the route to answer the worker with.
  */
 
-import { DBOS, Error as DBOSError } from "@dbos-inc/dbos-sdk";
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { exponentialBackoffWithJitter } from "@decocms/shared/std";
 import type { Kysely } from "kysely";
+import { leaveIfStopping, pause } from "@/dbos/pause";
 import { DBOS_WORKFLOW_VERSION } from "@/dbos/workflow-version";
 import {
   CHANNEL_EVENTS_QUEUE,
@@ -61,7 +62,6 @@ import {
 } from "@/dispatch-queue/queue-names";
 import { createHash } from "node:crypto";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
-import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import { ChannelWebhookStorage } from "@/storage/channel-webhooks";
 import { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
@@ -78,7 +78,10 @@ import type {
 } from "@/tools/channel-accounts/provision";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
 import { gateChannelMessages } from "@/tools/channels/policy-gate";
-import { webhookScope } from "@/tools/channels/native/webhook";
+import {
+  type NativeCredentials,
+  webhookScope,
+} from "@/tools/channels/native/webhook";
 import {
   type BatchFiles,
   ChannelEventsBodySchema,
@@ -145,13 +148,17 @@ export type HandedAnswer =
 export interface ChannelEventRuntime {
   db: Kysely<Database>;
   /** The connections' credentials, for a native delivery's `parse`. */
-  credentials?: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  credentials?: NativeCredentials;
   /** Gives a phone with no account its user and org
    *  (`provisionChannelAccount`), for the `provision` step. Unset, nothing
    *  is provisioned. */
   provisionAccount?: (
     input: ProvisionChannelAccountInput,
   ) => Promise<ProvisionedChannelAccount>;
+  /** The first wait for a source that can't be read: a minute but in tests. */
+  sourceRetryMs?: number;
+  /** `MAX_WAITING_RUNS` but in tests. */
+  maxWaitingRuns?: number;
 }
 
 let runtime: ChannelEventRuntime | null = null;
@@ -219,10 +226,7 @@ async function storeStep(
  * ports, never a request context: no caller, no access control, no tools.
  */
 export async function nativeDeliveryEvents(
-  deps: {
-    db: Kysely<Database>;
-    credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
-  },
+  deps: { db: Kysely<Database>; credentials: NativeCredentials },
   connectionId: string,
   source: string,
   body: string,
@@ -248,22 +252,12 @@ export async function nativeDeliveryEvents(
   };
   // Blocked since the request: nothing is posted nor read at the source.
   if (await isOrgBlocked(deps.db, target.organizationId)) return null;
-  const credential = await deps.credentials.get(
-    target.organizationId,
-    target.connectionId,
-  );
-  // The request verified the delivery against one: without it now, the
-  // allowlist it holds can't be applied. A provider whose webhook
-  // credential is kept elsewhere (`webhookCredential`) checks its own:
-  // Jira maps nothing once the site's integration is gone.
-  if (!credential && !provider.webhookCredential) return null;
   const events = await provider.handleWebhook(JSON.parse(body), {
     ctx: webhookScope(
       { channels: new ChannelsStorage(deps.db), credentials: deps.credentials },
       target,
     ),
     target,
-    credential,
   });
   if (events.length === 0) return null;
   const json = (JSON.parse(JSON.stringify({ events })) as { events: unknown[] })
@@ -287,49 +281,26 @@ export async function nativeDeliveryEvents(
 }
 
 /**
- * `parse`: a native delivery's events, tried again while it fails (a
- * database error; a call to the source never fails it, each is bounded and
- * logged) for up to `RETRY_FOR_MS` of waits, as `store` is: the route
- * answered the source already, so the run is the delivery's only retry.
- * Ends the run in an error on a failure no retry passes (`neverStores`) or
- * once that time is spent. Whatever the provider posts carries an id
- * derived from the delivery, so a try again posts nothing twice.
+ * `parse`: a native delivery's events. Whatever the provider posts carries an
+ * id derived from the delivery, so a try again posts nothing twice.
  */
 async function parse(
   input: ChannelEventInput & { native: { source: string; serial?: string } },
 ): Promise<unknown[] | null> {
   const { db, credentials } = requireRuntime();
   if (!credentials) throw new Error("The channelEvent workflow is not wired");
-  let waited = 0;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await DBOS.runStep(
-        () =>
-          nativeDeliveryEvents(
-            { db, credentials },
-            input.connectionId,
-            input.native.source,
-            input.body,
-          ),
-        { name: "parse" },
-      );
-    } catch (err) {
-      const wait = backoff(attempt - 1);
-      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
-        console.error(
-          `[channels] connection ${input.connectionId}: a delivery was not parsed and is dropped (${neverStores(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); it is the input of workflow ${DBOS.workflowID}`,
-          err,
-        );
-        throw err;
-      }
-      console.warn(
-        `[channels] connection ${input.connectionId}: parsing a delivery failed (try ${attempt}); trying again`,
-        err,
-      );
-      await pause(wait);
-      waited += wait;
-    }
-  }
+  return retryStep(
+    "parse",
+    input.connectionId,
+    `[channels] connection ${input.connectionId}: parsing a delivery`,
+    () =>
+      nativeDeliveryEvents(
+        { db, credentials },
+        input.connectionId,
+        input.native.source,
+        input.body,
+      ),
+  );
 }
 
 type Offered = { handed: number | null; failed: boolean };
@@ -390,7 +361,7 @@ async function tidyStep(connectionId: string, files: BatchFiles) {
   const connection = await channels.connectionById(connectionId);
   if (!connection) return;
   await tidyChannelFiles(
-    { channels, orgFs: channelOrgFs(db, connection.organizationId) },
+    { db, channels, orgFs: channelOrgFs(db, connection.organizationId) },
     connectionId,
     files,
   );
@@ -441,7 +412,12 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
   }
   let stored: Stored;
   try {
-    stored = await store(input.connectionId, events, !!input.native);
+    stored = await retryStep(
+      "store",
+      input.connectionId,
+      `[channels] connection ${input.connectionId}: storing a batch`,
+      () => storeStep(input.connectionId, events, !!input.native),
+    );
   } catch (err) {
     // It can never be stored, so Studio never answers it: the worker does.
     // Not after a failure that passes: a 503 and the worker's resend.
@@ -496,10 +472,11 @@ async function channelEventWorkflowFn(input: ChannelEventInput): Promise<void> {
 async function jiraTransition(input: ChannelEventInput): Promise<void> {
   try {
     const { settleDeliveredTransition } = await import(
-      "@/jira/dbos-jira-trigger-sweep"
+      "@/jira/dbos-jira-settle"
     );
     await settleDeliveredTransition(input.connectionId, input.body);
   } catch (err) {
+    leaveIfStopping();
     console.error(
       `[jira-trigger] connection ${input.connectionId}: a status change was not settled (workflow ${DBOS.workflowID})`,
       err,
@@ -525,48 +502,102 @@ async function tidy(connectionId: string, files: BatchFiles) {
   }
 }
 
+/** How many runs of one connection may wait for their next try in this
+ *  process: each keeps its input in memory. */
+const MAX_WAITING_RUNS = 500;
+
+/** The runs being tried again now, by connection, the oldest first. */
+const retrying = new Map<string, Set<object>>();
+
 /**
- * Store the batch, again while it fails, for up to `RETRY_FOR_MS` of
- * waits. Ends the run in an error, logged with the run's id (whose input
- * is the body), on a failure no retry passes (`neverStores`) or once that
- * time is spent.
+ * Runs a step, again while it fails, for up to `RETRY_FOR_MS` of waits: the
+ * source has its answer, so the run is the only retry. Throws, logged with
+ * the run's id (whose input is the delivery), once it isn't tried again
+ * (`nextTry`). `what` starts the log lines.
  */
-async function store(
+export async function retryStep<T>(
+  name: string,
   connectionId: string,
-  events: unknown[],
-  native: boolean,
-): Promise<Stored> {
+  what: string,
+  step: () => Promise<T>,
+): Promise<T> {
+  const run = {};
+  const runs = retrying.get(connectionId) ?? new Set<object>();
+  retrying.set(connectionId, runs);
   let waited = 0;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await DBOS.runStep(() => storeStep(connectionId, events, native), {
-        name: "store",
-      });
-    } catch (err) {
-      const wait = backoff(attempt - 1);
-      if (neverStores(err) || waited + wait > RETRY_FOR_MS) {
-        console.error(
-          `[channels] connection ${connectionId}: a batch was not stored and is dropped (${neverStores(err) ? "a failure no retry passes" : `still failing after ${attempt} tries`}); its body is the input of workflow ${DBOS.workflowID}`,
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await DBOS.runStep(step, { name });
+      } catch (err) {
+        const ahead = [...runs.add(run)].indexOf(run);
+        // A step, so that a replay does as the run did: the others are this
+        // process's own, and the wait partly random.
+        const next = await DBOS.runStep(
+          async () => nextTry(err, { attempt, waited, ahead }),
+          { name: "nextTry" },
+        );
+        if ("stop" in next) {
+          console.error(
+            `${what} failed for good (${next.stop}); what is dropped is the input of workflow ${DBOS.workflowID}`,
+            err,
+          );
+          throw err;
+        }
+        console.warn(
+          `${what} failed (try ${attempt}); trying again in ${next.wait / 1000}s`,
           err,
         );
-        throw err;
+        await pause(next.wait);
+        waited += next.wait;
       }
-      console.warn(
-        `[channels] connection ${connectionId}: storing a batch failed (try ${attempt}); trying again`,
-        err,
-      );
-      await pause(wait);
-      waited += wait;
     }
+  } finally {
+    runs.delete(run);
   }
 }
 
-/** The wait before a store's or an offer's next try: 1s, doubling, at most
- *  10s, so a run notices a shutdown soon (`leaveIfStopping`). */
+/** The wait before a failed step's next try, or why it has none. `waited`:
+ *  the run's waits so far; `ahead`: its connection's runs that wait since
+ *  before it. */
+export function nextTry(
+  err: unknown,
+  run: { attempt: number; waited: number; ahead: number },
+): { wait: number } | { stop: string } {
+  if (neverStores(err)) return { stop: "a failure no retry passes" };
+  const wait = waitAfter(err, run.attempt - 1);
+  if (run.waited + wait > RETRY_FOR_MS) {
+    return { stop: `still failing after ${run.attempt} tries` };
+  }
+  if (run.ahead >= (runtime?.maxWaitingRuns ?? MAX_WAITING_RUNS)) {
+    return { stop: `${run.ahead} runs of its connection wait already` };
+  }
+  return { wait };
+}
+
+/** The wait before a step's or an offer's next try: 1s, doubling, at most
+ *  10s. */
 const backoff = (attempt: number) =>
   exponentialBackoffWithJitter(10_000, 1_000, attempt, 2, 0);
+
+/** `backoff`, but minutes, up to 10, after a `SourceUnavailableError`, and at
+ *  least what the source asked; up to half more, so that runs that failed
+ *  together don't try again together. Told by its property: DBOS replays a
+ *  step's error as a plain `Error` with its own properties. */
+function waitAfter(err: unknown, attempt: number): number {
+  if (!(err instanceof Object && "retryAfterMs" in err)) {
+    return backoff(attempt);
+  }
+  const first = runtime?.sourceRetryMs ?? 60_000;
+  const least = Math.max(
+    Number(err.retryAfterMs),
+    exponentialBackoffWithJitter(10 * 60_000, first, attempt, 2, 0),
+  );
+  return Math.round(least * (1 + Math.random() / 2));
+}
+
 /**
- * How long a store keeps trying: 2h15m of waits, longer than
+ * How long a step keeps trying: 2h15m of waits, longer than
  * the worker's own retries before (8 tries over about 2h07m). The batch is
  * durable as the run's input from the moment the worker got its 200, and
  * the hub forwarder copies messages but not files, pictures or deletes, so
@@ -575,36 +606,6 @@ const backoff = (attempt: number) =>
  * where it would have been.
  */
 const RETRY_FOR_MS = 135 * 60_000;
-
-let stopping = false;
-
-/**
- * The process is shutting down (`markShuttingDown`). `DBOS.shutdown()` waits
- * for every running workflow (dbos-sdk 4.21.6: `DBOSExecutor.destroy` →
- * `awaitRunningWorkflows`) and a `DBOS.sleep` doesn't wake for it, so a run
- * retrying would hold shutdown for up to an hour. Instead, at its next wait,
- * it leaves (`leaveIfStopping`).
- */
-export function stopChannelEventRetries(stop = true): void {
-  stopping = stop;
-}
-
-/**
- * Leave the run as it is, PENDING on this executor: DBOS records nothing
- * for a run that throws its own `DBOSWorkflowCancelledError`. The shutdown's
- * hand-off re-enqueues it for a live pod, which replays it from its last
- * step (`handOffInFlightWorkflows`, index.ts).
- */
-function leaveIfStopping(): void {
-  if (stopping)
-    throw new DBOSError.DBOSWorkflowCancelledError(DBOS.workflowID ?? "");
-}
-
-async function pause(ms: number): Promise<void> {
-  leaveIfStopping();
-  await DBOS.sleep(ms);
-  leaveIfStopping();
-}
 
 /**
  * A failure no retry of the same batch passes: a bug (`TypeError`,

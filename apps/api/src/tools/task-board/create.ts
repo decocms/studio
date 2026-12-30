@@ -2,6 +2,7 @@ import { resolveTaskRunModel } from "./task-run-harness";
 import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { assertCardInAddress } from "@/core/project-scope";
 import {
   getUserId,
   requireAuth,
@@ -19,6 +20,7 @@ import {
   TaskBoardItemStatusSchema,
 } from "./schema";
 import { assertValidAssignee } from "./validate-assignee";
+import { assertVisibleParent } from "./validate-parent";
 import { assertValidTagIds } from "./validate-tags";
 import { cardCheckout, resolveCardProject } from "./validate-project";
 import { reactToSuperAgentDelegation } from "@/automations/fire-implementer";
@@ -175,10 +177,20 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
     if (input.sprintId) {
       await assertPlannableSprint(ctx, organizationId, input.sprintId);
     }
-    const project = input.virtualMcpId
-      ? await resolveCardProject(ctx, organizationId, input.virtualMcpId)
+    // At an address of some projects, a card that names none goes to the first.
+    const { virtualMcpId, repo } =
+      ctx.addressedProjects && !input.virtualMcpId && !input.repo
+        ? { virtualMcpId: ctx.addressedProjects[0], repo: undefined }
+        : input;
+    const project = virtualMcpId
+      ? await resolveCardProject(ctx, organizationId, virtualMcpId)
       : undefined;
-    const checkout = cardCheckout({ project, repo: input.repo });
+    const checkout = cardCheckout({ project, repo });
+    await assertCardInAddress(ctx, {
+      virtualMcpId: project?.id ?? null,
+      repo: checkout.repo ?? null,
+      threads: [],
+    });
 
     let duplicateCheck: DuplicateOutcome | null = null;
     if (input.onDuplicate === "return_existing") {
@@ -206,6 +218,11 @@ export const TASK_BOARD_ITEM_CREATE = defineTool({
 
     if (input.harnessId === "codex") {
       await resolveTaskRunModel(ctx, organizationId, getUserId(ctx)!, "codex");
+    }
+
+    // Storage refuses an epic with a parent whichever card it is.
+    if (input.parentId && !input.isEpic) {
+      await assertVisibleParent(ctx, organizationId, input.parentId);
     }
 
     let item = await ctx.storage.taskBoard.create({

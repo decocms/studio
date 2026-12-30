@@ -1,9 +1,13 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
+import { RUN_STREAM_MAX_AGE_MS } from "@/api/routes/decopilot/constants";
 import { threadIdFromApiKey } from "@/core/context-factory";
+import type { StudioContext } from "@/core/studio-context";
 import {
+  type McpEndpointTarget,
   MissingOrganizationSlugError,
   mcpEndpointUrl,
   mcpKeyMetadata,
+  mintMcpEndpoint,
   orgMcpServers,
   runKeyPermissions,
 } from "./mint-endpoint";
@@ -236,5 +240,62 @@ describe("mcpKeyMetadata", () => {
       threadGrant: expect.any(String),
       runMetadata: { tenant: "shop.example" },
     });
+  });
+});
+
+describe("mintMcpEndpoint", () => {
+  const mintedAt = Date.parse("2026-01-01T00:00:00Z");
+  const HOUR_MS = 60 * 60 * 1000;
+
+  afterEach(() => {
+    setSystemTime();
+  });
+
+  const mint = async (target: McpEndpointTarget) => {
+    setSystemTime(mintedAt);
+    const created: {
+      expiresIn?: number;
+      metadata?: Record<string, unknown>;
+    }[] = [];
+    const ctx = {
+      boundAuth: {
+        apiKey: {
+          create: async (data: (typeof created)[number]) => {
+            created.push(data);
+            return { key: "synthetic-key" };
+          },
+        },
+      },
+    } as unknown as StudioContext;
+    const { expiresAt } = await mintMcpEndpoint(
+      ctx,
+      "vir_1",
+      organization,
+      "synthetic-run",
+      target,
+      "thrd_1",
+    );
+    return { expiresAt, key: created[0]! };
+  };
+
+  // Three expiries, and the earliest one ends the run's access: the key's, its
+  // thread grant's, and the one the sandbox's CLI goes by.
+  it("gives a run's key the longest run's life, everywhere it is written", async () => {
+    const { expiresAt, key } = await mint("thread");
+    const end = mintedAt + RUN_STREAM_MAX_AGE_MS;
+
+    expect(key.expiresIn).toBe(RUN_STREAM_MAX_AGE_MS / 1000);
+    expect(expiresAt).toBe(end);
+    expect(threadIdFromApiKey(key.metadata, "org_1", end - 1)).toBe("thrd_1");
+    expect(threadIdFromApiKey(key.metadata, "org_1", end)).toBeUndefined();
+  });
+
+  it("gives an hour to a key that no run ends", async () => {
+    for (const target of ["agent-tools", "management"] as const) {
+      const { expiresAt, key } = await mint(target);
+
+      expect(key.expiresIn).toBe(HOUR_MS / 1000);
+      expect(expiresAt).toBe(mintedAt + HOUR_MS);
+    }
   });
 });

@@ -11,6 +11,8 @@
  *     deactivated for a creator who left (`fireContext`, `dbos-workflow.ts`);
  *   - claims the card for whoever moved it, not for the member standing in
  *     as its creator (`card-run.ts`);
+ *   - works on a card as the card's project when it has an active one, not as
+ *     the Super Agent it is seeded with (`card-agent.ts`); a review does not;
  *   - can only be turned on or off; the automation tools refuse edits,
  *     deletes, starter changes and manual runs (`tools/automations/*`).
  * - The implementer:
@@ -52,7 +54,10 @@
  *   (`dex-channels.ts`). It is the one
  *   built-in whose conversation triggers dispatch reads, and whose channel
  *   turns run (`channel-segment-turn.ts`). A founder's direct chat is one
- *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`).
+ *   more trigger on it (`ensureDmAutomation`, `dm-channel.ts`). It is also
+ *   the one built-in people add triggers to and remove them from, each
+ *   naming conversations of one connection (`isAddedDexTrigger`), so it can
+ *   answer in those without being on for the connection.
  *
  * A new built-in adds its special case to this list. Its board run takes its
  * instructions from the board's column prompts, which is where an org
@@ -165,7 +170,7 @@ const SHARED_STARTERS: string[] = [
   DEX_ALERTS_SYSTEM_KEY,
 ];
 
-/** The agent every built-in runs as: the org's Super Agent. */
+/** The agent every built-in is seeded with: the org's Super Agent. */
 const SUPER_AGENT_PREFIX = getDecopilotId("");
 
 /**

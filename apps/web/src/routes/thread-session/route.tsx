@@ -273,7 +273,9 @@ function VmEventsBridge({
   const draftsBase = useBaseBranch(draftsVm, currentBranch);
   const currentDraft = useProjectDraft(virtualMcpId, currentBranch)?.draft;
   const { addDraft, updateDraft } = useProjectDraftActions(virtualMcpId);
-  const isOwnDraftThread = !!userId && activeTask?.created_by === userId;
+  // A run an automation started is no one's draft, whatever branch it is on.
+  const isOwnDraftThread =
+    !!userId && activeTask?.created_by === userId && !activeTask.trigger_id;
   const currentIsUnnamedDraft =
     !!sessionRuntime &&
     isOwnDraftThread &&

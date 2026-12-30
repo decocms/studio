@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { withoutUrlSecrets } from "./middleware";
 
 describe("withoutUrlSecrets", () => {
-  it("takes a connect link's token and a WordPress password out of the URL", () => {
+  it("takes tokens and a WordPress password out of the URL", () => {
     for (const [raw, safe] of [
       [
         "https://s.example/api/_me/channel-claims/chc_secret/sign-in?org=acme",
@@ -23,6 +23,14 @@ describe("withoutUrlSecrets", () => {
       [
         "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=abcd+efgh",
         "https://s.example/api/acme/wordpress/callback?state=s&site_url=https%3A%2F%2Fwp.example&user_login=ed&password=%3Apassword",
+      ],
+      [
+        "https://s.example/api/acme/fs/uploads/upload/abc.def",
+        "https://s.example/api/acme/fs/uploads/upload/:token",
+      ],
+      [
+        "https://s.example/api/acme/fs/uploads/image/abc.def",
+        "https://s.example/api/acme/fs/uploads/image/:token",
       ],
       [
         "https://s.example/api/acme/tools/X?y=1",

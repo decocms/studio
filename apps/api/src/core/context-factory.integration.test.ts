@@ -1,6 +1,11 @@
 /* oxlint-disable no-explicit-any */
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { type Meter, trace } from "@opentelemetry/api";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { sql } from "kysely";
 import {
@@ -10,6 +15,7 @@ import {
 } from "../database/test-db-pg";
 import type { StudioDatabase } from "../database";
 import { mcpKeyMetadata } from "../mcp-clients/virtual-mcp/mint-endpoint";
+import { SqlThreadStorage } from "../storage/threads";
 import { createStudioContextFactory } from "./context-factory";
 import type { BetterAuthInstance } from "./studio-context";
 import type { QueryEngine } from "../monitoring/query-engine";
@@ -362,9 +368,32 @@ describe("createStudioContextFactory", () => {
       expect(studioCtx.organization?.name).toBe("Organization A");
     });
 
-    it("binds the context to the thread in the key's metadata, and to no thread from the request", async () => {
-      const factoryFor = (metadata: Record<string, unknown>) =>
-        createStudioContextFactory({
+    describe("a sandbox run's key", () => {
+      const organization = { id: "org_a", slug: "org-a", name: "A" };
+      const runKey = () =>
+        mcpKeyMetadata({ organization, target: "thread", threadId: "thrd_1" });
+      let threads: SqlThreadStorage;
+
+      beforeAll(async () => {
+        const now = new Date().toISOString();
+        await sql`
+          INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+          VALUES ('user_1', 'user_1@test.com', true, 'Run Owner', ${now}, ${now})
+        `.execute(database.db);
+        await sql`
+          INSERT INTO "organization" (id, name, slug, "createdAt")
+          VALUES ('org_a', 'A', 'org-a', ${now})
+        `.execute(database.db);
+        threads = new SqlThreadStorage(database.db);
+        await threads.create({
+          id: "thrd_1",
+          organization_id: "org_a",
+          created_by: "user_1",
+        });
+      });
+
+      const contextFor = async (metadata: Record<string, unknown>) => {
+        const factory = await createStudioContextFactory({
           db: database.db,
           auth: {
             api: {
@@ -389,34 +418,92 @@ describe("createStudioContextFactory", () => {
           },
           monitoringEngines: stubMonitoringEngines(),
         });
-      const organization = { id: "org_a", slug: "org-a", name: "A" };
-      const request = createMockRequest({
-        url: "https://studio.example.com/api/org-a/tools?threadId=thrd_other",
-        headers: {
-          Authorization: "Bearer api_key_run",
-          "x-thread-id": "thrd_other",
-        },
+        return factory(
+          createMockRequest({
+            url: "https://studio.example.com/api/org-a/tools?threadId=thrd_other",
+            headers: {
+              Authorization: "Bearer api_key_run",
+              "x-thread-id": "thrd_other",
+            },
+          }),
+        );
+      };
+
+      it("binds the context to the thread in the key's metadata, and to no thread from the request", async () => {
+        await threads.setRunFence("thrd_1", "fence_1");
+
+        expect((await contextFor(runKey())).auth.boundThreadId).toBe("thrd_1");
+
+        // A key whose creator wrote the thread into its metadata is not bound.
+        for (const metadata of [
+          { organization },
+          { organization, threadId: "thrd_1" },
+        ]) {
+          const unbound = await contextFor(metadata);
+          expect(unbound.auth.boundThreadId).toBeUndefined();
+        }
       });
 
-      const bound = await (
-        await factoryFor(
-          mcpKeyMetadata({
-            organization,
-            target: "thread",
-            threadId: "thrd_1",
-          }),
-        )
-      )(request);
-      expect(bound.auth.boundThreadId).toBe("thrd_1");
+      it("authenticates only while the thread has a run", async () => {
+        await threads.setRunFence("thrd_1", "fence_2");
+        const during = await contextFor(runKey());
+        expect(during.auth.user?.id).toBe("user_1");
+        expect(during.organization?.id).toBe("org_a");
 
-      // A key whose creator wrote the thread into its metadata is not bound.
-      for (const metadata of [
-        { organization },
-        { organization, threadId: "thrd_1" },
-      ]) {
-        const unbound = await (await factoryFor(metadata))(request);
-        expect(unbound.auth.boundThreadId).toBeUndefined();
-      }
+        await threads.completeRunIfNotCompleted("thrd_1", "org_a");
+        const after = await contextFor(runKey());
+        expect(after.auth.method).toBeUndefined();
+        expect(after.auth.user).toBeUndefined();
+        expect(after.auth.apiKey).toBeUndefined();
+        expect(after.organization).toBeUndefined();
+        // Only a run's key depends on the thread.
+        expect((await contextFor({ organization })).auth.user?.id).toBe(
+          "user_1",
+        );
+
+        // A harness kept between runs still holds its first run's key.
+        await threads.setRunFence("thrd_1", "fence_3");
+        expect((await contextFor(runKey())).auth.user?.id).toBe("user_1");
+      });
+
+      it("puts the time of each step on the auth span, also when the key is refused", async () => {
+        const exporter = new InMemorySpanExporter();
+        const tracer = new BasicTracerProvider({
+          spanProcessors: [new SimpleSpanProcessor(exporter)],
+        }).getTracer("test");
+        const auth = createMinimalMockAuth();
+        auth.api.verifyApiKey
+          .mockResolvedValueOnce({
+            valid: true,
+            key: { id: "key_run", referenceId: "user_1", metadata: runKey() },
+          })
+          .mockRejectedValueOnce(new Error("Invalid API key"));
+        const factory = await createStudioContextFactory({
+          db: database.db,
+          auth: auth as unknown as BetterAuthInstance,
+          encryption: { key: "test_key" },
+          observability: { tracer, meter: {} as unknown as Meter },
+          monitoringEngines: stubMonitoringEngines(),
+        });
+        await threads.setRunFence("thrd_1", "fence_4");
+
+        const accepted = await factory(createMockRequest());
+        expect(accepted.auth.user?.id).toBe("user_1");
+        const refused = await factory(createMockRequest());
+        expect(refused.auth.user).toBeUndefined();
+
+        const ms = expect.any(Number);
+        const spans = exporter.getFinishedSpans();
+        expect(spans[0]?.attributes).toMatchObject({
+          "studio.auth_verify_api_key_ms": ms,
+          "studio.auth_query_active_run_ms": ms,
+          "studio.auth_query_membership_ms": ms,
+        });
+        expect(spans[1]?.attributes).toMatchObject({
+          "studio.auth_verify_api_key_ms": ms,
+          "studio.auth_get_session_ms": ms,
+        });
+      });
     });
 
     it("should have undefined organization when API key has no org metadata", async () => {

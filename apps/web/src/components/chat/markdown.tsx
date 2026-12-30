@@ -18,6 +18,7 @@ import { groupImageRuns } from "./markdown-image-runs.ts";
 import { resolveOrgFileBrowsePath } from "./org-file-ref.ts";
 import { OrgFileOpenContext } from "./org-file-open-context.tsx";
 import { fsUrl } from "@/hooks/use-org-fs.ts";
+import { StoredImage } from "@/components/stored-image.tsx";
 import { useT } from "@/i18n/use-t.ts";
 import {
   MENTION_HREF_PREFIX,
@@ -151,7 +152,7 @@ function MarkdownImage(props: React.ImgHTMLAttributes<HTMLImageElement>) {
   const resolvedAlt = alt || t("chat.markdown.image");
   return (
     <ImageLightbox src={src} alt={resolvedAlt}>
-      <img
+      <StoredImage
         {...rest}
         src={src}
         alt={resolvedAlt}

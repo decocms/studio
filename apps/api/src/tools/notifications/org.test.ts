@@ -7,7 +7,9 @@ function ctxWithTask(
   task: { organizationId: string } | null,
 ): StudioContext {
   return {
+    auth: { user: { id: "user_1" } },
     organization: organizationId ? { id: organizationId } : undefined,
+    access: { getRole: () => "owner" },
     storage: {
       taskBoard: {
         getById: async (_id: string, lookupOrgId: string) =>

@@ -19,6 +19,7 @@ import {
 import { type Kysely, sql } from "kysely";
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import {
+  getDecopilotId,
   getWellKnownDecopilotVirtualMCP,
   isDecopilot,
   normalizeSandboxMap,
@@ -776,6 +777,24 @@ export class VirtualMCPStorage implements VirtualMCPStoragePort {
 
   async delete(id: string): Promise<void> {
     await this.db.transaction().execute(async (trx) => {
+      // Its cards stay, so their runs do too: both go back to the Super Agent.
+      await trx
+        .updateTable("threads")
+        .set({
+          virtual_mcp_id: sql<string>`${getDecopilotId("")} || organization_id`,
+        })
+        .where("virtual_mcp_id", "=", id)
+        .where("trigger_id", "is not", null)
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom("task_board_item_threads as link")
+              .select("link.thread_id")
+              .whereRef("link.thread_id", "=", "threads.id"),
+          ),
+        )
+        .execute();
+
       // Delete threads initiated with this agent.
       await trx
         .deleteFrom("threads")

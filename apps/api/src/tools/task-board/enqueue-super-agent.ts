@@ -1,3 +1,4 @@
+import type { VirtualMCPEntity } from "@decocms/shared/sdk/types";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
 import { LANES, outstandingReviewFeedback } from "@decocms/shared/task-board";
@@ -81,6 +82,8 @@ export type SuperAgentPromptOpts = {
   automation?: {
     name: string;
     agentId: string;
+    /** The card's project, when a built-in runs as it: `agentId` is its id. */
+    project?: VirtualMCPEntity | null;
     /** Absent for a manual fire, which no trigger started. */
     triggerId?: string;
     fence: { threadId: string; workflowID: string };
@@ -267,7 +270,9 @@ export async function enqueueSuperAgentForTask(
   const { system, message } = buildClaudeCodeTaskPrompt(promptTask, repo, {
     ...promptOpts,
     // Names the candidates so the run doesn't spend its first step asking what exists.
-    ...("choices" in choice ? { repoChoices: choice.choices } : {}),
+    ...("choices" in choice
+      ? { repoChoices: choice.choices }
+      : { moreRepos: choice.moreRepos }),
   });
   const dispatched = await enqueueAgentRunForTask(ctx, task, {
     title,

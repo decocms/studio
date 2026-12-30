@@ -69,6 +69,9 @@ export const LOCALSTORAGE_KEYS = {
   /** Which monorepo app the preview shows, and whether it splits beside the main one. */
   previewAppLayout: (virtualMcpId: string) =>
     `studio:preview:app-layout:${virtualMcpId}`,
+  /** Whether a project's branch had its CMS schema committed when last read. */
+  cmsSchemaCommitted: (virtualMcpId: string) =>
+    `studio:cms:schema-committed:${virtualMcpId}`,
   /** Whether CMS list fields open one item at a time or expand items in place. */
   arrayFieldLayout: () => `studio:cms:array-field-layout`,
   /** A Blocks v8 project's Localhost choice (the `deco serve` endpoint), per

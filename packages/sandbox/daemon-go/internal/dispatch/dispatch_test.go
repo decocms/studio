@@ -598,6 +598,75 @@ func TestRunFinishedWhileDetachedIsRetainedForTheSuccessor(t *testing.T) {
 	}
 }
 
+// The grace ran out before a client came back, so the dispatch that finally
+// arrives collects `sandbox_gone`, and Studio answers that by dispatching the
+// same run id again to continue the turn. Handing it the run it has just emptied
+// streamed nothing, on every retry, and failed the turn.
+func TestAFinishedRunIsCollectedOnlyOnce(t *testing.T) {
+	reg := NewRegistry()
+	entry, sink := attachedRun(reg, "run-1", func() {})
+	entry.detach(sink)
+	entry.emit(terminalFrame(sandboxGoneCode, "stopped"))
+	reg.release("run-1", entry)
+
+	dispatch := func(w http.ResponseWriter) {
+		req := httptest.NewRequest("POST", "/_sandbox/dispatch",
+			strings.NewReader(`{"runId": "run-1", "input": `+minimalHarnessInput+`}`))
+		req.Header.Set("Authorization", "Bearer tkn")
+		reg.HandleDispatch(w, req, Deps{DaemonToken: func() string { return "tkn" }})
+	}
+
+	dispatch(&failingWriter{}) // a replay cut short has collected nothing
+	collected := httptest.NewRecorder()
+	dispatch(collected)
+	if got := collected.Body.String(); !strings.Contains(got, sandboxGoneCode) {
+		t.Fatalf("the run must still be there to collect, got %q", got)
+	}
+
+	// No runner is configured, so a run that starts says so.
+	continued := httptest.NewRecorder()
+	dispatch(continued)
+	if got := continued.Body.String(); !strings.Contains(got, "unknown_harness") {
+		t.Fatalf("the continuation must start a harness, got %q", got)
+	}
+}
+
+// Stop reaches the daemon through the replica streaming the run, so a run left
+// without one never hears it, and the person's next message would put a second
+// harness in the checkout the first is still writing.
+func TestNextTurnEndsTheRunLeftWithoutAClient(t *testing.T) {
+	reg := NewRegistry()
+	claim := func(runId, threadId string, cancel func()) (*activeRun, func()) {
+		run, _, wait := reg.claimOrAttach(runId, func() (*activeRun, context.CancelFunc) {
+			return &activeRun{threadId: threadId, done: make(chan struct{})}, cancel
+		})
+		return run, wait
+	}
+	leave := func(runId, threadId string, cancel func()) *activeRun {
+		run, _ := claim(runId, threadId, cancel)
+		sink := newBodyWriter(httptest.NewRecorder())
+		run.attach(sink)
+		run.detach(sink)
+		return run
+	}
+	leave("other:1", "other", func() { t.Error("another chat's run must be left alone") })
+	var left *activeRun
+	left = leave("chat:1", "chat", func() {
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			reg.release("chat:1", left)
+		}()
+	})
+
+	_, wait := claim("chat:2", "chat", func() {})
+	wait()
+	select {
+	case <-left.done:
+	default:
+		t.Fatal("the next turn must not start before the earlier harness is gone")
+	}
+}
+
 // Detaching cannot mean "runs forever with nobody listening": if no replacement
 // client arrives, the run is abandoned and must be stopped, which is what keeps
 // a detached harness from outliving its consumer.

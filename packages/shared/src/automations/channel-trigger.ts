@@ -38,9 +38,9 @@ export const CHANNEL_TRIGGER = "channel_trigger";
  * Slack…) still answers what is said to its bot itself (the channels
  * repo's `ask.ts`) until it hands that over to Studio, so turning one on,
  * here or in an org's overrides, answers there twice; a founder's DM has
- * its own trigger (`ensureDmAutomation`). Jira comments are on, though its
- * ingestion marks no comment as addressed yet, so the `addressed` filter
- * takes none.
+ * its own trigger (`ensureDmAutomation`). Jira comments are on: the
+ * `addressed` filter takes one that mentions the connection's account
+ * (`jira/channel-mapper.ts`), never the account's own.
  */
 export const DEX_DEFAULT_EVENTS: Readonly<
   Record<string, Readonly<Record<string, boolean>>>
@@ -161,6 +161,43 @@ export function conversationOn(params: string | null): boolean {
     !!parsed &&
     typeof parsed === "object" &&
     (parsed as { conversation?: unknown }).conversation === true
+  );
+}
+
+/**
+ * Whether a trigger of the built-in Dex is one people add and remove: run as
+ * a conversation, in the conversations of one connection that it names. A
+ * label doesn't name them, since a rule can put it on any conversation; a
+ * whole connection is turned on in Dex's own trigger (`overrides`). It splits
+ * conversations into chats as Dex's own does (with another `segmentation`, a
+ * message both take would be answered twice), and has no `instruction_files`,
+ * which Dex's screen doesn't show. A direct chat's (`ensureDmAutomation`)
+ * continues a thread (`thread_id`).
+ */
+export function isAddedDexTrigger(trigger: {
+  type: string;
+  connection_id: string | null;
+  params: string | Record<string, unknown> | null;
+}): boolean {
+  if (trigger.type !== CHANNEL_TRIGGER || !trigger.connection_id) return false;
+  const params =
+    typeof trigger.params === "string"
+      ? parseParams(trigger.params)
+      : trigger.params;
+  const {
+    conversation,
+    conversation_ids,
+    thread_id,
+    segmentation,
+    instruction_files,
+  } = (params ?? {}) as Record<string, unknown>;
+  return (
+    conversation === true &&
+    Array.isArray(conversation_ids) &&
+    conversation_ids.length > 0 &&
+    thread_id === undefined &&
+    segmentation === undefined &&
+    instruction_files === undefined
   );
 }
 

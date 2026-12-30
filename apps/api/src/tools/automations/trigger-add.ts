@@ -23,15 +23,26 @@
  *   `params.conversation` is stored on when left out: the automation runs
  *   one thread per segment of a conversation
  *   (`automations/channel-message.ts`). Off, where the event allows it,
- *   each event starts one plain run. `addressed: "any"` is refused until
- *   the dispatcher can tell the bot's own messages by author kind. Jira's
+ *   each event starts one plain run. `addressed: "any"` is taken only on
+ *   an event that declares it (`addressedAny`, a Jira comment), where the
+ *   connection's own account is told apart by its id; on a chat message
+ *   it is refused. Jira's
  *   `issue_transitioned` runs on the issue once it settles in a status
  *   (`jira/trigger.ts`); a move answers one trigger, so two on a status
  *   (or two on any status) may not claim the same origin.
+ * - A built-in automation takes none, except Dex, which takes a channel
+ *   trigger that names its conversations (`isAddedDexTrigger`): how an org
+ *   has it answer in some conversations of a connection only.
  */
 
-import { CHANNEL_TRIGGER } from "@decocms/shared/automations/channel-trigger";
-import { builtinOwningStarter } from "../../automations/builtin";
+import {
+  CHANNEL_TRIGGER,
+  isAddedDexTrigger,
+} from "@decocms/shared/automations/channel-trigger";
+import {
+  builtinOwningStarter,
+  DEX_SYSTEM_KEY,
+} from "../../automations/builtin";
 import { computeNextRunAt } from "../../automations/fire";
 import { syncTriggerCreated } from "../../automations/dbos-sync";
 import { Cron } from "croner";
@@ -230,14 +241,14 @@ async function checkChannelTrigger(
       );
     }
     if (event.type === ISSUE_TRANSITIONED_EVENT) {
-      // The transition path reads the integration's connection only.
-      const integration = await ctx.storage.jiraIntegrations.getByConnection(
+      // The transition path reads the org's Jira connection only.
+      const site = await ctx.storage.jiraConnections.getByConnection(
         organizationId,
         input.connection_id,
       );
-      if (!integration) {
+      if (!site) {
         throw new Error(
-          `Channel connection ${input.connection_id} is not this organization's Jira integration: its status changes start nothing`,
+          `Channel connection ${input.connection_id} is not this organization's Jira site: its status changes start nothing`,
         );
       }
       const parsed = IssueTransitionParamsSchema.safeParse(written);
@@ -280,7 +291,11 @@ async function checkChannelTrigger(
       `${input.event_type} always runs as a conversation: leave conversation on`,
     );
   }
-  assertAddressed(parsed.data.addressed);
+  if (parsed.data.addressed === "any" && !event.addressedAny) {
+    throw new Error(
+      `${input.event_type} can't take every message (addressed any): use addressed or mention_or_reply`,
+    );
+  }
   return {
     connection_id: input.connection_id,
     event_type: input.event_type,
@@ -291,15 +306,6 @@ async function checkChannelTrigger(
   };
 }
 
-/** Refused until the dispatcher can tell the bot's own messages apart. */
-function assertAddressed(addressed: string): void {
-  if (addressed === "any") {
-    throw new Error(
-      "A channel trigger can't take every message yet (addressed any): use addressed or mention_or_reply",
-    );
-  }
-}
-
 export const AUTOMATION_TRIGGER_ADD = defineTool({
   name: "AUTOMATION_TRIGGER_ADD",
   description:
@@ -307,7 +313,7 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "or GitHub pull request trigger to an automation. For webhook triggers the response includes a " +
     "one-time URL + secret token. A board_column_transition trigger runs the " +
     "automation on each card that enters `column_key` (after it stays there " +
-    "a few seconds), with the card as the run's task. A " +
+    "a few seconds; never on an epic), with the card as the run's task. A " +
     "github_pull_request trigger runs it on a pull request event " +
     "(`event_type`: github.pull_request.opened, .reopened, .synchronize, " +
     ".ready_for_review, .closed or .merged) of the repository in " +
@@ -333,12 +339,16 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     "event's other " +
     "params (all optional): conversation_ids, label_value_ids, addressed " +
     '("addressed" default: a DM, mention or reply to the account; ' +
-    '"mention_or_reply"; "any" is not accepted yet), author {ids}, text {contains}, ' +
+    '"mention_or_reply"; "any", every event but the account\'s own, only ' +
+    "where CHANNELS_EVENT_LIST marks the event addressed_any: a Jira " +
+    "comment), author {ids}, text {contains}, " +
     "message_kinds, max_age_s (300), segmentation {native_threads, " +
     "follow_replies, idle_gap_s (2700, null never splits), scope " +
     '("conversation"|"author")}, debounce {quiet_ms (2500), max_wait_ms ' +
     '(10000)}, delivery ("queue"|"live_or_queue"), ' +
-    "per_conversation_per_minute (6).",
+    "per_conversation_per_minute (6). A built-in automation takes no " +
+    "trigger, except Dex: a channel_trigger with conversation_ids, to answer " +
+    "only in those conversations of a connection.",
   annotations: {
     title: "Add Trigger",
     readOnlyHint: false,
@@ -394,7 +404,10 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
     if (!automation) {
       throw new Error("Automation not found");
     }
-    if (automation.system_key) {
+    const dex =
+      automation.system_key === DEX_SYSTEM_KEY &&
+      input.type === CHANNEL_TRIGGER;
+    if (automation.system_key && !dex) {
       throw new Error("A built-in automation's starters can't be changed.");
     }
 
@@ -412,6 +425,11 @@ export const AUTOMATION_TRIGGER_ADD = defineTool({
         input,
         automation,
       );
+      if (dex && !isAddedDexTrigger({ type: input.type, ...row })) {
+        throw new Error(
+          "Pick the conversations where Dex answers (conversation_ids), or turn the whole connection on in Dex's settings (AUTOMATION_DEX_CHANNELS_SET); its starters run as a conversation, without a thread_id, segmentation or instruction_files.",
+        );
+      }
       const added = await ctx.storage.automations.addTrigger({
         automation_id: input.automation_id,
         type: CHANNEL_TRIGGER,

@@ -52,7 +52,8 @@ type BoardSearch = {
   due?: string;
   tags?: string;
   /**
-   * The project filter. Still keyed `repo` because that key is DECLARED — on
+   * The project filter, several projects separated by commas. Still keyed
+   * `repo` because that key is DECLARED — on
    * `tasksRoute.validateSearch` and on `unifiedChatSearchSchema`, which are
    * bare `z.object`s that strip anything they do not enumerate — and because
    * every `?repo=owner/name` link anyone has shared has to keep working. The
@@ -127,6 +128,7 @@ export function parseBoardSearch(
   const priority = str(search.priority);
   const due = str(search.due);
   const tags = str(search.tags);
+  const projects = str(search.repo);
   const groupBy =
     search.group === undefined
       ? defaults.groupBy
@@ -165,7 +167,7 @@ export function parseBoardSearch(
         : null,
       due: DUE_FILTERS.includes(due as DueFilter) ? (due as DueFilter) : null,
       tags: tags ? tags.split(",").filter(Boolean) : [],
-      project: str(search.repo),
+      projects: projects ? projects.split(",").filter(Boolean) : [],
       sprint:
         search.sprint === undefined
           ? defaults.sprint
@@ -198,7 +200,7 @@ export function boardSearchParams(
     priority: filters.priority ?? undefined,
     due: filters.due ?? undefined,
     tags: filters.tags.length > 0 ? filters.tags.join(",") : undefined,
-    repo: filters.project ?? undefined,
+    repo: filters.projects.length > 0 ? filters.projects.join(",") : undefined,
     sprint:
       filters.sprint === defaults.sprint
         ? undefined

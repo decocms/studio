@@ -21,6 +21,7 @@ const connection = (
   created_at: "2026-12-22T00:00:00.000Z",
   updated_at: "2026-12-22T00:00:00.000Z",
   last_event_at: null,
+  webhook_verified_at: null,
   virtual: false,
   ...extra,
 });
@@ -191,5 +192,22 @@ describe("dexChannelsView", () => {
     expect(view.warnings).toHaveLength(2);
     expect(view.warnings.join(" ")).toContain("whatsapp");
     expect(view.warnings.join(" ")).toContain("Ops");
+  });
+
+  it("warns of a starter added on a worker channel, not on one Studio answers", () => {
+    const view = dexChannelsView(
+      {},
+      [
+        connection("chan_groups", "whatsapp", { name: "Groups" }),
+        connection("chan_room", "chat"),
+      ],
+      [
+        { connection_id: "chan_groups" },
+        { connection_id: "chan_room" },
+        { connection_id: "chan_gone" },
+      ],
+    );
+    expect(view.warnings).toHaveLength(1);
+    expect(view.warnings[0]).toContain("Groups");
   });
 });

@@ -81,6 +81,10 @@ export const API_KEY_UPDATE = defineTool({
       metadata: {
         ...callerKeyMetadata(input.metadata, targetKey.metadata),
         organization: ctx.organization, // Preserve org context
+        // What binds a run's key to its run is set when the key is minted (see
+        // `mcpKeyMetadata`): always the stored value, also when there is none.
+        threadGrant: metadata?.threadGrant,
+        runMetadata: metadata?.runMetadata,
       },
     });
 

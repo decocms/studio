@@ -93,6 +93,7 @@ export default function ChannelsView() {
         connection: next.connection,
         conversation: next.conversation,
         view: next.view,
+        sign_in: undefined,
       }),
     });
 
@@ -109,11 +110,11 @@ export default function ChannelsView() {
   };
 
   const crumbs = [];
-  if (connectionId) {
+  if (current) {
     crumbs.push({
       key: "channels-connection",
-      label: current ? channelConnectionLabel(current) : connectionId,
-      onSelect: () => go({ connection: connectionId }),
+      label: channelConnectionLabel(current),
+      onSelect: () => go({ connection: current.id }),
     });
   }
   if (sharing) {

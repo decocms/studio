@@ -80,18 +80,23 @@ var cancelAllWait = 10 * time.Second
 // client moved, the work did not. So a lost client detaches instead, and the
 // re-dispatch that DBOS recovery sends reattaches to the SAME harness.
 //
-// The window only has to cover a replica coming back (pod termination grace
-// plus reschedule). Past it the run is genuinely abandoned and is cancelled, so
-// nothing outlives its consumer indefinitely. Variable only so the test can
-// shorten it.
-var detachGrace = 3 * time.Minute
+// The window has to cover the slowest replacement. That is seconds when another
+// replica can take the run, but after a release that changes
+// DBOS_WORKFLOW_VERSION none may until the run is moved to the new version,
+// which takes five to six minutes. Past it the run is genuinely abandoned and is
+// cancelled, so nothing outlives its consumer indefinitely. Not longer than ten:
+// Studio fails a turn silent for that long, and a sandbox nobody streams from is
+// only sure to have that much of its idle TTL left. Variable only so the test
+// can shorten it.
+var detachGrace = 10 * time.Minute
 
 // How long a run that FINISHED while detached is kept so the reattaching
 // dispatch can still collect its frames and terminal. Without it a run that
 // completed in the gap looks to the successor like a run that never existed,
-// and the turn is re-executed from the top. Variable only so the test can
+// and the turn is re-executed from the top. The same window as `detachGrace`: a
+// run may finish right after its client left. Variable only so the test can
 // shorten it.
-var finishedRetention = 2 * time.Minute
+var finishedRetention = 10 * time.Minute
 
 // Ceiling on frames buffered for a detached run. Tool results can be large and
 // this memory sits in the pod, so overflow gives up and cancels rather than
@@ -170,6 +175,8 @@ type activeRun struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	harness string
+	// threadId is the chat this run is a turn of (leftBehindLocked).
+	threadId string
 	// sessionKey, when set, runs the turn on the thread's kept runner (session.go).
 	sessionKey string
 	// live carries messages into the running turn (live_messages.go); nil when
@@ -325,7 +332,7 @@ type Registry struct {
 	activeRuns map[string]*activeRun
 	// finishedRuns holds runs that completed with nobody attached, so the
 	// dispatch that arrives just after can still collect the result instead of
-	// re-running the turn. Cleared by a timer, never by size.
+	// re-running the turn. Cleared once collected or by a timer, never by size.
 	finishedRuns map[string]*activeRun
 	tombstones   map[string]time.Time
 	sessions     sessionPool
@@ -364,8 +371,10 @@ func (reg *Registry) tombstonedLocked(runId string) bool {
 //   - a run whose client is gone → REATTACH to it; the harness keeps running and
 //     the buffered frames replay to the new connection
 //   - a run finished while detached → reattach to the corpse, which replays its
-//     frames and terminal and ends
+//     frames and terminal and ends; once (forgetCollected)
 //   - a run with a live client   → takeover, as before
+//   - an earlier turn of the same thread, left without a client → takeover too
+//     (leftBehindLocked)
 //
 // The takeover case is the one that must stay: two live dispatches for one
 // runId means a real double-dispatch, and letting both harnesses write the same
@@ -432,6 +441,9 @@ func (reg *Registry) claimOrAttach(
 	}
 	created, cancel := newCancel()
 	created.cancel = cancel
+	if prev == nil {
+		prev = reg.leftBehindLocked(created.threadId)
+	}
 	reg.activeRuns[runId] = created
 	reg.mu.Unlock()
 
@@ -450,6 +462,38 @@ func (reg *Registry) claimOrAttach(
 			slog.Error("dispatch takeover timed out; previous run may still be writing",
 				"run_id", runId, "waited_s", int(takeoverTimeout.Seconds()))
 		}
+	}
+}
+
+// leftBehindLocked returns a run of `threadId` that has no client, or nil. A
+// thread runs one turn at a time, so a dispatch for another one means that run
+// was stopped while no replica was streaming it: the DELETE comes from the
+// replica that streams, and was never sent. Left alone it would share the
+// checkout with the new turn until `detachGrace`. The caller holds `reg.mu`.
+func (reg *Registry) leftBehindLocked(threadId string) *activeRun {
+	for _, run := range reg.activeRuns {
+		if threadId != "" && run.threadId == threadId && run.isDetached() {
+			return run
+		}
+	}
+	return nil
+}
+
+// forgetCollected drops a finished run once a client has all of its frames. The
+// next dispatch of the same run id is then a new attempt, which is how Studio
+// continues a turn whose run ended in `sandbox_gone`; adopting the emptied run
+// would stream zero frames and no terminal. A replay cut short keeps its frames.
+//
+// Not decided in claimOrAttach: a replay holds the run's lock while it writes to
+// its client, and waiting for it under `reg.mu` would stall every other run.
+func (reg *Registry) forgetCollected(runId string, entry *activeRun) {
+	if entry.hasPending() {
+		return
+	}
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.finishedRuns[runId] == entry {
+		delete(reg.finishedRuns, runId)
 	}
 }
 
@@ -744,8 +788,10 @@ func (reg *Registry) HandleDispatch(w http.ResponseWriter, r *http.Request, deps
 		// decision now: a takeover, a DELETE, daemon shutdown, or nobody
 		// reattaching within `detachGrace`.
 		ctx, cancel := context.WithCancel(context.Background())
-		run := &activeRun{ctx: ctx, done: make(chan struct{}), harness: harnessId, sessionKey: sessionKey}
-		if runInfoOf(input).LiveMessages {
+		info := runInfoOf(input)
+		run := &activeRun{ctx: ctx, done: make(chan struct{}), harness: harnessId,
+			threadId: info.ThreadId, sessionKey: sessionKey}
+		if info.LiveMessages {
 			run.live = newLiveMessages()
 		}
 		return run, cancel
@@ -765,6 +811,7 @@ func (reg *Registry) HandleDispatch(w http.ResponseWriter, r *http.Request, deps
 	// away before it can follow the live ones. False means the replay was the
 	// whole run — it had already finished — so there is nothing to wait for.
 	if !entry.attach(sink) {
+		reg.forgetCollected(runId, entry)
 		return
 	}
 	if fresh {
@@ -946,8 +993,9 @@ func (reg *Registry) runHarness(
 		}
 		// Nobody asked. The ctx died because this daemon is going away
 		// (SIGTERM → `CancelAll`, i.e. the pod was evicted or scaled in) or
-		// because no client reattached within `detachGrace`. A dropped
-		// connection no longer reaches here at all — that is the reattach path.
+		// because no client reattached within `detachGrace`, or before the
+		// thread's next turn. A dropped connection no longer reaches here at
+		// all — that is the reattach path.
 		// Reporting `cancelled` here is how a pod eviction settled a live thread
 		// as `Error: cancelled: run cancelled` — a verdict Studio never retries,
 		// on a turn that was mid-edit. `sandbox_gone` says the pod could not

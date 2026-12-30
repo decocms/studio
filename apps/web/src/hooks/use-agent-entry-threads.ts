@@ -55,6 +55,8 @@ export function useAgentEntryThreads(
           orderBy: [{ field: ["updated_at"], direction: "desc" }],
           where: {
             hidden: false,
+            // Runs of automations are no entry, and would fill the page.
+            has_trigger: false,
             created_by: "me",
             virtual_mcp_id: virtualMcpId,
           },

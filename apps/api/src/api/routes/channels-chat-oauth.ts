@@ -1,31 +1,32 @@
 /**
- * GET /api/_channels/native/chat/oauth/callback?code&state — where deco.chat
- * sends the person who opened a `chat` channel's `connect_reader` link. The
- * state names the connection and must be the one that link kept, still
- * fresh, and the request must carry the Studio session (the cookie, sent on
- * this top-level redirect) of the user who asked for the link; the code
- * then becomes the channel's reader tokens (`finishReaderConnect`). Answers
- * a small page either way: nothing in it names the connection, the org or
- * the person.
+ * GET /api/_channels/native/chat/oauth/callback?state&code|error — where
+ * deco.chat sends the person who opened a `chat` channel's `sign_in` link.
+ * The state names the connection and the link, which must be still fresh, and
+ * the request must carry the Studio session (the cookie, sent on this
+ * top-level redirect) of the user who asked for it. It ends on the channel's
+ * page in Studio, which goes on from there: a room to pick, or, with
+ * `sign_in` in its address, why there is none. Any other request gets a small
+ * page that names neither the connection nor the org.
  *
  * Instance-level (underscore namespace, before the `/api/:org` catch-all):
  * the organization comes from the connection.
  */
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
+import { channelUrl } from "@/tools/channels";
 import {
   CHAT_SOURCE,
-  connectionOfState,
-  finishReaderConnect,
+  finishSignIn,
+  signInStateOf,
 } from "@/tools/channels/native/chat";
 
 type Env = { Variables: { studioContext: StudioContext } };
 
-const page = (title: string, body: string, status: 200 | 400) =>
+const NOT_YOURS = () =>
   new Response(
-    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><body style="font:15px system-ui;max-width:420px;margin:15vh auto;padding:0 20px;text-align:center"><h1 style="font-size:20px">${title}</h1><p>${body}</p></body>`,
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Not signed in</title><body style="font:15px system-ui;max-width:420px;margin:15vh auto;padding:0 20px;text-align:center"><h1 style="font-size:20px">Not signed in to deco.chat</h1><p>This link expired, was already used, or was opened without the Studio session of the person who asked for it. Go back to the channel in Studio and sign in to deco.chat again.</p></body>`,
     {
-      status,
+      status: 400,
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
@@ -34,45 +35,41 @@ const page = (title: string, body: string, status: 200 | 400) =>
     },
   );
 
-const FAILED = () =>
-  page(
-    "deco.chat not connected",
-    "The link expired, was already used, or was opened without the Studio sign-in of the person who asked for it. Ask Studio for a new one with the channel's connect_reader action.",
-    400,
-  );
-
-export function createChatReaderCallbackRoutes() {
+export function createChatSignInCallbackRoutes() {
   const app = new Hono<Env>();
   app.get("/callback", async (c) => {
     const ctx = c.get("studioContext");
-    const state = c.req.query("state") ?? "";
-    const connectionId = state.length <= 512 ? connectionOfState(state) : null;
-    if (!connectionId) return FAILED();
-    const connection =
-      await ctx.storage.channelWebhooks.connection(connectionId);
-    if (!connection || connection.source !== CHAT_SOURCE) return FAILED();
-    const connected = await finishReaderConnect(
+    const state = signInStateOf(c.req.query("state") ?? "");
+    // A browser session only (no key or bearer): the link is for the person
+    // who asked.
+    const userId =
+      ctx.auth.method === "session" ? ctx.auth.user?.id : undefined;
+    if (!state || !userId) return NOT_YOURS();
+    const connection = await ctx.storage.channelWebhooks.connection(
+      state.connectionId,
+    );
+    if (connection?.source !== CHAT_SOURCE) return NOT_YOURS();
+    const outcome = await finishSignIn(
       ctx,
       {
         organizationId: connection.organizationId,
         connectionId: connection.id,
       },
       {
-        state,
-        code: c.req.query("code") ?? null,
-        // A browser session only (no key or bearer): the link is for the
-        // person who asked.
-        userId:
-          ctx.auth.method === "session" ? (ctx.auth.user?.id ?? null) : null,
+        ...state,
+        code: c.req.query("code"),
+        error: c.req.query("error"),
+        userId,
       },
     );
-    return connected
-      ? page(
-          "deco.chat connected",
-          "Studio now reads this channel's rooms as you see them. You can close this tab.",
-          200,
-        )
-      : FAILED();
+    if (outcome === null) return NOT_YOURS();
+    c.header("cache-control", "no-store");
+    return c.redirect(
+      channelUrl(ctx, connection.organization.slug, {
+        connection: connection.id,
+        ...(outcome === "done" ? {} : { sign_in: outcome }),
+      }) ?? "/",
+    );
   });
   return app;
 }
