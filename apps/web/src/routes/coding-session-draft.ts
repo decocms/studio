@@ -130,6 +130,19 @@ export function codingSessionWiring(
   };
 }
 
+/** This session's own sandbox serves (`running`, not stopped). */
+export function codingSessionServing(
+  session: CodingSession | null,
+  input: CodingSessionDraftInput,
+): boolean {
+  return (
+    !!session &&
+    lifecycleIsSessions(input) &&
+    input.devServerRunning &&
+    !input.userStopped
+  );
+}
+
 /** The person stopped this session's own sandbox: clear its draft's preview. */
 export function codingSessionStopped(
   session: CodingSession | null,
