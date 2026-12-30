@@ -22,6 +22,9 @@ async function pointerDrag(page: Page, source: Locator, target: Locator) {
   await page.mouse.down();
   await page.mouse.move(from.x + from.width / 2, from.y + 30, { steps: 5 });
   await page.mouse.move(to.x + to.width / 2, to.y + 40, { steps: 15 });
+  // The card lands in the lane the board last drew it over, so a release
+  // before that drawing leaves it in the lane the pointer came through.
+  await expect(target).toHaveAttribute("data-drop-target", "true");
   await page.mouse.up();
 }
 
