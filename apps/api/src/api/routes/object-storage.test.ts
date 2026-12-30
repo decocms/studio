@@ -4,11 +4,14 @@ import type { StudioContext } from "@/core/studio-context";
 import type { BoundObjectStorage } from "@/object-storage/bound-object-storage";
 import { createObjectStorageRoutes } from "./object-storage";
 
-function createApp(objectStorage: BoundObjectStorage | null) {
+function createApp(
+  objectStorage: BoundObjectStorage | null,
+  auth: object = { user: { id: "user-1" } },
+) {
   const app = new Hono<{ Variables: { studioContext: StudioContext } }>();
   app.use("*", async (c, next) => {
     c.set("studioContext", {
-      auth: { user: { id: "user-1" } },
+      auth,
       organization: { id: "org-1", slug: "acme" },
       objectStorage,
     } as unknown as StudioContext);
@@ -123,6 +126,54 @@ describe("createObjectStorageRoutes", () => {
     expect(await presignedPut.json()).toEqual({
       url: "https://storage.example.com/put/pages/home.html?ttl=120&ct=text/html; charset=utf-8",
       expiresIn: 120,
+    });
+  });
+
+  it.each([
+    { user: { id: "user-1" } },
+    { apiKey: { id: "key-1", userId: "user-1" } },
+  ])("opens a personal folder only for its member: %j", async (auth) => {
+    const written: string[] = [];
+    const storage = {
+      put: async (key: string) => {
+        written.push(key);
+        return { key };
+      },
+      getBytes: async () => new Uint8Array(),
+      head: async () => ({ contentType: "text/plain", size: 0 }),
+      presignedGetUrl: async () => "https://storage.example.com/get",
+      presignedPutUrl: async () => "https://storage.example.com/put",
+    } as unknown as BoundObjectStorage;
+    const app = createApp(storage, auth);
+
+    for (const [key, status] of [
+      ["_fs/home/users/user-1/notes.md", 200],
+      ["_fs/home/notes.md", 200],
+      ["_fs/home/users/user-2/notes.md", 403],
+      // Any spelling the storage reads as that folder.
+      ["_fs/home/users%252Fuser-2/notes.md", 403],
+    ] as const) {
+      for (const [method, path] of [
+        ["GET", key],
+        ["HEAD", key],
+        ["PUT", key],
+        ["POST", `presigned-get/${key}`],
+        ["POST", `presigned-put/${key}`],
+      ] as const) {
+        const res = await app.request(`/object-storage/${path}`, { method });
+        expect(res.status).toBe(status);
+      }
+    }
+    expect(written).toEqual([
+      "_fs/home/users/user-1/notes.md",
+      "_fs/home/notes.md",
+    ]);
+
+    const refused = await app.request(
+      "/object-storage/_fs/home/users/user-2/notes.md",
+    );
+    expect(await refused.json()).toEqual({
+      error: "This folder belongs to another member",
     });
   });
 
