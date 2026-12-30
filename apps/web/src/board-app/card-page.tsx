@@ -2,7 +2,7 @@
  * The web's card page and its form for a new card.
  *
  * A card opens once its own read is in: the board's list comes without
- * descriptions, and the page saves the form it was opened with.
+ * descriptions.
  */
 import { type ComponentProps, useState } from "react";
 import { useTaskBoardEvents } from "@/hooks/use-task-board-events";
@@ -16,11 +16,7 @@ import { taskSharePath } from "@/layouts/task-board/task-route";
 import { KEYS } from "@/lib/query-keys";
 import { useStudioTools } from "@/lib/studio-tools";
 import { useProjectContext } from "@/sdk";
-import {
-  keepPreviousData,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { openLink } from "./host";
 import { Notice } from "./notice";
 import { boardSession, isRecentCard, wholeCard, withBody } from "./studio";
@@ -73,7 +69,8 @@ export function TaskBoardItemDetail(props: ComponentProps<typeof WebCardPage>) {
 
   const whole = useQuery({
     queryKey: KEYS.taskBoardItem(locator, id, updatedAt),
-    placeholderData: keepPreviousData,
+    // While an open card is read again, the last copy read, saved or pushed.
+    placeholderData: (opened) => opened && wholeCard(id),
     // The addresses of a card's images expire while it is open. A card read
     // or saved lately is answered here, without a call.
     refetchInterval: 60_000,
@@ -101,7 +98,7 @@ export function TaskBoardItemDetail(props: ComponentProps<typeof WebCardPage>) {
     },
   });
   // An open card outlives a failed read. One that isn't open yet doesn't open
-  // with an earlier copy, which its next change would save.
+  // with an earlier copy: a text edited there would undo what came after it.
   const [shown, setShown] = useState(whole.data);
   if (whole.data && whole.data !== shown) setShown(whole.data);
   const card = whole.data ?? shown;

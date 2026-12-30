@@ -1,5 +1,6 @@
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
 import { expect, test } from "../fixtures/test";
+import { checkOpenCard } from "../pages/open-card";
 
 // Black-box wire-contract shapes (owned by this test, per e2e isolation rules).
 interface TaskBoardItem {
@@ -90,5 +91,24 @@ test.describe("task board live updates", () => {
     await expect(
       page.locator('button:has-text("Agent created card")'),
     ).toBeVisible({ timeout: 90_000 });
+  });
+
+  test("an open card shows what others change and saves only the person's changes", async ({
+    authedPage,
+  }) => {
+    test.setTimeout(180_000);
+    const { page, orgSlug } = authedPage;
+    const call = <T>(name: string, args: unknown) =>
+      callSelfMcpTool<T>(page.context().request, orgSlug, name, args);
+    const { item } = await call<{ item: TaskBoardItem }>(
+      "TASK_BOARD_ITEM_CREATE",
+      { title: "Open card", description: "As it was" },
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/${orgSlug}/tasks`);
+    await page
+      .locator('button:has-text("Open card")')
+      .click({ timeout: 60_000 });
+    await checkOpenCard(page, page, item.id, call);
   });
 });

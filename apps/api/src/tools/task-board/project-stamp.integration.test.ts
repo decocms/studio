@@ -274,7 +274,7 @@ describe("project stamp on task board cards", () => {
       ),
     ).rejects.toThrow("Project not found: vir_foreign");
 
-    // The dialog resends the unchanged project with every autosave.
+    // The project it already has can be sent again.
     const renamed = await TASK_BOARD_ITEM_UPDATE.handler(
       {
         id: item.id,
