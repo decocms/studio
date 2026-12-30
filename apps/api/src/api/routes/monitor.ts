@@ -59,7 +59,17 @@ import {
   querySiteEvents,
   SiteEventsInputError,
 } from "./monitor-site-events";
-import { ownedAnalyticsSiteId } from "@/analytics/access";
+import { analyticsAccess, ownedAnalyticsSiteId } from "@/analytics/access";
+import {
+  readAnalyticsRegistration,
+  readExternalAnalyticsConfig,
+  typedHost,
+} from "@/analytics/registration";
+import { readPageSpeed } from "@/monitoring/pagespeed";
+import {
+  PAGESPEED_STRATEGIES,
+  type PageSpeedResult,
+} from "@decocms/shared/pagespeed";
 import { isCustomerLakeConfigured } from "@/customer-lake/client";
 import {
   AUDIENCE_REPORTS,
@@ -917,6 +927,28 @@ async function requireOwnedSite(
 }
 
 /**
+ * The site's production host: the domain its Deco Analytics registration or
+ * the control-plane names, else the busiest one on deco's CDN. Null when none
+ * is known.
+ */
+async function productionHost(
+  slug: string,
+  externalId: string | null,
+): Promise<string | null> {
+  if (externalId) {
+    const config = await readExternalAnalyticsConfig(externalId);
+    return typedHost(config?.domains?.[0]);
+  }
+  const registration = await readAnalyticsRegistration(slug);
+  const host = "host" in registration ? registration.host : null;
+  if (host) return typedHost(host);
+  if (!isAnalyticsConfigured()) return null;
+  const { since, until } = windowDates(90);
+  const [busiest] = await siteHostnames(slug, since, until);
+  return typedHost(busiest);
+}
+
+/**
  * Org-scoped monitor routes mounted at `/api/:org/monitor`. Direct-ClickHouse
  * reads, tenancy via `org_sites`, no control-plane and no Supabase. `cdn`,
  * `audience`, `hosts` and `onedollar` serve v7 sites; `site` serves Blocks v8
@@ -1178,6 +1210,59 @@ export const createMonitorRoutes = () => {
         err,
       );
       return c.json({ error: "Failed to query monitor warehouse" }, 502);
+    }
+  });
+
+  // GET /api/:org/monitor/:site/pagespeed?strategy=mobile|desktop[&fresh=1] —
+  // the home's PageSpeed Insights score. Not behind `requireOwnedSite`: a site
+  // deco doesn't host is the org's through its project, not `org_sites`.
+  app.get("/:site/pagespeed", async (c) => {
+    const ctx = c.get("studioContext");
+    if (!isAuthenticated(ctx)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    const org = requireOrganization(ctx);
+    const slug = c.req.param("site").toLowerCase();
+    const access = await analyticsAccess(ctx, org.id, slug);
+    if (access?.kind === "error") {
+      return c.json({ error: "Failed to look up the site" }, 502);
+    }
+    if (!access) {
+      return c.json({ error: "Site not found in organization" }, 404);
+    }
+    if (!(await orgHasFeature(ctx, org.id, "monitoring"))) {
+      return c.json(
+        {
+          error: "This organization's plan does not include monitoring",
+          code: "feature_not_in_plan",
+        },
+        403,
+      );
+    }
+    const asked = c.req.query("strategy");
+    const strategy = PAGESPEED_STRATEGIES.find((s) => s === asked);
+    if (!strategy) {
+      return c.json({ error: "strategy must be mobile or desktop" }, 400);
+    }
+    const answer = (result: PageSpeedResult) => c.json(result);
+    const apiKey = getSettings().pageSpeedApiKey;
+    // The tab asks only when the public config says there is a key.
+    if (!apiKey) return c.json({ error: "PageSpeed is not configured" }, 503);
+    try {
+      const host = await productionHost(
+        slug,
+        access.kind === "external" ? access.siteId : null,
+      );
+      if (!host) return answer({ status: "failed", reason: "no_domain" });
+      return answer(
+        await readPageSpeed(host, strategy, {
+          apiKey,
+          fresh: c.req.query("fresh") === "1",
+        }),
+      );
+    } catch (err) {
+      console.error(`[monitor] pagespeed failed for site="${slug}":`, err);
+      return c.json({ error: "Failed to read the page speed" }, 502);
     }
   });
 

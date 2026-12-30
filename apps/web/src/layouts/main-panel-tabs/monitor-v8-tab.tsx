@@ -635,10 +635,12 @@ function SectionProblem({
 function SiteSectionView({
   base,
   range,
+  afterTiles,
   onSeeUpstreams,
 }: {
   base: string;
   range: SiteRange;
+  afterTiles?: React.ReactNode;
   onSeeUpstreams: () => void;
 }) {
   const t = useT();
@@ -649,10 +651,23 @@ function SiteSectionView({
 
   if (summary.error) {
     return (
-      <SectionProblem error={summary.error} onRetry={() => summary.refetch()} />
+      <>
+        <SectionProblem
+          error={summary.error}
+          onRetry={() => summary.refetch()}
+        />
+        {afterTiles}
+      </>
     );
   }
-  if (summary.data?.available === false) return <Unconfigured />;
+  if (summary.data?.available === false) {
+    return (
+      <>
+        <Unconfigured />
+        {afterTiles}
+      </>
+    );
+  }
   if (summary.isLoading || !summary.data) {
     return (
       <div className="flex flex-col gap-4">
@@ -661,22 +676,27 @@ function SiteSectionView({
             <Skeleton key={i} className="h-24 w-full rounded-xl" />
           ))}
         </div>
+        {afterTiles}
         <Skeleton className="h-72 w-full rounded-xl" />
       </div>
     );
   }
   if (summary.data.reason || !summary.data.data) {
     return (
-      <RequestsEmpty
-        reason={summary.data.reason ?? "no_requests"}
-        onSeeUpstreams={onSeeUpstreams}
-      />
+      <>
+        <RequestsEmpty
+          reason={summary.data.reason ?? "no_requests"}
+          onSeeUpstreams={onSeeUpstreams}
+        />
+        {afterTiles}
+      </>
     );
   }
   const window = timeline.data?.window;
   return (
     <div className="flex flex-col gap-4">
       <Tiles summary={summary.data.data} />
+      {afterTiles}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         {timeline.data?.data && window ? (
           <TimelineCharts
@@ -850,9 +870,12 @@ export function SiteTelemetryMonitor({
   base,
   site,
   embedded = false,
+  afterTiles,
 }: {
   base: string;
   site: string;
+  /** Drawn under the site's headline numbers, or under what stands in for them. */
+  afterTiles?: React.ReactNode;
   /** Inside the Monitor: its frame, the period in the top bar, the sections as its view switch. */
   embedded?: boolean;
 }) {
@@ -864,6 +887,7 @@ export function SiteTelemetryMonitor({
       <SiteSectionView
         base={base}
         range={range}
+        afterTiles={afterTiles}
         onSeeUpstreams={() => setSection("upstreams")}
       />
     ) : section === "upstreams" ? (

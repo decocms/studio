@@ -1020,6 +1020,8 @@ export const KEYS = {
   // so each panel caches independently and refetches on range change.
   cdnData: (base: string, view: string, range: string) =>
     ["monitor", base, "cdn-data", view, range] as const,
+  pageSpeed: (base: string, strategy: string) =>
+    ["monitor", base, "pagespeed", strategy] as const,
   // Which of the org's candidate site slugs it owns (`org_sites`), from
   // /api/:org/monitor/sites — the Monitor lists only those as site projects.
   monitorOwnedSites: (org: string, slugs: string) =>

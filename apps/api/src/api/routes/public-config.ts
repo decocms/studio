@@ -55,6 +55,7 @@ export function publicConfig(): PublicConfig {
     monitorEnabled:
       !!getSettings().clickhouseAnalyticsUrl &&
       !!getSettings().clickhouseAnalyticsPassword,
+    pageSpeedEnabled: !!getSettings().pageSpeedApiKey,
     monitorGa: getSettings().monitorGa,
     mcpAppUrlOrigins: getSettings().mcpAppUrlOrigins,
     // Orders views: the order monitor runs only with the ingest worker's URL

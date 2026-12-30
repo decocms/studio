@@ -98,6 +98,8 @@ export interface PublicConfig {
    * sees the tab, no internal flag.
    */
   monitorEnabled?: boolean;
+  /** Whether PageSpeed scores can be measured (the deployment has a key). */
+  pageSpeedEnabled?: boolean;
   auth: AuthConfig;
   posthog: { key: string; host: string } | null;
   googleMapsApiKey: string | null;

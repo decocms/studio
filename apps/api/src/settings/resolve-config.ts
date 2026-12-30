@@ -489,6 +489,7 @@ export function resolveConfig(
     timestralUrl: envVars.TIMESTRAL_URL,
     timestralToken: envVars.TIMESTRAL_TOKEN,
     oneDollarStatsApiKey: envVars.ONEDOLLAR_BACKEND_API_KEY,
+    pageSpeedApiKey: envVars.PAGESPEED_API_KEY,
     // New name first, legacy Reports envs as fallback — one
     // setting, so prod migrates secrets whenever convenient without a
     // coordinated deploy. Drop the fallback once the CD envs are renamed.

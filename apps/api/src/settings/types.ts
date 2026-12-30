@@ -381,6 +381,9 @@ export interface Settings {
   /** OneDollarStats backend key, the legacy platform's tracker: the Audience tab
    *  and A/B results of sites not on Deco Analytics. Unset = Deco Analytics only. */
   oneDollarStatsApiKey: string | undefined;
+  /** Google API key with the PageSpeed Insights API enabled, for the scores in
+   *  the Monitor's Performance tab. Unset = the tab shows no scores. */
+  pageSpeedApiKey: string | undefined;
   /** Reports service internal API (the service historically named "Commerce
    *  Discovery" — REPORTS_INTERNAL_API_URL, with the legacy
    *  COMMERCE_DISCOVERY_INTERNAL_API_URL env still honored as fallback). */
