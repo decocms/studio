@@ -133,7 +133,7 @@ test.describe("task run drawer", () => {
         orgId,
         userId: user.userId,
         suffix: "solo",
-        title: "Super Agent · drawer run",
+        title: "Dex · drawer run",
         createdAt: new Date(),
         assistantText: "Rounded once at the end instead of per line item.",
       });
@@ -189,7 +189,7 @@ test.describe("task run drawer", () => {
         orgId,
         userId: user.userId,
         suffix: "older",
-        title: "Super Agent · first pass",
+        title: "Dex · first pass",
         createdAt: new Date(now - 3_600_000),
         assistantText: "First pass finished, opened a PR.",
       });
@@ -248,7 +248,7 @@ test.describe("task run drawer", () => {
         orgId,
         userId: user.userId,
         suffix: "isolated",
-        title: "Super Agent · isolated run",
+        title: "Dex · isolated run",
         createdAt: new Date(),
         assistantText: "SENTINEL_LINKED_RUN_MESSAGE",
       });

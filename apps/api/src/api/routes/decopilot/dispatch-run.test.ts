@@ -408,11 +408,11 @@ describe("stream onError takeover guard", () => {
 });
 
 describe("resolveAgentInstructions", () => {
-  const agentOwn = { instructions: "You are the org's Super Agent." };
+  const agentOwn = { instructions: "You are the org's Dex." };
 
   test("uses the agent's own instructions when the dispatcher overrides nothing", () => {
     expect(resolveAgentInstructions({}, agentOwn)).toBe(
-      "You are the org's Super Agent.",
+      "You are the org's Dex.",
     );
   });
 
@@ -427,7 +427,7 @@ describe("resolveAgentInstructions", () => {
   test("appends to the agent's own instructions without displacing them", () => {
     expect(
       resolveAgentInstructions({ appendInstructions: "Use pnpm." }, agentOwn),
-    ).toBe("You are the org's Super Agent.\n\nUse pnpm.");
+    ).toBe("You are the org's Dex.\n\nUse pnpm.");
   });
 
   test("appends after an override too, keeping both", () => {

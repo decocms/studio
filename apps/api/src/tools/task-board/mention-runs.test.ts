@@ -3,7 +3,7 @@ import { SUPER_AGENT_ASSIGNEE_ID } from "@decocms/shared/task-board";
 import type { TaskBoardItem } from "@/storage/types";
 import { routeComment, runCommentParent } from "./mention-runs";
 
-const MENTION = `[@Super Agent](mention:${SUPER_AGENT_ASSIGNEE_ID}) take a look`;
+const MENTION = `[@Dex](mention:${SUPER_AGENT_ASSIGNEE_ID}) take a look`;
 
 type Run = Pick<
   TaskBoardItem["threads"][number],
@@ -36,7 +36,7 @@ const comment = (
 });
 
 describe("routeComment", () => {
-  it("leaves a comment that is not for the Super Agent alone", () => {
+  it("leaves a comment that is not for Dex alone", () => {
     expect(routeComment(card(), [], { body: "looks good" })).toBeNull();
   });
 

@@ -90,6 +90,6 @@ export async function reactToSuperAgentDelegation(
 ): Promise<void> {
   if (item.assigneeId !== SUPER_AGENT_ASSIGNEE_ID) return;
   await fireImplementer(ctx, item).catch((err) => {
-    console.error("[task-board] Super Agent enqueue failed", err);
+    console.error("[task-board] Dex enqueue failed", err);
   });
 }

@@ -14,7 +14,7 @@ import {
 const ME: CommentAuthor = { id: "u1", name: "valls" };
 const AGENT: CommentAuthor = {
   id: "super-agent",
-  name: "Super Agent",
+  name: "Dex",
   isAgent: true,
 };
 

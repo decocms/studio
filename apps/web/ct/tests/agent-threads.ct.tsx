@@ -8,7 +8,7 @@ test("a run's thread shows the run's state", async ({ mount }) => {
   await expect(component.getByText("Running", { exact: true })).toBeVisible();
 });
 
-test("the Super Agent is the first pick under @", async ({ mount, page }) => {
+test("Dex is the first pick under @", async ({ mount, page }) => {
   const component = await mount(<AgentThreadsHarness running={false} />);
   const composer = component.getByRole("textbox", {
     name: "Leave a comment...",
@@ -16,10 +16,10 @@ test("the Super Agent is the first pick under @", async ({ mount, page }) => {
 
   await composer.pressSequentially("@");
   const menu = page.getByTestId("mention-menu");
-  await expect(menu.getByRole("option").first()).toHaveText("Super Agent");
+  await expect(menu.getByRole("option").first()).toHaveText("Dex");
 });
 
-test("mentioning the Super Agent with no run in progress starts one", async ({
+test("mentioning Dex with no run in progress starts one", async ({
   mount,
   page,
 }) => {
@@ -30,14 +30,14 @@ test("mentioning the Super Agent with no run in progress starts one", async ({
   await expect(component.getByTestId("agent-route-note")).toHaveCount(0);
 
   await composer.pressSequentially("@");
-  await page.getByTestId("mention-menu").getByText("Super Agent").click();
+  await page.getByTestId("mention-menu").getByText("Dex").click();
 
   await expect(component.getByTestId("agent-route-note")).toHaveText(
-    "Starts a new Super Agent run.",
+    "Starts a new Dex run.",
   );
 });
 
-test("mentioning the Super Agent while a run works the card goes to that run", async ({
+test("mentioning Dex while a run works the card goes to that run", async ({
   mount,
   page,
 }) => {
@@ -47,7 +47,7 @@ test("mentioning the Super Agent while a run works the card goes to that run", a
   });
 
   await composer.pressSequentially("@");
-  await page.getByTestId("mention-menu").getByText("Super Agent").click();
+  await page.getByTestId("mention-menu").getByText("Dex").click();
 
   await expect(component.getByTestId("agent-route-note")).toContainText(
     "after its current step",
@@ -70,7 +70,7 @@ test("replying to a finished run picks it up again, unless another run is workin
     .first()
     .click();
   const reply = busy.getByRole("textbox", {
-    name: "Message the Super Agent...",
+    name: "Message Dex...",
   });
   await expect(reply).toBeFocused();
   await reply.fill("also check the listing");

@@ -253,13 +253,13 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "When a pull request in Ready for Deployment can't be merged because it conflicts with its base branch, hand it back to the Super Agent to resolve the conflict (check out the branch, merge the base, push). Unset, it follows `auto_merge`; set it explicitly to run one without the other.",
+      "When a pull request in Ready for Deployment can't be merged because it conflicts with its base branch, hand it back to Dex to resolve the conflict (check out the branch, merge the base, push). Unset, it follows `auto_merge`; set it explicitly to run one without the other.",
     ),
   cheap_reviewer_model: z
     .boolean()
     .optional()
     .describe(
-      "Run the Reviewer on a cheaper model than the Super Agent that wrote the code. On by default — turning it off trades cost for some review depth.",
+      "Run the Reviewer on a cheaper model than Dex, which wrote the code. On by default — turning it off trades cost for some review depth.",
     ),
   coding_agent_org_mcps: z
     .boolean()
@@ -301,7 +301,7 @@ export const OrgFlagsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "When a Deco Score import creates a task board item without an assignee, delegate it to the Super Agent automatically instead of leaving it unassigned.",
+      "When a Deco Score import creates a task board item without an assignee, delegate it to Dex automatically instead of leaving it unassigned.",
     ),
   hosting_enabled: z
     .boolean()

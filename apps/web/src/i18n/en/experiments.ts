@@ -44,7 +44,7 @@ export const experiments = {
     "No code has been written for this experiment yet.",
   "experiments.implementation.delegate": "Write the code",
   "experiments.implementation.writing":
-    "The Super Agent is writing the code. It opens a pull request when it's done.",
+    "Dex is writing the code. It opens a pull request when it's done.",
   "experiments.implementation.deploying":
     "Pull request #{number} is open — waiting for its preview deploy to compare before and after.",
   "experiments.implementation.ready":
@@ -56,7 +56,7 @@ export const experiments = {
   "experiments.preview.openPage": "Open page",
   "experiments.confirm.title": 'Create "{key}" and start implementing?',
   "experiments.confirm.withImplement":
-    "The Super Agent starts writing the code on the site now and opens a PR — no further review before that PR. The experiment is created either way, even if implementation can't start (a site with no linked repository, for instance).",
+    "Dex starts writing the code on the site now and opens a PR — no further review before that PR. The experiment is created either way, even if implementation can't start (a site with no linked repository, for instance).",
   "experiments.confirm.withoutImplement":
     "No variant has a description to implement from, so this only creates the draft — nothing on the frontend changes yet.",
   "experiments.confirm.proceed": "Yes, create",
@@ -64,7 +64,7 @@ export const experiments = {
   "experiments.action.delete": "Delete",
   "experiments.action.implement": "Open a PR with the code",
   "experiments.implementConfirm":
-    'Delegate implementing "{key}" to the Super Agent? It will find the affected component, wire it up, and open a PR — no further review before that PR.',
+    'Delegate implementing "{key}" to Dex? It will find the affected component, wire it up, and open a PR — no further review before that PR.',
   "experiments.action.viewData": "View data",
   "experiments.deleteConfirm":
     'Delete experiment "{key}"? This cannot be undone.',
@@ -87,7 +87,7 @@ export const experiments = {
   "experiments.compare.mobile": "Mobile",
   "experiments.compare.handle": "Drag to compare",
   "experiments.deleteTitle": "Delete this experiment?",
-  "experiments.implementTitle": "Implement with Super Agent?",
+  "experiments.implementTitle": "Implement with Dex?",
   "experiments.implementProceed": "Delegate",
   "experiments.action.rename": "Rename",
   "experiments.split.addVariant": "Add variant",

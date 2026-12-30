@@ -13,9 +13,9 @@ function fieldDescription(schema: z.ZodType, field: string) {
   return json.properties?.[field]?.description;
 }
 
-describe("starting a Super Agent run is discoverable from the tool schemas", () => {
+describe("starting a Dex run is discoverable from the tool schemas", () => {
   for (const tool of [TASK_BOARD_ITEM_CREATE, TASK_BOARD_ITEM_UPDATE]) {
-    it(`${tool.name} names the Super Agent's assignee id`, () => {
+    it(`${tool.name} names Dex's assignee id`, () => {
       expect(tool.description).toContain(`"${SUPER_AGENT_ASSIGNEE_ID}"`);
       expect(fieldDescription(tool.inputSchema, "assigneeId")).toContain(
         `"${SUPER_AGENT_ASSIGNEE_ID}"`,
@@ -23,9 +23,9 @@ describe("starting a Super Agent run is discoverable from the tool schemas", () 
     });
   }
 
-  it("TASK_BOARD_ITEM_RERUN says it only re-runs the Super Agent's cards", () => {
+  it("TASK_BOARD_ITEM_RERUN says it only re-runs Dex's cards", () => {
     expect(TASK_BOARD_ITEM_RERUN.description).toContain(
-      "already assigned to the Super Agent",
+      "already assigned to Dex",
     );
     expect(TASK_BOARD_ITEM_RERUN.description).toContain(
       `"${SUPER_AGENT_ASSIGNEE_ID}"`,

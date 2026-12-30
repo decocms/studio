@@ -71,7 +71,7 @@ describe("projectWorkspacePathHasChild", () => {
 });
 
 describe("translateLegacyAgentPath", () => {
-  it("uses the mounted org's Super Agent for an identity-less view", () => {
+  it("uses the mounted org's Dex for an identity-less view", () => {
     expect(
       translateLegacyAgentPath({
         pathname: `/${ORG}/agents/settings`,
@@ -353,7 +353,7 @@ describe("translateLegacyThreadRoute", () => {
     }
   });
 
-  it("uses the Super Agent for a named view that predates agent identity", () => {
+  it("uses Dex for a named view that predates agent identity", () => {
     expect(translateThread({ main: "settings" })).toEqual({
       route: {
         to: "/$org/projects/$agentId/settings",

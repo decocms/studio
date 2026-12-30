@@ -699,7 +699,7 @@ function MonitoringDashboardContent({
   });
   const virtualMcpOptions = allVirtualMcps.map((vm) => {
     const icon = vm.icon;
-    const name = vm.title ?? "Super Agent";
+    const name = vm.title ?? "Dex";
     return {
       value: vm.id ?? "",
       label: name,

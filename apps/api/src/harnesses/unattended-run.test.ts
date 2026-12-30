@@ -43,7 +43,7 @@ describe("isUnattendedRun", () => {
   test("a board run's thread is unattended", () => {
     const thread = {
       ...chat,
-      title: "Super Agent: Fix the header",
+      title: "Dex: Fix the header",
       metadata: { [TASK_RUN_INSTRUCTIONS_KEY]: "Work the card." },
     };
     expect(isUnattendedRun({ ...base, thread })).toBe(true);

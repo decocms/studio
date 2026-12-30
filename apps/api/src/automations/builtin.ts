@@ -146,7 +146,7 @@ const BUILTINS = [
   },
   {
     key: MENTIONS_SYSTEM_KEY,
-    name: "Super Agent mentions",
+    name: "Dex mentions",
     triggerType: "card_mention",
     columnKey: null,
     fromKind: null,

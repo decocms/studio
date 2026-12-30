@@ -99,7 +99,7 @@ describe("listItemsPendingReview (real Postgres)", () => {
     await closeTestPgDatabase(database);
   });
 
-  it("returns Super Agent cards In Review, across orgs, each carrying its own org", async () => {
+  it("returns Dex cards In Review, across orgs, each carrying its own org", async () => {
     const a = await card({ org: ORG_A, title: "in review A" });
     const b = await card({ org: ORG_B, title: "in review B" });
 
@@ -132,7 +132,7 @@ describe("listItemsPendingReview (real Postgres)", () => {
   // Approvals belong to the card, not to whoever holds it — an unassigned card
   // is precisely the one the merge retry exists for. `reconcileItem` is what
   // stops a reviewer being dispatched at either of these.
-  it("keeps a card that is not the Super Agent's", async () => {
+  it("keeps a card that is not Dex's", async () => {
     const mine = await card({ org: ORG_A, title: "mine", assignee: USER });
     const nobodys = await card({
       org: ORG_A,

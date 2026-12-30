@@ -40,7 +40,7 @@ describe("listItemsFinishedWithoutPr (real Postgres)", () => {
   const run = async (taskId: string, status: ThreadStatus, at: string) => {
     const thread = await threads.create({
       organization_id: ORG,
-      title: "Super Agent: run",
+      title: "Dex: run",
       status,
       message_storage_version: 2,
       created_by: USER,

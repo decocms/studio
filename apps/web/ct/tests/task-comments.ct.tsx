@@ -8,7 +8,7 @@ test("renders a thread as one card with its replies", async ({ mount }) => {
   const component = await mount(<TaskCommentsHarness />);
 
   await expect(component.getByText("valls")).toBeVisible();
-  await expect(component.getByText("Super Agent").first()).toBeVisible();
+  await expect(component.getByText("Dex").first()).toBeVisible();
   await expect(
     component.getByRole("textbox", { name: "Leave a reply..." }),
   ).toHaveCount(0);

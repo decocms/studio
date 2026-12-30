@@ -485,7 +485,7 @@ describe("markdownToAdf structural guarantees", () => {
       for (const child of node.content ?? []) walk(child, node.type);
     };
 
-    const document = markdownToAdf(kitchenSink, { header: "Super Agent:" });
+    const document = markdownToAdf(kitchenSink, { header: "Dex:" });
     expect(document.content.length).toBeGreaterThan(0);
     walk(document as unknown as AdfNode, "root");
   });

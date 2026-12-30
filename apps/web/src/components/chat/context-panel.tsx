@@ -352,7 +352,7 @@ export function ChatContextPanel({
 
   const modelLabel = formatModelId(reportedModel?.id ?? selectedModel?.modelId);
 
-  const agentTitle = selectedVirtualMcp?.title ?? "Super Agent";
+  const agentTitle = selectedVirtualMcp?.title ?? "Dex";
 
   // Below Ultra neither the model's NAME nor a dollar figure is this org's
   // to see (§6 of the pricing model): the tier is the vocabulary, and money

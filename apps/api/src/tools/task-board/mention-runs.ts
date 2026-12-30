@@ -228,7 +228,7 @@ async function mentionsTrigger(
     item.organizationId,
     MENTIONS_SYSTEM_KEY,
   );
-  if (!seeded) throw new Error("This organization has no Super Agent mentions");
+  if (!seeded) throw new Error("This organization has no Dex mentions");
   return seeded;
 }
 

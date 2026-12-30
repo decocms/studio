@@ -17,8 +17,7 @@ export const taskBoard = {
   "taskBoard.agentThread.hideReplies": "Esconder respostas",
   "taskBoard.agentThread.replySteer": "Responder ao run",
   "taskBoard.agentThread.replyRevive": "Continuar este run",
-  "taskBoard.agentThread.replyToRunPlaceholder":
-    "Mensagem para o Super Agent...",
+  "taskBoard.agentThread.replyToRunPlaceholder": "Mensagem para o Dex...",
   "taskBoard.agentThread.statusRunning": "Rodando",
   "taskBoard.agentThread.statusWaiting": "Esperando você",
   "taskBoard.agentThread.statusFailed": "Falhou",
@@ -28,9 +27,8 @@ export const taskBoard = {
   "taskBoard.agentThread.stopping": "Parando…",
   "taskBoard.agentThread.stopFailed": "Não deu para parar o run",
   "taskBoard.agentThread.openRun": "Abrir o run",
-  "taskBoard.agentThread.routeStart": "Inicia um novo run do Super Agent.",
-  "taskBoard.agentThread.routeSteer":
-    "O Super Agent lê isto depois do passo atual.",
+  "taskBoard.agentThread.routeStart": "Inicia um novo run do Dex.",
+  "taskBoard.agentThread.routeSteer": "O Dex lê isto depois do passo atual.",
   "taskBoard.agentThread.routeRevive": "Retoma este run de onde parou.",
   "taskBoard.agentThread.routeBusy":
     "Outro run já está trabalhando neste card.",
@@ -63,9 +61,8 @@ export const taskBoard = {
   "taskBoard.config.statusQa": "QA",
   "taskBoard.config.statusCustomerApproval": "Aprovação do Cliente",
   "taskBoard.config.statusReadyForDeployment": "Pronto para Deploy",
-  "taskBoard.taskBoard.assignedToSuperAgent": "Atribuído ao Super Agent",
-  "taskBoard.taskBoard.assignedToSuperAgentBy":
-    "Atribuído ao Super Agent por {name}",
+  "taskBoard.taskBoard.assignedToSuperAgent": "Atribuído ao Dex",
+  "taskBoard.taskBoard.assignedToSuperAgentBy": "Atribuído ao Dex por {name}",
   "taskBoard.taskBoard.agentFailed": "A execução do agente nesta tarefa falhou",
   "taskBoard.taskBoard.agentRunning": "Um agente está trabalhando nesta tarefa",
   "taskBoard.taskBoard.checksApproved": "aprovado",
@@ -234,7 +231,7 @@ export const taskBoard = {
   "taskBoard.taskDialog.activityReviewApprovedWithNotes":
     "{reviewer} aprovou o pull request: {notes}",
   "taskBoard.taskDialog.activityReviewChangesRequested":
-    "{reviewer} pediu alterações e devolveu a tarefa ao Super Agent",
+    "{reviewer} pediu alterações e devolveu a tarefa ao Dex",
   "taskBoard.taskDialog.activityReviewChangesRequestedWithNotes":
     "{reviewer} pediu alterações: {notes}",
   "taskBoard.taskDialog.activityReviewVerdictRequested":
@@ -341,13 +338,13 @@ export const taskBoard = {
   "taskBoard.taskDialog.runReviewerError": "Não foi possível acionar o revisor",
   "taskBoard.taskDialog.costEstimatePrefix": "~{amount}",
   "taskBoard.taskDialog.costTooltipSingular":
-    "Custo estimado de IA desta tarefa, somando sua única execução — o Super Agent mais cada rodada de revisão e reexecução. Calculado a partir da tabela de preços do provedor; não é um valor cobrado e sua fatura real pode diferir.",
+    "Custo estimado de IA desta tarefa, somando sua única execução — o Dex mais cada rodada de revisão e reexecução. Calculado a partir da tabela de preços do provedor; não é um valor cobrado e sua fatura real pode diferir.",
   "taskBoard.taskDialog.costTooltipPlural":
-    "Custo estimado de IA desta tarefa, somando as {runs} execuções — o Super Agent mais cada rodada de revisão e reexecução. Calculado a partir da tabela de preços do provedor; não é um valor cobrado e sua fatura real pode diferir.",
+    "Custo estimado de IA desta tarefa, somando as {runs} execuções — o Dex mais cada rodada de revisão e reexecução. Calculado a partir da tabela de preços do provedor; não é um valor cobrado e sua fatura real pode diferir.",
   "taskBoard.taskDialog.costTooltipSubscriptionSingular":
-    "Custo estimado de IA desta tarefa, somando sua única execução — o Super Agent mais cada rodada de revisão e reexecução. Esta execução usou seu plano Claude conectado, então você não foi cobrado por isso: ela consome os limites de uso do plano. O valor é quanto os mesmos tokens custariam na API medida.",
+    "Custo estimado de IA desta tarefa, somando sua única execução — o Dex mais cada rodada de revisão e reexecução. Esta execução usou seu plano Claude conectado, então você não foi cobrado por isso: ela consome os limites de uso do plano. O valor é quanto os mesmos tokens custariam na API medida.",
   "taskBoard.taskDialog.costTooltipSubscriptionPlural":
-    "Custo estimado de IA desta tarefa, somando as {runs} execuções — o Super Agent mais cada rodada de revisão e reexecução. Estas execuções usaram seu plano Claude conectado, então você não foi cobrado por isso: elas consomem os limites de uso do plano. O valor é quanto os mesmos tokens custariam na API medida.",
+    "Custo estimado de IA desta tarefa, somando as {runs} execuções — o Dex mais cada rodada de revisão e reexecução. Estas execuções usaram seu plano Claude conectado, então você não foi cobrado por isso: elas consomem os limites de uso do plano. O valor é quanto os mesmos tokens custariam na API medida.",
   "taskBoard.taskDialog.propertiesLabel": "Propriedades",
   "taskBoard.taskDialog.labelsLabel": "Tags",
   "taskBoard.taskDialog.projectLabel": "Projeto",
@@ -374,8 +371,8 @@ export const taskBoard = {
   "taskBoard.taskDialog.reviewerLabel": "Revisor",
   "taskBoard.taskDialog.qaAgentLabel": "Agente QA",
   "taskBoard.taskDialog.codeReviewerLabel": "Revisor de Código",
-  "taskBoard.taskDialog.superAgentDefaultName": "Super Agent",
-  "taskBoard.taskDialog.superAgentLabel": "Super Agent",
+  "taskBoard.taskDialog.superAgentDefaultName": "Dex",
+  "taskBoard.taskDialog.superAgentLabel": "Dex",
   "taskBoard.taskDialog.taskTitlePlaceholder": "Título da tarefa...",
   "taskBoard.taskDialog.threadStatusCompleted": "Concluído",
   "taskBoard.taskDialog.threadStatusEndedAfterDelivery":
@@ -417,7 +414,7 @@ export const taskBoard = {
   "taskBoard.viewControls.removeFilter": "Remover filtro {field}",
   "taskBoard.taskFilters.assigneeLabel": "Responsável",
   "taskBoard.taskFilters.assigneeMember": "Membro",
-  "taskBoard.taskFilters.assigneeSuperAgent": "Super Agent",
+  "taskBoard.taskFilters.assigneeSuperAgent": "Dex",
   "taskBoard.taskFilters.assigneeUnassigned": "Sem atribuição",
   "taskBoard.taskFilters.dueDateFilterDueThisWeek": "Vence esta semana",
   "taskBoard.taskFilters.dueDateFilterDueToday": "Vence hoje",
@@ -437,12 +434,12 @@ export const taskBoard = {
   "taskBoard.taskFilters.tagsSelectedCount": "{count} tags",
   "taskBoard.rerun.title": "Executar esta tarefa de novo?",
   "taskBoard.rerun.description":
-    "O Super Agent vai iniciar uma nova execução nesta tarefa.",
+    "O Dex vai iniciar uma nova execução nesta tarefa.",
   "taskBoard.rerun.descriptionTakeover":
-    "O Super Agent vai iniciar uma nova execução nesta tarefa. Ainda há uma execução aberta nela — essa será interrompida.",
+    "O Dex vai iniciar uma nova execução nesta tarefa. Ainda há uma execução aberta nela — essa será interrompida.",
   "taskBoard.rerun.titleMany": "Executar {count} tarefas de novo?",
   "taskBoard.rerun.descriptionMany":
-    "O Super Agent vai iniciar uma nova execução em cada uma das {count} tarefas selecionadas. Qualquer execução ainda aberta nelas será interrompida.",
+    "O Dex vai iniciar uma nova execução em cada uma das {count} tarefas selecionadas. Qualquer execução ainda aberta nelas será interrompida.",
   "taskBoard.rerun.cancel": "Cancelar",
   "taskBoard.rerun.confirm": "Executar de novo",
   "taskBoard.config.typeBug": "Bug",
@@ -548,7 +545,7 @@ export const taskBoard = {
   "taskBoard.app.unavailable":
     "Não foi possível abrir. Talvez você não tenha acesso no Studio.",
   "taskBoard.app.repositoryNeeded":
-    "O Super Agent trabalha em um repositório conectado. Conecte um no Studio.",
+    "O Dex trabalha em um repositório conectado. Conecte um no Studio.",
   "taskBoard.app.stopInStudio":
     "Pare esta execução pelo chat dela, aberto agora no Studio.",
 } satisfies Record<keyof typeof taskBoardEn, string>;

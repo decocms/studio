@@ -143,7 +143,7 @@ describe("resolveTaskSwitchSearch — no memory (agent default applies)", () => 
     ).toEqual({ tabId: undefined, search: { virtualmcpid: "repo-2" } });
   });
 
-  test("param-less Super Agent → repo agent counts as a switch", () => {
+  test("param-less Dex → repo agent counts as a switch", () => {
     // prev has no virtualmcpid (Super Agent); target repo-1 differs → no carry.
     expect(
       resolve({ prev: { tabId: "overview" }, virtualMcpId: "repo-1" }),

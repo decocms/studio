@@ -15,7 +15,7 @@ export const taskBoard = {
   "taskBoard.agentThread.hideReplies": "Hide replies",
   "taskBoard.agentThread.replySteer": "Reply to the run",
   "taskBoard.agentThread.replyRevive": "Continue this run",
-  "taskBoard.agentThread.replyToRunPlaceholder": "Message the Super Agent...",
+  "taskBoard.agentThread.replyToRunPlaceholder": "Message Dex...",
   "taskBoard.agentThread.statusRunning": "Running",
   "taskBoard.agentThread.statusWaiting": "Waiting for you",
   "taskBoard.agentThread.statusFailed": "Failed",
@@ -25,9 +25,8 @@ export const taskBoard = {
   "taskBoard.agentThread.stopping": "Stopping…",
   "taskBoard.agentThread.stopFailed": "Couldn't stop the run",
   "taskBoard.agentThread.openRun": "Open the run",
-  "taskBoard.agentThread.routeStart": "Starts a new Super Agent run.",
-  "taskBoard.agentThread.routeSteer":
-    "The Super Agent reads this after its current step.",
+  "taskBoard.agentThread.routeStart": "Starts a new Dex run.",
+  "taskBoard.agentThread.routeSteer": "Dex reads this after its current step.",
   "taskBoard.agentThread.routeRevive": "Picks this run up where it stopped.",
   "taskBoard.agentThread.routeBusy":
     "Another run is already working on this card.",
@@ -59,9 +58,8 @@ export const taskBoard = {
   "taskBoard.config.statusQa": "QA",
   "taskBoard.config.statusCustomerApproval": "Customer Approval",
   "taskBoard.config.statusReadyForDeployment": "Ready for Deployment",
-  "taskBoard.taskBoard.assignedToSuperAgent": "Assigned to Super Agent",
-  "taskBoard.taskBoard.assignedToSuperAgentBy":
-    "Assigned to Super Agent by {name}",
+  "taskBoard.taskBoard.assignedToSuperAgent": "Assigned to Dex",
+  "taskBoard.taskBoard.assignedToSuperAgentBy": "Assigned to Dex by {name}",
   "taskBoard.taskBoard.agentFailed": "This task's agent run failed",
   "taskBoard.taskBoard.agentRunning": "An agent is working on this task",
   "taskBoard.taskBoard.checksApproved": "approved",
@@ -227,7 +225,7 @@ export const taskBoard = {
   "taskBoard.taskDialog.activityReviewApprovedWithNotes":
     "{reviewer} approved the pull request: {notes}",
   "taskBoard.taskDialog.activityReviewChangesRequested":
-    "{reviewer} requested changes and handed the task back to the Super Agent",
+    "{reviewer} requested changes and handed the task back to Dex",
   "taskBoard.taskDialog.activityReviewChangesRequestedWithNotes":
     "{reviewer} requested changes: {notes}",
   "taskBoard.taskDialog.activityReviewVerdictRequested":
@@ -329,13 +327,13 @@ export const taskBoard = {
   "taskBoard.taskDialog.runReviewerError": "Couldn't start the reviewer",
   "taskBoard.taskDialog.costEstimatePrefix": "~{amount}",
   "taskBoard.taskDialog.costTooltipSingular":
-    "Estimated AI cost of this task, across its only run — the Super Agent plus every reviewer and re-run round. Calculated from the model provider's list prices; it is not a billed amount and your actual invoice may differ.",
+    "Estimated AI cost of this task, across its only run — Dex plus every reviewer and re-run round. Calculated from the model provider's list prices; it is not a billed amount and your actual invoice may differ.",
   "taskBoard.taskDialog.costTooltipPlural":
-    "Estimated AI cost of this task, across all {runs} of its runs — the Super Agent plus every reviewer and re-run round. Calculated from the model provider's list prices; it is not a billed amount and your actual invoice may differ.",
+    "Estimated AI cost of this task, across all {runs} of its runs — Dex plus every reviewer and re-run round. Calculated from the model provider's list prices; it is not a billed amount and your actual invoice may differ.",
   "taskBoard.taskDialog.costTooltipSubscriptionSingular":
-    "Estimated AI cost of this task, across its only run — the Super Agent plus every reviewer and re-run round. This run used your linked Claude plan, so you were not charged this: it counts against your plan's usage limits. The figure is what the same tokens would list for on the metered API.",
+    "Estimated AI cost of this task, across its only run — Dex plus every reviewer and re-run round. This run used your linked Claude plan, so you were not charged this: it counts against your plan's usage limits. The figure is what the same tokens would list for on the metered API.",
   "taskBoard.taskDialog.costTooltipSubscriptionPlural":
-    "Estimated AI cost of this task, across all {runs} of its runs — the Super Agent plus every reviewer and re-run round. These runs used your linked Claude plan, so you were not charged this: it counts against your plan's usage limits. The figure is what the same tokens would list for on the metered API.",
+    "Estimated AI cost of this task, across all {runs} of its runs — Dex plus every reviewer and re-run round. These runs used your linked Claude plan, so you were not charged this: it counts against your plan's usage limits. The figure is what the same tokens would list for on the metered API.",
   "taskBoard.taskDialog.propertiesLabel": "Properties",
   "taskBoard.taskDialog.labelsLabel": "Labels",
   "taskBoard.taskDialog.projectLabel": "Project",
@@ -363,8 +361,8 @@ export const taskBoard = {
   // The two-reviewer era's names, still on older cards' timelines.
   "taskBoard.taskDialog.qaAgentLabel": "QA Agent",
   "taskBoard.taskDialog.codeReviewerLabel": "Code Reviewer",
-  "taskBoard.taskDialog.superAgentDefaultName": "Super Agent",
-  "taskBoard.taskDialog.superAgentLabel": "Super Agent",
+  "taskBoard.taskDialog.superAgentDefaultName": "Dex",
+  "taskBoard.taskDialog.superAgentLabel": "Dex",
   "taskBoard.taskDialog.taskTitlePlaceholder": "Task title...",
   "taskBoard.taskDialog.threadStatusCompleted": "Completed",
   "taskBoard.taskDialog.threadStatusEndedAfterDelivery":
@@ -406,7 +404,7 @@ export const taskBoard = {
   "taskBoard.viewControls.removeFilter": "Remove {field} filter",
   "taskBoard.taskFilters.assigneeLabel": "Assignee",
   "taskBoard.taskFilters.assigneeMember": "Member",
-  "taskBoard.taskFilters.assigneeSuperAgent": "Super Agent",
+  "taskBoard.taskFilters.assigneeSuperAgent": "Dex",
   "taskBoard.taskFilters.assigneeUnassigned": "Unassigned",
   "taskBoard.taskFilters.dueDateFilterDueThisWeek": "Due this week",
   "taskBoard.taskFilters.dueDateFilterDueToday": "Due today",
@@ -425,13 +423,12 @@ export const taskBoard = {
   "taskBoard.taskFilters.tagsLabel": "Tags",
   "taskBoard.taskFilters.tagsSelectedCount": "{count} tags",
   "taskBoard.rerun.title": "Re-run this task?",
-  "taskBoard.rerun.description":
-    "The Super Agent will start a fresh run on this task.",
+  "taskBoard.rerun.description": "Dex will start a fresh run on this task.",
   "taskBoard.rerun.descriptionTakeover":
-    "The Super Agent will start a fresh run on this task. A run is still open on it — that one will be stopped.",
+    "Dex will start a fresh run on this task. A run is still open on it — that one will be stopped.",
   "taskBoard.rerun.titleMany": "Re-run {count} tasks?",
   "taskBoard.rerun.descriptionMany":
-    "The Super Agent will start a fresh run on each of the {count} selected tasks. Any run still open on them will be stopped.",
+    "Dex will start a fresh run on each of the {count} selected tasks. Any run still open on them will be stopped.",
   "taskBoard.rerun.cancel": "Cancel",
   "taskBoard.rerun.confirm": "Re-run",
   "taskBoard.config.typeBug": "Bug",
@@ -540,7 +537,7 @@ export const taskBoard = {
   "taskBoard.app.unavailable":
     "This could not be opened. You may not have access to it in Studio.",
   "taskBoard.app.repositoryNeeded":
-    "The Super Agent works on a connected repository. Connect one in Studio.",
+    "Dex works on a connected repository. Connect one in Studio.",
   "taskBoard.app.stopInStudio":
     "Stop this run from its chat, now open in Studio.",
 } as const;

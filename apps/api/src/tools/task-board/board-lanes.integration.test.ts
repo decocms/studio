@@ -105,7 +105,7 @@ describe("board lanes (real Postgres)", () => {
   const thread = async (boardRun: boolean) =>
     new SqlThreadStorage(database.db).create({
       organization_id: ORG,
-      title: boardRun ? "Super Agent: a card" : "a chat",
+      title: boardRun ? "Dex: a card" : "a chat",
       status: "in_progress",
       message_storage_version: 2,
       created_by: USER,

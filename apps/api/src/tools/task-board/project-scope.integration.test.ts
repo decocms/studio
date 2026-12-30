@@ -208,7 +208,7 @@ describe("a caller limited to some projects, on the card tools", () => {
     TASK_BOARD_ITEM_RERUN: {
       call: ({ id }, ctx) => TASK_BOARD_ITEM_RERUN.handler({ id }, ctx),
       missing: notFound,
-      found: refusal("Only a task assigned to the Super Agent"),
+      found: refusal("Only a task assigned to Dex"),
     },
     TASK_BOARD_RUN_REVIEWER: {
       call: ({ id }, ctx) => TASK_BOARD_RUN_REVIEWER.handler({ id }, ctx),

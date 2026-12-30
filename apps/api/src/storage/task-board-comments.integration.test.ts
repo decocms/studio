@@ -153,7 +153,7 @@ describe("TaskBoardStorage comments", () => {
     expect(ownDelete).toBe(true);
   });
 
-  it("lets any org member delete a Super Agent comment", async () => {
+  it("lets any org member delete a Dex comment", async () => {
     const comment = await storage.createComment({
       taskBoardItemId: itemId,
       organizationId: "org_test",
@@ -460,8 +460,8 @@ describe("TaskBoardStorage comments", () => {
     });
   });
 
-  describe("Super Agent mentions", () => {
-    const MENTION = `${mentionMarkdown("super-agent", "Super Agent")} look`;
+  describe("Dex mentions", () => {
+    const MENTION = `${mentionMarkdown("super-agent", "Dex")} look`;
     let card: string;
 
     /** A run linked to `card`, in `status`. */
@@ -538,7 +538,7 @@ describe("TaskBoardStorage comments", () => {
       expect(await storage.listComments(card, "org_test")).toHaveLength(before);
     });
 
-    it("is a plain comment while Super Agent mentions is off", async () => {
+    it("is a plain comment while Dex mentions is off", async () => {
       await sql`update automations set active = false
                  where organization_id = 'org_test' and system_key = 'agent_mentions'`.execute(
         database.db,

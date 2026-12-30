@@ -309,7 +309,7 @@ describe("runChannelDispatcher", () => {
     });
   });
 
-  it("opens the card under the conversation's epic for the Super Agent, whatever the model passes", async () => {
+  it("opens the card under the conversation's epic for Dex, whatever the model passes", async () => {
     const { ctx, origins } = scriptedContext([
       [
         toolCall("open_card", {
@@ -438,7 +438,7 @@ describe("runChannelDispatcher", () => {
     expect(calls[0]!.input).toEqual({ parentId: EPIC });
     expect(calls[2]!.input).toEqual({
       taskBoardItemId: "card_1",
-      body: `[@Super Agent](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`,
+      body: `[@Dex](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`,
       parentId: "c_new",
     });
     expect(result.toolCalls[0]!.error).toBeNull();
@@ -741,7 +741,7 @@ describe("runChannelDispatcher", () => {
     expect(origins.get("card_new")).toEqual(ORIGIN);
   });
 
-  it("finds the card it opened by its column after the Super Agent retitled and reassigned it", async () => {
+  it("finds the card it opened by its column after Dex retitled and reassigned it", async () => {
     const { ctx, origins } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
     ]);
@@ -773,7 +773,7 @@ describe("runChannelDispatcher", () => {
     });
   });
 
-  it("doesn't take a card someone reassigned away from the Super Agent", async () => {
+  it("doesn't take a card someone reassigned away from Dex", async () => {
     const { ctx, origins } = scriptedContext([
       [toolCall("open_card", { title: "Fix the checkout", brief: "Mobile." })],
     ]);
@@ -1065,7 +1065,7 @@ describe("runChannelDispatcher at-most-once and limits", () => {
   });
 
   it("returns the follow-up a re-run step already posted instead of a second one", async () => {
-    const body = `[@Super Agent](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`;
+    const body = `[@Dex](mention:super-agent) Also on iOS.\n\n${formatOrigin(ORIGIN)}`;
     const { ctx } = scriptedContext([
       [toolCall("follow_up", { card_id: "card_1", message: "Also on iOS." })],
     ]);

@@ -41,7 +41,7 @@ describe("relabelDeliveredFailure / supersedeFailedThreads (real Postgres)", () 
   ) => {
     const thread = await threads.create({
       organization_id: ORG,
-      title: "Super Agent: run",
+      title: "Dex: run",
       status,
       message_storage_version: 2,
       created_by: USER,

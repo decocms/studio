@@ -100,7 +100,7 @@ const inputs = {
       .min(1)
       .max(MAX_WRITTEN_LENGTH)
       .describe(
-        "What the Super Agent should do and why, with what it needs from the conversation.",
+        "What Dex should do and why, with what it needs from the conversation.",
       ),
   }),
   follow_up: z.object({
@@ -132,12 +132,12 @@ const DISPATCHER_TOOLS = {
   }),
   open_card: tool({
     description:
-      "Open a card for the Super Agent under this conversation's epic. It starts working on it right away.",
+      "Open a card for Dex under this conversation's epic. It starts working on it right away.",
     inputSchema: inputs.open_card,
   }),
   follow_up: tool({
     description:
-      "Send the Super Agent a message on one of this conversation's cards (an id from list_cards or the context). It continues the card's latest run when it can.",
+      "Send Dex a message on one of this conversation's cards (an id from list_cards or the context). It continues the card's latest run when it can.",
     inputSchema: inputs.follow_up,
   }),
   list_cards: tool({
@@ -394,7 +394,7 @@ async function followUp(
       "That card isn't one of this conversation's cards: pick one from list_cards.",
     );
   }
-  const body = `${mentionMarkdown(SUPER_AGENT_ASSIGNEE_ID, "Super Agent")} ${neutralizeWritten(args.message)}\n\n${formatOrigin(originOf(scope))}`;
+  const body = `${mentionMarkdown(SUPER_AGENT_ASSIGNEE_ID, "Dex")} ${neutralizeWritten(args.message)}\n\n${formatOrigin(originOf(scope))}`;
   const { comments } = await callTool(TASK_BOARD_COMMENT_LIST, {
     taskBoardItemId: card.id,
   });

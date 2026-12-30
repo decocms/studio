@@ -65,7 +65,7 @@ describe("shouldAdvanceToReview", () => {
   });
 
   // The PR was opened inside the sandbox, so only the sweeper can link it.
-  it("does NOT advance a Super Agent task whose run bound a repo, with no PR", () => {
+  it("does NOT advance a Dex task whose run bound a repo, with no PR", () => {
     expect(
       shouldAdvanceToReview({
         status: "in_progress",

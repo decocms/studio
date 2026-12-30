@@ -65,9 +65,9 @@ const IN_REVIEW_2 = at(
 );
 
 describe("isReviewerThreadTitle", () => {
-  it("matches the reviewer's own thread by title prefix, not the Super Agent's", () => {
+  it("matches the reviewer's own thread by title prefix, not Dex's", () => {
     expect(isReviewerThreadTitle("Reviewer: Fix", "reviewer")).toBe(true);
-    expect(isReviewerThreadTitle("Super Agent: Fix", "reviewer")).toBe(false);
+    expect(isReviewerThreadTitle("Dex: Fix", "reviewer")).toBe(false);
     expect(isReviewerThreadTitle(null, "reviewer")).toBe(false);
   });
 

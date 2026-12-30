@@ -3,7 +3,7 @@ import { getDecopilotId } from "@decocms/shared/sdk";
 import { isUndeletableWellKnownVirtualMcp } from "./well-known-virtual-mcp";
 
 describe("isUndeletableWellKnownVirtualMcp", () => {
-  test("flags the Super Agent (decopilot) id for any org", () => {
+  test("flags Dex (decopilot) id for any org", () => {
     expect(isUndeletableWellKnownVirtualMcp(getDecopilotId("org_123"))).toBe(
       true,
     );

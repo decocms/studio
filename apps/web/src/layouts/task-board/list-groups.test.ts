@@ -124,7 +124,7 @@ describe("groupListItems", () => {
     ]);
   });
 
-  test("assignee: Super Agent, members in order, strangers, then unassigned", () => {
+  test("assignee: Dex, members in order, strangers, then unassigned", () => {
     const items = [
       item("1"),
       item("2", { assigneeId: "user-b" }),

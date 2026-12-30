@@ -98,7 +98,7 @@ describe("the board opens on the saved assignee, grouped by status", () => {
 describe("the saved assignee", () => {
   const members = new Set(["me-1", "user-2"]);
 
-  test("a current member, Unassigned or the Super Agent is kept", () => {
+  test("a current member, Unassigned or Dex is kept", () => {
     expect(savedAssigneeDefault("user-2", members)).toBe("user-2");
     expect(savedAssigneeDefault(UNASSIGNED_FILTER, members)).toBe(
       UNASSIGNED_FILTER,

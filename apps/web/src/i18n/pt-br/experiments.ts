@@ -47,7 +47,7 @@ export const experiments = {
     "Ainda não foi escrito código para este experimento.",
   "experiments.implementation.delegate": "Escrever o código",
   "experiments.implementation.writing":
-    "O Super Agent está escrevendo o código. Ele abre um pull request quando terminar.",
+    "O Dex está escrevendo o código. Ele abre um pull request quando terminar.",
   "experiments.implementation.deploying":
     "O pull request #{number} está aberto — esperando o deploy de preview para comparar antes e depois.",
   "experiments.implementation.ready":
@@ -59,7 +59,7 @@ export const experiments = {
   "experiments.preview.openPage": "Abrir página",
   "experiments.confirm.title": 'Criar "{key}" e começar a implementar?',
   "experiments.confirm.withImplement":
-    "O Super Agent começa agora a escrever o código no site e abre um PR — sem revisão antes desse PR. O experimento é criado de qualquer forma, mesmo que a implementação não comece (site sem repositório conectado, por exemplo).",
+    "O Dex começa agora a escrever o código no site e abre um PR — sem revisão antes desse PR. O experimento é criado de qualquer forma, mesmo que a implementação não comece (site sem repositório conectado, por exemplo).",
   "experiments.confirm.withoutImplement":
     "Nenhuma variante tem descrição pra implementar, então isso só cria o rascunho — nada muda no front ainda.",
   "experiments.confirm.proceed": "Sim, criar",
@@ -67,7 +67,7 @@ export const experiments = {
   "experiments.action.delete": "Excluir",
   "experiments.action.implement": "Abrir PR com o código",
   "experiments.implementConfirm":
-    'Delegar a implementação de "{key}" pro Super Agent? Ele vai achar o componente afetado, conectar o experimento e abrir um PR — sem revisão antes desse PR.',
+    'Delegar a implementação de "{key}" pro Dex? Ele vai achar o componente afetado, conectar o experimento e abrir um PR — sem revisão antes desse PR.',
   "experiments.action.viewData": "Ver dados",
   "experiments.deleteConfirm":
     'Excluir o experimento "{key}"? Isso não pode ser desfeito.',
@@ -90,7 +90,7 @@ export const experiments = {
   "experiments.compare.mobile": "Mobile",
   "experiments.compare.handle": "Arraste para comparar",
   "experiments.deleteTitle": "Excluir este experimento?",
-  "experiments.implementTitle": "Implementar com o Super Agent?",
+  "experiments.implementTitle": "Implementar com o Dex?",
   "experiments.implementProceed": "Delegar",
   "experiments.action.rename": "Renomear",
   "experiments.split.addVariant": "Adicionar variante",

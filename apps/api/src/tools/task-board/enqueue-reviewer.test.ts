@@ -230,10 +230,10 @@ describe("reviewerHandledThisCycle", () => {
     expect(spentAttemptsThisCycle(task, "reviewer", CYCLE_START, NOW)).toBe(0);
   });
 
-  it("does not read the Super Agent's own thread as a review", () => {
+  it("does not read Dex's own thread as a review", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "completed",
         createdAt: "2026-01-01T10:05:00Z",
       }),
@@ -445,15 +445,15 @@ describe("reviewerAttemptsExhausted", () => {
     );
   });
 
-  it("ignores the Super Agent's own failed run", () => {
+  it("ignores Dex's own failed run", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "failed",
         createdAt: "2026-01-01T10:01:00Z",
       }),
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "failed",
         createdAt: "2026-01-01T10:02:00Z",
       }),
@@ -529,10 +529,10 @@ describe("priorCycleReviewAt", () => {
     );
   });
 
-  it("does not read the Super Agent's prior run as a review", () => {
+  it("does not read Dex's prior run as a review", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: x",
+        title: "Dex: x",
         status: "completed",
         createdAt: "2026-01-01T09:00:00Z",
         lastActiveAt: "2026-01-01T09:30:00Z",
@@ -608,10 +608,10 @@ describe("stalePreviewHandoffOwed", () => {
 });
 
 describe("authorRunLive", () => {
-  it("is true while the Super Agent's own thread is still running", () => {
+  it("is true while Dex's own thread is still running", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "in_progress",
         createdAt: "2026-01-01T10:00:00Z",
         lastActiveAt: "2026-01-01T10:09:00Z",
@@ -620,10 +620,10 @@ describe("authorRunLive", () => {
     expect(authorRunLive(task, NOW)).toBe(true);
   });
 
-  it("is false once the Super Agent's thread is terminal", () => {
+  it("is false once Dex's thread is terminal", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "completed",
         createdAt: "2026-01-01T10:00:00Z",
         lastActiveAt: "2026-01-01T10:09:00Z",
@@ -635,7 +635,7 @@ describe("authorRunLive", () => {
   it("is false for an author that went silent — a dead run must not strand the card", () => {
     const task = taskWith([
       thread({
-        title: "Super Agent: fix",
+        title: "Dex: fix",
         status: "in_progress",
         createdAt: "2026-01-01T08:00:00Z",
         lastActiveAt: "2026-01-01T08:00:00Z",

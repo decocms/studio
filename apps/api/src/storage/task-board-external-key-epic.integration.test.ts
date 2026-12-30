@@ -190,7 +190,7 @@ describe("TaskBoardStorage — ensureEpicByExternalKey", () => {
     expect((await ensure(ORG, key)).id).toBe(epic.id);
   });
 
-  it("refuses the Super Agent, no one, or a non-member as the owner", async () => {
+  it("refuses Dex, no one, or a non-member as the owner", async () => {
     const key = "channel:conn_5:owner";
     for (const assigneeId of [SUPER_AGENT_ASSIGNEE_ID, "", OUTSIDER]) {
       await expect(
