@@ -120,6 +120,10 @@ const ROOM_ID = /^[\w-]{1,64}$/;
 const THREAD_ID = /^[\w-]{1,64}$/;
 /** A message's `thread_id` for a line of a thread other than `main`. */
 const THREAD_PREFIX = "thread:";
+/** A deco.chat role: the name of a room's `agents/<role>.md`. */
+const ROLE_NAME = /^[a-z0-9][a-z0-9_-]{0,30}$/;
+/** deco.chat takes at most this many roles in a line's `mention`. */
+const MAX_MENTIONS = 5;
 /** deco.chat answers at most this many lines a page. */
 const MAX_PAGE = 100;
 
@@ -1689,13 +1693,14 @@ const ACTIONS: Record<string, ChatAction> = {
   ),
   send_message: action(
     {
+      // `mention` isn't for share keys: waking a room's agents is the owner's.
       ...inRoom(
-        ["text", "thread", "reply_to", "client_id"],
+        ["text", "thread", "reply_to", "client_id", "mention"],
         ["text", "thread", "reply_to", "client_id"],
       ),
       file: CHAT_IMAGE,
     },
-    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes where that line is. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. To post an image (a screenshot, a chart), save it in the organization's home folder and pass its path as \`image_path\` (\`/app/org/home/<path>\`): a JPEG, PNG or WebP of at most 5 MB, with \`text\` as its caption (then optional). Returns the line's message id. deco.chat takes about 30 lines a minute from a bot.`,
+    `Post a line in the room as the bot (up to ${MAX_TEXT} characters, markdown). \`thread\`: \`main\` or a thread; with \`reply_to\` and no thread, it goes where that line is. \`client_id\` (8 to 64 of A-Z a-z 0-9 _ -) makes a retry post once. To post an image (a screenshot, a chart), save it in the organization's home folder and pass its path as \`image_path\` (\`/app/org/home/<path>\`): a JPEG, PNG or WebP of at most 5 MB, with \`text\` as its caption (then optional). \`mention\` (up to ${MAX_MENTIONS} role names, not with an image) wakes the room's agents of those roles, when a member of the room allowed this bot to; an @ in \`text\` wakes no agent. Returns the line's message id, and with \`mention\` whether it \`woke\` them, the roles \`mentioned\` and the \`unknown_mentions\`. deco.chat takes about 30 lines a minute from a bot.`,
     z
       .object({
         conversation_id: Room,
@@ -1705,6 +1710,11 @@ const ACTIONS: Record<string, ChatAction> = {
         client_id: z
           .string()
           .regex(/^[\w-]{8,64}$/)
+          .optional(),
+        mention: z
+          .array(z.string().regex(ROLE_NAME))
+          .min(1)
+          .max(MAX_MENTIONS)
           .optional(),
         // Filled by Studio from `image_path` (`withSentFile`), never by the caller.
         image: z.string().min(1).optional(),
@@ -1716,6 +1726,9 @@ const ACTIONS: Record<string, ChatAction> = {
       })
       .refine((a) => (a.image === undefined) === (a.image_type === undefined), {
         message: "An image needs its type.",
+      })
+      .refine((a) => a.mention === undefined || a.image === undefined, {
+        message: "`mention` goes with a line of text, not with an image.",
       }),
     async (ctx, target, args) => {
       const bot = await requireBot(ctx, target);
@@ -1742,12 +1755,10 @@ const ACTIONS: Record<string, ChatAction> = {
           : await botPost(bot, args.conversation_id, {
               text: args.text ?? "",
               ...where,
+              ...(args.mention ? { mention: args.mention } : {}),
             });
-      return {
-        ok: true,
-        id: posted.id,
-        ...(posted.repeat ? { repeat: true } : {}),
-      };
+      const { id, repeat, ...woken } = posted;
+      return { ok: true, id, ...(repeat ? { repeat: true } : {}), ...woken };
     },
   ),
   open_thread: action(

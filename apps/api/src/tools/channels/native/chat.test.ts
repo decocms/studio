@@ -711,6 +711,61 @@ describe("the chat provider", () => {
     ]);
   });
 
+  test("send_message with roles wakes their agents, and says whom it woke", async () => {
+    let answer: Record<string, unknown> = {
+      ok: true,
+      id: 43,
+      woke: true,
+      mentioned: ["analyst"],
+      unknown_mentions: ["ghost"],
+    };
+    const seen = fakeDecoChat(() => Response.json(answer));
+    const { ctx } = fakeContext();
+    const send = (extra: Record<string, unknown>) =>
+      call(ctx, "send_message", {
+        conversation_id: ROOM,
+        text: "the report",
+        ...extra,
+      });
+    const mention = ["analyst", "ghost"];
+    expect(await send({ mention })).toEqual({
+      ok: true,
+      id: "43",
+      woke: true,
+      mentioned: ["analyst"],
+      unknown_mentions: ["ghost"],
+    });
+    expect(JSON.parse(String(seen[0]?.body))).toEqual({
+      text: "the report",
+      mention,
+    });
+    // An answer of another shape still counts as posted.
+    answer = { ok: true, id: 44, woke: "yes" };
+    expect(await send({ mention })).toEqual({ ok: true, id: "44" });
+    for (const bad of [
+      [],
+      ["Analyst"],
+      ["@analyst"],
+      ["a", "b", "c", "d", "e", "f"],
+    ]) {
+      await expect(send({ mention: bad })).rejects.toThrow();
+    }
+    await expect(
+      send({ mention, image: "aGk=", image_type: "image/png" }),
+    ).rejects.toThrow("not with an image");
+    expect(seen).toHaveLength(2);
+  });
+
+  test("a share key can't wake a room's agents", () => {
+    const args = { conversation_id: ROOM, text: "hi", mention: ["analyst"] };
+    expect(bindAction("chat", "send_message", args, "bot-x")).toMatchObject({
+      arguments: args,
+    });
+    expect(() =>
+      bindAction("chat", "send_message", args, "bot-x", { share: true }),
+    ).toThrow("can't set 'mention'");
+  });
+
   test("send_message with an image posts it as one line, the text as its caption", async () => {
     const sent: {
       url: string;

@@ -138,14 +138,22 @@ export interface BotPost {
   reply_to?: number;
   /** 8–64 of `[A-Za-z0-9_-]`: a retry with the same one posts once. */
   client_id?: string;
+  /** Roles whose agents the line wakes, when the room lets the bot. */
+  mention?: string[];
 }
 
-/** Posts a line as the bot; the line's id. */
+const Woken = z.object({
+  woke: z.boolean().optional(),
+  mentioned: z.array(z.string()).optional(),
+  unknown_mentions: z.array(z.string()).optional(),
+});
+
+/** Posts a line as the bot; the line's id, and with `mention` whom it woke. */
 export async function botPost(
   bot: { id: string; token: string },
   room: string,
   post: BotPost,
-): Promise<{ id: string; repeat: boolean }> {
+): Promise<{ id: string; repeat: boolean } & z.infer<typeof Woken>> {
   const r = await call(botPath(bot.id, room, "post"), {
     method: "POST",
     token: bot.token,
@@ -159,6 +167,8 @@ export async function botPost(
   return {
     id: body?.id === undefined || body.id === null ? "" : String(body.id),
     repeat: body?.repeat === true,
+    // The line is posted by now: an answer of another shape must not fail it.
+    ...(post.mention ? Woken.safeParse(body).data : undefined),
   };
 }
 
