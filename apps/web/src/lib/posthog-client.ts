@@ -95,11 +95,22 @@ export function sanitizeAnalyticsUrl(value: string): string {
   }
 }
 
+/** An object literal: not an array, nor an instance of a class. */
+const isPlainObject = (value: unknown): value is Properties =>
+  !!value && Object.getPrototypeOf(value) === Object.prototype;
+
+/** Objects inside too: web vitals keep the page's URL one level down, and
+ * heatmaps use it as the key. Arrays are left alone: session replay's are
+ * large, and its URLs are masked before they get there. */
 function sanitizeAnalyticsProperties(properties: Properties): Properties {
   return Object.fromEntries(
     Object.entries(properties).map(([key, value]) => [
-      key,
-      typeof value === "string" ? sanitizeAnalyticsUrl(value) : value,
+      sanitizeAnalyticsUrl(key),
+      typeof value === "string"
+        ? sanitizeAnalyticsUrl(value)
+        : isPlainObject(value)
+          ? sanitizeAnalyticsProperties(value)
+          : value,
     ]),
   );
 }

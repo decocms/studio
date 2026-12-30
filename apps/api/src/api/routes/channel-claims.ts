@@ -211,7 +211,8 @@ export const createChannelClaimRoutes = () => {
    * `GET /:id?org=<slug>` What the link does for the caller: `takeover:
    * false` when it hands no org over (the connect screen goes on as usual);
    * otherwise the account, masked, the org, whether Studio can send a code
-   * to the account, and why the caller can't take it (`refused`), if so.
+   * to the account, whether what was made as the account is turned off
+   * (`cleared`), and why the caller can't take it (`refused`), if so.
    */
   app.get("/:id", async (c) => {
     const p = await prepare(c, c.req.query("org"), false);
@@ -223,12 +224,14 @@ export const createChannelClaimRoutes = () => {
     }
     const refused = await claimantRefusal(p);
     const sender = await takeoverCodeSender(p.ctx.db, p.claim);
+    const cleared = await p.ctx.storage.channelAccounts.handsOverClean(p.claim);
     return c.json({
       takeover: true,
       channel: p.claim.channel,
       account: maskedAccount(p.claim),
       organization: { slug: p.org.slug, name: p.org.name },
       delivery: !!sender,
+      ...(cleared ? { cleared } : {}),
       ...(refused ? { refused: refused.error } : {}),
     });
   });

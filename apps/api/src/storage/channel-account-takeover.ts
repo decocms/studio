@@ -381,6 +381,22 @@ export async function isProvisionalUserId(
 }
 
 /**
+ * Whether anyone signed in as the provisional user, by a link sent to its
+ * account: its org is then handed over clean (`cleanSlate`).
+ */
+export async function hasSignedIn(
+  db: Kysely<Database>,
+  userId: string,
+): Promise<boolean> {
+  const row = await db
+    .selectFrom("channel_account_provisional_users")
+    .select("verified_at")
+    .where("user_id", "=", userId)
+    .executeTakeFirst();
+  return !!row?.verified_at;
+}
+
+/**
  * Whoever followed a link sent to the account held a session as the
  * provisional user, the org's owner, and could plant what would act for
  * the claimant later. Once anyone has, the org is handed over clean: only
@@ -586,12 +602,7 @@ export async function takeOverProvisionalUser(
     .executeTakeFirst();
   if (elsewhere) throw new ChannelTakeoverBlockedError("member_elsewhere");
 
-  const record = await trx
-    .selectFrom("channel_account_provisional_users")
-    .select("verified_at")
-    .where("user_id", "=", move.from)
-    .executeTakeFirst();
-  const signedIn = !!record?.verified_at;
+  const signedIn = await hasSignedIn(trx, move.from);
   const removedMembers = signedIn ? await cleanSlate(trx, move) : [];
 
   await makeOwner(trx, move);

@@ -6,6 +6,7 @@
  * callback handoff.
  */
 import type { APIRequestContext, Page } from "@playwright/test";
+import { signUp } from "../fixtures/auth";
 import { signUpViaApi, TEST_PASSWORD } from "../fixtures/auth-api";
 import { connectDevDb } from "../fixtures/db";
 import { callSelfMcpTool } from "../fixtures/mcp-tools";
@@ -109,10 +110,19 @@ async function provisionedClaim(service: APIRequestContext) {
     org_id: string;
     org_slug: string;
   };
+  return { org, phone, claim: await openClaim(service, org.org_slug, phone) };
+}
+
+/** A new claim for a number, as the bot's next link brings one. */
+async function openClaim(
+  service: APIRequestContext,
+  orgSlug: string,
+  phone: string,
+): Promise<string> {
   const opened = await service.post(
-    `/api/${org.org_slug}/internal/channel-accounts/claims`,
+    `/api/${orgSlug}/internal/channel-accounts/claims`,
     {
-      headers: SERVICE,
+      headers: { Authorization: "Bearer e2e-channels-service-token" },
       data: {
         channel: "whatsapp",
         account_id: phone,
@@ -122,8 +132,7 @@ async function provisionedClaim(service: APIRequestContext) {
     },
   );
   expect(opened.ok()).toBe(true);
-  const { id } = (await opened.json()) as { id: string };
-  return { org, phone, claim: id };
+  return ((await opened.json()) as { id: string }).id;
 }
 
 async function signIn(page: Page, email: string) {
@@ -486,6 +495,77 @@ test("a claim for an org Studio provisioned offers to sign in as its number and 
   } finally {
     await check.end();
   }
+  await service.dispose();
+});
+
+test("signed out, a person signs up with an account of their own and comes back to the code screen", async ({
+  page,
+  playwright,
+}) => {
+  const service = await newApiContext(playwright);
+  const { org, phone, claim } = await provisionedClaim(service);
+  const masked = `+55 ••• ${phone.slice(-4)}`;
+  const link = `/connect-app/${org.org_slug}/conn_example?claim=${claim}`;
+
+  await page.goto(link);
+  await expect(
+    page.getByRole("button", { name: `Continue as ${masked}` }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Sign in with my Studio account" })
+    .click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/login" &&
+      url.searchParams.get("next") === `${link}&takeover=true`,
+  );
+  // Their first time in Studio: nothing comes between the sign-up and the
+  // link, which opens where they left it.
+  await signUp(page, { fromCurrentPage: true });
+  await expect(
+    page.getByRole("heading", { name: `Link ${masked} to your account` }),
+  ).toBeVisible();
+  // This stack has no channel connection to send a code through.
+  await expect(
+    page.getByText("Studio can't send a code to this number"),
+  ).toBeVisible();
+  await service.dispose();
+});
+
+test("already signed in as the number, a later link also leads to an account of the person's own", async ({
+  page,
+  playwright,
+}) => {
+  const service = await newApiContext(playwright);
+  const { org, phone, claim } = await provisionedClaim(service);
+  const masked = `+55 ••• ${phone.slice(-4)}`;
+  const path = `/connect-repo/${org.org_slug}/github`;
+  const own = page.getByRole("button", {
+    name: "Sign in with my Studio account",
+  });
+
+  await page.goto(`${path}?claim=${claim}`);
+  await page.getByRole("button", { name: `Continue as ${masked}` }).click();
+  await expect(page.getByText(`You're signed in as ${masked}.`)).toBeVisible();
+  // That claim is spent: this page can't lead to another account.
+  await expect(own).toHaveCount(0);
+
+  const link = `${path}?claim=${await openClaim(service, org.org_slug, phone)}`;
+  await page.goto(link);
+  await expect(page.getByText(`You're signed in as ${masked}.`)).toBeVisible();
+  // The number is this user's already.
+  await expect(page.getByText(/^Connecting also links/)).toHaveCount(0);
+  await own.click();
+  // Out of the number's session, or the login would send them straight back.
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === "/login" &&
+      url.searchParams.get("next") === `${link}&takeover=true`,
+  );
+  await signUp(page, { fromCurrentPage: true });
+  await expect(
+    page.getByRole("heading", { name: `Link ${masked} to your account` }),
+  ).toBeVisible();
   await service.dispose();
 });
 

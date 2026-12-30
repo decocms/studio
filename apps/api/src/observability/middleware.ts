@@ -49,13 +49,15 @@ const durationHistogram = (): Histogram =>
 /**
  * The URL with the secrets a browser carries in it taken out, so spans and
  * logs don't hold them: a connect link's claim token, which signs a browser in
- * (`auth/channel-claim-sign-in.ts`), in `?claim=` on the link's page and in
- * the claim API's path; the application password WordPress appends to the
- * connect-wp callback (`?password=`, `api/routes/wordpress-connect.ts`); and
- * the token that alone opens one file's upload or image (`routes/org-fs.ts`).
+ * (`auth/channel-claim-sign-in.ts`), in `?claim=` on the link's page, in the
+ * claim API's path and in the login's `?next=`, which returns to the link; the
+ * application password WordPress appends to the connect-wp callback
+ * (`?password=`, `api/routes/wordpress-connect.ts`); and the token that alone
+ * opens one file's upload or image (`routes/org-fs.ts`).
  */
 export function withoutUrlSecrets(raw: string): URL {
-  const url = new URL(raw);
+  // A claim token by its shape, however deep in the URL it is.
+  const url = new URL(raw.replace(/chc_[\w-]+/g, ":claim"));
   url.pathname = url.pathname
     .replace(
       /^(\/api\/_me\/channel-claims\/|\/connect-channel\/[^/]+\/)[^/]+/,

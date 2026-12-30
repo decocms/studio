@@ -895,7 +895,15 @@ describe("a connect link for an org Studio provisioned for a channel account", (
       VALUES ('sso_planted', ${p.org_id}, 'https://idp.example', 'c', 's', 'example.com')
     `.execute(database.db);
 
-    expect((await takeOver(p)).status).toBe(200);
+    const claimId = await openClaim(p.org_id);
+    founderSession();
+    // The page says so before the code is asked for.
+    expect(await (await look(claimId, p.org_slug)).json()).toMatchObject({
+      takeover: true,
+      cleared: true,
+    });
+    const code = await receiveCode(claimId, p.org_slug);
+    expect((await accept(claimId, p.org_slug, code)).status).toBe(200);
 
     expect(await membersOf(p.org_id)).toEqual([
       { userId: DEX_ID, role: BOT_MEMBER_ROLE },
