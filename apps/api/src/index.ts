@@ -221,6 +221,16 @@ if (process.env.STUDIO_SANDBOX_TENANT_POOLS?.trim()) {
 // import chain). Launch DBOS afterwards so the registry is sealed before
 // the executor starts dequeueing workflows.
 const app = await createApp({ clientDir });
+// Temporary: before a request or a workflow reads what it copies.
+const { copyChatCredentials } = await import(
+  "./tools/channels/native/copy-chat-credentials"
+);
+const { getDb } = await import("./database");
+const { CredentialVault } = await import("./encryption/credential-vault");
+await copyChatCredentials(
+  getDb().db,
+  new CredentialVault(settings.encryptionKey),
+);
 // Conductor opt-in via env (SDK defaults conductorURL to wss://cloud.dbos.dev/...).
 const conductorKey = process.env.DBOS_CONDUCTOR_KEY?.trim();
 const conductorURL = process.env.DBOS_CONDUCTOR_URL?.trim();

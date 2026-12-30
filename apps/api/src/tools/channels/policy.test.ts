@@ -493,11 +493,6 @@ describe("the gate", () => {
           offered.push(...messages.map((m) => m.externalId));
         },
       },
-      credentials: {
-        get: async () => null,
-        set: async () => true,
-        delete: async () => true,
-      },
     };
     return { gate, offered };
   };

@@ -1,7 +1,7 @@
 import type { Kysely } from "kysely";
 import type { Database } from "./types";
 
-const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 export class OAuthPkceStateStorage {
   constructor(private db: Kysely<Database>) {}

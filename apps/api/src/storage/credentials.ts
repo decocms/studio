@@ -12,6 +12,7 @@
  */
 import { generatePrefixedId } from "@decocms/shared/utils/generate-id";
 import type { Kysely } from "kysely";
+import { ConflictError } from "../core/conflict-error";
 import type { CredentialVault } from "../encryption/credential-vault";
 import type { OAuthGrantStore } from "../oauth/token-refresh";
 import type { DownstreamTokenData } from "./downstream-token";
@@ -110,7 +111,13 @@ export class CredentialStorage implements OAuthGrantStore {
       .executeTakeFirst();
     const grant = row && (await this.decrypt(row));
     if (!grant) return null;
-    return { id: row.id, type: row.type, secret: grant.accessToken };
+    return {
+      id: row.id,
+      type: row.type,
+      secret: grant.accessToken,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+    };
   }
 
   /**
@@ -151,6 +158,39 @@ export class CredentialStorage implements OAuthGrantStore {
         .execute();
       return id;
     });
+  }
+
+  /**
+   * Saves the account a connection is (`external_id`) with its credentials, by
+   * purpose. False when the organization has no such connection. Throws when
+   * another of its connections of the same source has the account.
+   */
+  async saveAccount(
+    connection: Omit<CredentialUse, "purpose">,
+    externalId: string,
+    credentials: Record<string, NewCredential>,
+  ): Promise<boolean> {
+    try {
+      return await inTransaction(this.db, async (trx) => {
+        const result = await trx
+          .updateTable("channels.connections")
+          .set({ external_id: externalId, updated_at: new Date() })
+          .where("id", "=", connection.connectionId)
+          .where("organization_id", "=", connection.organizationId)
+          .executeTakeFirst();
+        if (result.numUpdatedRows === 0n) return false;
+        const store = new CredentialStorage(trx, this.vault);
+        for (const [purpose, credential] of Object.entries(credentials)) {
+          await store.save({ ...connection, purpose }, credential);
+        }
+        return true;
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== "23505") throw error;
+      throw new ConflictError(
+        `Another channel of this organization is already connected to ${externalId}.`,
+      );
+    }
   }
 
   /** False when there was none. One that other connections share stays. */

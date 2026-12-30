@@ -157,19 +157,6 @@ export class JiraConnectionStorage {
     });
   }
 
-  /** What a delivery's signature is checked against; null until made. */
-  async getWebhookSecret(
-    organizationId: string,
-    connectionId: string,
-  ): Promise<string | null> {
-    const saved = await new CredentialStorage(this.db, this.vault).read({
-      organizationId,
-      connectionId,
-      purpose: "webhook",
-    });
-    return saved?.secret ?? null;
-  }
-
   /**
    * The boards a channel connection reads: its `board:<id>` conversations
    * not deleted (the board selection), as Jira board ids, in id order.

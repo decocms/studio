@@ -18,9 +18,7 @@
  *
  * The connection id in the path is not a secret: the provider checks the
  * delivery (a signature over the exact bytes) against the connection's
- * credential (`channels.connection_credentials`, or the one the provider
- * reads, `webhookCredential`: Jira's signing secret) before the body is
- * parsed.
+ * `webhook` credential before the body is parsed.
  *
  * The request only checks the delivery: its signature and age, that it is
  * JSON, and the org's block. It then records it, as it came, as a durable
@@ -53,7 +51,6 @@ import {
 } from "@/automations/channel-event-workflow";
 import { isOrgBlocked } from "@/core/org-notice-gate";
 import type { StudioContext } from "@/core/studio-context";
-import type { ChannelCredentialStorage } from "@/storage/channel-credentials";
 import type { ChannelsStorage } from "@/storage/channels";
 import type { Database } from "@/storage/types";
 import { channelOrgFs } from "@/tools/channels/channel-org-fs";
@@ -62,7 +59,11 @@ import {
   NativeChannelEventsSchema,
 } from "@/tools/channels/ingest-events";
 import { nativeProviderOf } from "@/tools/channels/native";
-import { deliveryKey, isFreshDelivery } from "@/tools/channels/native/webhook";
+import {
+  deliveryKey,
+  isFreshDelivery,
+  type NativeCredentials,
+} from "@/tools/channels/native/webhook";
 import { ORG_BLOCKED_BODY } from "../middleware/enforce-org-block";
 
 const MAX_BODY_SIZE = 1_048_576; // 1MB
@@ -90,7 +91,7 @@ function deliveryKeyOf(
 interface NativeDeliveryDeps {
   db: Kysely<Database>;
   channels: ChannelsStorage;
-  credentials: Pick<ChannelCredentialStorage, "get" | "set" | "delete">;
+  credentials: NativeCredentials;
 }
 
 /** A delivery its route has verified as the connection's source's own. */
@@ -219,22 +220,17 @@ export function createNativeChannelWebhookRoutes() {
       ) {
         return unknown();
       }
-      const target = {
-        organizationId: connection.organizationId,
-        connectionId: connection.id,
-      };
 
       // Raw body first: the signature covers the exact bytes.
       const rawBody = await c.req.text();
-      const credential = provider.webhookCredential
-        ? await provider.webhookCredential(ctx, target)
-        : await ctx.storage.channelCredentials.get(
-            target.organizationId,
-            target.connectionId,
-          );
+      const signing = await ctx.storage.credentials.read({
+        organizationId: connection.organizationId,
+        connectionId: connection.id,
+        purpose: "webhook",
+      });
       const verdict = await provider.verifyWebhook(
         { rawBody, headers: c.req.raw.headers },
-        credential,
+        signing?.secret ?? null,
       );
       if (!verdict.ok) return c.json({ error: "Invalid signature" }, 401);
       if (!connection.webhookVerified) {
@@ -245,7 +241,7 @@ export function createNativeChannelWebhookRoutes() {
         {
           db: ctx.db,
           channels: ctx.storage.channels,
-          credentials: ctx.storage.channelCredentials,
+          credentials: ctx.storage.credentials,
         },
         { connection, rawBody, verdict, receivedAt },
       );
