@@ -17,6 +17,10 @@
 
 import { z } from "zod";
 import { defineTool } from "../../core/define-tool";
+import {
+  isCardInVisibleProject,
+  resolveHiddenProjectIds,
+} from "../../core/project-scope";
 import { requireOrganization } from "../../core/studio-context";
 import { normalizeThreadForResponse } from "../thread/helpers";
 import { taskKey } from "@decocms/shared/task-key";
@@ -148,6 +152,7 @@ export const GLOBAL_SEARCH = defineTool({
     const items: z.infer<typeof SearchResultSchema>[] = [];
     let totalCount = 0;
 
+    const hidden = await resolveHiddenProjectIds(ctx);
     // Three independent lookups, run concurrently instead of one-at-a-time.
     const [threadsResult, tasksResult, connectionsResult] = await Promise.all([
       includeThreads
@@ -175,8 +180,12 @@ export const GLOBAL_SEARCH = defineTool({
     ]);
 
     if (threadsResult) {
-      totalCount += threadsResult.total;
-      for (const thread of threadsResult.threads) {
+      const threads = threadsResult.threads.filter(
+        (thread) => !hidden.has(thread.virtual_mcp_id),
+      );
+      totalCount +=
+        threadsResult.total - (threadsResult.threads.length - threads.length);
+      for (const thread of threads) {
         items.push({
           type: "thread",
           id: thread.id,
@@ -195,8 +204,22 @@ export const GLOBAL_SEARCH = defineTool({
     }
 
     if (tasksResult) {
-      totalCount += tasksResult.length;
-      for (const task of tasksResult) {
+      // A search row comes without its linked chats, which can hide a card.
+      const chats =
+        hidden.size > 0
+          ? await ctx.storage.taskBoard.linkedThreadProjects(
+              tasksResult.map((task) => task.id),
+              organization.id,
+            )
+          : null;
+      const tasks = tasksResult.filter((task) =>
+        isCardInVisibleProject(hidden, {
+          ...task,
+          threads: chats?.get(task.id) ?? [],
+        }),
+      );
+      totalCount += tasks.length;
+      for (const task of tasks) {
         items.push({
           type: "task",
           id: task.id,

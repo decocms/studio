@@ -245,13 +245,18 @@ describe("org-scoped API coexistence", () => {
   // Deprecation-log assertions remain above (Playwright can't capture
   // dev-server stdout).
 
-  it("serves Better Auth metadata for the org-scoped self MCP aliases", async () => {
-    const paths = [
-      "/api/org_1/mcp/self/.well-known/oauth-protected-resource",
-      "/.well-known/oauth-protected-resource/api/org_1/mcp/self",
+  it("serves Better Auth metadata for the MCP servers of Studio itself", async () => {
+    const resources = [
+      "/api/org_1/mcp/self",
+      "/api/org_1/mcp/board",
+      "/api/org_1/mcp/board/vir_1,vir_2",
     ];
+    const paths = resources.flatMap((resource) => [
+      [`${resource}/.well-known/oauth-protected-resource`, resource] as const,
+      [`/.well-known/oauth-protected-resource${resource}`, resource] as const,
+    ]);
 
-    for (const path of paths) {
+    for (const [path, resource] of paths) {
       const res = await app.fetch(
         new Request(`http://studio.localhost${path}`),
       );
@@ -261,9 +266,7 @@ describe("org-scoped API coexistence", () => {
         resource: string;
         authorization_servers?: string[];
       };
-      expect(body.resource, path).toBe(
-        "http://studio.localhost/api/org_1/mcp/self",
-      );
+      expect(body.resource, path).toBe(`http://studio.localhost${resource}`);
       expect(body.authorization_servers?.length, path).toBeGreaterThan(0);
     }
   });

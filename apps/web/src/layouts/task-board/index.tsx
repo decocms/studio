@@ -198,6 +198,8 @@ import { track } from "@/lib/posthog-client";
 import { useStudioTools } from "@/lib/studio-tools";
 import {
   EMPTY_FILTERS,
+  epicFilters,
+  listedEpics,
   resolveSprintFilter,
   taskMatchesFilters,
   type TaskFilters,
@@ -237,6 +239,7 @@ import {
   entryForFilter,
   entryForTask,
   filterAfterCreate,
+  narrowingProjects,
   stampFor,
   type AttributableTask,
   NO_PROJECT_FILTER,
@@ -1121,7 +1124,7 @@ function TaskBoardBody() {
     sprint: resolveSprintFilter(urlFilters.sprint, sprints),
     // The scope already is the project; a `?repo=` carried into it would
     // narrow by a control this board does not show.
-    project: scopeId ? null : urlFilters.project,
+    projects: scopeId ? [] : urlFilters.projects,
   };
   /** The sprint a new card is planned into: the one the board is showing,
    *  unless that one is closed and takes no new cards. */
@@ -1150,14 +1153,15 @@ function TaskBoardBody() {
   /** The projects a card can be stamped for — the same reachability-gated
    *  subset the task dialog's Project picker offers, reused by the bulk bar. */
   const projectEntries = stampableEntries(projectIndex);
-  /** What a new card inherits: the board's own project, else the active
-   *  Project filter's, so a card made while narrowed to a project belongs to
-   *  it. */
+  /** What a new card inherits: the board's own project, else the first one
+   *  the Project filter names, so a card made while narrowed to projects
+   *  belongs to one of them and stays on screen. */
+  const [firstPicked] = narrowingProjects(filters.projects, projectIndex);
   const activeProjectStamp = scopedProject
     ? { repo: projectRepo(scopedProject), virtualMcpId: scopedProject.id }
     : stampFor(
-        filters.project
-          ? (entryForFilter(filters.project, projectIndex) ?? null)
+        firstPicked
+          ? (entryForFilter(firstPicked, projectIndex) ?? null)
           : null,
       );
   const [preferences] = usePreferences();
@@ -1199,11 +1203,27 @@ function TaskBoardBody() {
   /** What the filter controls show: on a project's board, the project is a
    *  chip like any other, and clearing it widens to the org's board. */
   const shownFilters = scopeId
-    ? { ...filters, project: scopeFilterValue(scopeId, projectIndex) }
+    ? { ...filters, projects: [scopeFilterValue(scopeId, projectIndex)] }
     : filters;
   /** Counted against the org's cards there, so another project's choice
    *  reads its own count rather than this board's zero. */
   const filterCountItems = scopeId ? orgItems : items;
+  /** What the filter button and the chips work on. A project picked on the
+   *  Epics tab leaves the board's other filters as they are. */
+  const filterControls =
+    layout === "epics"
+      ? {
+          epics: true,
+          filters: epicFilters(shownFilters),
+          items: filterCountItems.filter((item) => item.isEpic),
+          onChange: (next: TaskFilters) =>
+            handleFiltersChange({ ...filters, projects: next.projects }),
+        }
+      : {
+          filters: shownFilters,
+          items: filterCountItems,
+          onChange: handleFiltersChange,
+        };
   // Create only: an existing card is addressed by its path, not by state.
   const [dialogOpen, setDialogOpen] = useState(false);
   // Status a newly-created task should start in (set by a lane's "+"); null for
@@ -1376,9 +1396,9 @@ function TaskBoardBody() {
    * made here.
    */
   const widenProjectFilterFor = (card: AttributableTask) => {
-    const next = filterAfterCreate(card, filters.project, projectIndex);
-    if (next !== filters.project) {
-      setFilters({ ...filters, project: next });
+    const next = filterAfterCreate(card, filters.projects, projectIndex);
+    if (next !== filters.projects) {
+      setFilters({ ...filters, projects: next });
     }
   };
 
@@ -1456,6 +1476,10 @@ function TaskBoardBody() {
         ...activeProjectStamp,
       })
       .then(({ item }) => openTask(item), onHierarchyError);
+  const newButton =
+    layout === "epics"
+      ? { label: t("taskBoard.epics.newEpic"), onClick: createEpic }
+      : { label: t("taskBoard.taskBoard.newTask"), onClick: openCreate };
 
   const closeCreate = () => {
     setDialogOpen(false);
@@ -1576,32 +1600,34 @@ function TaskBoardBody() {
           <Page.Actions
             secondary={
               <>
-                {/* Epics lists every epic; the board's filters don't apply to it. */}
-                {items.length > 0 && layout !== "epics" && (
+                {items.length > 0 && (
                   <>
                     {/* No width swap: these three are ~100px together, so there
                       is no panel narrow enough to be worth trading them for a
                       drawer of the chip pickers they replaced. */}
                     <div className="flex items-center gap-2">
-                      <SearchToggle
-                        value={filters.search}
-                        onChange={(search) =>
-                          handleFiltersChange({ ...filters, search })
-                        }
-                        label={t("taskBoard.taskFilters.searchLabel")}
-                        placeholder={t(
-                          "taskBoard.taskFilters.searchPlaceholder",
-                        )}
-                        clearLabel={t("taskBoard.taskFilters.searchClearLabel")}
-                      />
+                      {/* Epics follow the project alone, so not the search. */}
+                      {layout !== "epics" && (
+                        <SearchToggle
+                          value={filters.search}
+                          onChange={(search) =>
+                            handleFiltersChange({ ...filters, search })
+                          }
+                          label={t("taskBoard.taskFilters.searchLabel")}
+                          placeholder={t(
+                            "taskBoard.taskFilters.searchPlaceholder",
+                          )}
+                          clearLabel={t(
+                            "taskBoard.taskFilters.searchClearLabel",
+                          )}
+                        />
+                      )}
                       <TaskFilterButton
-                        filters={shownFilters}
-                        items={filterCountItems}
+                        {...filterControls}
                         members={members}
                         tags={orgTags}
                         sprints={sprints}
                         index={projectIndex}
-                        onChange={handleFiltersChange}
                         onManageSprints={() => setManagingSprints(true)}
                       />
                       {/* A phone's header fits search, filter and settings; view tuning stays on wider screens. */}
@@ -1630,28 +1656,21 @@ function TaskBoardBody() {
             <TaskBoardAdminControls />
             <DemoBoardResetButton isDemoBoard={demoFrozenItemIds.length > 0} />
             <TaskBoardAnalyticsButton project={scopeId} />
-            {layout === "epics" ? (
-              <Button size="sm" onClick={createEpic}>
+            <FoldedLabelTooltip label={newButton.label}>
+              <Button
+                size="sm"
+                className="max-md:w-7 max-md:px-0 @max-xl/panel-header:w-7 @max-xl/panel-header:px-0"
+                onClick={newButton.onClick}
+              >
                 <Plus size={16} />
-                {t("taskBoard.epics.newEpic")}
-              </Button>
-            ) : (
-              <FoldedLabelTooltip label={t("taskBoard.taskBoard.newTask")}>
-                <Button
-                  size="sm"
-                  className="max-md:w-7 max-md:px-0 @max-xl/panel-header:w-7 @max-xl/panel-header:px-0"
-                  onClick={openCreate}
+                <span
+                  data-folding-label
+                  className="max-md:sr-only @max-xl/panel-header:sr-only"
                 >
-                  <Plus size={16} />
-                  <span
-                    data-folding-label
-                    className="max-md:sr-only @max-xl/panel-header:sr-only"
-                  >
-                    {t("taskBoard.taskBoard.newTask")}
-                  </span>
-                </Button>
-              </FoldedLabelTooltip>
-            )}
+                  {newButton.label}
+                </span>
+              </Button>
+            </FoldedLabelTooltip>
           </Page.Actions>
           <Panel.Toolbar.Left.Portal>{layoutTabs}</Panel.Toolbar.Left.Portal>
           <Panel.Toolbar.Right.Portal>
@@ -1664,13 +1683,11 @@ function TaskBoardBody() {
         <TaskBoardAdminBanner />
       </div>
       <AppliedFiltersBar
-        filters={shownFilters}
-        items={filterCountItems}
+        {...filterControls}
         members={members}
         tags={orgTags}
         sprints={sprints}
         index={projectIndex}
-        onChange={handleFiltersChange}
         view={layout === "list" ? { grouping, sorting } : undefined}
       />
 
@@ -1678,6 +1695,15 @@ function TaskBoardBody() {
         <div className="mx-auto w-full max-w-[1680px] px-4 pt-6 sm:px-8">
           <div className="surface px-4 py-12 text-center text-sm text-muted-foreground">
             {t("taskBoard.taskBoard.noTasksYet")}
+          </div>
+        </div>
+      ) : layout === "epics" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-16 px-4 pt-6 sm:px-8">
+          <div className="mx-auto w-full max-w-[960px]">
+            <EpicsView
+              epics={listedEpics(items, filters, projectIndex)}
+              narrowed={firstPicked !== undefined}
+            />
           </div>
         </div>
       ) : visibleItems.length === 0 ? (
@@ -1690,7 +1716,7 @@ function TaskBoardBody() {
               onClick={() =>
                 handleFiltersChange({
                   ...EMPTY_FILTERS,
-                  project: shownFilters.project,
+                  projects: shownFilters.projects,
                 })
               }
             >
@@ -1711,12 +1737,6 @@ function TaskBoardBody() {
           }
           onOpen={openTask}
         />
-      ) : layout === "epics" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-16 px-4 pt-6 sm:px-8">
-          <div className="mx-auto w-full max-w-[960px]">
-            <EpicsView />
-          </div>
-        </div>
       ) : layout === "board" ? (
         <Lanes
           visible={!openItem}

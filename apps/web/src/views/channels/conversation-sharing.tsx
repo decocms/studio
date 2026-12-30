@@ -4,8 +4,8 @@
  * read it as a result. Each change is saved as it is made.
  *
  * Visibility is Studio's on every connection, so it is always offered. A
- * label the channel's source keeps (the hub's `account` links) comes back on
- * its next pass, so it is shown locked; labels a person adds are theirs.
+ * label the channel's source keeps (the hub's `account` links) or a label rule
+ * gives comes back, so it is shown locked; labels a person adds are theirs.
  */
 import { useQuery } from "@tanstack/react-query";
 import { Key01, Plus, XClose } from "@untitledui/icons";
@@ -97,13 +97,20 @@ export function ConversationSharing({
   const carried = new Set(conversation.labels.map((l) => l.value_id));
   const kept = new Set(
     conversation.labels
-      .filter((l) => l.source === "ingest")
+      .filter((l) => l.source !== "manual" || l.by_rule)
       .map((l) => l.value_id),
   );
   const external = conversation.visibility === "external";
+  // Made external by a rule alone, it is shared through the rules' labels only.
+  const byRule = conversation.external_by_rule;
+  const sharing = new Set(
+    conversation.labels
+      .filter((l) => !byRule || l.by_rule)
+      .map((l) => l.value_id),
+  );
   const readers = external
     ? (shareKeys.data?.keys ?? []).filter((k) =>
-        k.label_value_ids.some((id) => carried.has(id)),
+        k.label_value_ids.some((id) => sharing.has(id)),
       )
     : [];
 
@@ -143,6 +150,9 @@ export function ConversationSharing({
           onValueChange={(value) => {
             if (value === "internal" || value === "external") {
               save({ visibility: value });
+            } else if (!external) {
+              // Internal pressed again: kept so by a person, not by default.
+              save({ visibility: "internal" });
             }
           }}
         >
@@ -154,10 +164,28 @@ export function ConversationSharing({
           </ToggleGroupItem>
         </ToggleGroup>
         <p className="text-xs text-muted-foreground">
-          {external
-            ? t("channelsSharing.externalHint")
-            : t("channelsSharing.internalHint")}
+          {byRule
+            ? t("channelsSharing.externalByRuleHint")
+            : external
+              ? t("channelsSharing.externalHint")
+              : t("channelsSharing.internalHint")}
         </p>
+        {!external && !conversation.visibility_by_person && canShare && (
+          <p className="text-xs text-muted-foreground">
+            {t("channelsSharing.internalByDefault")}
+          </p>
+        )}
+        {byRule && canShare && sharing.size < carried.size && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-fit"
+            disabled={change.isPending}
+            onClick={() => save({ visibility: "external" })}
+          >
+            {t("channelsSharing.shareAllLabels")}
+          </Button>
+        )}
         {external && conversation.labels.length === 0 && (
           <p className="text-xs text-warning">
             {t("channelsSharing.externalNoLabels")}
@@ -184,7 +212,7 @@ export function ConversationSharing({
               <li key={l.value_id} className="max-w-full min-w-0">
                 <LabelChip
                   label={l}
-                  locked={l.source === "ingest"}
+                  locked={kept.has(l.value_id)}
                   disabled={change.isPending}
                   onRemove={
                     canShare ? () => save({ remove: [l.value_id] }) : undefined

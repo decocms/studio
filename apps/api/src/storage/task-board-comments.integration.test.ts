@@ -47,6 +47,7 @@ describe("TaskBoardStorage comments", () => {
       },
       access: {
         granted: () => true,
+        getRole: () => "owner",
         check: async () => {},
         grant: () => {},
         setToolName: () => {},

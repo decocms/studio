@@ -48,6 +48,7 @@ describe("reports-task guards", () => {
       storage: { taskBoard },
       access: {
         granted: () => true,
+        getRole: () => "owner",
         check: async () => {},
         grant: () => {},
         setToolName: () => {},

@@ -143,13 +143,13 @@ describe("board column transition trigger (real Postgres)", () => {
   /** A card whose lane history is `moves`, each `secondsAgo` before NOW. */
   async function card(
     moves: { from: string | null; to: string; secondsAgo: number }[],
-    opts: { assigneeId?: string } = {},
+    opts: { assigneeId?: string; isEpic?: boolean; parentId?: string } = {},
   ) {
     const item = await taskBoard.create({
       organizationId: ORG,
       title: "a card",
       by: USER,
-      ...(opts.assigneeId ? { assigneeId: opts.assigneeId } : {}),
+      ...opts,
     });
     for (const [i, move] of moves.entries()) {
       await database.db
@@ -281,6 +281,22 @@ describe("board column transition trigger (real Postgres)", () => {
     expect(await fires()).toBe(1);
     expect((await taskBoard.getById(owned.id, ORG))?.assigneeId).toBe(USER);
     expect(await claimedForAgent(owned.id)).toBe(false);
+  });
+
+  it("leaves an epic alone, and still answers for the cards under it", async () => {
+    await triggerOn("in_progress");
+    const move = { from: "todo", to: "in_progress", secondsAgo: 30 };
+    const epic = await card([move], { isEpic: true });
+    const child = await card([move], { parentId: epic.id });
+    const [epicMove] = await activityIds(epic.id);
+
+    await settleBoardMove(deps, epicMove!, NOW, SETTLE_MS);
+    await sweepSettledMoves(deps, NOW, SETTLE_MS);
+
+    expect(handed.map(({ fire }) => fire.target)).toEqual([
+      expect.objectContaining({ itemId: child.id }),
+    ]);
+    expect(await claimedForAgent(epic.id)).toBe(false);
   });
 
   it("answers only the moves its origin rule names", async () => {

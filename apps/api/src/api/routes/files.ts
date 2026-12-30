@@ -22,6 +22,7 @@ import { generatePresignedGetUrl } from "./decopilot/file-materializer";
 import { usesLocalObjectStorage } from "@/tools/connection/dev-assets";
 import { isBrowserNavigation } from "../utils/browser-navigation";
 import { USER_HTML_CSP } from "../utils/fs-bytes";
+import { requireKeyAccess } from "../utils/storage-key-access";
 
 type Variables = { studioContext: StudioContext };
 
@@ -84,6 +85,7 @@ app.get("/:org/files/*", async (c) => {
   if (!key) {
     throw new HTTPException(400, { message: "Missing file key" });
   }
+  requireKeyAccess(ctx, key, "read");
 
   const presignedUrl = await generatePresignedGetUrl(key, ctx);
 

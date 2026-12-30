@@ -147,7 +147,7 @@ import {
   changeRequestNumberLabel,
   parseChangeRequestUrl,
 } from "@decocms/shared/git-providers";
-import { useConnections, useProjectContext } from "@/sdk";
+import { resolveStudioUrl, useConnections, useProjectContext } from "@/sdk";
 import { NO_TASKS, useProjectIndex } from "@/hooks/use-project-index";
 import {
   entryForFilter,
@@ -162,6 +162,7 @@ import { TagPickerContent } from "./tag-picker";
 import { extractDescriptionLinks } from "./description-links";
 import { TaskThreadSheet } from "./task-thread-sheet";
 import { taskKey } from "@decocms/shared/task-key";
+import type { StudioToolInput } from "@decocms/shared/tools/tool-io";
 import { authClient } from "@/lib/auth-client";
 import {
   CommentThreadCard,
@@ -443,6 +444,10 @@ interface TaskEditorProps {
   /** In create mode, the sprint to plan the new task into (the one the board
    * is showing); null for the backlog. */
   defaultSprintId?: string | null;
+  /** In create mode, what the form starts with in place of those defaults. */
+  draft?: StudioToolInput<"TASK_BOARD_ITEM_CREATE">;
+  /** Don't offer to leave the task without a project. */
+  projectRequired?: boolean;
   /** Edit mode only: move the task to a sprint, or null for the backlog. Its
    * own write, not part of the autosave: a sprint completed while the card is
    * open moves it, and a later edit must not move it back. */
@@ -454,7 +459,8 @@ interface TaskEditorProps {
     priority: TaskBoardItemPriority;
     type: TaskBoardItemType;
     assigneeId: string | null;
-    repo: string | null;
+    /** Absent: the project's own. */
+    repo?: string | null;
     virtualMcpId: string | null;
     dueDate: string | null;
     tagIds: string[];
@@ -496,6 +502,8 @@ function TaskBoardItemEditor({
   defaultStatus,
   defaultProject,
   defaultSprintId,
+  draft,
+  projectRequired,
   onSetSprint,
   onSubmit,
   onDelete,
@@ -526,22 +534,21 @@ function TaskBoardItemEditor({
   const projectIndex = useProjectIndex(NO_TASKS, repos);
   const projectEntries = stampableEntries(projectIndex);
 
+  const start = item ?? draft;
   const [form, setForm] = useState<TaskForm>({
-    title: item?.title ?? "",
-    description: item?.description ?? "",
+    title: start?.title ?? "",
+    description: start?.description ?? "",
     // The board's leftmost column — where a card nobody placed is born.
-    status: item?.status ?? defaultStatus ?? CANONICAL_COLUMN_KEYS[0],
-    priority: item?.priority ?? "medium",
-    type: item?.type ?? DEFAULT_TASK_TYPE,
-    assigneeId: item?.assigneeId ?? null,
+    status: start?.status ?? defaultStatus ?? CANONICAL_COLUMN_KEYS[0],
+    priority: start?.priority ?? "medium",
+    type: start?.type ?? DEFAULT_TASK_TYPE,
+    assigneeId: start?.assigneeId ?? null,
     // Edit keeps the card's own; create seeds from the active project.
-    repo: item ? item.repo : (defaultProject?.repo ?? null),
-    virtualMcpId: item
-      ? item.virtualMcpId
-      : (defaultProject?.virtualMcpId ?? null),
-    dueDate: parseIsoDate(item?.dueDate),
-    tagIds: item?.tags.map((tag) => tag.id) ?? [],
-    sprintId: defaultSprintId ?? null,
+    repo: (start ?? defaultProject)?.repo ?? null,
+    virtualMcpId: (start ?? defaultProject)?.virtualMcpId ?? null,
+    dueDate: parseIsoDate(start?.dueDate),
+    tagIds: item?.tags.map((tag) => tag.id) ?? draft?.tagIds ?? [],
+    sprintId: (draft ? draft.sprintId : defaultSprintId) ?? null,
   });
   const {
     title,
@@ -809,7 +816,7 @@ function TaskBoardItemEditor({
             label={t("taskBoard.taskDialog.shareAriaLabel")}
             onClick={() => {
               copyLink(
-                `${window.location.origin}${taskSharePath(org.slug, item, agentId)}`,
+                `${resolveStudioUrl({}, window.location.origin)}${taskSharePath(org.slug, item, agentId)}`,
               );
               toast.success(t("taskBoard.taskDialog.linkCopied"));
             }}
@@ -1656,9 +1663,11 @@ function TaskBoardItemEditor({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-64">
-                  <DropdownMenuItem onSelect={() => patch(stampFor(null))}>
-                    {t("taskBoard.taskDialog.noProject")}
-                  </DropdownMenuItem>
+                  {!projectRequired && (
+                    <DropdownMenuItem onSelect={() => patch(stampFor(null))}>
+                      {t("taskBoard.taskDialog.noProject")}
+                    </DropdownMenuItem>
+                  )}
                   {projectEntries.map((entry) => (
                     <DropdownMenuItem
                       key={entry.id}
@@ -1752,6 +1761,8 @@ export function TaskBoardItemDialog(
     | "defaultStatus"
     | "defaultProject"
     | "defaultSprintId"
+    | "draft"
+    | "projectRequired"
     | "onSubmit"
     | "isSaving"
   > & { open: boolean },

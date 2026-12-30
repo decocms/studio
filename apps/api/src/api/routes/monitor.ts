@@ -51,6 +51,7 @@ import {
   isAnalyticsConfigured,
 } from "../../deco-legacy/clickhouse-analytics";
 import { toOneDollarHostname } from "../../deco-legacy/onedollarstats";
+import { pageviewsByDay } from "../../deco-legacy/pageviews";
 import { querySiteView, resolveSiteWindow, SITE_VIEWS } from "./monitor-site";
 import {
   decodeSiteEventsCursor,
@@ -300,26 +301,10 @@ export interface CdnSummary {
   status_4xx_count: number;
   status_5xx_count: number;
   unique_countries: number;
-  /** Pageviews over the range, joined from the analytics facts so the tab can
+  /** Pageviews over the range, by the rule the invoice uses, so the tab can
    *  show the hybrid Requests/Pageview and Bandwidth/10k-Pageviews cards the old
    *  admin Monitor showed. */
   pageviews: number;
-}
-
-/** Pageviews for a site over a window, from the analytics facts. */
-async function queryPageviews(
-  slug: string,
-  since: string,
-  until: string,
-): Promise<number> {
-  const [row] = await analyticsQuery<{ pageviews: number }>(
-    `SELECT sumIf(events, type = 'PageView') AS pageviews
-       FROM default.fact_analytics_daily_view
-      WHERE ${SITE_SCOPE}
-        AND date >= {since:Date} AND date <= {until:Date}`,
-    { slug, since, until },
-  );
-  return Number(row?.pageviews ?? 0);
 }
 
 /**
@@ -334,10 +319,11 @@ async function querySummary(
   filters: MonitorFilter[],
 ): Promise<CdnSummary> {
   const flt = cdnFilterSql(filters, { hasUrl: false, hasCountry: true });
-  const [hostnames, pageviews] = await Promise.all([
+  const [hostnames, pvByDate] = await Promise.all([
     siteHostnames(slug, since, until),
-    queryPageviews(slug, since, until),
+    pageviewsByDay([slug], since, until),
   ]);
+  const pageviews = [...pvByDate.values()].reduce((sum, n) => sum + n, 0);
 
   const [main] = await analyticsQuery<
     CdnSummary & { cache_hit_requests: number }
@@ -450,19 +436,10 @@ async function queryTimeline(
   );
 
   // Pageviews are daily; map them onto matching daily buckets.
-  const pvByDate = new Map<string, number>();
-  if (granularity === "daily") {
-    const pvRows = await analyticsQuery<{ bucket: string; pageviews: number }>(
-      `SELECT toString(date) AS bucket,
-              sumIf(events, type = 'PageView') AS pageviews
-         FROM default.fact_analytics_daily_view
-        WHERE ${SITE_SCOPE}
-          AND date >= {since:Date} AND date <= {until:Date}
-        GROUP BY date`,
-      { slug, since, until },
-    );
-    for (const r of pvRows) pvByDate.set(r.bucket, Number(r.pageviews));
-  }
+  const pvByDate =
+    granularity === "daily"
+      ? await pageviewsByDay([slug], since, until)
+      : new Map<string, number>();
 
   return rows.map((r) => ({
     bucket: r.bucket,
