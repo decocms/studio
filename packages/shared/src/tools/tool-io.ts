@@ -1441,6 +1441,7 @@ export interface StudioToolIO {
   };
   TASK_BOARD_ITEM_LIST: {
     input: {
+      ids?: string[] | undefined;
       parentId?: string | undefined;
       status?:
         | (

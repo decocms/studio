@@ -91,6 +91,10 @@ import {
   ContextFactory,
   createStudioContextFactory,
 } from "../core/context-factory";
+import {
+  boardEventForListener,
+  resolveHiddenProjectIds,
+} from "../core/project-scope";
 import type { StudioContext } from "../core/studio-context";
 import { startSSEHub } from "../event-bus";
 import {
@@ -105,6 +109,7 @@ import {
   prometheusExporter,
   tracer,
   tracingMiddleware,
+  withoutUrlSecrets,
 } from "../observability";
 import { posthog } from "../posthog";
 import authRoutes from "./routes/auth";
@@ -159,6 +164,7 @@ import {
 import { createVirtualMcpRoutes } from "./routes/virtual-mcp";
 import {
   assertOriginEndpointIsSafe,
+  boardResourceMetadataHandler,
   createLegacyWellKnownProtectedResourceRoutes,
   createWellKnownAuthServerRoutes,
   fetchAuthorizationServerMetadata,
@@ -483,6 +489,21 @@ export function resolveCorsOrigin(
   }
   return null;
 }
+
+/** `PUT /api/:org/fs/:volume/upload/:token` (routes/org-fs.ts). */
+const isUploadLink = (path: string) =>
+  /^\/api\/[^/]+\/fs\/[^/]+\/upload\/[^/]+$/.test(path);
+
+/**
+ * The one route that answers any origin: the token in its path is its whole
+ * authentication. The task board's MCP app sends a file to it from the origin
+ * of the product that shows it. No cookie comes along.
+ */
+const uploadLinkCors = cors({
+  origin: "*",
+  allowMethods: ["PUT"],
+  allowHeaders: ["Content-Type"],
+});
 
 /**
  * Decide whether `redirectUrl` may receive the `/authorize` proxy's
@@ -1032,6 +1053,11 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
   }
 
   const listenerId = crypto.randomUUID();
+  // Read again with each keepalive: the role's projects can change, and a new
+  // project is hidden from a role that names the ones it sees.
+  let hiddenProjects: ReadonlySet<string> = allOrgs
+    ? new Set()
+    : await resolveHiddenProjectIds(studioContext);
 
   return streamSSE(c, async (stream) => {
     // Send initial connection event
@@ -1050,7 +1076,9 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
       id: listenerId,
       organizationId: listenerKey,
       typePatterns: typePatterns?.length ? typePatterns : null,
-      push: (event: SSEEvent, eventOrgId: string) => {
+      push: (emitted: SSEEvent, eventOrgId: string) => {
+        const event = boardEventForListener(hiddenProjects, emitted);
+        if (!event) return;
         // Write to the SSE stream — fire-and-forget
         stream
           .writeSSE({
@@ -1081,6 +1109,15 @@ export const watchHandler: MiddlewareHandler<Env> = async (c) => {
 
     // Send periodic keepalive comments to detect dead connections
     const keepaliveInterval = setInterval(() => {
+      if (!allOrgs) {
+        resolveHiddenProjectIds(studioContext)
+          .then((hidden) => {
+            hiddenProjects = hidden;
+          })
+          .catch((err) => {
+            console.error("[watch] reading the role's projects failed:", err);
+          });
+      }
       stream.writeSSE({ event: "keepalive", data: "" }).catch(() => {
         // Don't wait for onAbort, which may never fire for a half-closed socket.
         clearInterval(keepaliveInterval);
@@ -1484,21 +1521,21 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.use("*", tracingMiddleware);
 
   // CORS middleware
-  app.use(
-    "/*",
-    cors({
-      origin: (origin, c) =>
-        resolveCorsOrigin(origin, {
-          baseUrl: getSettings().baseUrl,
-          requestOrigin: new URL(c.req.url).origin,
-        }),
-      credentials: true,
-      allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
-      // Expose WWW-Authenticate so OAuth discovery works from cross-origin
-      // clients, and the MCP app iframe `allow` value next to its HTML.
-      exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
-    }),
+  const studioCors = cors({
+    origin: (origin, c) =>
+      resolveCorsOrigin(origin, {
+        baseUrl: getSettings().baseUrl,
+        requestOrigin: new URL(c.req.url).origin,
+      }),
+    credentials: true,
+    allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowHeaders: ["Content-Type", "Authorization", "mcp-protocol-version"],
+    // Expose WWW-Authenticate so OAuth discovery works from cross-origin
+    // clients, and the MCP app iframe `allow` value next to its HTML.
+    exposeHeaders: ["WWW-Authenticate", MCP_APP_ALLOW_HEADER],
+  });
+  app.use("/*", (c, next) =>
+    isUploadLink(c.req.path) ? uploadLinkCors(c, next) : studioCors(c, next),
   );
 
   app.use("*", async (c, next) => {
@@ -1525,8 +1562,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     if (c.res.status >= 500) {
       const clonedRes = c.res.clone();
       const body = await clonedRes.text();
+      const { pathname } = withoutUrlSecrets(c.req.url);
       console.error(
-        `[5xx Response] ${c.req.method} ${c.req.path} - ${c.res.status}:`,
+        `[5xx Response] ${c.req.method} ${pathname} - ${c.res.status}:`,
         body,
       );
     }
@@ -1801,6 +1839,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     "/.well-known/oauth-protected-resource/api/:org/mcp/:connectionId",
     protectedResourceMetadataHandler,
   );
+  app.get(
+    "/.well-known/oauth-protected-resource/api/:org/mcp/board/:projectIds",
+    boardResourceMetadataHandler,
+  );
 
   // Auth-server metadata stays at the legacy global path indefinitely —
   // third-party OAuth providers may have this URL registered as a
@@ -1975,6 +2017,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       getSettings().databaseUrl,
       getSettings().databasePgSsl,
     ),
+    channels: new ChannelsStorage(database.db),
   });
 
   // The per-thread gate starts the hosted run and lets the consume step write

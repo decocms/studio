@@ -1849,21 +1849,20 @@ function TaskBoardBody() {
           item={openItem}
           onClose={() => closeTask()}
           isSaving={actions.update.isPending}
-          onSetSprint={(sprintId) =>
-            actions.update.mutate(
-              { id: openItem.id, sprintId },
-              { onError: onDelegateError },
-            )
-          }
-          onSubmit={(input) => {
-            if (blockSuperAgentWithoutRepository(input.assigneeId)) {
+          onSave={async (changes) => {
+            if (blockSuperAgentWithoutRepository(changes.assigneeId)) {
               closeTask();
-              return;
+              return null;
             }
-            actions.update.mutate(
-              { id: openItem.id, ...input },
-              { onError: onDelegateError },
-            );
+            return actions.update
+              .mutateAsync({ id: openItem.id, ...changes })
+              .then(
+                ({ item }) => item.updatedAt,
+                (error: Error) => {
+                  onDelegateError(error);
+                  return null;
+                },
+              );
           }}
           onDelete={() => {
             actions.remove.mutate(openItem.id);

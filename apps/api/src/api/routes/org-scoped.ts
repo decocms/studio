@@ -16,6 +16,7 @@ import { resolveOrgFromPath } from "../middleware/resolve-org-from-path";
 import type { Env } from "../hono-env";
 
 import { createAutomationWebhookRoutes } from "./automation-webhooks";
+import { createBoardMcpRoutes } from "./board-mcp";
 import { createDecoSitesOrgRoutes } from "./deco-sites";
 import { createHostingRoutes } from "./hosting";
 import { createMonitorRoutes } from "./monitor";
@@ -163,6 +164,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   app.use("/mcp/gateway/:virtualMcpId?", deps.mcpAuth);
   app.use("/mcp/virtual-mcp/:virtualMcpId?", deps.mcpAuth);
   app.use("/mcp/self", deps.mcpAuth);
+  app.use("/mcp/board/:projectIds", deps.mcpAuth);
   for (const path of THREAD_MCP_PATHS) {
     app.use(`${path}/:threadId`, deps.mcpAuth);
   }
@@ -199,6 +201,7 @@ export const createOrgScopedApi = (deps: OrgScopedDeps) => {
   for (const path of THREAD_MCP_PATHS) {
     app.route(path, createThreadMcpRoutes());
   }
+  app.route("/mcp/board", createBoardMcpRoutes()); // /api/:org/mcp/board[/:projectIds]
   app.route("/mcp", createVirtualMcpRoutes());
   app.route("/mcp/self", createSelfRoutes());
   app.route("/mcp", createProxyRoutes());

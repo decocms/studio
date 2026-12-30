@@ -28,13 +28,8 @@ import {
   findEmailProvider,
 } from "../../auth/email-providers";
 import { emailButton, emailTemplate } from "../../auth/email-template";
-import {
-  ADMIN_ROLES,
-  hasAdminRole,
-  isSingleRole,
-  rolesOf,
-} from "@decocms/shared/auth/roles";
-import { fetchRolePermissions } from "../../core/context-factory";
+import { ADMIN_ROLES, isSingleRole } from "@decocms/shared/auth/roles";
+import { resolveRoleCapabilities } from "../../core/role-capabilities";
 import { isOrgArchived } from "@decocms/shared/organization/org-archived";
 import { getBaseUrl } from "../../core/server-constants";
 import { OrganizationDomainStorage } from "../../storage/organization-domains";
@@ -47,11 +42,6 @@ import {
   getLocalAdminPassword,
   isLocalMode,
 } from "@/auth/local-mode";
-import {
-  allCapabilitiesGranted,
-  resolveCapabilities,
-  USER_ROLE_TOOLS,
-} from "@decocms/shared/tools/registry-metadata";
 
 const app = new Hono();
 
@@ -224,40 +214,7 @@ app.get("/my-capabilities/:slug", async (c) => {
     return c.json({ role: null, capabilities: {} });
   }
 
-  // owner / admin bypass every permission check — match AccessControl.
-  // `role` can be Better Auth's comma-joined multi-role string (e.g.
-  // "admin,billing-manager"); a plain `=== "admin"` would silently deny a
-  // multi-role owner/admin the bypass, same failure mode `hasAdminRole`
-  // already guards against for AccessControl.
-  if (hasAdminRole(role)) {
-    return c.json({ role, capabilities: allCapabilitiesGranted() });
-  }
-
-  // The built-in "user" role has no organizationRole row; its gated grants are
-  // baked into code (USER_ROLE_TOOLS, empty by default), NOT stored in the DB.
-  // Resolve from that set so UI gating matches the role's `self` grant in the
-  // auth config. Empty set → no gated capabilities, same as before. Other
-  // roles (`bot` from code, custom ones from their row) go through
-  // fetchRolePermissions; a multi-role member holds what any one role grants.
-  const capabilities: Record<string, boolean> = {};
-  for (const one of rolesOf(role)) {
-    const stored =
-      one === "user"
-        ? { self: [...USER_ROLE_TOOLS] }
-        : await fetchRolePermissions(db, org.id, one);
-    // Stored permission must be a JSON object map. Anything else (array,
-    // primitive, null) is treated as no permissions rather than trusted.
-    const permission =
-      stored && typeof stored === "object" && !Array.isArray(stored)
-        ? stored
-        : {};
-    for (const [id, granted] of Object.entries(
-      resolveCapabilities(permission),
-    )) {
-      capabilities[id] = capabilities[id] || granted;
-    }
-  }
-
+  const capabilities = await resolveRoleCapabilities(db, org.id, role);
   return c.json({ role, capabilities });
 });
 

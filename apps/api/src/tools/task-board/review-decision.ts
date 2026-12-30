@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { getVisibleCard } from "@/core/project-scope";
 import { requireAuth } from "@/core/studio-context";
 import {
   REVIEWER_LABEL,
@@ -150,10 +151,7 @@ export const TASK_BOARD_REVIEW_DECISION = defineTool({
       );
     }
 
-    const item = await ctx.storage.taskBoard.getById(
-      taskBoardItemId,
-      organizationId,
-    );
+    const item = await getVisibleCard(ctx, taskBoardItemId, organizationId);
     if (!item) {
       throw new Error(`Task board item not found: ${taskBoardItemId}`);
     }

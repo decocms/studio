@@ -97,6 +97,9 @@ describe("isAnonymousOrgRoute", () => {
       "/api/acme/mcp",
       "/api/acme/mcp/conn_x",
       "/api/acme/mcp/self",
+      "/api/acme/mcp/board",
+      "/api/acme/mcp/board/vmcp_x,vmcp_y",
+      "/api/acme/mcp/board/vmcp_x/.well-known/oauth-protected-resource",
       "/api/acme/mcp/gateway/vmcp_x",
       "/api/acme/mcp/virtual-mcp/vmcp_x",
       "/api/acme/mcp/thread/thrd_x",
@@ -114,6 +117,8 @@ describe("isAnonymousOrgRoute", () => {
       "/api/acme/decofile/vmcp_x/main/meta",
       "/api/acme/internal/task-board/import",
       "/api/acme/fs/vol/read",
+      "/api/acme%2Fco/fs/vol/read",
+      "/api/acme/fs/vol/image/tok",
     ]) {
       expect(anonymousAllowed(path)).toBe(true);
     }
@@ -139,6 +144,17 @@ describe("isAnonymousOrgRoute", () => {
     }
     // Public-share carve-outs are method-specific.
     expect(anonymousAllowed("/api/acme/fs/vol/read", "POST")).toBe(false);
+    // They sit directly under /api/:org: a deeper path that ends like one must
+    // NOT count as one.
+    for (const [method, link] of [
+      ["GET", "fs/vol/read"],
+      ["POST", "fs/vol/unlock"],
+      ["PUT", "fs/vol/upload/tok"],
+    ] as const) {
+      expect(anonymousAllowed(`/api/acme/mcp/conn_x/${link}`, method)).toBe(
+        false,
+      );
+    }
   });
 });
 

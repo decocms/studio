@@ -65,6 +65,7 @@ import {
 } from "@/file-storage/org-fs-notify";
 import { isValidVolume } from "@/file-storage/org-fs-path";
 import { orgFsWriteDenial } from "@/file-storage/org-fs-write-guard";
+import { verifyOrgFsImageToken } from "@/file-storage/image-grant";
 import { verifyOrgFsUploadToken } from "@/file-storage/upload-grant";
 import { sniffAvatarType } from "@/file-storage/user-fs";
 import { waitForEntry } from "@/file-storage/wait-for-entry";
@@ -851,6 +852,29 @@ export const createOrgFsRoutes = (deps: OrgFsRoutesDeps = {}) => {
       return byteResponse(c, await r.fs.read(volume, path), path, false, {
         downloadOnly: downloadsOnly(volume, path),
       });
+    } catch (err) {
+      return fsErrorResponse(c, err);
+    }
+  });
+
+  // One image, through a grant of the task board's MCP app. No session: the
+  // signed token is the authentication, as for an upload grant below.
+  app.get("/:volume/image/:token", async (c) => {
+    const ctx = c.get("studioContext");
+    const grant = verifyOrgFsImageToken(c.req.param("token"));
+    if (
+      !grant ||
+      grant.organizationId !== ctx.organization?.id ||
+      grant.volume !== c.req.param("volume")
+    ) {
+      return c.json({ error: "Invalid or expired image link" }, 404);
+    }
+    if (!ctx.orgFs) {
+      return c.json({ error: "Object storage not configured" }, 503);
+    }
+    try {
+      const bytes = await ctx.orgFs.read(grant.volume, grant.path);
+      return byteResponse(c, bytes, grant.path, false);
     } catch (err) {
       return fsErrorResponse(c, err);
     }

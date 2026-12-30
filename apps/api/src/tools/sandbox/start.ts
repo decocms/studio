@@ -86,6 +86,7 @@ import { getPublicUrl } from "../../core/server-constants";
 import { mintOrgFsConfigJson } from "../../file-storage/mount/provisioning";
 import { setSandboxMapEntry } from "./sandbox-map";
 import { lookupRecordedSandbox } from "./recorded-sandbox";
+import { isBoardRunThread } from "../task-board/task-run-context";
 import {
   rotateReusedSandboxGitCredential,
   SandboxTokenRejectedError,
@@ -235,6 +236,7 @@ export const SANDBOX_START = defineTool({
       metadata,
       repository,
       threadRepos: await getThreadAdditionalRepositories(ctx, askingThreadId),
+      askingThreadId,
       existing,
       runner,
       ...(input.provider ? { provider: input.provider } : {}),
@@ -266,12 +268,13 @@ async function rotateGitCredentialOnReuse(
   metadata: Record<string, unknown>,
 ): Promise<boolean> {
   try {
-    const repository =
-      (await getThreadRepository(ctx, threadId)) ??
-      (metadata as RepositoryMetadata).repository ??
-      null;
-    if (!repository) return true;
-    await rotateReusedSandboxGitCredential(ctx, runner, handle, repository);
+    await rotateReusedSandboxGitCredential(
+      ctx,
+      runner,
+      handle,
+      threadId,
+      (metadata as RepositoryMetadata).repository,
+    );
   } catch (err) {
     if (err instanceof SandboxTokenRejectedError) return false;
     console.warn(
@@ -427,6 +430,7 @@ export async function ensureSandbox(
       metadata,
       repository: primary,
       threadRepos,
+      askingThreadId: provisioningThreadId,
       existing: revalidate ? existing : null,
       runner,
       ...(input.purpose ? { purpose: input.purpose } : {}),
@@ -453,6 +457,17 @@ export async function ensureSandbox(
     provisioned = await provision(null);
   }
   input.onBound?.(provisioned);
+  // A VM that was only rebound still has its other checkouts, on the tokens
+  // they were cloned with: `provider.ensure` renews the first one alone.
+  if (revalidate && threadRepos.length > 0) {
+    await rotateGitCredentialOnReuse(
+      ctx,
+      runner,
+      provisioned.entry.sandboxHandle,
+      provisioningThreadId,
+      metadata,
+    );
+  }
   return provisioned.entry;
 }
 
@@ -472,6 +487,9 @@ type StartParams = {
   repository: RepositoryBinding | null;
   /** The thread's secondary checkouts, accumulated by `TASK_ADD_REPO`. */
   threadRepos?: RepositoryBinding[];
+  /** The thread this is for. A real branch doesn't name it, and the browser's
+   *  call has it only in its input. */
+  askingThreadId: string | undefined;
   existing: SandboxRecord | null;
   runner: SandboxProvider;
   /** See `ensureSandbox`'s `purpose`. `harness-run` implies checkout-only. */
@@ -596,6 +614,7 @@ async function provisionSandbox(params: StartParams): Promise<{
     branch,
     metadata,
     threadRepos,
+    askingThreadId,
     existing,
     runner,
     purpose,
@@ -604,6 +623,15 @@ async function provisionSandbox(params: StartParams): Promise<{
   const turnId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
   const mark = (stage: string) =>
     turnId && markTurn(turnId, `provision:${stage}`);
+  // A card's run writes nothing on its project. It checks out the card's
+  // repository, which may not be the project's, and a project collects a run
+  // per card: each would stay in its branch picker and hide the member's own
+  // sandbox from what looks for the newest one.
+  const cardRun = isBoardRunThread(
+    askingThreadId
+      ? await ctx.storage.threads.get(askingThreadId).catch(() => null)
+      : null,
+  );
   // One agent loop needs the checkout, not the install + dev server.
   const cloneOnly = purpose === "harness-run";
   // Set from the primary repository below, once it is resolved.
@@ -637,7 +665,7 @@ async function provisionSandbox(params: StartParams): Promise<{
 
   // Submodules and private package deps live in repos a per-repo clone token
   // can't reach. Read off the ORG, not this agent: a task-board run's sandbox
-  // belongs to Decopilot, which has no metadata to hold them (migration 222).
+  // may be Decopilot's, which has no metadata to hold them (migration 222).
   const orgSettings = await ctx.storage.organizationSettings.get(orgId);
   const submoduleCredentials = await resolveSubmoduleCredentials({
     ctx,
@@ -746,13 +774,15 @@ async function provisionSandbox(params: StartParams): Promise<{
         packageManager = detected.packageManager;
         runtime = PACKAGE_MANAGER_CONFIG[detected.packageManager].runtime;
         port = detected.devPort ?? port;
-        await persistDetectedRuntime(
-          ctx,
-          virtualMcpId,
-          userId,
-          detected.packageManager,
-          detected.devPort,
-        );
+        if (!cardRun) {
+          await persistDetectedRuntime(
+            ctx,
+            virtualMcpId,
+            userId,
+            detected.packageManager,
+            detected.devPort,
+          );
+        }
       }
     }
 
@@ -989,20 +1019,24 @@ async function provisionSandbox(params: StartParams): Promise<{
     },
   };
 
-  await setSandboxMapEntry(
-    ctx.storage.virtualMcps,
-    virtualMcpId,
-    userId,
-    sandboxUserId,
-    branch,
-    entry,
-  );
+  if (!cardRun) {
+    await setSandboxMapEntry(
+      ctx.storage.virtualMcps,
+      virtualMcpId,
+      userId,
+      sandboxUserId,
+      branch,
+      entry,
+    );
+  }
   // Thread-scoped branch: the agent write above is a no-op for the synthetic
   // Decopilot agent, so also persist the record on the thread — the only place
   // the frontend reads previewUrl/handle from for these sandboxes. Applies to
   // EVERY provisioning path (load_repo, SANDBOX_START auto-start, fs tools).
   // ctx fallback: a `pinnedRef` run is keyed by a real git ref, not `thread:<id>`.
-  const threadId = threadIdFromBranch(branch) ?? ctx.metadata?.threadId;
+  const threadId = cardRun
+    ? askingThreadId
+    : (threadIdFromBranch(branch) ?? ctx.metadata?.threadId);
   if (threadId) {
     await setThreadSandboxMapEntry(ctx, threadId, sandboxUserId, branch, entry);
   }

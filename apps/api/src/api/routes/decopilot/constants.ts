@@ -8,6 +8,14 @@ export {
 export { generateMessageId } from "@/harnesses/lib/message-id";
 
 /**
+ * How long a run's chunk stream is kept, which is the longest run Studio is
+ * built for: past it the run's first chunks are gone and can't be replayed. A
+ * run has no time limit of its own, only one on silence
+ * (`RUN_IDLE_TIMEOUT_MS`).
+ */
+export const RUN_STREAM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
  * Teaches the org filesystem layout. Skill discovery now lives in the
  * `<available-skills>` catalog + the `skill` tool, so this block no longer
  * enumerates sets or tells the agent to `ls /app/org/public/` — it just names
