@@ -262,7 +262,9 @@ const next = (t: string) =>
  *
  * A 1:1 chat is one hub conversation per person, shared by every number
  * talking to them: only the messages that went through this number come,
- * with the chat they belong to. A group follows its primary connection.
+ * with the chat they belong to. The chat comes without its last activity,
+ * which may be another number's: Studio takes it from the messages. A group
+ * follows its primary connection.
  */
 async function readHub(
   source: Pool,
@@ -272,15 +274,20 @@ async function readHub(
 ) {
   const params = [hubConnectionId, cursor?.at ?? null, cursor?.id ?? "", limit];
   const [conversations, messages] = await Promise.all([
+    // An OR, unlike the CASE below: with a CASE, Postgres reads the hub's whole
+    // messages table when many conversations are waiting.
     source.query<HubConversation>(
       `SELECT id, external_id, kind, title, parent_id, space, started_at,
-          last_message_at, deleted_at,
+          CASE WHEN kind = 'direct' THEN NULL
+            ELSE last_message_at END AS last_message_at,
+          deleted_at,
           ${mirroredAt("c")} AS mirrored_at
         FROM channels.conversations c
-        WHERE (primary_connection = $1 OR (kind = 'direct' AND EXISTS (
-            SELECT 1 FROM channels.messages m
-            WHERE m.conversation_id = c.id AND m.connection = $1
-              AND m.personal_owner IS NULL)))
+        WHERE ((kind = 'direct' AND EXISTS (
+              SELECT 1 FROM channels.messages m
+              WHERE m.conversation_id = c.id AND m.connection = $1
+                AND m.personal_owner IS NULL))
+            OR (kind IS DISTINCT FROM 'direct' AND primary_connection = $1))
           AND personal_owner IS NULL AND ${next("c")}
         ORDER BY c.mirrored_at, c.id COLLATE "C"
         LIMIT $4`,
