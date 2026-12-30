@@ -68,7 +68,8 @@ export function useExperiments(site: string) {
 /** LOCAL DEV ONLY — writes a draft's manifest entry to a local site's
  *  `.deco/TestesAB.json`, so its dev server can preview it via `?__ab=`
  *  before anything is created. No-ops server-side (returns `synced: false`)
- *  unless the API is run with `AB_TESTING_LOCAL_MANIFEST_PATH` set. */
+ *  unless the API is run with `AB_TESTING_LOCAL_MANIFEST_PATH` set.
+ *  @deprecated The deco-ab-testing SDK it previews is frozen. */
 export function useSyncExperimentPreviewLocal(site: string) {
   const studio = useStudioTools();
   return useMutation({
@@ -85,9 +86,10 @@ export function useSyncExperimentPreviewLocal(site: string) {
 }
 
 /** LOCAL DEV ONLY — appends the arms to the local site's stylesheet as rules
- *  scoped by the SDK's `data-ab-<key>` root attribute, right in the create
- *  flow. No-ops (`implemented: false`) unless the API is run with
- *  `AB_TESTING_LOCAL_SITE_PATH` set, or when the arms need more than CSS. */
+ *  scoped by the deco-ab-testing SDK's `data-ab-<key>` root attribute, right
+ *  in the create flow. No-ops (`implemented: false`) unless the API is run
+ *  with `AB_TESTING_LOCAL_SITE_PATH` set, or when the arms need more than CSS.
+ *  @deprecated The deco-ab-testing SDK it writes for is frozen. */
 export function useImplementExperimentLocal(site: string) {
   const studio = useStudioTools();
   return useMutation({

@@ -32,7 +32,7 @@ const SuggestExperimentOutputSchema = z.object({
   key: z
     .string()
     .describe(
-      "A short kebab-case identifier for this test, e.g. `valentine-banner`. Used as the manifest key and the traffic-split test name — stable, no spaces, no punctuation beyond hyphens.",
+      "A short kebab-case identifier for this test, e.g. `valentine-banner`. It is the test name the site's traffic split and analytics use, so it must be stable, with no spaces and no punctuation beyond hyphens.",
     ),
   name: z
     .string()
@@ -96,7 +96,7 @@ export const EXPERIMENT_SUGGEST = defineTool({
       schema: SuggestExperimentOutputSchema,
       system: `You turn a plain-language A/B test description into a structured proposal for this store's experiment tool.
 
-The tool this feeds resolves each visitor's arm client-side (a per-visitor traffic split, not a server-side content swap) — so weights are the actual live percentage of visitors. Downstream, each arm is implemented against the deco-ab-testing SDK, which exposes the assignment as a \`data-ab-<key>\` attribute on <html>: most arms become a single CSS rule. Name the specific element each arm affects and the visible difference, so that rule can be written from your description alone. You are not writing the implementation, only specifying what each arm should do.
+The tool this feeds splits traffic per visitor, and each visitor keeps the arm they got, so the weights are the actual live percentage of visitors. Downstream, each arm is wired into the site through the site's own split. On a Blocks v8 site, that means content shown behind an \`experiment\` rule of its \`experiments\` block. Name the specific element each arm affects and the visible difference, so the change can be made from your description alone. You are not writing the implementation, only specifying what each arm should do.
 
 RULES:
 - Reply in the same language the operator used in their prompt.

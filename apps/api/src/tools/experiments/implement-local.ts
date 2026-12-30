@@ -1,4 +1,10 @@
-/** LOCAL DEV ONLY. CSS, not a component edit: React undoes generated DOM patches on hydration. */
+/**
+ * DEPRECATED. It drives the deco-ab-testing SDK, which is frozen. It stays
+ * only while the v2 review screen (`ReviewPanel` in experiments-tab.tsx)
+ * still calls it, and goes with that screen's local preview.
+ *
+ * LOCAL DEV ONLY. CSS, not a component edit: React undoes generated DOM patches on hydration.
+ */
 
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -124,10 +130,11 @@ const PatchSchema = z.object({
     ),
 });
 
+/** @deprecated Drives the frozen deco-ab-testing SDK; see the file header. */
 export const EXPERIMENT_IMPLEMENT_LOCAL = defineTool({
   name: "EXPERIMENT_IMPLEMENT_LOCAL",
   description:
-    "LOCAL DEV ONLY. Appends the experiment's arms to a local site's stylesheet as CSS rules scoped by the deco-ab-testing SDK's `data-ab-<key>` root attribute, so the experiment takes effect immediately in local dev — no sandbox, no PR. Returns implemented:false when the arms aren't expressible as styling, or unless AB_TESTING_LOCAL_SITE_PATH is set in this API server's environment.",
+    "DEPRECATED: targets the frozen deco-ab-testing SDK. Do not call it for a new experiment. LOCAL DEV ONLY. Appends the experiment's arms to a local site's stylesheet as CSS rules scoped by the deco-ab-testing SDK's `data-ab-<key>` root attribute, so the experiment takes effect immediately in local dev — no sandbox, no PR. Returns implemented:false when the arms aren't expressible as styling, or unless AB_TESTING_LOCAL_SITE_PATH is set in this API server's environment.",
   annotations: {
     title: "Implement Experiment Locally (dev only)",
     readOnlyHint: false,
