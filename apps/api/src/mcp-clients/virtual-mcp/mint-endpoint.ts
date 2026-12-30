@@ -1,5 +1,5 @@
 /**
- * Mint a 1h-TTL API key + return the MCP endpoint URL/headers a sandbox-side
+ * Mint an API key + return the MCP endpoint URL/headers a sandbox-side
  * consumer uses to talk to Studio's virtual-MCP gateway over HTTP. Callers:
  * the sandbox-hosted harness dispatcher (`SandboxDispatchClient`) and the
  * cluster sandbox-fs layer (materializing the tool-scripting endpoint file
@@ -15,11 +15,10 @@
  * rejected, so the url has to be the public HTTPS one.
  */
 
+import { RUN_STREAM_MAX_AGE_MS } from "@/api/routes/decopilot/constants";
 import { getPublicUrl } from "@/core/server-constants";
 import { mintSignedGrant } from "@/core/signed-grant";
 import type { StudioContext } from "@/core/studio-context";
-
-const MCP_KEY_TTL_SECONDS = 3600;
 
 /**
  * Which Studio MCP surface the minted endpoint points at.
@@ -38,6 +37,16 @@ const MCP_KEY_TTL_SECONDS = 3600;
  * reads as "the agent ignored its instructions" instead of a misconfiguration.
  */
 export type McpEndpointTarget = "agent-tools" | "management" | "thread";
+
+/**
+ * How long a minted key lives. A run's key covers the longest run there can
+ * be; what ends it is the run, since it only authenticates while its thread
+ * has one (`authenticateRequest`). Nothing ends the others early, so they are
+ * short.
+ */
+function mcpKeyTtlMs(target: McpEndpointTarget): number {
+  return target === "thread" ? RUN_STREAM_MAX_AGE_MS : 60 * 60 * 1000;
+}
 
 export class MissingOrganizationSlugError extends Error {
   constructor(organizationId: string, target: McpEndpointTarget) {
@@ -106,7 +115,7 @@ export function mcpKeyMetadata(args: {
           threadGrant: mintSignedGrant({
             threadId,
             organizationId: organization.id,
-            expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
+            expiresAt: Date.now() + mcpKeyTtlMs(target),
           }),
         }
       : {}),
@@ -141,7 +150,7 @@ export async function mintMcpEndpoint(
   headers: Record<string, string>;
   expiresAt: number;
 }> {
-  // Before minting: a throw after `apiKey.create` would leave a live 1h key
+  // Before minting: a throw after `apiKey.create` would leave a live key
   // behind for a run that never starts.
   const url = mcpEndpointUrl({
     publicUrl: getPublicUrl(),
@@ -156,16 +165,15 @@ export async function mintMcpEndpoint(
     // behalf of the user for the duration of the run. With no implicit default
     // (auth/index.ts), the scope must be explicit; see the parameter.
     permissions,
-    expiresIn: MCP_KEY_TTL_SECONDS,
+    expiresIn: mcpKeyTtlMs(target) / 1000,
     metadata: mcpKeyMetadata({ organization, target, threadId, runMetadata }),
   });
   return {
     url,
     headers: mcpEndpointHeaders(apiKey.key, organization),
-    // Wire-shape: HarnessStreamInputWire requires expiresAt for the
-    // remote-cli path so the daemon can pre-empt expiry with a refresh
-    // (v2 — currently only used for logging / forward-compat).
-    expiresAt: Date.now() + MCP_KEY_TTL_SECONDS * 1000,
+    // The sandbox goes by this, not by the key: its `decocms` CLI refuses to
+    // send a call past it and has no way to renew it.
+    expiresAt: Date.now() + mcpKeyTtlMs(target),
   };
 }
 
