@@ -20,8 +20,10 @@ const PRICE_TABLE: Readonly<
 > = {
   "anthropic/claude-opus-4-8": { inputPerMTok: 5, outputPerMTok: 25 },
   "anthropic/claude-opus-5.5": { inputPerMTok: 4, outputPerMTok: 20 },
+  "anthropic/claude-opus-5.6": { inputPerMTok: 4, outputPerMTok: 20 },
   "anthropic/claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 },
   "anthropic/claude-sonnet-5.5": { inputPerMTok: 2, outputPerMTok: 10 },
+  "anthropic/claude-sonnet-5.6": { inputPerMTok: 2, outputPerMTok: 10 },
   "anthropic/claude-haiku-4-5": { inputPerMTok: 1, outputPerMTok: 5 },
 };
 

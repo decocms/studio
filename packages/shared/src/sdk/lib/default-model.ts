@@ -4,7 +4,12 @@ import type {
   ProviderId,
 } from "../types/ai-providers";
 import type { SimpleModeTier } from "../../organization/schema";
-import { CLAUDE_OPUS, CLAUDE_SONNET } from "./claude-lineup";
+import {
+  CLAUDE_OPUS,
+  CLAUDE_SONNET,
+  PREVIOUS_CLAUDE_OPUS,
+  PREVIOUS_CLAUDE_SONNET,
+} from "./claude-lineup";
 
 /** Decision models accept text but cannot generate a chat response. */
 export function isDecisionModel(model: {
@@ -80,9 +85,15 @@ export function getFastModel(providerId: ProviderId): string | null {
  * in Simple Model Mode.
  */
 export const SMART_MODEL_PREFERENCES: Partial<Record<ProviderId, string[]>> = {
-  anthropic: [CLAUDE_SONNET.anthropic, "claude-sonnet-5", "claude-sonnet"],
+  anthropic: [
+    CLAUDE_SONNET.anthropic,
+    PREVIOUS_CLAUDE_SONNET.anthropic,
+    "claude-sonnet-5",
+    "claude-sonnet",
+  ],
   openrouter: [
     CLAUDE_SONNET.openrouter,
+    PREVIOUS_CLAUDE_SONNET.openrouter,
     "anthropic/claude-sonnet-5",
     "anthropic/claude-sonnet",
     "anthropic/claude-opus-4.8",
@@ -90,6 +101,7 @@ export const SMART_MODEL_PREFERENCES: Partial<Record<ProviderId, string[]>> = {
   ],
   deco: [
     CLAUDE_SONNET.openrouter,
+    PREVIOUS_CLAUDE_SONNET.openrouter,
     "anthropic/claude-sonnet-5",
     "anthropic/claude-sonnet",
     "anthropic/claude",
@@ -106,6 +118,7 @@ export const THINKING_MODEL_PREFERENCES: Partial<Record<ProviderId, string[]>> =
   {
     anthropic: [
       CLAUDE_OPUS.anthropic,
+      PREVIOUS_CLAUDE_OPUS.anthropic,
       "claude-opus-4-8",
       "claude-sonnet-5",
       "claude-sonnet",
@@ -114,6 +127,7 @@ export const THINKING_MODEL_PREFERENCES: Partial<Record<ProviderId, string[]>> =
     ],
     openrouter: [
       CLAUDE_OPUS.openrouter,
+      PREVIOUS_CLAUDE_OPUS.openrouter,
       "anthropic/claude-opus-4.8:extended",
       "anthropic/claude-opus-4.8",
       "anthropic/claude-sonnet-5:extended",
@@ -124,6 +138,7 @@ export const THINKING_MODEL_PREFERENCES: Partial<Record<ProviderId, string[]>> =
     ],
     deco: [
       CLAUDE_OPUS.openrouter,
+      PREVIOUS_CLAUDE_OPUS.openrouter,
       "anthropic/claude-opus",
       "anthropic/claude-sonnet-4.6",
       "anthropic/claude-sonnet",

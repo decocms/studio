@@ -36,7 +36,7 @@ describe("claudeCodeEnvFromCredential", () => {
       claudeCodeEnvFromCredential({ providerId: "anthropic", apiKey: "sk-a" }),
     ).toEqual({
       ...BUDGET,
-      CLAUDE_CODE_MODEL: "claude-opus-5-5",
+      CLAUDE_CODE_MODEL: "claude-opus-5-6",
       ANTHROPIC_API_KEY: "sk-a",
       ANTHROPIC_AUTH_TOKEN: null,
       CLAUDE_CODE_OAUTH_TOKEN: null,
@@ -59,7 +59,7 @@ describe("claudeCodeEnvFromCredential", () => {
       claudeCodeEnvFromCredential({ providerId: "openrouter", apiKey: "or-1" }),
     ).toEqual({
       ...BUDGET,
-      CLAUDE_CODE_MODEL: "anthropic/claude-opus-5.5",
+      CLAUDE_CODE_MODEL: "anthropic/claude-opus-5.6",
       ANTHROPIC_API_KEY: "",
       ANTHROPIC_AUTH_TOKEN: "or-1",
       CLAUDE_CODE_OAUTH_TOKEN: null,
@@ -96,7 +96,7 @@ describe("claudeCodeEnvFromCredential", () => {
       claudeCodeEnvFromCredential({ providerId: "deco", apiKey: "deco-1" }),
     ).toEqual({
       ...BUDGET,
-      CLAUDE_CODE_MODEL: "anthropic/claude-opus-5.5",
+      CLAUDE_CODE_MODEL: "anthropic/claude-opus-5.6",
       ANTHROPIC_API_KEY: "",
       ANTHROPIC_AUTH_TOKEN: "deco-1",
       CLAUDE_CODE_OAUTH_TOKEN: null,
@@ -112,7 +112,7 @@ describe("claudeCodeEnvFromCredential", () => {
       }),
     ).toEqual({
       ...BUDGET,
-      CLAUDE_CODE_MODEL: "claude-opus-5-5",
+      CLAUDE_CODE_MODEL: "claude-opus-5-6",
       CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-1",
       // Both cleared: either one left behind outranks the OAuth token and the
       // run would silently bill the org's API credit instead of the plan.
@@ -130,7 +130,7 @@ describe("claudeCodeEnvFromCredential", () => {
       }),
     ).toEqual({
       ...BUDGET,
-      CLAUDE_CODE_MODEL: "claude-sonnet-5.5",
+      CLAUDE_CODE_MODEL: "claude-sonnet-5.6",
       CLAUDE_CODE_EFFORT: "high",
       ANTHROPIC_API_KEY: "",
       ANTHROPIC_AUTH_TOKEN: "github_pat_1",
@@ -149,7 +149,21 @@ describe("claudeCodeEnvFromCredential", () => {
       ).CLAUDE_CODE_MODEL;
     expect(model("claude-opus-5-5")).toBe("claude-opus-5.5");
     expect(model("anthropic/claude-sonnet-5.5")).toBe("claude-sonnet-5.5");
-    expect(model("gpt-5")).toBe("claude-sonnet-5.5");
+    expect(model("gpt-5")).toBe("claude-sonnet-5.6");
+  });
+
+  test("a Copilot plan gets Opus 5.5 where the lineup's Opus is 5.6", () => {
+    for (const modelClass of ["chat", "automation"] as const) {
+      for (const chosen of ["claude-opus-5-6", "anthropic/claude-opus-5.6"]) {
+        const env = claudeCodeEnvFromCredential(
+          { providerId: GITHUB_COPILOT_PROVIDER_ID, apiKey: "k" },
+          modelClass,
+          chosen,
+        );
+        expect(env.CLAUDE_CODE_MODEL).toBe("claude-opus-5.5");
+        expect(env.CLAUDE_CODE_EFFORT).toBe("medium");
+      }
+    }
   });
 
   test("copilotModelId leaves single-number versions alone", () => {
@@ -208,37 +222,37 @@ describe("claudeCodeEnvFromCredential", () => {
     expect(CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBeLessThan(64_000);
   });
 
-  test("the reviewer class runs Sonnet 5.5 on every provider", () => {
+  test("the reviewer class runs Sonnet 5.6 on every provider", () => {
     expect(
       claudeCodeEnvFromCredential(
         { providerId: "anthropic", apiKey: "sk-a" },
         "reviewer",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("claude-sonnet-5-5");
+    ).toBe("claude-sonnet-5-6");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: "openrouter", apiKey: "or-1" },
         "reviewer",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("anthropic/claude-sonnet-5.5");
+    ).toBe("anthropic/claude-sonnet-5.6");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: "deco", apiKey: "deco-1" },
         "reviewer",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("anthropic/claude-sonnet-5.5");
+    ).toBe("anthropic/claude-sonnet-5.6");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: CLAUDE_SUBSCRIPTION_PROVIDER_ID, apiKey: "sk-ant-oat-1" },
         "reviewer",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("claude-sonnet-5-5");
+    ).toBe("claude-sonnet-5-6");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: GITHUB_COPILOT_PROVIDER_ID, apiKey: "copilot-token" },
         "reviewer",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("claude-sonnet-5.5");
+    ).toBe("claude-sonnet-5.6");
   });
 
   test("the class changes only the model, the turn cap and the effort — credentials are untouched", () => {
@@ -296,14 +310,14 @@ describe("claudeCodeEnvFromCredential", () => {
       return [env.CLAUDE_CODE_MODEL, env.CLAUDE_CODE_EFFORT];
     };
     for (const providerId of ["anthropic", CLAUDE_SUBSCRIPTION_PROVIDER_ID]) {
-      expect(run(providerId, "default")).toEqual(["claude-opus-5-5", "medium"]);
-      expect(run(providerId, "chat")).toEqual(["claude-opus-5-5", "medium"]);
+      expect(run(providerId, "default")).toEqual(["claude-opus-5-6", "medium"]);
+      expect(run(providerId, "chat")).toEqual(["claude-opus-5-6", "medium"]);
       expect(run(providerId, "reviewer")).toEqual([
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "high",
       ]);
       expect(run(providerId, "conflict")).toEqual([
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "high",
       ]);
     }
@@ -311,7 +325,7 @@ describe("claudeCodeEnvFromCredential", () => {
       expect(run(providerId, "default")[1]).toBe("medium");
       expect(run(providerId, "chat")[1]).toBe("medium");
       expect(run(providerId, "reviewer")).toEqual([
-        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-sonnet-5.6",
         "high",
       ]);
       expect(run(providerId, "conflict")[1]).toBe("high");
@@ -356,7 +370,7 @@ describe("claudeCodeEnvFromCredential", () => {
       "medium",
     ]);
     expect(picked("openrouter", "google/gemini-3-pro")).toEqual([
-      "anthropic/claude-opus-5.5",
+      "anthropic/claude-opus-5.6",
       "medium",
     ]);
   });
@@ -379,7 +393,7 @@ describe("claudeCodeEnvFromCredential", () => {
       "reviewer",
       "conflict",
     ] as const) {
-      expect(copilot(modelClass)).toEqual(["claude-sonnet-5.5", "high"]);
+      expect(copilot(modelClass)).toEqual(["claude-sonnet-5.6", "high"]);
     }
     expect(copilot("chat", "claude-opus-5-5")).toEqual([
       "claude-opus-5.5",
@@ -412,26 +426,26 @@ describe("claudeCodeEnvFromCredential", () => {
       claudeCodeEnvFromCredential({ providerId, apiKey: "k" }, "chat", chosen)
         .CLAUDE_CODE_MODEL;
     expect(model("openrouter", "google/gemini-3-pro")).toBe(
-      "anthropic/claude-opus-5.5",
+      "anthropic/claude-opus-5.6",
     );
     expect(model("anthropic", "anthropic/claude-sonnet-5")).toBe(
-      "claude-opus-5-5",
+      "claude-opus-5-6",
     );
     expect(
       model(CLAUDE_SUBSCRIPTION_PROVIDER_ID, "anthropic/claude-sonnet-5"),
-    ).toBe("claude-opus-5-5");
+    ).toBe("claude-opus-5-6");
   });
 
   test("a chat with no pick runs the builder's model, except on Copilot", () => {
     const model = (providerId: string) =>
       claudeCodeEnvFromCredential({ providerId, apiKey: "k" }, "chat")
         .CLAUDE_CODE_MODEL;
-    expect(model("anthropic")).toBe("claude-opus-5-5");
-    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-5");
-    expect(model("openrouter")).toBe("anthropic/claude-opus-5.5");
-    expect(model("deco")).toBe("anthropic/claude-opus-5.5");
+    expect(model("anthropic")).toBe("claude-opus-5-6");
+    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-6");
+    expect(model("openrouter")).toBe("anthropic/claude-opus-5.6");
+    expect(model("deco")).toBe("anthropic/claude-opus-5.6");
     // Copilot gates Opus per account; an unavailable model fails the run.
-    expect(model(GITHUB_COPILOT_PROVIDER_ID)).toBe("claude-sonnet-5.5");
+    expect(model(GITHUB_COPILOT_PROVIDER_ID)).toBe("claude-sonnet-5.6");
   });
 
   test("a task-board run stays on Opus whatever a chat would pick", () => {
@@ -441,13 +455,13 @@ describe("claudeCodeEnvFromCredential", () => {
         "default",
         "claude-sonnet-5",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("claude-opus-5-5");
+    ).toBe("claude-opus-5-6");
   });
 
   test("reviewer and conflict runs keep their class model whatever was chosen", () => {
     for (const [modelClass, expectedModel] of [
-      ["reviewer", "claude-sonnet-5-5"],
-      ["conflict", "claude-sonnet-5-5"],
+      ["reviewer", "claude-sonnet-5-6"],
+      ["conflict", "claude-sonnet-5-6"],
     ] as const) {
       expect(
         claudeCodeEnvFromCredential(
@@ -463,7 +477,7 @@ describe("claudeCodeEnvFromCredential", () => {
     expect(
       claudeCodeEnvFromCredential({ providerId: "openrouter", apiKey: "or-1" })
         .CLAUDE_CODE_MODEL,
-    ).toBe("anthropic/claude-opus-5.5");
+    ).toBe("anthropic/claude-opus-5.6");
   });
 
   test("an automation runs the model configured on it", () => {
@@ -516,7 +530,7 @@ describe("claudeCodeEnvFromCredential", () => {
       "anthropic/claude-3.5-sonnet",
       "anthropic/claude-opus-4.8:extended",
     ]) {
-      expect(model(configured)).toBe("claude-opus-5-5");
+      expect(model(configured)).toBe("claude-opus-5-6");
     }
   });
 
@@ -530,8 +544,8 @@ describe("claudeCodeEnvFromCredential", () => {
     expect(model("anthropic/claude-haiku-4.5")).toBe("claude-haiku-4.5");
     expect(model("claude-opus-5-5")).toBe("claude-opus-5.5");
     expect(model("claude-haiku-4-5-20251001")).toBe("claude-haiku-4.5");
-    expect(model("qwen/qwen3.5-flash")).toBe("claude-sonnet-5.5");
-    expect(model()).toBe("claude-sonnet-5.5");
+    expect(model("qwen/qwen3.5-flash")).toBe("claude-sonnet-5.6");
+    expect(model()).toBe("claude-sonnet-5.6");
   });
 
   test("an automation model the credential cannot run keeps the builder's", () => {
@@ -542,16 +556,16 @@ describe("claudeCodeEnvFromCredential", () => {
         configured,
       ).CLAUDE_CODE_MODEL;
     expect(model("deco", "qwen/qwen3.5-flash")).toBe(
-      "anthropic/claude-opus-5.5",
+      "anthropic/claude-opus-5.6",
     );
     expect(model("deco", "claude-haiku-4-5-20251001")).toBe(
-      "anthropic/claude-opus-5.5",
+      "anthropic/claude-opus-5.6",
     );
     expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID, "openai/gpt-5")).toBe(
-      "claude-opus-5-5",
+      "claude-opus-5-6",
     );
-    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-5");
-    expect(model("openrouter")).toBe("anthropic/claude-opus-5.5");
+    expect(model(CLAUDE_SUBSCRIPTION_PROVIDER_ID)).toBe("claude-opus-5-6");
+    expect(model("openrouter")).toBe("anthropic/claude-opus-5.6");
   });
 
   test("an automation is not turn-capped and takes its model's effort", () => {
@@ -588,20 +602,20 @@ describe("claudeCodeEnvFromCredential", () => {
       { providerId: "anthropic", apiKey: "sk-a" },
       "conflict",
     );
-    expect(env.CLAUDE_CODE_MODEL).toBe("claude-sonnet-5-5");
+    expect(env.CLAUDE_CODE_MODEL).toBe("claude-sonnet-5-6");
     expect(env.CLAUDE_CODE_MAX_TURNS).toBe("60");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: "openrouter", apiKey: "sk-o" },
         "conflict",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("anthropic/claude-sonnet-5.5");
+    ).toBe("anthropic/claude-sonnet-5.6");
     expect(
       claudeCodeEnvFromCredential(
         { providerId: GITHUB_COPILOT_PROVIDER_ID, apiKey: "copilot-token" },
         "conflict",
       ).CLAUDE_CODE_MODEL,
-    ).toBe("claude-sonnet-5.5");
+    ).toBe("claude-sonnet-5.6");
   });
 
   test("the error never contains the key", () => {
@@ -639,7 +653,7 @@ describe("claudeCodeEnvForRun", () => {
 
   test("a board run keeps its class's model whatever its thread's model is", () => {
     expect(model({ [RUN_CLASS_METADATA_KEY]: "new_task" })).toBe(
-      "claude-opus-5-5",
+      "claude-opus-5-6",
     );
     for (const modelClass of ["reviewer", "conflict"]) {
       expect(
@@ -647,7 +661,7 @@ describe("claudeCodeEnvForRun", () => {
           [RUN_CLASS_METADATA_KEY]: "reviewer",
           [MODEL_CLASS_METADATA_KEY]: modelClass,
         }),
-      ).toBe("claude-sonnet-5-5");
+      ).toBe("claude-sonnet-5-6");
     }
   });
 
@@ -656,7 +670,7 @@ describe("claudeCodeEnvForRun", () => {
     expect(model({ tenant: "acme" })).toBe("claude-haiku-4-5-20251001");
     // A chat's pick is not converted between id forms.
     expect(model(undefined, "anthropic/claude-sonnet-5.5")).toBe(
-      "claude-opus-5-5",
+      "claude-opus-5-6",
     );
   });
 
