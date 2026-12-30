@@ -67,7 +67,7 @@ function readPrs(call: BoardAppCall): Promise<Answer> {
  *  apps/api/src/board-app/calls.ts); a card read, saved or pushed is whole. */
 const wholeCards = new Map<string, { card: TaskBoardItem; at: number }>();
 /** The addresses of a card's images work for ten minutes at least. */
-export const CARD_REUSE_MS = 9 * 60_000;
+const CARD_REUSE_MS = 8 * 60_000;
 let boardCards: TaskBoardItem[] = [];
 
 export function rememberCard(card: TaskBoardItem): void {

@@ -23,13 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { openLink } from "./host";
 import { Notice } from "./notice";
-import {
-  boardSession,
-  CARD_REUSE_MS,
-  isRecentCard,
-  wholeCard,
-  withBody,
-} from "./studio";
+import { boardSession, isRecentCard, wholeCard, withBody } from "./studio";
 import { dropUnsavedCard, useUnsavedCard } from "./unsaved-cards";
 
 export * from "@/layouts/task-board/task-dialog";
@@ -80,13 +74,14 @@ export function TaskBoardItemDetail(props: ComponentProps<typeof WebCardPage>) {
   const whole = useQuery({
     queryKey: KEYS.taskBoardItem(locator, id, updatedAt),
     placeholderData: keepPreviousData,
-    // The addresses of a card's images expire while it is open.
-    refetchInterval: CARD_REUSE_MS,
+    // The addresses of a card's images expire while it is open. A card read
+    // or saved lately is answered here, without a call.
+    refetchInterval: 60_000,
     queryFn: async () => {
       const known = wholeCard(id);
       if (known?.updatedAt === updatedAt) {
         if (isRecentCard(id)) return known;
-        // Their images' addresses expire too.
+        // The addresses of the comments' images expire too.
         queryClient.invalidateQueries({
           queryKey: KEYS.taskBoardComments(locator, id),
         });
