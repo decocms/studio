@@ -1,18 +1,23 @@
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import {
+  BOARD_APP_CHANGES_TOOL,
   BOARD_APP_MAX_CALLS,
   BOARD_APP_OPEN_TOOL,
   BOARD_APP_READ_TOOL,
   BOARD_APP_READS,
+  BOARD_APP_UPLOAD_TOOL,
   BOARD_APP_WRITE_TOOL,
   BOARD_APP_WRITES,
+  type BoardAppChanges,
   type BoardAppSession,
 } from "@decocms/shared/task-board-app";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
 import { requireAuth, requireOrganization } from "@/core/studio-context";
 import { runBoardCalls } from "./calls";
+import { waitForBoardChanges } from "./changes";
+import { linkImages, linkUpload } from "./files";
 import { readBoardSession } from "./session";
 
 export const BOARD_PAGE_URI = "ui://studio/task-board";
@@ -31,20 +36,22 @@ const CallsSchema = z
   .max(BOARD_APP_MAX_CALLS);
 
 /**
- * `BoardAppAnswers` as gzipped JSON in base64: a host may cut a tool's answer
- * at 4 MB, and a board of 3,000 cards is 7 MB of JSON.
+ * What the page is sent, as gzipped JSON in base64: a host may cut a tool's
+ * answer at 4 MB, and a board of 3,000 cards is 7 MB of JSON.
  */
-const AnswersSchema = z.object({ gzip: z.string() });
+const PackedSchema = z.object({ gzip: z.string() });
 
 const compress = promisify(gzip);
 
-async function pack(
-  results: string[],
-  session?: BoardAppSession,
-): Promise<z.infer<typeof AnswersSchema>> {
-  const about = session ? `"session":${JSON.stringify(session)},` : "";
-  const packed = await compress(`{${about}"results":[${results.join(",")}]}`);
+async function pack(json: string): Promise<z.infer<typeof PackedSchema>> {
+  const packed = await compress(json);
   return { gzip: packed.toString("base64") };
+}
+
+/** `BoardAppAnswers`, from results that are JSON already. */
+function answersJson(results: string[], session?: BoardAppSession): string {
+  const about = session ? `"session":${JSON.stringify(session)},` : "";
+  return `{${about}"results":[${results.join(",")}]}`;
 }
 
 export const TASK_BOARD_OPEN = defineTool({
@@ -84,7 +91,7 @@ export const TASK_BOARD_APP_READ = defineTool({
     session: z.boolean().optional(),
     calls: CallsSchema,
   }),
-  outputSchema: AnswersSchema,
+  outputSchema: PackedSchema,
   modelSummary: () => "Done.",
   handler: async (input, ctx) => {
     requireAuth(ctx);
@@ -93,7 +100,7 @@ export const TASK_BOARD_APP_READ = defineTool({
       runBoardCalls(ctx, BOARD_APP_READS, input.calls),
       input.session ? readBoardSession(ctx) : undefined,
     ]);
-    return pack(results, session);
+    return pack(answersJson(results, session));
   },
 });
 
@@ -109,11 +116,74 @@ export const TASK_BOARD_APP_WRITE = defineTool({
   },
   _meta: PAGE_ONLY,
   inputSchema: z.object({ calls: CallsSchema }),
-  outputSchema: AnswersSchema,
+  outputSchema: PackedSchema,
   modelSummary: () => "Done.",
   handler: async (input, ctx) => {
     requireAuth(ctx);
     await ctx.access.check(BOARD_PERMISSION);
-    return pack(await runBoardCalls(ctx, BOARD_APP_WRITES, input.calls));
+    const results = await runBoardCalls(ctx, BOARD_APP_WRITES, input.calls);
+    return pack(answersJson(results));
+  },
+});
+
+export const TASK_BOARD_APP_CHANGES = defineTool({
+  name: BOARD_APP_CHANGES_TOOL,
+  description: "Waits for the next changes on the task board's page.",
+  annotations: {
+    title: "Task board page: live changes",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  _meta: PAGE_ONLY,
+  inputSchema: z.object({
+    cursor: z.object({ at: z.number(), seen: z.array(z.string()).max(1_000) }),
+  }),
+  outputSchema: PackedSchema,
+  modelSummary: () => "Done.",
+  handler: async ({ cursor }, ctx, call) => {
+    requireAuth(ctx);
+    await ctx.access.check(BOARD_PERMISSION);
+    const changes = await waitForBoardChanges(ctx, cursor, call?.signal);
+    const markdown = changes.events.map(
+      ({ data }) =>
+        (data as { description?: string | null } | null)?.description ?? "",
+    );
+    const answer: BoardAppChanges = {
+      ...changes,
+      images: await linkImages(ctx, markdown),
+    };
+    return pack(JSON.stringify(answer));
+  },
+});
+
+export const TASK_BOARD_APP_UPLOAD_LINK = defineTool({
+  name: BOARD_APP_UPLOAD_TOOL,
+  description: "Gives the task board's page a link to store an attached file.",
+  annotations: {
+    title: "Task board page: attached files",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  _meta: PAGE_ONLY,
+  inputSchema: z.object({
+    name: z.string().max(1_000),
+    type: z.string().max(200),
+  }),
+  outputSchema: z.object({
+    uploadUrl: z.string(),
+    path: z.string(),
+    images: z.record(z.string(), z.string()),
+  }),
+  modelSummary: () => "Done.",
+  handler: async (file, ctx) => {
+    requireAuth(ctx);
+    // Apart, because one grant would let the second check pass.
+    await ctx.access.fork().check(BOARD_PERMISSION);
+    await ctx.access.check("ORG_FS_WRITE");
+    return linkUpload(ctx, file);
   },
 });

@@ -551,6 +551,4 @@ export const taskBoard = {
     "O Super Agent trabalha em um repositório conectado. Conecte um no Studio.",
   "taskBoard.app.stopInStudio":
     "Pare esta execução pelo chat dela, aberto agora no Studio.",
-  "taskBoard.app.attachInStudio":
-    "Ainda não dá para anexar arquivos aqui. Anexe pelo Studio.",
 } satisfies Record<keyof typeof taskBoardEn, string>;

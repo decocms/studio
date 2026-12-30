@@ -14,6 +14,10 @@ export const BOARD_APP_OPEN_TOOL = "TASK_BOARD_OPEN";
 export const BOARD_APP_READ_TOOL = "TASK_BOARD_APP_READ";
 export const BOARD_APP_WRITE_TOOL = "TASK_BOARD_APP_WRITE";
 export const BOARD_APP_MAX_CALLS = 100;
+/** Answers when something on the board changes, or after a while without. */
+export const BOARD_APP_CHANGES_TOOL = "TASK_BOARD_APP_CHANGES";
+/** Gives the page a link that stores one file a person attaches. */
+export const BOARD_APP_UPLOAD_TOOL = "TASK_BOARD_APP_UPLOAD_LINK";
 
 /**
  * The page's script and style, built by apps/web/src/board-app/vite-plugin.ts and
@@ -94,7 +98,23 @@ export interface BoardAppSession {
    *  board. */
   projects: { id: string; title: string }[] | null;
   config: PublicConfig;
+  /** Where the page's first wait for changes starts. */
+  changes: BoardAppCursor;
 }
+
+/** What the page has heard of so far. The server writes it and reads it. */
+export interface BoardAppCursor {
+  at: number;
+  /** Events so recent that another server may still be about to hear them. */
+  seen: string[];
+}
+
+/**
+ * Addresses that show the stored images of the cards in an answer, by volume
+ * and path (`uploads/editor-images/x.png`). They need no session, and expire
+ * within minutes.
+ */
+export type BoardAppImages = Record<string, string>;
 
 export interface BoardAppCalls {
   /** Also answer the session. The read tool only. */
@@ -105,5 +125,26 @@ export interface BoardAppCalls {
 export interface BoardAppAnswers {
   session?: BoardAppSession;
   /** For each call, in order: what `POST /api/:org/tools/:tool` answers. */
-  results: { status: number; body: Record<string, unknown> }[];
+  results: {
+    status: number;
+    body: Record<string, unknown>;
+    images?: BoardAppImages;
+  }[];
+}
+
+export interface BoardAppChanges {
+  cursor: BoardAppCursor;
+  /** Changes since the page's cursor are gone, so it reads the board again. */
+  missed: boolean;
+  /** In order, as Studio's event stream (`/api/:org/watch`) sends them. */
+  events: { type: string; subject?: string | null; data?: unknown }[];
+  images: BoardAppImages;
+}
+
+export interface BoardAppUpload {
+  /** Takes the file in one `PUT`, without a session, for a few minutes. */
+  uploadUrl: string;
+  /** Where the file is, in the editor's volume. */
+  path: string;
+  images: BoardAppImages;
 }

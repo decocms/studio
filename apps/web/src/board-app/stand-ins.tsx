@@ -3,6 +3,7 @@
  * export replaces the web's one of the same name (see vite-plugin.ts).
  */
 import type { ComponentProps } from "react";
+import { ImageLightbox as WebImageLightbox } from "@/components/chat/image-lightbox";
 import { useT } from "@/i18n/use-t";
 import type { TaskBoardItemThread } from "@/layouts/task-board/config";
 import { Button } from "@decocms/ui/components/button.tsx";
@@ -15,9 +16,9 @@ import {
   DialogTitle,
 } from "@decocms/ui/components/dialog.tsx";
 import { Image01 } from "@untitledui/icons";
-import { toast } from "sonner";
 import { openLink } from "./host";
-import { boardSession } from "./studio";
+import { forgetImage, useSignedImage } from "./images";
+import { boardSession, storeFile } from "./studio";
 
 const openInStudio = (page: string) =>
   openLink(`/${boardSession().organization.slug}/${page}`);
@@ -98,9 +99,20 @@ export function RepositoryImportPicker({
   );
 }
 
-/** components/stored-image.tsx: a stored file needs Studio's session, which
- *  only a page of Studio has. */
-export function StoredImage({ src, alt }: ComponentProps<"img">) {
+/** components/stored-image.tsx: any image without an address for this page is
+ *  a link, which opens in Studio. */
+export function StoredImage({ src, alt, ...props }: ComponentProps<"img">) {
+  const address = useSignedImage(src);
+  if (address) {
+    return (
+      <img
+        {...props}
+        src={address}
+        alt={alt}
+        onError={() => forgetImage(address)}
+      />
+    );
+  }
   return (
     <a
       href={src}
@@ -112,21 +124,18 @@ export function StoredImage({ src, alt }: ComponentProps<"img">) {
   );
 }
 
-/** components/chat/image-lightbox.tsx */
-export function ImageLightbox(props: ComponentProps<"img">) {
-  return <StoredImage {...props} />;
+/** components/chat/image-lightbox.tsx, around a `StoredImage`. */
+export function ImageLightbox({
+  src,
+  ...props
+}: ComponentProps<typeof WebImageLightbox>) {
+  const address = useSignedImage(src);
+  return address ? (
+    <WebImageLightbox {...props} src={address} />
+  ) : (
+    props.children
+  );
 }
 
-/** components/markdown-editor/use-file-upload.ts */
-export function useEditorFileUpload() {
-  const t = useT();
-  const uploadFile = async () => {
-    toast.error(t("taskBoard.app.attachInStudio"));
-    return null;
-  };
-  return { uploadFile };
-}
-
-// components/markdown-editor/upload-controls.tsx
-export const AttachFileButton = () => null;
-export const UploadStatus = () => null;
+// components/markdown-editor/store-file.ts
+export const useStoreFile = () => storeFile;

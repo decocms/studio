@@ -543,6 +543,4 @@ export const taskBoard = {
     "The Super Agent works on a connected repository. Connect one in Studio.",
   "taskBoard.app.stopInStudio":
     "Stop this run from its chat, now open in Studio.",
-  "taskBoard.app.attachInStudio":
-    "Files can't be attached here yet. Attach them in Studio.",
 } as const;

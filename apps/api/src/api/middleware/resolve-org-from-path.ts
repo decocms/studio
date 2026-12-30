@@ -13,16 +13,18 @@ import { isBrowserNavigation } from "../utils/browser-navigation";
 /**
  * Endpoints a non-member must still reach: the read proxy
  * (`GET .../fs/:volume/read`, serves public/password files), the password
- * unlock (`POST .../fs/:volume/unlock`), and uploads through a signed grant
- * (`PUT .../fs/:volume/upload/:token`, the token is the authentication). The
- * membership gate below defers to these; the routes themselves serve only
- * shared content or the granted file and gate everything else (a non-member
- * fails → 403). Every other org-scoped route stays member-gated.
+ * unlock (`POST .../fs/:volume/unlock`), and one file through a signed grant
+ * (`PUT .../fs/:volume/upload/:token`, `GET .../fs/:volume/image/:token`, the
+ * token is the authentication). The membership gate below defers to these; the
+ * routes themselves serve only shared content or the granted file and gate
+ * everything else (a non-member fails → 403). Every other org-scoped route
+ * stays member-gated.
  */
 function isPublicSharePath(c: Context): boolean {
   const p = c.req.path;
   return (
     (c.req.method === "GET" && /\/fs\/[^/]+\/read$/.test(p)) ||
+    (c.req.method === "GET" && /\/fs\/[^/]+\/image\/[^/]+$/.test(p)) ||
     (c.req.method === "POST" && /\/fs\/[^/]+\/unlock$/.test(p)) ||
     (c.req.method === "PUT" && /\/fs\/[^/]+\/upload\/[^/]+$/.test(p))
   );

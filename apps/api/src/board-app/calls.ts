@@ -4,15 +4,16 @@
  * leaves the others alone.
  */
 import { mapBounded } from "@decocms/shared/std";
-import { type BoardAppCall, changedCard } from "@decocms/shared/task-board-app";
 import {
-  callTool,
-  findCallableTool,
-  type ToolAnswer,
-} from "@/api/utils/tool-call";
+  type BoardAppAnswers,
+  type BoardAppCall,
+  changedCard,
+} from "@decocms/shared/task-board-app";
+import { callTool, findCallableTool } from "@/api/utils/tool-call";
 import { resolveCardFilter } from "@/core/project-scope";
 import type { StudioContext } from "@/core/studio-context";
 import type { TaskBoardItem } from "@/storage/types";
+import { linkImages, markdownOf } from "./files";
 
 const PARALLEL_CALLS = 8;
 
@@ -53,7 +54,7 @@ async function runBoardCall(
   ctx: StudioContext,
   tools: readonly string[],
   { tool, input }: BoardAppCall,
-): Promise<ToolAnswer> {
+): Promise<BoardAppAnswers["results"][number]> {
   const callCtx: StudioContext = {
     ...ctx,
     // A grant is sticky: a shared access control would let the first tool's
@@ -76,9 +77,10 @@ async function runBoardCall(
     };
   }
   const answer = await callTool(callCtx, callable, input);
-  return answer.status === 200
-    ? { ...answer, body: await trimmed(ctx, tool, input, answer.body) }
-    : answer;
+  if (answer.status !== 200) return answer;
+  const body = await trimmed(ctx, tool, input, answer.body);
+  const images = await linkImages(ctx, markdownOf(tool, body));
+  return { ...answer, body, images };
 }
 
 /**

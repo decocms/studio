@@ -5,16 +5,31 @@
  */
 process.env.ENCRYPTION_KEY ??= Buffer.from("0".repeat(32)).toString("base64");
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
-import { gunzipSync } from "node:zlib";
 import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+  vi,
+} from "bun:test";
+import { rmSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { sleep } from "@decocms/shared/std";
+import {
+  BOARD_APP_CHANGES_TOOL,
   BOARD_APP_MAX_CALLS,
   BOARD_APP_READ_TOOL,
   BOARD_APP_READS,
+  BOARD_APP_UPLOAD_TOOL,
   BOARD_APP_WRITE_TOOL,
   type BoardAppAnswers,
   type BoardAppCall,
   type BoardAppCalls,
+  type BoardAppChanges,
+  type BoardAppCursor,
+  type BoardAppUpload,
 } from "@decocms/shared/task-board-app";
 import { sql } from "kysely";
 import { auth } from "../../auth";
@@ -97,19 +112,26 @@ describe("the task board's MCP server", () => {
   const board = (projects?: string) =>
     `${ORG}/mcp/board${projects ? `/${projects}` : ""}`;
 
-  /** Calls one of the page's two tools, and unpacks its answer. */
-  const callPage = async (
-    tool: string,
+  const callTool = async <T>(
+    name: string,
     user: string,
     address: string,
-    input: BoardAppCalls,
-  ): Promise<BoardAppAnswers> => {
-    const { structuredContent } = await ask<{
-      structuredContent: { gzip: string };
-    }>(user, address, "tools/call", { name: tool, arguments: input });
-    return JSON.parse(
-      gunzipSync(Buffer.from(structuredContent.gzip, "base64")).toString(),
-    ) as BoardAppAnswers;
+    input: object,
+  ): Promise<T> => {
+    const { structuredContent } = await ask<{ structuredContent: T }>(
+      user,
+      address,
+      "tools/call",
+      { name, arguments: input },
+    );
+    return structuredContent;
+  };
+  /** Calls one of the page's tools, and unpacks its answer. */
+  const callPage = async <T = BoardAppAnswers>(
+    ...call: Parameters<typeof callTool>
+  ): Promise<T> => {
+    const { gzip } = await callTool<{ gzip: string }>(...call);
+    return JSON.parse(gunzipSync(Buffer.from(gzip, "base64")).toString()) as T;
   };
   const read = async (
     user: string,
@@ -122,7 +144,7 @@ describe("the task board's MCP server", () => {
     ...calls: BoardAppCall[]
   ) => (await callPage(BOARD_APP_WRITE_TOOL, user, address, { calls })).results;
   const session = async (user: string, address: string) => {
-    const input = { session: true, calls: [] };
+    const input: BoardAppCalls = { session: true, calls: [] };
     return (await callPage(BOARD_APP_READ_TOOL, user, address, input)).session;
   };
   const list = async (user: string, address: string, input = {}) => {
@@ -294,6 +316,7 @@ describe("the task board's MCP server", () => {
   afterAll(async () => {
     vi.restoreAllMocks();
     await closeTestPgDatabase(database);
+    rmSync(`./data/assets/${ORG}`, { recursive: true, force: true });
   });
 
   describe("access", () => {
@@ -391,6 +414,8 @@ describe("the task board's MCP server", () => {
         ["TASK_BOARD_OPEN", { resourceUri: "ui://studio/task-board" }],
         [BOARD_APP_READ_TOOL, { visibility: ["app"] }],
         [BOARD_APP_WRITE_TOOL, { visibility: ["app"] }],
+        [BOARD_APP_CHANGES_TOOL, { visibility: ["app"] }],
+        [BOARD_APP_UPLOAD_TOOL, { visibility: ["app"] }],
       ]);
     });
 
@@ -401,7 +426,7 @@ describe("the task board's MCP server", () => {
       expect(changing).toEqual([]);
     });
 
-    it("loads the page's script from Studio's own origin only", async () => {
+    it("lets the page reach Studio's own origin only", async () => {
       const { contents } = await ask<{
         contents: {
           text: string;
@@ -412,7 +437,10 @@ describe("the task board's MCP server", () => {
       const [resource] = contents;
       expect(resource?.mimeType).toBe("text/html;profile=mcp-app");
       const [origin] = resource!._meta.ui.csp.resourceDomains!;
-      expect(resource!._meta.ui.csp).toEqual({ resourceDomains: [origin!] });
+      expect(resource!._meta.ui.csp).toEqual({
+        resourceDomains: [origin!],
+        connectDomains: [origin!],
+      });
       const loaded = [...resource!.text.matchAll(/(?:src|href)="([^"]+)"/g)];
       expect(loaded).toHaveLength(2);
       for (const [, url] of loaded) expect(new URL(url!).origin).toBe(origin!);
@@ -699,5 +727,234 @@ describe("the task board's MCP server", () => {
       expect(answers[0]?.status).toBe(200);
       expect(answers.at(-1)?.status).toBe(413);
     }, 60_000);
+  });
+
+  describe("the page's wait for changes", () => {
+    const start = async (user: string, address: string) =>
+      (await session(user, address))!.changes;
+    const wait = (user: string, address: string, cursor: BoardAppCursor) =>
+      callPage<BoardAppChanges>(BOARD_APP_CHANGES_TOOL, user, address, {
+        cursor,
+      });
+    /** Someone else saves the card, in Studio. */
+    const save = async (project: string, description: string) => {
+      const [saved] = await change(OWNER, board(), {
+        tool: "TASK_BOARD_ITEM_UPDATE",
+        input: { id: cards[project], description },
+      });
+      expect(saved?.status).toBe(200);
+    };
+    const summary = ({ events }: BoardAppChanges) =>
+      events.map(({ type, data }) => [
+        type,
+        (data as { id: string }).id,
+        (data as { description?: string }).description,
+      ]);
+
+    it("ends when a card changes, with the card", async () => {
+      const waiting = wait(MEMBER, board(), await start(MEMBER, board()));
+      await sleep(300);
+      await save(OPEN, "during a wait");
+      expect(summary(await waiting)).toEqual([
+        ["task-board.item.updated", cards[OPEN], "during a wait"],
+      ]);
+    });
+
+    it("brings what changed since the one before, once", async () => {
+      const cursor = await start(MEMBER, board());
+      await save(OPEN, "first");
+      await save(OPEN, "second");
+      const changes = await wait(MEMBER, board(), cursor);
+      expect(changes.missed).toBe(false);
+      expect(summary(changes)).toEqual([
+        ["task-board.item.updated", cards[OPEN], "second"],
+      ]);
+      await save(SECOND, "third");
+      expect(summary(await wait(MEMBER, board(), changes.cursor))).toEqual([
+        ["task-board.item.updated", cards[SECOND], "third"],
+      ]);
+    });
+
+    it("says of a card out of the person's projects only that it left", async () => {
+      for (const [user, address] of [
+        [LIMITED, board()],
+        [LIMITED, board(OPEN)],
+        [MEMBER, board(OPEN)],
+      ] as const) {
+        const cursor = await start(user, address);
+        await save(HIDDEN, "not for them");
+        await save(OPEN, "for them");
+        const { events } = await wait(user, address, cursor);
+        expect(events).toMatchObject([
+          { type: "task-board.item.deleted", data: { id: cards[HIDDEN] } },
+          { type: "task-board.item.updated", data: { id: cards[OPEN] } },
+        ]);
+        expect(events[0]?.data).toEqual({ id: cards[HIDDEN] });
+      }
+    });
+
+    it("sends a page that was away for too long to read the board again", async () => {
+      const cursor = { at: Date.now() - 3_600_000, seen: [] };
+      expect(await wait(MEMBER, board(), cursor)).toMatchObject({
+        missed: true,
+        events: [],
+      });
+    });
+  });
+
+  describe("files", () => {
+    const SHOT = new TextEncoder().encode("not really a PNG");
+    const link = (user: string, name: string, type: string) =>
+      callTool<BoardAppUpload>(BOARD_APP_UPLOAD_TOOL, user, board(), {
+        name,
+        type,
+      });
+    const put = async (url: string, body: Uint8Array<ArrayBuffer> = SHOT) =>
+      app.fetch(
+        new Request(url, {
+          method: "PUT",
+          headers: { origin: "https://host.example" },
+          body,
+        }),
+      );
+    const get = async (url: string) => app.fetch(new Request(url));
+    const at = async <T>(later: number, act: () => Promise<T>): Promise<T> => {
+      setSystemTime(Date.now() + later);
+      try {
+        return await act();
+      } finally {
+        setSystemTime();
+      }
+    };
+
+    it("are stored where the web's editor puts them, from any origin", async () => {
+      const shot = await link(MEMBER, "image.png", "image/png");
+      expect(shot.path).toMatch(/^editor-images\/[0-9a-f-]{36}\.png$/);
+      const stored = await put(shot.uploadUrl);
+      expect(stored.status).toBe(200);
+      expect(stored.headers.get("access-control-allow-origin")).toBe("*");
+      expect(await stored.json()).toMatchObject({
+        entry: { path: shot.path, updatedBy: MEMBER },
+      });
+
+      const image = await get(shot.images[`uploads/${shot.path}`]!);
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toBe("image/png");
+      expect(await image.bytes()).toEqual(SHOT);
+
+      const notes = await link(MEMBER, "notes.PDF", "application/pdf");
+      expect(notes.path).toMatch(/^editor-files\/[0-9a-f-]{36}\.PDF$/);
+      expect(notes.images).toEqual({});
+    });
+
+    it("have a link each, for that file, a few minutes and the web's size", async () => {
+      const [first, second] = await Promise.all([
+        link(MEMBER, "a.png", "image/png"),
+        link(MEMBER, "b.png", "image/png"),
+      ]);
+      const dot = (url: string) => url.lastIndexOf(".");
+      const firstWithSecondSignature =
+        first.uploadUrl.slice(0, dot(first.uploadUrl)) +
+        second.uploadUrl.slice(dot(second.uploadUrl));
+      for (const refused of [
+        firstWithSecondSignature,
+        first.uploadUrl.replace("/fs/uploads/", "/fs/home/"),
+        first.uploadUrl.replace(`/api/${ORG}/`, `/api/${BIG_ORG}/`),
+      ]) {
+        expect((await put(refused)).status).toBe(404);
+      }
+      expect(
+        (await put(first.uploadUrl, new Uint8Array(10 * 1024 * 1024 + 1)))
+          .status,
+      ).toBe(413);
+      expect((await at(6 * 60_000, () => put(first.uploadUrl))).status).toBe(
+        404,
+      );
+      expect((await put(first.uploadUrl)).status).toBe(200);
+    });
+
+    it("answer another origin on the upload link alone", async () => {
+      const preflight = (path: string) =>
+        app.fetch(
+          new Request(`http://studio.localhost/api/${ORG}/fs/${path}`, {
+            method: "OPTIONS",
+            headers: {
+              origin: "https://host.example",
+              "access-control-request-method": "PUT",
+              "access-control-request-headers": "content-type",
+            },
+          }),
+        );
+      const upload = await preflight("uploads/upload/token");
+      expect(upload.headers.get("access-control-allow-origin")).toBe("*");
+      expect(upload.headers.get("access-control-allow-methods")).toBe("PUT");
+      expect(upload.headers.get("access-control-allow-credentials")).toBeNull();
+      const file = await preflight("uploads/file");
+      expect(file.headers.get("access-control-allow-origin")).toBeNull();
+    });
+
+    it("show the images of the cards a person was given", async () => {
+      const address = (volume: string, path: string, org = ORG) =>
+        `/api/${org}/fs/${volume}/read?path=${encodeURIComponent(path)}`;
+      const shown = address("uploads", "editor-images/one.png");
+      const inComment = address("uploads", "editor-images/two.webp");
+      const kept = [
+        address("home", `users/${OWNER}/private.png`),
+        address("uploads", "editor-images/one.png", BIG_ORG),
+        address("uploads", "editor-images/drawing.svg"),
+        address("uploads", "editor-images/../editor-images/one.png"),
+        address("uploads", "editor-images/%6Fne.png"),
+        address("uploads", "editor-files/notes.pdf"),
+        address("public-skills", "logo.png"),
+        `https://other.example${shown}`,
+      ];
+      const description = [shown, ...kept]
+        .map((image) => `![](${image})`)
+        .join("\n\n");
+      const id = cards[OPEN]!;
+      await change(
+        OWNER,
+        board(),
+        { tool: "TASK_BOARD_ITEM_UPDATE", input: { id, description } },
+        {
+          tool: "TASK_BOARD_COMMENT_CREATE",
+          input: { taskBoardItemId: id, body: `![](${inComment})` },
+        },
+      );
+      const images = async (tool: string, input: BoardAppCall["input"]) => {
+        const [answer] = await read(MEMBER, board(), { tool, input });
+        return Object.keys(answer?.images ?? {});
+      };
+
+      expect(await images("TASK_BOARD_ITEM_LIST", {})).toEqual([]);
+      expect(await images("TASK_BOARD_ITEM_LIST", { ids: [id] })).toEqual([
+        "uploads/editor-images/one.png",
+      ]);
+      expect(
+        await images("TASK_BOARD_COMMENT_LIST", { taskBoardItemId: id }),
+      ).toEqual(["uploads/editor-images/two.webp"]);
+    });
+
+    it("show for some minutes, and nothing else", async () => {
+      const { uploadUrl, path, images } = await link(
+        MEMBER,
+        "a.png",
+        "image/png",
+      );
+      await put(uploadUrl);
+      const address = images[`uploads/${path}`]!;
+      expect((await at(9 * 60_000, () => get(address))).status).toBe(200);
+      expect((await at(21 * 60_000, () => get(address))).status).toBe(404);
+      expect(
+        (await get(address.replace("/fs/uploads/", "/fs/home/"))).status,
+      ).toBe(404);
+      // An upload link shows nothing, and an image's address stores nothing.
+      expect((await get(uploadUrl.replace("/upload/", "/image/"))).status).toBe(
+        404,
+      );
+      expect((await put(address.replace("/image/", "/upload/"))).status).toBe(
+        404,
+      );
+    });
   });
 });

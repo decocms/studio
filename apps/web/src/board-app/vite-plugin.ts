@@ -19,8 +19,7 @@ const assetsPath = `${STUDIO_MODULES_PATH}/${STUDIO_MODULES_VERSION}`;
 const STAND_INS: Record<string, string> = {
   "components/chat/image-lightbox.tsx": "stand-ins.tsx",
   "components/chat/store/hooks.tsx": "stand-ins.tsx",
-  "components/markdown-editor/upload-controls.tsx": "stand-ins.tsx",
-  "components/markdown-editor/use-file-upload.ts": "stand-ins.tsx",
+  "components/markdown-editor/store-file.ts": "stand-ins.tsx",
   "components/repository-import-picker.tsx": "stand-ins.tsx",
   "components/stored-image.tsx": "stand-ins.tsx",
   "hooks/create-sse-subscription.ts": "changes.ts",

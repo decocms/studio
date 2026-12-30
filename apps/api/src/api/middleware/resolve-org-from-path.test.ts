@@ -117,6 +117,7 @@ describe("isAnonymousOrgRoute", () => {
       "/api/acme/decofile/vmcp_x/main/meta",
       "/api/acme/internal/task-board/import",
       "/api/acme/fs/vol/read",
+      "/api/acme/fs/vol/image/tok",
     ]) {
       expect(anonymousAllowed(path)).toBe(true);
     }

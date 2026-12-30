@@ -7,15 +7,17 @@ import { sharedJsonSchemaValidator } from "@decocms/mcp-utils";
 import type { McpUiResourceMeta } from "@decocms/shared/mcp-apps/types";
 import { BOARD_APP_ASSET } from "@decocms/shared/task-board-app";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getBaseUrl } from "@/core/server-constants";
 import {
   getToolRegistration,
   type RegistrableTool,
 } from "@/tools/management-registration";
 import pkg from "../../package.json" with { type: "json" };
+import { studioOrigin } from "./files";
 import {
   BOARD_PAGE_URI,
+  TASK_BOARD_APP_CHANGES,
   TASK_BOARD_APP_READ,
+  TASK_BOARD_APP_UPLOAD_LINK,
   TASK_BOARD_APP_WRITE,
   TASK_BOARD_OPEN,
 } from "./tools";
@@ -24,6 +26,8 @@ const TOOLS = [
   TASK_BOARD_OPEN,
   TASK_BOARD_APP_READ,
   TASK_BOARD_APP_WRITE,
+  TASK_BOARD_APP_CHANGES,
+  TASK_BOARD_APP_UPLOAD_LINK,
 ] as unknown as RegistrableTool[];
 
 const PAGE_MIME_TYPE = "text/html;profile=mcp-app";
@@ -40,9 +44,10 @@ export function boardAppServer(title: string): McpServer {
     const { config, handler } = getToolRegistration(tool);
     server.registerTool(tool.name, config, handler);
   }
-  const origin = new URL(getBaseUrl()).origin;
+  const origin = studioOrigin();
   const ui: McpUiResourceMeta = {
-    csp: { resourceDomains: [origin] },
+    // It connects for one thing: to store an attached file through a link.
+    csp: { resourceDomains: [origin], connectDomains: [origin] },
     permissions: { clipboardWrite: {} },
   };
   server.registerResource(
