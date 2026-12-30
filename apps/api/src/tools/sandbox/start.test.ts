@@ -902,6 +902,53 @@ describe("SANDBOX_START", () => {
     }
   });
 
+  it.each([
+    ["reuses", false],
+    ["rebinds", true],
+  ])(
+    "ensureSandbox renews the token of a second checkout when it %s the sandbox",
+    async (_, daemonRebooted) => {
+      const branch = "thread:t1";
+      const virtualMcp = makeVirtualMcp(ORG_ID, {
+        ...BASE_METADATA,
+        sandboxMap: {
+          [USER_ID]: { [branch]: { "agent-sandbox": CACHED_ENTRY } },
+        },
+      });
+      const second = {
+        url: "https://github.com/acme/api",
+        owner: "acme",
+        name: "api",
+        connectionId: "conn_github_1",
+      };
+      const thread = {
+        created_by: USER_ID,
+        metadata: { additionalRepositories: [second] },
+      };
+      const renewed: string[] = [];
+      const original = mockRunner.proxyDaemonRequest;
+      mockRunner.proxyDaemonRequest = async (_handle, path, init) => {
+        if (daemonRebooted && mockEnsure.mock.calls.length === 0)
+          return new Response("unauthorized", { status: 401 });
+        if (path === "/_sandbox/bash")
+          renewed.push(JSON.parse(String(init?.body)).env.ORIGIN_URL);
+        return Response.json({ exitCode: 0 });
+      };
+      try {
+        await ensureSandbox(
+          { virtualMcpId: VMCP_ID, branch },
+          makeCtx({ virtualMcp, thread }),
+        );
+        expect(mockEnsure).toHaveBeenCalledTimes(daemonRebooted ? 1 : 0);
+        expect(renewed).toEqual([
+          "https://x-access-token:ghu_test_token_123@github.com/acme/api.git",
+        ]);
+      } finally {
+        mockRunner.proxyDaemonRequest = original;
+      }
+    },
+  );
+
   it("generates a <creator-slug>-<timestamp> branch when input.branch is omitted and threads it into the ref", async () => {
     const virtualMcp = makeVirtualMcp(ORG_ID, BASE_METADATA);
     const updateSpy = mock(async () => {});

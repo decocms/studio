@@ -266,12 +266,13 @@ async function rotateGitCredentialOnReuse(
   metadata: Record<string, unknown>,
 ): Promise<boolean> {
   try {
-    const repository =
-      (await getThreadRepository(ctx, threadId)) ??
-      (metadata as RepositoryMetadata).repository ??
-      null;
-    if (!repository) return true;
-    await rotateReusedSandboxGitCredential(ctx, runner, handle, repository);
+    await rotateReusedSandboxGitCredential(
+      ctx,
+      runner,
+      handle,
+      threadId,
+      (metadata as RepositoryMetadata).repository,
+    );
   } catch (err) {
     if (err instanceof SandboxTokenRejectedError) return false;
     console.warn(
@@ -453,6 +454,17 @@ export async function ensureSandbox(
     provisioned = await provision(null);
   }
   input.onBound?.(provisioned);
+  // A VM that was only rebound still has its other checkouts, on the tokens
+  // they were cloned with: `provider.ensure` renews the first one alone.
+  if (revalidate && threadRepos.length > 0) {
+    await rotateGitCredentialOnReuse(
+      ctx,
+      runner,
+      provisioned.entry.sandboxHandle,
+      provisioningThreadId,
+      metadata,
+    );
+  }
   return provisioned.entry;
 }
 
