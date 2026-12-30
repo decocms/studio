@@ -9,8 +9,14 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import {
+  TASK_BOARD_ITEM_DELETED_EVENT,
+  TASK_BOARD_ITEM_PRS_UPDATED_EVENT,
+  TASK_BOARD_ITEM_UPDATED_EVENT,
+} from "@decocms/shared/task-board";
 import { Hono } from "hono";
 import type { StudioContext } from "@/core/studio-context";
+import { type SSEEvent, sseHub } from "@/event-bus";
 import { watchHandler } from "./app";
 import type { Env } from "./hono-env";
 import type { Thread } from "@/storage/types";
@@ -23,13 +29,22 @@ interface WatchTestSetup {
 function makeWatchApp(opts?: {
   threads?: Thread[];
   listError?: Error;
+  orgId?: string;
+  /** The projects the member's role is limited to. */
+  projects?: string[];
 }): WatchTestSetup {
   let listCalls = 0;
   const threads = opts?.threads ?? [];
+  const orgId = opts?.orgId ?? "org_1";
 
   const ctx = {
-    organization: { id: "org_1", slug: "acme" },
-    auth: { user: { id: "user_1" } },
+    organization: { id: orgId, slug: "acme" },
+    auth: {
+      user: { id: "user_1" },
+      permissions: opts?.projects ? { projects: opts.projects } : {},
+      permissionsOrganizationId: orgId,
+    },
+    access: { getRole: () => "a-custom-role" },
     storage: {
       threads: {
         list: async () => {
@@ -123,6 +138,39 @@ async function readUntilFrames(
   return buf;
 }
 
+/** What a listener receives of `events`, as the text of its stream. */
+async function streamOf(
+  app: Hono<Env>,
+  orgId: string,
+  events: SSEEvent[],
+): Promise<string> {
+  const res = await app.request("/watch");
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const read = async () => {
+    text += decoder.decode((await reader.read()).value, { stream: true });
+  };
+  await read();
+  while (sseHub.countForOrg(orgId) === 0) await Bun.sleep(1);
+  const last = boardEvent("test.last", "last", {});
+  for (const event of [...events, last]) sseHub.emit(orgId, event);
+  while (!text.includes(last.type)) await read();
+  await reader.cancel();
+  return text;
+}
+
+function boardEvent(type: string, subject: string, data: unknown): SSEEvent {
+  return {
+    id: crypto.randomUUID(),
+    type,
+    source: "task-board",
+    subject,
+    data,
+    time: "2026-01-01T00:00:00.000Z",
+  };
+}
+
 function makeThread(overrides: Partial<Thread>): Thread {
   return {
     id: overrides.id ?? "thrd_1",
@@ -167,5 +215,56 @@ describe("GET /api/:org/watch", () => {
     expect(body).toContain("event: connected");
     expect(body).not.toContain("event: snapshot");
     expect(setup.listCalls).toBe(0);
+  });
+
+  test("sends a card of a project the role hides only as its removal", async () => {
+    const attribution = (virtualMcpId: string) => ({
+      virtualMcpId,
+      repo: null,
+      threads: [],
+    });
+    const eventsOf = (id: string, project: string) => [
+      boardEvent(TASK_BOARD_ITEM_UPDATED_EVENT, id, {
+        id,
+        title: `title of ${id}`,
+        ...attribution(project),
+      }),
+      boardEvent(TASK_BOARD_ITEM_PRS_UPDATED_EVENT, id, {
+        id,
+        prs: [{ title: `pull request of ${id}` }],
+        card: attribution(project),
+      }),
+    ];
+    const events = [
+      ...eventsOf("card_open", "vir_open"),
+      ...eventsOf("card_hidden", "vir_hidden"),
+    ];
+
+    const limited = await streamOf(
+      makeWatchApp({ orgId: "org_limited", projects: ["*", "!vir_hidden"] })
+        .app,
+      "org_limited",
+      events,
+    );
+    expect(limited).toContain("title of card_open");
+    expect(limited).toContain("pull request of card_open");
+    expect(limited).not.toContain("of card_hidden");
+    expect(limited).toContain(
+      `event: ${TASK_BOARD_ITEM_DELETED_EVENT}\ndata: ${JSON.stringify({
+        ...events[2],
+        type: TASK_BOARD_ITEM_DELETED_EVENT,
+        data: { id: "card_hidden" },
+      })}`,
+    );
+
+    const unlimited = await streamOf(
+      makeWatchApp({ orgId: "org_unlimited" }).app,
+      "org_unlimited",
+      events,
+    );
+    for (const { data } of events) {
+      expect(unlimited).toContain(JSON.stringify(data));
+    }
+    expect(unlimited).not.toContain(TASK_BOARD_ITEM_DELETED_EVENT);
   });
 });

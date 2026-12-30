@@ -5,6 +5,7 @@ import {
   codingSession,
   codingSessionClearCall,
   codingSessionDraftCalls,
+  codingSessionServing,
   codingSessionStopped,
   codingSessionWiring,
   listedToolName,
@@ -280,5 +281,20 @@ describe("an editor that rejects trustHost", () => {
       kind: "failed",
       permanent: true,
     });
+  });
+});
+
+describe("codingSessionServing", () => {
+  test("only the session's own running, unstopped sandbox", () => {
+    const session = codingSession(input);
+    expect(codingSessionServing(session, input)).toBe(true);
+    for (const over of [
+      { devServerRunning: false },
+      { userStopped: true },
+      { lifecycleBranch: "dev-previous" },
+    ]) {
+      expect(codingSessionServing(session, { ...input, ...over })).toBe(false);
+    }
+    expect(codingSessionServing(null, input)).toBe(false);
   });
 });

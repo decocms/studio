@@ -34,6 +34,7 @@
 import { LANES } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { getVisibleCard } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import { recordTaskActivity } from "./activity";
 import { emitTaskBoardUpdated } from "./run-reactions";
@@ -79,7 +80,7 @@ export const TASK_BOARD_RESOLVE_CONFLICT = defineTool({
       );
     }
 
-    const item = await ctx.storage.taskBoard.getById(id, organizationId);
+    const item = await getVisibleCard(ctx, id, organizationId);
     if (!item) throw new Error(`Task board item not found: ${id}`);
 
     // Validate the PR is really linked to this task, not trusting the caller.

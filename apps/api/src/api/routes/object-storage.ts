@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { StudioContext } from "@/core/studio-context";
 import { detectContentType, sanitizeKey } from "@/object-storage/key-utils";
 import { clampExpiresIn } from "@/tools/object-storage/schema";
+import { requireKeyAccess } from "../utils/storage-key-access";
 
 type Variables = { studioContext: StudioContext };
 
@@ -23,13 +24,19 @@ function requireStorage(ctx: StudioContext) {
   return ctx.objectStorage;
 }
 
-function keyFromPath(path: string, marker: string): string {
+function keyFromPath(
+  c: Context<{ Variables: Variables }>,
+  marker: string,
+  mode: "read" | "write",
+): string {
+  const { path } = c.req;
   const index = path.indexOf(marker);
   const rawKey = index >= 0 ? path.slice(index + marker.length) : "";
   const key = sanitizeKey(rawKey);
   if (!key) {
     throw new HTTPException(400, { message: "Missing object key" });
   }
+  requireKeyAccess(c.get("studioContext"), key, mode);
   return key;
 }
 
@@ -71,7 +78,7 @@ export const createObjectStorageRoutes = () => {
 
   app.post("/object-storage/presigned-get/*", async (c) => {
     const storage = requireStorage(c.get("studioContext"));
-    const key = keyFromPath(c.req.path, "/object-storage/presigned-get/");
+    const key = keyFromPath(c, "/object-storage/presigned-get/", "read");
     const body = parsePresignBody(await c.req.json().catch(() => ({})));
     const url = await storage.presignedGetUrl(key, body.expiresIn);
     return c.json({ url, expiresIn: body.expiresIn });
@@ -79,7 +86,7 @@ export const createObjectStorageRoutes = () => {
 
   app.post("/object-storage/presigned-put/*", async (c) => {
     const storage = requireStorage(c.get("studioContext"));
-    const key = keyFromPath(c.req.path, "/object-storage/presigned-put/");
+    const key = keyFromPath(c, "/object-storage/presigned-put/", "write");
     const body = parsePresignBody(await c.req.json().catch(() => ({})));
     const url = await storage.presignedPutUrl(
       key,
@@ -91,7 +98,7 @@ export const createObjectStorageRoutes = () => {
 
   app.put("/object-storage/*", async (c) => {
     const storage = requireStorage(c.get("studioContext"));
-    const key = keyFromPath(c.req.path, "/object-storage/");
+    const key = keyFromPath(c, "/object-storage/", "write");
     const bytes = new Uint8Array(await c.req.arrayBuffer());
     const result = await storage.put(key, bytes, {
       contentType: c.req.header("content-type") ?? detectContentType(key),
@@ -101,7 +108,7 @@ export const createObjectStorageRoutes = () => {
 
   app.get("/object-storage/*", async (c) => {
     const storage = requireStorage(c.get("studioContext"));
-    const key = keyFromPath(c.req.path, "/object-storage/");
+    const key = keyFromPath(c, "/object-storage/", "read");
     const [head, bytes] = await Promise.all([
       storage.head(key),
       storage.getBytes(key),
@@ -118,7 +125,7 @@ export const createObjectStorageRoutes = () => {
 
   app.on("HEAD", "/object-storage/*", async (c) => {
     const storage = requireStorage(c.get("studioContext"));
-    const key = keyFromPath(c.req.path, "/object-storage/");
+    const key = keyFromPath(c, "/object-storage/", "read");
     const head = await storage.head(key);
     return c.body(null, 200, {
       "Content-Type": head.contentType,

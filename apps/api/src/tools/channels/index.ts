@@ -96,6 +96,7 @@ import {
 } from "./provider";
 import { CHANNEL_BROKE, CHANNEL_REFUSED, ChannelRefusal } from "./refusal";
 import { withSentFile } from "./send-file";
+import { removeConnectionMedia } from "./shared-media";
 import type { WorkerActor } from "./worker";
 
 const SOURCES = [
@@ -838,9 +839,19 @@ export const CHANNELS_CONNECTION_DELETE = defineTool({
   outputSchema: z.object({ deleted: z.boolean() }),
   handler: async (input, ctx) => {
     const org = await channelsWrite(ctx);
-    return {
-      deleted: await ctx.storage.channels.deleteConnection(org.id, input.id),
-    };
+    const deleted = await ctx.storage.channels.deleteConnection(
+      org.id,
+      input.id,
+    );
+    if (deleted && ctx.orgFs) {
+      await removeConnectionMedia(ctx.orgFs, org.id, input.id).catch((err) =>
+        console.error(
+          `[channels] connection ${input.id} is deleted, the files copied for it are not`,
+          err,
+        ),
+      );
+    }
+    return { deleted };
   },
 });
 

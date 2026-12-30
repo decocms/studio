@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { detectContentType } from "@/object-storage/key-utils";
 import { ChannelEventSchema } from "@/storage/channels";
-import { activeContent, channelMediaDir, mediaFileNames } from "./hub-media";
+import {
+  activeContent,
+  channelMediaDir,
+  mediaFileNames,
+  sharedMediaDir,
+} from "./hub-media";
 
 describe("channelMediaDir", () => {
   test("is the channel, the conversation and the message, each one segment", () => {
@@ -11,6 +16,18 @@ describe("channelMediaDir", () => {
     expect(channelMediaDir("WhatsApp", "g1", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "", "m1")).toBeNull();
     expect(channelMediaDir("whatsapp", "g1", "")).toBeNull();
+  });
+});
+
+describe("sharedMediaDir", () => {
+  test("stays under the connection, whatever the source's ids are", () => {
+    expect(sharedMediaDir("chan_a", "g1@g.us", "3EB0/A=")).toBe(
+      "channels/shared/chan_a/g1~40g.us/3EB0~2FA~3D",
+    );
+    expect(sharedMediaDir("chan_a", "..", "../../x")).toBe(
+      "channels/shared/chan_a/~2E./~2E.~2F..~2Fx",
+    );
+    expect(sharedMediaDir("chan_a", "g1", "")).toBeNull();
   });
 });
 

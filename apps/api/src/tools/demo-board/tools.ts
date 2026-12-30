@@ -58,7 +58,12 @@ export const DEMO_BOARD_CAPTURE = defineTool({
       liveItemIds,
       capturedBy: userId,
       readPrCards: async (itemId) => {
-        const cards = await refreshItemPrCards(ctx, organizationId, itemId);
+        const item = await ctx.storage.taskBoard.getById(
+          itemId,
+          organizationId,
+        );
+        const cards =
+          item && (await refreshItemPrCards(ctx, organizationId, item));
         // A card frozen with half its pull request read would show it broken
         // every day; better to fail the capture and try again.
         if (!cards || cards.some((card) => card.state === null)) {

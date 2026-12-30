@@ -2,11 +2,19 @@
  * Real-Postgres coverage for stamping a card with its project
  * (`task_board_items.virtual_mcp_id`): the project must be this org's and
  * within the caller's project scope, the card takes the project's repository
- * when it names none, and deleting the project releases the card.
+ * when it names none, a built-in works on the card as the project when the
+ * member it acts as may use it and the card keeps its repository, and deleting
+ * the project releases the card and its runs.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { getDecopilotId } from "@decocms/shared/sdk";
 import { sql } from "kysely";
+import { agentForCard } from "../../automations/card-agent";
+import {
+  ensureBuiltinAutomations,
+  IMPLEMENTER_SYSTEM_KEY,
+} from "../../automations/builtin";
 import type { StudioContext } from "../../core/studio-context";
 import type { StudioDatabase } from "../../database";
 import {
@@ -14,7 +22,14 @@ import {
   connectTestPgDatabase,
   resetTestPgDatabase,
 } from "../../database/test-db-pg";
+import { CredentialVault } from "../../encryption/credential-vault";
+import { getSettings, setGlobalSettings } from "../../settings";
+import { createAutomationsStorage } from "../../storage/automations";
+import { ConnectionStorage } from "../../storage/connection";
+import { GitProviderAccountStorage } from "../../storage/git-provider-accounts";
+import { RepositoryStorage } from "../../storage/repositories";
 import { TaskBoardStorage } from "../../storage/task-board";
+import { SqlThreadStorage } from "../../storage/threads";
 import { VirtualMCPStorage } from "../../storage/virtual";
 import { TASK_BOARD_ITEM_CREATE } from "./create";
 import { TASK_BOARD_ITEM_UPDATE } from "./update";
@@ -22,6 +37,11 @@ import { TASK_BOARD_ITEM_UPDATE } from "./update";
 const ORG = "org_stamp_1";
 const OTHER_ORG = "org_stamp_2";
 const USER = "user_stamp_1";
+
+const BUILTIN = {
+  system_key: IMPLEMENTER_SYSTEM_KEY,
+  virtual_mcp_id: getDecopilotId(ORG),
+};
 
 const SHARED_REPO = {
   url: "https://github.com/acme/storefront",
@@ -33,6 +53,9 @@ describe("project stamp on task board cards", () => {
   let database: StudioDatabase;
   let taskBoard: TaskBoardStorage;
   let virtualMcps: VirtualMCPStorage;
+  let connections: ConnectionStorage;
+  let repositories: RepositoryStorage;
+  let gitProviderAccounts: GitProviderAccountStorage;
   let repositoryId: string;
   let role = "owner";
   let permissions: Record<string, string[]> | undefined;
@@ -41,6 +64,7 @@ describe("project stamp on task board cards", () => {
     id: string,
     organizationId: string,
     repository: typeof SHARED_REPO | null,
+    status: "active" | "inactive" = "active",
   ) => {
     const now = new Date().toISOString();
     await database.db
@@ -67,7 +91,7 @@ describe("project stamp on task board cards", () => {
           repository ? { githubRepo: { ...repository, repositoryId } } : {},
         ),
         bindings: null,
-        status: "active",
+        status,
         pinned: false,
         created_at: now,
         updated_at: now,
@@ -75,8 +99,23 @@ describe("project stamp on task board cards", () => {
       .execute();
   };
 
+  /** Someone in ORG; a role other than the built-in ones needs its row. */
+  const insertMember = async (userId: string, role: string) => {
+    const now = new Date().toISOString();
+    await sql`
+      INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
+      VALUES (${userId}, ${`${userId}@test.com`}, false, ${userId}, ${now}, ${now})
+      ON CONFLICT (id) DO NOTHING
+    `.execute(database.db);
+    await sql`
+      INSERT INTO "member" (id, "userId", "organizationId", role, "createdAt")
+      VALUES (${`member_${userId}`}, ${userId}, ${ORG}, ${role}, ${now})
+    `.execute(database.db);
+  };
+
   const ctx = () =>
     ({
+      db: database.db,
       timings: {
         measure: async <T>(_name: string, cb: () => Promise<T>) => await cb(),
       },
@@ -89,6 +128,9 @@ describe("project stamp on task board cards", () => {
       storage: {
         taskBoard,
         virtualMcps,
+        connections,
+        repositories,
+        gitProviderAccounts,
         notifications: { notifyMentions: async () => {} },
       },
       access: {
@@ -115,8 +157,15 @@ describe("project stamp on task board cards", () => {
       INSERT INTO "user" (id, email, "emailVerified", name, "createdAt", "updatedAt")
       VALUES (${USER}, 'stamp@test.com', false, ${USER}, ${now}, ${now})
     `.execute(database.db);
+    await insertMember(USER, "owner");
     taskBoard = new TaskBoardStorage(database.db);
     virtualMcps = new VirtualMCPStorage(database.db);
+    connections = new ConnectionStorage(
+      database.db,
+      new CredentialVault(CredentialVault.generateKey()),
+    );
+    repositories = new RepositoryStorage(database.db);
+    gitProviderAccounts = new GitProviderAccountStorage(database.db);
     ({ id: repositoryId } = await database.db
       .insertInto("repositories")
       .values({
@@ -225,7 +274,7 @@ describe("project stamp on task board cards", () => {
       ),
     ).rejects.toThrow("Project not found: vir_foreign");
 
-    // The dialog resends the unchanged project with every autosave.
+    // The project it already has can be sent again.
     const renamed = await TASK_BOARD_ITEM_UPDATE.handler(
       {
         id: item.id,
@@ -251,6 +300,208 @@ describe("project stamp on task board cards", () => {
     });
   });
 
+  /** A card in `project`, as a run on it reads it. */
+  const cardIn = async (project: string | null, repo?: string) => {
+    const { item } = await TASK_BOARD_ITEM_CREATE.handler(
+      {
+        title: "to run",
+        ...(project ? { virtualMcpId: project } : {}),
+        ...(repo ? { repo } : {}),
+      },
+      ctx(),
+    );
+    return (await taskBoard.getById(item.id, ORG))!;
+  };
+
+  it("runs a built-in as the card's project", async () => {
+    const card = await cardIn("vir_north");
+    const run = await agentForCard(ctx(), BUILTIN, card);
+    expect(run.agentId).toBe("vir_north");
+    expect(run.project?.id).toBe("vir_north");
+    expect(run.card).toBe(card);
+  });
+
+  it("runs a built-in as the project on another repository only when that one is linked", async () => {
+    const settings = getSettings();
+    setGlobalSettings({ ...settings, agentSandboxEnabled: true });
+    try {
+      const card = await cardIn("vir_north", "acme/other");
+      expect(await agentForCard(ctx(), BUILTIN, card)).toEqual({
+        agentId: BUILTIN.virtual_mcp_id,
+        card,
+        project: null,
+      });
+      // A project with no repository has none to clone in its place.
+      const idea = await cardIn("vir_ideas", "acme/other");
+      expect((await agentForCard(ctx(), BUILTIN, idea)).agentId).toBe(
+        "vir_ideas",
+      );
+
+      const account = await gitProviderAccounts.upsert({
+        organizationId: ORG,
+        type: "github",
+        host: "github.com",
+        authKind: "token",
+        externalAccountId: "1",
+        login: "acme",
+      });
+      await repositories.upsert({
+        organizationId: ORG,
+        ref: { provider: "github", host: "github.com", path: "acme/other" },
+        accountId: account.id,
+      });
+      const run = await agentForCard(ctx(), BUILTIN, card);
+      expect(run.agentId).toBe("vir_north");
+      expect(run.card).toBe(card);
+    } finally {
+      setGlobalSettings(settings);
+    }
+  });
+
+  it("runs a card that names no repository on its project's", async () => {
+    const card = await cardIn("vir_north");
+    const run = await agentForCard(ctx(), BUILTIN, {
+      ...card,
+      repo: null,
+      repositoryId: null,
+    });
+    expect(run.card).toEqual(card);
+    expect(run.card).toMatchObject({ repo: "acme/storefront", repositoryId });
+
+    const idea = await cardIn("vir_ideas");
+    expect(await agentForCard(ctx(), BUILTIN, idea)).toMatchObject({
+      agentId: "vir_ideas",
+      card: { repo: null, repositoryId: null },
+    });
+  });
+
+  it("runs a built-in as the Super Agent when the card has no usable project", async () => {
+    await insertProject("vir_paused", ORG, SHARED_REPO, "inactive");
+    const card = await cardIn(null);
+    for (const virtualMcpId of [
+      null,
+      "vir_paused",
+      "vir_foreign",
+      "vir_missing",
+    ]) {
+      const stamped = { ...card, virtualMcpId };
+      expect(await agentForCard(ctx(), BUILTIN, stamped)).toEqual({
+        agentId: BUILTIN.virtual_mcp_id,
+        card: stamped,
+        project: null,
+      });
+    }
+  });
+
+  it("runs a built-in as the project only for a member whose role covers it", async () => {
+    const now = new Date().toISOString();
+    for (const [role, permission] of [
+      ["north-only", { projects: ["vir_north"] }],
+      ["south-only", { projects: ["vir_south"] }],
+      ["no-projects", { projects: [] }],
+      ["unscoped", { self: ["TASK_BOARD_ITEM_LIST"] }],
+    ] as const) {
+      await sql`
+        INSERT INTO "organizationRole" (id, "organizationId", role, permission, "createdAt")
+        VALUES (${`role_${role}`}, ${ORG}, ${role}, ${JSON.stringify(permission)}, ${now})
+      `.execute(database.db);
+      await insertMember(`user_${role}`, role);
+    }
+    await insertMember("user_builtin", "user");
+    await insertMember("user_both", "south-only,north-only");
+
+    // Made by an owner: who the run acts as is who the card is assigned by.
+    const card = await cardIn("vir_north");
+    const runFor = async (assignedBy: string | null) => {
+      const assigned = { ...card, assignedBy };
+      const run = await agentForCard(ctx(), BUILTIN, assigned);
+      if (!run.project) {
+        expect(run).toEqual({
+          agentId: BUILTIN.virtual_mcp_id,
+          card: assigned,
+          project: null,
+        });
+      }
+      return run.agentId;
+    };
+    for (const member of [
+      null,
+      USER,
+      "user_builtin",
+      "user_unscoped",
+      "user_north-only",
+      "user_both",
+    ]) {
+      expect(await runFor(member)).toBe("vir_north");
+    }
+    for (const member of [
+      "user_south-only",
+      "user_no-projects",
+      "user_not_in_the_org",
+    ]) {
+      expect(await runFor(member)).toBe(BUILTIN.virtual_mcp_id);
+    }
+  });
+
+  it("runs an automation someone made as the agent they gave it", async () => {
+    const card = await cardIn("vir_north");
+    const automation = { system_key: null, virtual_mcp_id: "vir_south" };
+    expect(await agentForCard(ctx(), automation, card)).toEqual({
+      agentId: "vir_south",
+      card,
+      project: null,
+    });
+  });
+
+  /** The trigger of the org's built-in Implementer. */
+  const implementerTrigger = async () => {
+    await ensureBuiltinAutomations(database.db, { id: ORG, createdBy: USER });
+    const found = await createAutomationsStorage(
+      database.db,
+    ).findBuiltinTrigger(ORG, IMPLEMENTER_SYSTEM_KEY);
+    return found!.triggerId;
+  };
+
+  /** A thread in `project`: a run `triggerId` started, or a person's chat. */
+  const threadIn = async (project: string, triggerId?: string) => {
+    const { id } = await new SqlThreadStorage(database.db).create({
+      organization_id: ORG,
+      title: "work",
+      virtual_mcp_id: project,
+      created_by: USER,
+      ...(triggerId ? { trigger_id: triggerId } : {}),
+    });
+    return id;
+  };
+
+  it("knows a built-in's run from another automation's and from a chat", async () => {
+    const automations = createAutomationsStorage(database.db);
+    const automation = await automations.create({
+      organization_id: ORG,
+      name: "Made by someone",
+      created_by: USER,
+      messages: "[]",
+      models: "{}",
+      virtual_mcp_id: "vir_north",
+    });
+    const trigger = await automations.addTrigger({
+      automation_id: automation.id,
+      type: "cron",
+      cron_expression: "0 0 * * *",
+    });
+    const run = await threadIn("vir_north", await implementerTrigger());
+
+    expect(await taskBoard.isBuiltinRun(run, ORG)).toBe(true);
+    expect(await taskBoard.isBuiltinRun(run, OTHER_ORG)).toBe(false);
+    const others = [
+      await threadIn("vir_north", trigger.id),
+      await threadIn("vir_north"),
+    ];
+    for (const id of others) {
+      expect(await taskBoard.isBuiltinRun(id, ORG)).toBe(false);
+    }
+  });
+
   it("releases its cards when the project is deleted", async () => {
     await insertProject("vir_doomed", ORG, null);
     const { item } = await TASK_BOARD_ITEM_CREATE.handler(
@@ -260,5 +511,25 @@ describe("project stamp on task board cards", () => {
     await virtualMcps.delete("vir_doomed");
     const reread = await taskBoard.getById(item.id, ORG);
     expect(reread?.virtualMcpId).toBeNull();
+  });
+
+  it("keeps a card's runs when the project they ran as is deleted, not its chats", async () => {
+    await insertProject("vir_closing", ORG, null);
+    const card = await cardIn("vir_closing");
+    const trigger = await implementerTrigger();
+    const run = await threadIn("vir_closing", trigger);
+    const chat = await threadIn("vir_closing");
+    const runOnNoCard = await threadIn("vir_closing", trigger);
+    await taskBoard.linkThread(card.id, run, ORG);
+    await taskBoard.linkThread(card.id, chat, ORG);
+
+    await virtualMcps.delete("vir_closing");
+
+    const left = await database.db
+      .selectFrom("threads")
+      .select(["id", "virtual_mcp_id"])
+      .where("id", "in", [run, chat, runOnNoCard])
+      .execute();
+    expect(left).toEqual([{ id: run, virtual_mcp_id: getDecopilotId(ORG) }]);
   });
 });

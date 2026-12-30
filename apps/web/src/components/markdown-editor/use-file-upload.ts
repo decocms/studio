@@ -1,33 +1,11 @@
 import { toast } from "sonner";
-import { useOrgFsDownloadUrl, useOrgFsMutations } from "@/hooks/use-org-fs";
+import { useOrgFsDownloadUrl } from "@/hooks/use-org-fs";
 import { useT } from "@/i18n/use-t.ts";
 import {
-  EDITOR_FILE_DIR,
-  EDITOR_IMAGE_DIR,
   EDITOR_UPLOAD_VOLUME,
+  maxEditorUploadMb,
 } from "@decocms/shared/editor-uploads";
-import { isImageFile } from "./uploads";
-
-/** Images are inlined as a preview, so an oversized one is also a huge render. */
-const MAX_IMAGE_MB = 10;
-/** Attachments are only ever downloaded — a deck or a spec can be bigger. */
-const MAX_FILE_MB = 25;
-
-const EXT_BY_MIME: Record<string, string> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/gif": ".gif",
-  "image/webp": ".webp",
-  "image/avif": ".avif",
-  "image/svg+xml": ".svg",
-};
-
-/** The read route types a file by its extension, so an image needs one: `EXT_BY_MIME` covers every type `isImageFile` takes. */
-function fileExtension(file: File): string {
-  return (
-    file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? EXT_BY_MIME[file.type] ?? ""
-  );
-}
+import { useStoreFile } from "./store-file";
 
 /**
  * Uploads editor files to the org filesystem and hands back a same-origin
@@ -37,12 +15,11 @@ function fileExtension(file: File): string {
  */
 export function useEditorFileUpload() {
   const t = useT();
-  const { upload } = useOrgFsMutations(EDITOR_UPLOAD_VOLUME);
+  const storeFile = useStoreFile();
   const fileUrl = useOrgFsDownloadUrl(EDITOR_UPLOAD_VOLUME);
 
   const uploadFile = async (file: File): Promise<string | null> => {
-    const isImage = isImageFile(file);
-    const maxMb = isImage ? MAX_IMAGE_MB : MAX_FILE_MB;
+    const maxMb = maxEditorUploadMb(file.type);
     if (file.size > maxMb * 1024 * 1024) {
       toast.error(
         t("markdownEditor.fileTooLarge", {
@@ -52,17 +29,8 @@ export function useEditorFileUpload() {
       );
       return null;
     }
-    // Pasted screenshots are all named "image.png", and the upload path is
-    // derived from the file name — reusing it would overwrite another task's
-    // file in place.
-    const dir = isImage ? EDITOR_IMAGE_DIR : EDITOR_FILE_DIR;
-    const name = `${crypto.randomUUID()}${fileExtension(file)}`;
     try {
-      await upload.mutateAsync({
-        dir,
-        files: [new File([file], name, { type: file.type })],
-      });
-      return fileUrl(`${dir}/${name}`);
+      return fileUrl(await storeFile(file));
     } catch {
       toast.error(t("markdownEditor.uploadFailed", { name: file.name }));
       return null;

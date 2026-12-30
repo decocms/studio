@@ -36,16 +36,9 @@ function buildPosthogConfig(): PublicConfig["posthog"] {
   };
 }
 
-/**
- * Public Configuration Endpoint
- *
- * Returns UI customization settings, auth methods, and analytics config.
- * No authentication required — fetched by the SPA on boot.
- *
- * Route: GET /api/config
- */
-app.get("/", (c) => {
-  const config: PublicConfig = {
+/** UI customization settings, auth methods, and analytics config. */
+export function publicConfig(): PublicConfig {
+  return {
     version: pkg.version,
     theme: getThemeConfig(),
     ...(getConfig().logo && { logo: getConfig().logo }),
@@ -78,7 +71,16 @@ app.get("/", (c) => {
       agentSandbox: agentSandboxEnabled(),
     },
   };
+}
 
+/**
+ * Public Configuration Endpoint
+ *
+ * No authentication required — fetched by the SPA on boot.
+ *
+ * Route: GET /api/config
+ */
+app.get("/", (c) => {
   // No explicit Cache-Control previously meant browser/intermediary caching
   // was left to default heuristics. version-check-dialog.tsx polls this on
   // a timer specifically to detect drift — a cached response would return
@@ -86,7 +88,7 @@ app.get("/", (c) => {
   // refresh clearing that cache) making a stuck dialog look like it only
   // "fixes itself" after Cmd+Shift+R.
   c.header("Cache-Control", "no-store");
-  return c.json({ success: true, config });
+  return c.json({ success: true, config: publicConfig() });
 });
 
 export default app;

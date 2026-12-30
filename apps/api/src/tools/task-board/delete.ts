@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineTool } from "@/core/define-tool";
+import { isCardHidden } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import { emitTaskBoardDeleted } from "./run-reactions";
 
@@ -29,11 +30,13 @@ export const TASK_BOARD_ITEM_DELETE = defineTool({
     }
 
     // Storage dismisses a reports task instead of dropping the row.
-    const deleted = await ctx.storage.taskBoard.delete(
-      input.id,
-      organizationId,
-      getUserId(ctx) ?? "system",
-    );
+    const deleted =
+      !(await isCardHidden(ctx, input.id, organizationId)) &&
+      (await ctx.storage.taskBoard.delete(
+        input.id,
+        organizationId,
+        getUserId(ctx) ?? "system",
+      ));
     if (!deleted) {
       throw new Error(`Task board item not found: ${input.id}`);
     }

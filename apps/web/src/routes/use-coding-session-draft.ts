@@ -15,6 +15,7 @@ import {
   codingSession,
   codingSessionClearCall,
   codingSessionDraftCalls,
+  codingSessionServing,
   codingSessionStopped,
   codingSessionWiring,
   listedToolName,
@@ -81,8 +82,9 @@ async function clearCodingSessionDraft(
 /**
  * {@link useCodingSessionDraft} over explicit inputs and store, for tests.
  * Wires once the session's own sandbox serves; once wired, keeps returning the
- * draft until the thread, its branch, or its runtime changes; clears the
- * draft's preview when the person stops the sandbox.
+ * draft until the thread, its branch, or its runtime changes; wires again
+ * when the sandbox serves again after it stopped; clears the draft's preview
+ * when the person stops the sandbox.
  */
 export function useCodingSessionDraftWith({
   store,
@@ -98,6 +100,12 @@ export function useCodingSessionDraftWith({
   messages: { forbidden: string; unsupported: string; failed: string };
 }): string | undefined {
   const session = codingSession(input);
+  if (session) {
+    store.observeServing(
+      session.sessionKey,
+      codingSessionServing(session, input),
+    );
+  }
   const draft = useSyncExternalStore(store.subscribe, () =>
     session ? store.wiredDraft(session.sessionKey) : null,
   );

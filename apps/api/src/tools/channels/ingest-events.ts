@@ -38,6 +38,7 @@ import {
   resolveEventFiles,
 } from "./channel-uploads";
 import { AVATAR_RECHECK_MS } from "./hub-avatars";
+import { removeSharedMedia } from "./shared-media";
 
 /** `restore` is for Studio's own sources only: a worker's copies of a
  *  message can arrive after its delete. */
@@ -180,9 +181,10 @@ export async function storeChannelEvents(
 }
 
 /** Note people's pictures and remove the folders of messages that keep no
- *  file: after the messages, so a failure leaves them stored. */
+ *  file, with the copies other organizations have: after the messages, so a
+ *  failure leaves them stored. */
 export async function tidyChannelFiles(
-  deps: Pick<ChannelIngestDeps, "channels" | "orgFs">,
+  deps: Pick<ChannelIngestDeps, "db" | "channels" | "orgFs">,
   connectionId: string,
   files: BatchFiles,
 ): Promise<void> {
@@ -191,6 +193,7 @@ export async function tidyChannelFiles(
     new Map(files.avatars),
     new Date(Date.now() + AVATAR_RECHECK_MS),
   );
+  await removeSharedMedia(deps.db, connectionId, files.removed);
   if (deps.orgFs) await removeMediaDirs(deps.orgFs, files.removed);
 }
 

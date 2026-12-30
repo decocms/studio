@@ -3,6 +3,7 @@ import { LANES, TaskBoardHarnessSchema } from "@decocms/shared/task-board";
 import { z } from "zod";
 import { ConflictError } from "@/core/conflict-error";
 import { defineTool } from "@/core/define-tool";
+import { assertCardInAddress, getVisibleCard } from "@/core/project-scope";
 import { getUserId, requireAuth } from "@/core/studio-context";
 import type { TaskBoardActivityAction, TaskBoardItem } from "@/storage/types";
 import {
@@ -17,6 +18,7 @@ import {
 } from "./schema";
 import { inReviewPhase, LANE_RANK, laneRank } from "./lanes";
 import { assertValidAssignee } from "./validate-assignee";
+import { assertVisibleParent } from "./validate-parent";
 import { assertValidTagIds } from "./validate-tags";
 import { cardCheckout, resolveCardProject } from "./validate-project";
 import { reactToSuperAgentDelegation } from "@/automations/fire-implementer";
@@ -305,6 +307,10 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       await assertValidAssignee(ctx, organizationId, input.assigneeId);
     }
 
+    // Also proves the task is this org's: the tag write below doesn't check.
+    const card = await getVisibleCard(ctx, input.id, organizationId);
+    if (!card) throw new Error(`Task board item not found: ${input.id}`);
+
     // Link an existing chat thread to this task (the "New Chat" flow). Verify
     // the task AND the thread both belong to this org before inserting the
     // (idempotent) join row — attachThreads() joins task_board_item_threads
@@ -312,11 +318,6 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
     // a caller pull another org's thread (title, status, message content)
     // into their own task board.
     if (input.linkThreadId) {
-      const target = await ctx.storage.taskBoard.getById(
-        input.id,
-        organizationId,
-      );
-      if (!target) throw new Error(`Task board item not found: ${input.id}`);
       const thread = await ctx.storage.threads.get(input.linkThreadId);
       // Only the caller's own thread: a mention on the card nudges a linked
       // thread as its owner, so linking a teammate's (or Dex's) would run a
@@ -324,6 +325,11 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       if (!thread || thread.created_by !== getUserId(ctx)) {
         throw new Error(`Thread not found: ${input.linkThreadId}`);
       }
+      // A card that names no project is in its newest chat's.
+      await assertCardInAddress(ctx, {
+        ...card,
+        threads: [{ virtualMcpId: thread.virtual_mcp_id }, ...card.threads],
+      });
       await ctx.storage.taskBoard.linkThread(
         input.id,
         input.linkThreadId,
@@ -335,21 +341,14 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
 
     // The pre-update item, used to enqueue only on the transition INTO Super
     // Agent (not on every later edit) and to diff status/assignee for the
-    // activity timeline — so fetch it whenever any field changes.
-    const previous = hasFieldUpdate
-      ? await ctx.storage.taskBoard.getById(input.id, organizationId)
-      : null;
-    // Proves the task is this org's before the tag write below, which is no
-    // longer org-scoped itself (the join table has no organization_id).
-    if (hasFieldUpdate && !previous) {
-      throw new Error(`Task board item not found: ${input.id}`);
-    }
+    // activity timeline.
+    const previous = hasFieldUpdate ? card : null;
 
     // Only a move is checked: a card left in a closed sprint stays editable.
     if (input.sprintId && input.sprintId !== previous?.sprintId) {
       await assertPlannableSprint(ctx, organizationId, input.sprintId);
     }
-    // Same rule for the project: the dialog resends it on every autosave.
+    // Same rule for the project.
     const project =
       input.virtualMcpId && input.virtualMcpId !== previous?.virtualMcpId
         ? await resolveCardProject(ctx, organizationId, input.virtualMcpId)
@@ -359,6 +358,15 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
       repo: input.repo,
       previousRepo: previous?.repo,
     });
+    if (input.virtualMcpId !== undefined || checkout.repo !== undefined) {
+      await assertCardInAddress(ctx, {
+        ...card,
+        ...(input.virtualMcpId !== undefined && {
+          virtualMcpId: input.virtualMcpId,
+        }),
+        ...(checkout.repo !== undefined && { repo: checkout.repo }),
+      });
+    }
 
     // Read only when the move could close a review, which is the one case
     // the guard below cares who is asking.
@@ -434,6 +442,15 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
             repo: checkout.repo !== undefined ? checkout.repo : previous?.repo,
           });
     if (hasFieldUpdate) {
+      // Only a move is checked: the dialog resends the parent on every
+      // autosave. Storage refuses an epic with a parent whichever card it is.
+      if (
+        input.parentId &&
+        input.parentId !== card.parentId &&
+        !(input.isEpic ?? card.isEpic)
+      ) {
+        await assertVisibleParent(ctx, organizationId, input.parentId);
+      }
       item = await ctx.storage.taskBoard.update(
         input.id,
         organizationId,
@@ -463,13 +480,15 @@ export const TASK_BOARD_ITEM_UPDATE = defineTool({
         },
         getUserId(ctx)!,
       );
-    } else {
-      const fetched = await ctx.storage.taskBoard.getById(
+    } else if (input.linkThreadId) {
+      const linked = await ctx.storage.taskBoard.getById(
         input.id,
         organizationId,
       );
-      if (!fetched) throw new Error(`Task board item not found: ${input.id}`);
-      item = fetched;
+      if (!linked) throw new Error(`Task board item not found: ${input.id}`);
+      item = linked;
+    } else {
+      item = card;
     }
 
     if (pr) {

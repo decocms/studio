@@ -184,7 +184,25 @@ describe("useCodingSessionDraftWith", () => {
     }
     rerender({ input: base });
     expect(result.current).toBe("dev-a");
-    expect(updates()).toHaveLength(1);
+  });
+
+  // A sandbox reaped and booted again may come back on the same origin, with
+  // the draft's address cleared meanwhile: serving again wires again.
+  test("wires again when the sandbox serves again on the same origin", async () => {
+    const { result, rerender } = renderDraft(base);
+    await waitFor(() => expect(updates()).toHaveLength(1));
+    rerender({ input: { ...base, devServerRunning: false } });
+    rerender({ input: base });
+    await waitFor(() => expect(updates()).toHaveLength(2));
+    expect(updates()[1]?.arguments).toMatchObject({
+      draft: "dev-a",
+      previewServerUrl: "https://sandbox-a.example",
+    });
+    expect(result.current).toBe("dev-a");
+    // Staying up wires nothing more.
+    rerender({ input: { ...base } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(updates()).toHaveLength(2);
   });
 
   test("drops the draft once the thread is known not to be a coding session", async () => {
