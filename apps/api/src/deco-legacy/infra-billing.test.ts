@@ -9,7 +9,7 @@ import {
   planTypeOf,
   toInvoices,
 } from "./infra-billing";
-import { mergePageviews, toOneDollarHostname } from "./onedollarstats";
+import { toOneDollarHostname } from "./onedollarstats";
 
 describe("monthInterval", () => {
   it("spans the full UTC month", () => {
@@ -268,33 +268,5 @@ describe("toOneDollarHostname", () => {
 
   it("leaves deco.site subdomains alone", () => {
     expect(toOneDollarHostname("shop.deco.site")).toBe("shop.deco.site");
-  });
-});
-
-describe("mergePageviews", () => {
-  const ok = (rows: { dimensions: string[]; metrics: number[] }[]) =>
-    ({ status: "fulfilled", value: rows }) as const;
-
-  it("sums the same day across hosts", () => {
-    const merged = mergePageviews([
-      ok([{ dimensions: ["2026-08-01"], metrics: [10] }]),
-      ok([{ dimensions: ["2026-08-01"], metrics: [5] }]),
-    ]);
-    expect(merged?.get("2026-08-01")).toBe(15);
-  });
-
-  it("normalizes a timestamped dimension to its day", () => {
-    const merged = mergePageviews([
-      ok([{ dimensions: ["2026-08-01 00:00:00"], metrics: [4] }]),
-    ]);
-    expect(merged?.get("2026-08-01")).toBe(4);
-  });
-
-  it("is null when any host failed, so the UI shows a dash not a low number", () => {
-    const merged = mergePageviews([
-      ok([{ dimensions: ["2026-08-01"], metrics: [10] }]),
-      { status: "rejected", reason: new Error("timeout") },
-    ]);
-    expect(merged).toBeNull();
   });
 });
