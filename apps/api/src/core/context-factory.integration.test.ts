@@ -1,6 +1,11 @@
 /* oxlint-disable no-explicit-any */
 import { afterAll, beforeAll, describe, expect, it, vi } from "bun:test";
 import { type Meter, trace } from "@opentelemetry/api";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { sql } from "kysely";
 import {
@@ -443,6 +448,45 @@ describe("createStudioContextFactory", () => {
         // A harness kept between runs still holds its first run's key.
         await threads.setRunFence("thrd_1", "fence_3");
         expect((await contextFor(runKey())).auth.user?.id).toBe("user_1");
+      });
+
+      it("puts the time of each step on the auth span, also when the key is refused", async () => {
+        const exporter = new InMemorySpanExporter();
+        const tracer = new BasicTracerProvider({
+          spanProcessors: [new SimpleSpanProcessor(exporter)],
+        }).getTracer("test");
+        const auth = createMinimalMockAuth();
+        auth.api.verifyApiKey
+          .mockResolvedValueOnce({
+            valid: true,
+            key: { id: "key_run", referenceId: "user_1", metadata: runKey() },
+          })
+          .mockRejectedValueOnce(new Error("Invalid API key"));
+        const factory = await createStudioContextFactory({
+          db: database.db,
+          auth: auth as unknown as BetterAuthInstance,
+          encryption: { key: "test_key" },
+          observability: { tracer, meter: {} as unknown as Meter },
+          monitoringEngines: stubMonitoringEngines(),
+        });
+        await threads.setRunFence("thrd_1", "fence_4");
+
+        const accepted = await factory(createMockRequest());
+        expect(accepted.auth.user?.id).toBe("user_1");
+        const refused = await factory(createMockRequest());
+        expect(refused.auth.user).toBeUndefined();
+
+        const ms = expect.any(Number);
+        const spans = exporter.getFinishedSpans();
+        expect(spans[0]?.attributes).toMatchObject({
+          "studio.auth_verify_api_key_ms": ms,
+          "studio.auth_query_active_run_ms": ms,
+          "studio.auth_query_membership_ms": ms,
+        });
+        expect(spans[1]?.attributes).toMatchObject({
+          "studio.auth_verify_api_key_ms": ms,
+          "studio.auth_get_session_ms": ms,
+        });
       });
     });
 

@@ -10,7 +10,12 @@ import { CodexSubscriptionStorage } from "../storage/codex-subscriptions";
  * - Base URL derivation
  */
 
-import { SpanStatusCode, type Meter, type Tracer } from "@opentelemetry/api";
+import {
+  SpanStatusCode,
+  type Meter,
+  type Span,
+  type Tracer,
+} from "@opentelemetry/api";
 import type { Kysely } from "kysely";
 import { getToolsByCategory } from "@decocms/shared/tools/registry-metadata";
 import { grantedScopes, isTokenUsable } from "../auth/mcp-userinfo";
@@ -1292,7 +1297,9 @@ async function authenticateRequest(
           permissions:
             studioTokenPayload.aud === CHANNELS_TOKEN_AUDIENCE
               ? role && organizationId
-                ? await fetchRolePermissions(db, organizationId, role)
+                ? await timings.measure("auth_fetch_role_permissions", () =>
+                    fetchRolePermissions(db, organizationId, role),
+                  )
                 : {}
               : studioTokenPayload.permissions,
           tokenOrganizationId: organizationId,
@@ -1666,6 +1673,25 @@ const DEFAULT_TIMINGS = {
   },
 };
 
+/**
+ * Also keeps each step's time, in ms, as an attribute of `span`. Not a span per
+ * step: every request authenticates, and each has several steps.
+ */
+function withStepTimes(timings: Timings, span: Span): Timings {
+  const ms: Record<string, number> = {};
+  return {
+    measure: async (name, cb) => {
+      const start = performance.now();
+      try {
+        return await timings.measure(name, cb);
+      } finally {
+        ms[name] = (ms[name] ?? 0) + performance.now() - start;
+        span.setAttribute(`studio.${name}_ms`, Number(ms[name].toFixed(2)));
+      }
+    },
+  };
+}
+
 const wellKnownForwardableHeaders = ["x-hub-signature-256"];
 /**
  * Create a context factory function
@@ -1914,7 +1940,7 @@ export async function createStudioContextFactory(
                 req,
                 config.auth,
                 config.db,
-                timings,
+                withStepTimes(timings, span),
                 config.memberRoleCache,
               );
               span.setStatus({ code: SpanStatusCode.OK });
