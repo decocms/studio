@@ -24,7 +24,8 @@ function isPublicSharePath(c: Context): boolean {
   const p = c.req.path;
   return (
     (c.req.method === "GET" && /\/fs\/[^/]+\/read$/.test(p)) ||
-    (c.req.method === "GET" && /\/fs\/[^/]+\/image\/[^/]+$/.test(p)) ||
+    (c.req.method === "GET" &&
+      /^\/api\/[^/]+\/fs\/[^/]+\/image\/[^/]+$/.test(p)) ||
     (c.req.method === "POST" && /\/fs\/[^/]+\/unlock$/.test(p)) ||
     (c.req.method === "PUT" && /\/fs\/[^/]+\/upload\/[^/]+$/.test(p))
   );
