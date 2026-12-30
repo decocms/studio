@@ -128,10 +128,22 @@ function RunStatusIndicator({ startedAt }: { startedAt: number | null }) {
 }
 
 export function GeneratingFooter({ startedAt }: { startedAt: number }) {
+  const t = useT();
+  // The one stage that arrives after content: without it a run waiting on a
+  // lost sandbox looks like one that is working.
+  const waiting =
+    useOptionalChatStream()?.runStatusStage === "sandbox-unreachable"
+      ? getRunStatusCopy(t, "sandbox-unreachable")
+      : null;
   return (
     <div className="flex items-center gap-2.5 mt-1 pb-1 text-muted-foreground/40 select-none">
       <GridLoader />
       <LiveTimer since={startedAt} />
+      {waiting && (
+        <span className="text-sm text-muted-foreground/70">
+          {waiting.label}: {waiting.detail}
+        </span>
+      )}
     </div>
   );
 }

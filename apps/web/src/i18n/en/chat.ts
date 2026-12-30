@@ -324,6 +324,9 @@ export const chat = {
   "chat.runStatus.retryingProviderDetail":
     "The model provider was unavailable — trying another one",
   "chat.runStatus.retryingProviderLabel": "Waiting for the model provider",
+  "chat.runStatus.sandboxUnreachableDetail":
+    "It stopped answering and may have lost its network. The run fails if it does not come back",
+  "chat.runStatus.sandboxUnreachableLabel": "Waiting for the sandbox",
   "chat.runStatus.startingSandboxLabel": "Starting the sandbox",
   "chat.runStatus.gatheringContextDetail":
     "Looking through the history, files, and notes",

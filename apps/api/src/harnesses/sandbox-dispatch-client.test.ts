@@ -1280,6 +1280,50 @@ describe("dispatchWithContinuation", () => {
     expect(attempts).toBe(3);
   });
 
+  // A VM without network: the continuation's ensure never comes back, and the
+  // chat used to wait on it with nothing on screen.
+  test("a sandbox that does not come back fails the run in time and stops its run", async () => {
+    let attempts = 0;
+    let unreachable = 0;
+    let cancelled = 0;
+    let gaveUp: AbortSignal | undefined;
+    const run = dispatchWithContinuation({
+      runId: "run_1",
+      resume: null,
+      aborted: () => false,
+      maxUnreachableMs: 50,
+      onUnreachable: () => unreachable++,
+      cancelRun: async () => {
+        cancelled++;
+      },
+      dispatchOnce: (_resume, _revalidate, _recover, _reattach, signal) => {
+        attempts++;
+        if (attempts === 1) {
+          return dispatch(
+            [chunk("start")],
+            new SandboxUnreachableError("no output from the sandbox for 90s"),
+          )();
+        }
+        gaveUp = signal;
+        // An ensure that takes far longer than the run may wait.
+        return (async function* () {
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+          yield* dispatch(
+            [],
+            new Error("sandbox daemon did not answer /health within 120s"),
+          )();
+        })();
+      },
+    });
+    await expect(collect(run)).rejects.toThrow(
+      "[SANDBOX_UNREACHABLE] the sandbox has not answered for 0 min, so it may have lost its network access — no output from the sandbox for 90s",
+    );
+    expect(attempts).toBe(2);
+    expect(unreachable).toBe(1);
+    expect(cancelled).toBe(1);
+    expect(gaveUp?.aborted).toBe(true);
+  });
+
   // A displaced attempt must NOT continue: continuing re-dispatches the same
   // runId, which takes the run back off the successor that displaced us — the
   // two attempts would trade it back and forth until maxAttempts.

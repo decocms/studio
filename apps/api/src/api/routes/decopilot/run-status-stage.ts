@@ -15,6 +15,9 @@ const RUN_STATUS_STAGES = [
   "preparing-tools",
   "starting-assistant",
   "analyzing-scope",
+  // Sandbox-hosted only: the sandbox stopped answering mid-run and Studio is
+  // waiting for it to come back (see `dispatchWithContinuation`).
+  "sandbox-unreachable",
   // Emitted by the in-sandbox harness runner, not from here.
   "retrying-provider",
 ] as const;

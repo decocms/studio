@@ -209,6 +209,17 @@ const MAX_TOTAL_REATTACHES = 10;
 const DAEMON_SILENCE_TIMEOUT_MS = 90_000;
 
 /**
+ * How long a run keeps trying to get its sandbox back, counted from when Studio
+ * saw it go, before the turn fails. The re-attaches and continuations each have
+ * their own limits, but one ensure of an unreachable Freestyle VM (pause, start,
+ * reboot, then replace, each with its own timeout) can take many minutes by
+ * itself, with nothing on screen. When the VMs lost their network, runs sat like
+ * that for up to 14 minutes. Ten matches the daemon's `detachGrace`: past it, a
+ * run the daemon saw its client leave is cancelled there anyway.
+ */
+const MAX_UNREACHABLE_MS = 10 * 60_000;
+
+/**
  * Ceiling on one buffered-but-unterminated NDJSON line, in UTF-16 code units
  * (~bytes for the JSON this stream carries). The daemon writes one frame per
  * `Write` + trailing `\n` with no per-frame size cap of its own, so a run that
@@ -260,6 +271,9 @@ export class SandboxUnreachableError extends Error {
       opts.streamLost === true || opts.silentSince !== undefined;
   }
 }
+
+/** The sandbox was still not back when `MAX_UNREACHABLE_MS` ran out. */
+class SandboxDeadlineError extends SandboxUnreachableError {}
 
 /**
  * A newer dispatch of this run took the sandbox over, so THIS attempt is no
@@ -907,6 +921,7 @@ export class SandboxDispatchClient {
       revalidate: boolean,
       recover: EnsureOptions["recover"],
       reattach: boolean,
+      gaveUp: AbortSignal,
     ): AsyncIterable<UIMessageChunk> =>
       (async function* () {
         recovered = undefined;
@@ -951,6 +966,7 @@ export class SandboxDispatchClient {
           await pushSandboxEnv(provider, sandbox.sandboxHandle, runEnv);
         else await pushEnvIfChanged(provider, sandbox, runEnv);
         markTurn(runId, "env-pushed");
+        if (gaveUp.aborted) return;
         // Assembled HERE, not at enqueue: the prompt is written before a pod
         // exists, and which kind this run gets is decided by the claim above.
         const boundInput = {
@@ -990,7 +1006,9 @@ export class SandboxDispatchClient {
                 harnessId,
                 input: resume ? { ...boundInput, resume } : boundInput,
                 runId,
-                signal: input.signal,
+                signal: input.signal
+                  ? AbortSignal.any([input.signal, gaveUp])
+                  : gaveUp,
               }),
               harnessRunContextRejection,
             ),
@@ -1020,6 +1038,16 @@ export class SandboxDispatchClient {
           handle === null
             ? null
             : describeTermination(await provider.lastTermination(handle)),
+        onUnreachable: () =>
+          void publishRunStatusStage({
+            streamBuffer,
+            harnessId,
+            taskId: runId,
+            stage: "sandbox-unreachable",
+          }),
+        cancelRun: async () => {
+          if (lastHandle) await cancelDaemonRun(provider, lastHandle, runId);
+        },
       });
     } catch (err) {
       detached = err instanceof RunDetachedError;
@@ -1096,6 +1124,8 @@ export async function* dispatchWithContinuation(args: {
     recover: EnsureOptions["recover"],
     /** Re-attach to the daemon's run on the sandbox that just lost the stream. */
     reattach: boolean,
+    /** Aborted once the run gave up on this attempt: it must not dispatch then. */
+    signal: AbortSignal,
   ) => AsyncIterable<UIMessageChunk>;
   /**
    * Ask the daemon behind the failed attempt to let go of the lost stream, so
@@ -1126,11 +1156,21 @@ export async function* dispatchWithContinuation(args: {
   maxAttempts?: number;
   /** Dispatches allowed in total, progress or not. */
   maxTotalAttempts?: number;
+  /** See `MAX_UNREACHABLE_MS`. */
+  maxUnreachableMs?: number;
+  /** The sandbox stopped answering and the run is waiting for it. Best-effort. */
+  onUnreachable?: () => void;
+  /**
+   * Stop the run on the sandbox once the turn gives up on it, so a sandbox that
+   * comes back does not keep working on a turn that already failed.
+   */
+  cancelRun?: () => Promise<void>;
 }): AsyncIterable<UIMessageChunk> {
   const maxAttempts = args.maxAttempts ?? MAX_DISPATCH_ATTEMPTS;
   const maxTotalAttempts = args.maxTotalAttempts ?? MAX_TOTAL_DISPATCH_ATTEMPTS;
   const maxReattaches = args.maxReattaches ?? MAX_REATTACHES;
   const maxTotalReattaches = args.maxTotalReattaches ?? MAX_TOTAL_REATTACHES;
+  const maxUnreachableMs = args.maxUnreachableMs ?? MAX_UNREACHABLE_MS;
   let resume = args.resume;
   let forwardedStart = resume !== null;
   /** Consecutive failures whose dispatch streamed nothing. */
@@ -1140,18 +1180,26 @@ export async function* dispatchWithContinuation(args: {
   let reattachesInARow = 0;
   let reattaches = 0;
   let reattach = false;
+  /** Since when the sandbox has given us nothing, while it has not. */
+  let unreachableSince: number | null = null;
+  let lostReason = "";
 
   // `attempt` counts provisioning dispatches only; a re-attach is not one.
   for (let attempt = 1; ; ) {
     let progressed = false;
     const startedAt = Date.now();
+    const giveUp = new AbortController();
+    const chunks = args.dispatchOnce(
+      resume,
+      !reattach && (attempt > 1 || args.resume !== null),
+      reattach ? undefined : recover,
+      reattach,
+      giveUp.signal,
+    );
     try {
-      for await (const chunk of args.dispatchOnce(
-        resume,
-        !reattach && (attempt > 1 || args.resume !== null),
-        reattach ? undefined : recover,
-        reattach,
-      )) {
+      for await (const chunk of unreachableSince === null
+        ? chunks
+        : firstChunkBy(chunks, unreachableSince + maxUnreachableMs, giveUp)) {
         progressed = true;
         if ((chunk as { type?: string }).type === "start") {
           if (forwardedStart) continue;
@@ -1163,6 +1211,23 @@ export async function* dispatchWithContinuation(args: {
     } catch (err) {
       if (args.aborted()) throw err;
       if (progressed) reattachesInARow = 0;
+      if (err instanceof SandboxUnreachableError) {
+        if (progressed || unreachableSince === null) {
+          unreachableSince = Date.now();
+          args.onUnreachable?.();
+        }
+        if (!(err instanceof SandboxDeadlineError)) lostReason = err.reason;
+        if (
+          err instanceof SandboxDeadlineError ||
+          Date.now() - unreachableSince >= maxUnreachableMs
+        ) {
+          await args.cancelRun?.().catch(() => {});
+          throw new SandboxUnreachableError(
+            `the sandbox has not answered for ${Math.round(maxUnreachableMs / 60_000)} min, so it may have lost its network access`,
+            lostReason,
+          );
+        }
+      }
       if (
         err instanceof SandboxUnreachableError &&
         err.streamLost &&
@@ -1249,6 +1314,40 @@ export async function* dispatchWithContinuation(args: {
       attempt++;
     }
   }
+}
+
+/**
+ * `chunks`, unless `deadline` passes before the first one: then the attempt is
+ * abandoned through `giveUp` and this throws `SandboxDeadlineError`. Its ensure
+ * cannot be interrupted, so it may finish later; `giveUp` keeps it from
+ * dispatching then.
+ */
+async function* firstChunkBy(
+  chunks: AsyncIterable<UIMessageChunk>,
+  deadline: number,
+  giveUp: AbortController,
+): AsyncIterable<UIMessageChunk> {
+  const it = chunks[Symbol.asyncIterator]();
+  const timer = new AbortController();
+  let first: IteratorResult<UIMessageChunk> | "expired";
+  try {
+    first = await Promise.race([
+      it.next(),
+      sleep(Math.max(0, deadline - Date.now()), {
+        signal: timer.signal,
+      }).then(() => "expired" as const),
+    ]);
+  } finally {
+    timer.abort();
+  }
+  if (first === "expired") {
+    giveUp.abort();
+    void Promise.resolve(it.return?.()).catch(() => {});
+    throw new SandboxDeadlineError("the sandbox did not come back in time");
+  }
+  if (first.done) return;
+  yield first.value;
+  yield* { [Symbol.asyncIterator]: () => it };
 }
 
 /** Whatever the turn had done: an earlier turn's unpushed work is gone too. */
