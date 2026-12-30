@@ -16,6 +16,7 @@ import {
 } from "bun:test";
 import { rmSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { createDecopilotThreadStatusEvent } from "@decocms/shared/sdk";
 import { sleep } from "@decocms/shared/std";
 import {
   BOARD_APP_CHANGES_TOOL,
@@ -41,6 +42,7 @@ import {
   resetTestPgDatabase,
 } from "../../database/test-db-pg";
 import { CredentialVault } from "../../encryption/credential-vault";
+import { sseHub } from "../../event-bus";
 import { mcpKeyMetadata } from "../../mcp-clients/virtual-mcp/mint-endpoint";
 import { getSettings } from "../../settings";
 import { createAutomationsStorage } from "../../storage/automations";
@@ -793,6 +795,36 @@ describe("the task board's MCP server", () => {
       }
     });
 
+    it("brings the status of the runs on the person's board, and of no other chat", async () => {
+      const run = async (project: string) => {
+        const { id } = await threads.create({
+          organization_id: ORG,
+          created_by: OWNER,
+        });
+        await taskBoard.linkThread(cards[project]!, id, ORG);
+        return id;
+      };
+      const shown = await run(OPEN);
+      const hidden = await run(HIDDEN);
+      const cursor = await start(LIMITED, board());
+      for (const chat of [RUN_THREAD, hidden, shown]) {
+        sseHub.emit(
+          ORG,
+          createDecopilotThreadStatusEvent(chat, "completed", {
+            title: "Chat",
+          }),
+        );
+      }
+      const { events } = await wait(LIMITED, board(), cursor);
+      expect(events).toEqual([
+        {
+          type: "decopilot.thread.status",
+          subject: shown,
+          data: { status: "completed" },
+        },
+      ]);
+    });
+
     it("sends a page that was away for too long to read the board again", async () => {
       const cursor = { at: Date.now() - 3_600_000, seen: [] };
       expect(await wait(MEMBER, board(), cursor)).toMatchObject({
@@ -873,6 +905,20 @@ describe("the task board's MCP server", () => {
       expect((await put(first.uploadUrl)).status).toBe(200);
     });
 
+    it("have no link for who may not store one in Studio", async () => {
+      const refused = await ask<{ isError: boolean; content: unknown }>(
+        "key_cards",
+        board(),
+        "tools/call",
+        {
+          name: BOARD_APP_UPLOAD_TOOL,
+          arguments: { name: "a.png", type: "image/png" },
+        },
+      );
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("ORG_FS_WRITE");
+    });
+
     it("answer another origin on the upload link alone", async () => {
       const preflight = (path: string) =>
         app.fetch(
@@ -921,18 +967,28 @@ describe("the task board's MCP server", () => {
           input: { taskBoardItemId: id, body: `![](${inComment})` },
         },
       );
-      const images = async (tool: string, input: BoardAppCall["input"]) => {
-        const [answer] = await read(MEMBER, board(), { tool, input });
+      const images = async (
+        tool: string,
+        input: BoardAppCall["input"],
+        user = MEMBER,
+      ) => {
+        const [answer] = await read(user, board(), { tool, input });
+        expect(answer?.status).toBe(200);
         return Object.keys(answer?.images ?? {});
       };
 
+      const card = { ids: [id] };
       expect(await images("TASK_BOARD_ITEM_LIST", {})).toEqual([]);
-      expect(await images("TASK_BOARD_ITEM_LIST", { ids: [id] })).toEqual([
+      expect(await images("TASK_BOARD_ITEM_LIST", card)).toEqual([
         "uploads/editor-images/one.png",
       ]);
       expect(
         await images("TASK_BOARD_COMMENT_LIST", { taskBoardItemId: id }),
       ).toEqual(["uploads/editor-images/two.webp"]);
+      // This key reads cards and no files.
+      expect(await images("TASK_BOARD_ITEM_LIST", card, "key_cards")).toEqual(
+        [],
+      );
     });
 
     it("show for some minutes, and nothing else", async () => {
