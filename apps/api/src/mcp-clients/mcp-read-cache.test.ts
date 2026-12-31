@@ -408,6 +408,127 @@ describe("InMemoryMcpReadCache", () => {
     ).toEqual({ calls: 2 });
   });
 
+  test("a write refreshes reads through another connection to the same endpoint and organization", async () => {
+    const { cache } = newCache();
+    const alias = "org-a/endpoint-a";
+    let current = "21 days";
+    const read = (connectionId: string, readAlias: string) => {
+      const args = {
+        type: TOOL,
+        connectionId,
+        readAlias,
+        scope: ORG,
+        params: { name: "get_policy" },
+        fetchLive: async () => current,
+      };
+      return cache.fetch(args);
+    };
+
+    expect(await read("reader", alias)).toBe("21 days");
+    expect(await read("other-org", "org-b/endpoint-a")).toBe("21 days");
+    expect(await read("other-endpoint", "org-a/endpoint-b")).toBe("21 days");
+    current = "31 days";
+    cache.invalidate("writer", alias);
+
+    expect(await read("reader", alias)).toBe("31 days");
+    expect(await read("other-org", "org-b/endpoint-a")).toBe("21 days");
+    expect(await read("other-endpoint", "org-a/endpoint-b")).toBe("21 days");
+  });
+
+  test("a read started before a peer write cannot repopulate the invalidated cache", async () => {
+    const { cache } = newCache();
+    const alias = "org-a/endpoint-a";
+    const pending = Promise.withResolvers<string>();
+    const args = {
+      type: TOOL,
+      connectionId: "reader",
+      readAlias: alias,
+      scope: ORG,
+      params: { name: "get_policy" },
+    };
+    const beforeWrite = cache.fetch({
+      ...args,
+      fetchLive: () => pending.promise,
+    });
+    cache.invalidate("writer", alias);
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "31 days" }),
+    ).toBe("31 days");
+    pending.resolve("21 days");
+    expect(await beforeWrite).toBe("21 days");
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "41 days" }),
+    ).toBe("31 days");
+  });
+
+  test("an invalidated background revalidation neither repopulates stale data nor blocks a later refresh", async () => {
+    const { cache, advance } = newCache({
+      revalidateAfterMs: 10_000,
+      maxStaleMs: 60_000,
+    });
+    const alias = "org-a/endpoint-a";
+    const args = {
+      type: TOOL,
+      connectionId: "reader",
+      readAlias: alias,
+      scope: ORG,
+      params: { name: "get_policy" },
+    };
+
+    // Populate initial value and let it age past revalidateAfterMs.
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "21 days" }),
+    ).toBe("21 days");
+    advance(11_000);
+
+    // Trigger stale-while-revalidate; hold the pre-write revalidation in flight.
+    const slowPreWrite = Promise.withResolvers<string>();
+    let preWriteBg: Promise<void> | undefined;
+    expect(
+      await cache.fetch({
+        ...args,
+        fetchLive: () => slowPreWrite.promise,
+        onRevalidation: (p) => {
+          preWriteBg = p;
+        },
+      }),
+    ).toBe("21 days");
+    expect(preWriteBg).toBeDefined();
+
+    // A peer write invalidates while the pre-write revalidation is still pending.
+    cache.invalidate("writer", alias);
+
+    // Post-write read misses and caches the new value, then ages past revalidateAfterMs
+    // while the slow pre-write revalidation is STILL in flight.
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "31 days" }),
+    ).toBe("31 days");
+    advance(11_000);
+
+    // A new stale hit must start a fresh background revalidation instead of being
+    // suppressed by the invalidated pre-write revalidation.
+    let postWriteBg: Promise<void> | undefined;
+    expect(
+      await cache.fetch({
+        ...args,
+        fetchLive: async () => "41 days",
+        onRevalidation: (p) => {
+          postWriteBg = p;
+        },
+      }),
+    ).toBe("31 days");
+    expect(postWriteBg).toBeDefined();
+    await postWriteBg;
+
+    // Even when the slow pre-write revalidation finally finishes, it must not overwrite "41 days".
+    slowPreWrite.resolve("21 days");
+    await preWriteBg;
+
+    expect(
+      await cache.fetch({ ...args, fetchLive: async () => "should-not-run" }),
+    ).toBe("41 days");
+  });
+
   test("config is per-type: one type can be stale while another is fresh", async () => {
     let now = 1_000;
     const cache = new InMemoryMcpReadCache(

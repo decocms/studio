@@ -16,6 +16,8 @@ import { z } from "zod";
 import { createBridgeTransportPair } from "@decocms/mcp-utils";
 import { CircuitOpenError, resetAll } from "./circuit-breaker";
 import { createLazyClient } from "./lazy-client";
+import { invalidateConnectionCaches } from "./mcp-cache-invalidation";
+import { getSettings, setGlobalSettings } from "../settings";
 import type { ConnectionEntity } from "../tools/connection/schema";
 import type { StudioContext } from "../core/studio-context";
 
@@ -464,5 +466,403 @@ describe("lazy-client on the self connection", () => {
 
     expect(tools.map((t) => t.name)).toEqual(["echo"]);
     expect(listManagementToolsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("lazy-client cross-connection read cache invalidation", () => {
+  function memoryListCache() {
+    const store = new Map<string, unknown[]>();
+    return {
+      get: async (type: string, connectionId: string) =>
+        store.get(`${type}.${connectionId}`) ?? null,
+      set: async (type: string, connectionId: string, data: unknown[]) => {
+        store.set(`${type}.${connectionId}`, data);
+      },
+      invalidate: async () => {},
+      teardown: () => {},
+    };
+  }
+
+  function makeConn(
+    id: string,
+    organization_id: string,
+    connection_type: ConnectionEntity["connection_type"],
+    connection_url: string,
+  ): ConnectionEntity {
+    return {
+      id,
+      organization_id,
+      connection_type,
+      connection_url,
+    } as unknown as ConnectionEntity;
+  }
+
+  function createPolicyClientFactory(
+    getPolicy: () => string,
+    setPolicy: (value: string) => void,
+  ) {
+    return async (): Promise<Client> => {
+      const server = new McpServer({ name: "policy-server", version: "1.0.0" });
+      server.registerTool(
+        "get_policy",
+        { annotations: { readOnlyHint: true } },
+        async () => ({
+          content: [{ type: "text", text: getPolicy() }],
+        }),
+      );
+      server.registerTool(
+        "set_policy",
+        { inputSchema: { value: z.string() } },
+        async ({ value }) => {
+          setPolicy(value);
+          return { content: [{ type: "text", text: `updated:${value}` }] };
+        },
+      );
+      server.registerTool(
+        "set_policy_and_fail",
+        { inputSchema: { value: z.string() } },
+        async ({ value }) => {
+          setPolicy(value);
+          throw new Error("partial mutation failed");
+        },
+      );
+      server.registerResource(
+        "policy",
+        "policy://current",
+        { description: "Current policy" },
+        async (uri) => ({
+          contents: [{ uri: uri.href, text: getPolicy() }],
+        }),
+      );
+      server.registerPrompt("policy_prompt", {}, async () => ({
+        messages: [
+          {
+            role: "user",
+            content: { type: "text", text: getPolicy() },
+          },
+        ],
+      }));
+      const { client: clientTransport, server: serverTransport } =
+        createBridgeTransportPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      await client.connect(clientTransport);
+      return client;
+    };
+  }
+
+  async function readPolicy(client: Client): Promise<string> {
+    const res = (await client.callTool({
+      name: "get_policy",
+      arguments: {},
+    })) as { content: Array<{ text: string }> };
+    return res.content[0]!.text;
+  }
+
+  beforeEach(() => {
+    resetAll();
+    clientFromConnectionMock.mockReset();
+  });
+
+  it("evicts cached tool, resource, and prompt reads on sibling connections sharing the same org and canonical URL", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    const writerConn = makeConn(
+      "conn_peer_writer",
+      "org_peer_a",
+      "HTTP",
+      "https://user:secret@MCP.example:443/mcp?#frag",
+    );
+    const readerConn = makeConn(
+      "conn_peer_reader",
+      "org_peer_a",
+      "HTTP",
+      "https://mcp.example/mcp",
+    );
+    const otherOrgConn = makeConn(
+      "conn_peer_other_org",
+      "org_peer_b",
+      "HTTP",
+      "https://mcp.example/mcp",
+    );
+    const otherQueryConn = makeConn(
+      "conn_peer_other_query",
+      "org_peer_a",
+      "HTTP",
+      "https://mcp.example/mcp?workspace=b",
+    );
+
+    try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
+      const writer = createLazyClient(writerConn, fakeCtx, false, listCache);
+      const reader = createLazyClient(readerConn, fakeCtx, false, listCache);
+      const otherOrg = createLazyClient(
+        otherOrgConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const otherQuery = createLazyClient(
+        otherQueryConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+
+      // Populate tool lists from the real MCP server so readOnlyHint flows through listTools().
+      await Promise.all([
+        writer.listTools(),
+        reader.listTools(),
+        otherOrg.listTools(),
+        otherQuery.listTools(),
+      ]);
+
+      const readRes = async (client: Client) => {
+        const res = await client.readResource({ uri: "policy://current" });
+        return (res.contents[0] as { text: string }).text;
+      };
+      const readPrompt = async (client: Client) => {
+        const res = await client.getPrompt({ name: "policy_prompt" });
+        return (res.messages[0]!.content as { text: string }).text;
+      };
+
+      expect(await readPolicy(reader)).toBe("21 days");
+      expect(await readRes(reader)).toBe("21 days");
+      expect(await readPrompt(reader)).toBe("21 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
+      expect(await readPolicy(otherQuery)).toBe("21 days");
+
+      await writer.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      expect(await readPolicy(reader)).toBe("31 days");
+      expect(await readRes(reader)).toBe("31 days");
+      expect(await readPrompt(reader)).toBe("31 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
+      expect(await readPolicy(otherQuery)).toBe("21 days");
+
+      // A mutating tool call that returns an error/throws still evicts peer reads.
+      await writer.callTool({
+        name: "set_policy_and_fail",
+        arguments: { value: "41 days" },
+      });
+      expect(await readPolicy(reader)).toBe("41 days");
+      expect(await readPolicy(otherOrg)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(writerConn.id);
+      invalidateConnectionCaches(readerConn.id);
+      invalidateConnectionCaches(otherOrgConn.id);
+      invalidateConnectionCaches(otherQueryConn.id);
+      setGlobalSettings(original);
+    }
+  });
+
+  it("evicts cached reads across SSE and Websocket connections sharing the same org and canonical URL", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    const sseWriterConn = makeConn(
+      "conn_sse_writer",
+      "org_transport_a",
+      "SSE",
+      "https://SHARED.example:443/mcp",
+    );
+    const httpReaderConn = makeConn(
+      "conn_http_reader",
+      "org_transport_a",
+      "HTTP",
+      "https://shared.example/mcp",
+    );
+    const sseReaderConn = makeConn(
+      "conn_sse_reader",
+      "org_transport_a",
+      "SSE",
+      "https://shared.example/mcp",
+    );
+    const wsWriterConn = makeConn(
+      "conn_ws_writer",
+      "org_transport_a",
+      "Websocket",
+      "wss://SHARED.example:443/mcp",
+    );
+    const wsReaderConn = makeConn(
+      "conn_ws_reader",
+      "org_transport_a",
+      "Websocket",
+      "wss://shared.example/mcp",
+    );
+    const otherOrgSseConn = makeConn(
+      "conn_other_org_sse",
+      "org_transport_b",
+      "SSE",
+      "https://shared.example/mcp",
+    );
+
+    try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
+      const sseWriter = createLazyClient(
+        sseWriterConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const httpReader = createLazyClient(
+        httpReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const sseReader = createLazyClient(
+        sseReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const wsWriter = createLazyClient(
+        wsWriterConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const wsReader = createLazyClient(
+        wsReaderConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+      const otherOrgSse = createLazyClient(
+        otherOrgSseConn,
+        fakeCtx,
+        false,
+        listCache,
+      );
+
+      await Promise.all([
+        sseWriter.listTools(),
+        httpReader.listTools(),
+        sseReader.listTools(),
+        wsWriter.listTools(),
+        wsReader.listTools(),
+        otherOrgSse.listTools(),
+      ]);
+
+      expect(await readPolicy(httpReader)).toBe("21 days");
+      expect(await readPolicy(sseReader)).toBe("21 days");
+      expect(await readPolicy(wsReader)).toBe("21 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+
+      await sseWriter.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      expect(await readPolicy(httpReader)).toBe("31 days");
+      expect(await readPolicy(sseReader)).toBe("31 days");
+      expect(await readPolicy(wsReader)).toBe("21 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+
+      await wsWriter.callTool({
+        name: "set_policy",
+        arguments: { value: "41 days" },
+      });
+
+      expect(await readPolicy(wsReader)).toBe("41 days");
+      expect(await readPolicy(httpReader)).toBe("31 days");
+      expect(await readPolicy(otherOrgSse)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(sseWriterConn.id);
+      invalidateConnectionCaches(httpReaderConn.id);
+      invalidateConnectionCaches(sseReaderConn.id);
+      invalidateConnectionCaches(wsWriterConn.id);
+      invalidateConnectionCaches(wsReaderConn.id);
+      invalidateConnectionCaches(otherOrgSseConn.id);
+      setGlobalSettings(original);
+    }
+  });
+
+  it("fails closed on unparseable or non-network connection URLs without affecting siblings", async () => {
+    const original = getSettings();
+    setGlobalSettings({ ...original, mcpCacheEnabled: true });
+
+    const badA = makeConn("conn_bad_url_a", "org_bad", "HTTP", "not a url");
+    const badB = makeConn("conn_bad_url_b", "org_bad", "HTTP", "not a url");
+    const fileA = makeConn("conn_file_url_a", "org_bad", "HTTP", "file:///mcp");
+    const fileB = makeConn("conn_file_url_b", "org_bad", "HTTP", "file:///mcp");
+
+    try {
+      let policy = "21 days";
+      clientFromConnectionMock.mockImplementation(
+        createPolicyClientFactory(
+          () => policy,
+          (value) => {
+            policy = value;
+          },
+        ),
+      );
+      const listCache = memoryListCache();
+
+      const clientA = createLazyClient(badA, fakeCtx, false, listCache);
+      const clientB = createLazyClient(badB, fakeCtx, false, listCache);
+      const fileClientA = createLazyClient(fileA, fakeCtx, false, listCache);
+      const fileClientB = createLazyClient(fileB, fakeCtx, false, listCache);
+      await Promise.all([
+        clientA.listTools(),
+        clientB.listTools(),
+        fileClientA.listTools(),
+        fileClientB.listTools(),
+      ]);
+
+      expect(await readPolicy(clientA)).toBe("21 days");
+      expect(await readPolicy(clientB)).toBe("21 days");
+      expect(await readPolicy(fileClientA)).toBe("21 days");
+      expect(await readPolicy(fileClientB)).toBe("21 days");
+
+      await clientA.callTool({
+        name: "set_policy",
+        arguments: { value: "31 days" },
+      });
+
+      // Connection A invalidates itself, while B is not aliased by an unparseable URL.
+      expect(await readPolicy(clientA)).toBe("31 days");
+      expect(await readPolicy(clientB)).toBe("21 days");
+
+      await fileClientA.callTool({
+        name: "set_policy",
+        arguments: { value: "41 days" },
+      });
+
+      // Parseable non-network URLs fail closed at scheme validation and are not aliased.
+      expect(await readPolicy(fileClientA)).toBe("41 days");
+      expect(await readPolicy(fileClientB)).toBe("21 days");
+    } finally {
+      invalidateConnectionCaches(badA.id);
+      invalidateConnectionCaches(badB.id);
+      invalidateConnectionCaches(fileA.id);
+      invalidateConnectionCaches(fileB.id);
+      setGlobalSettings(original);
+    }
   });
 });

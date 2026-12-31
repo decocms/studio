@@ -37,8 +37,8 @@ let sub: Subscription | null = null;
  * this broadcast is the only signal every OTHER pod gets that the connection
  * is gone.
  */
-function evictLocal(connectionId: string): void {
-  getMcpReadCache()?.invalidate(connectionId);
+function evictLocal(connectionId: string, readAlias?: string): void {
+  getMcpReadCache()?.invalidate(connectionId, readAlias);
   clearRevalidationState(connectionId);
   // Also drop any cached Virtual MCP aggregate this connection fed — whether as
   // a child (its tools changed) or as the agent itself (its selected_tools
@@ -51,14 +51,17 @@ function evictLocal(connectionId: string): void {
  * the others via a NATS broadcast. Falls back to local-only (covered by TTL)
  * when NATS is unavailable — e.g. single-pod local mode.
  */
-export function invalidateConnectionCaches(connectionId: string): void {
-  evictLocal(connectionId);
+export function invalidateConnectionCaches(
+  connectionId: string,
+  readAlias?: string,
+): void {
+  evictLocal(connectionId, readAlias);
   const nc = getConnection?.();
   if (!nc) return; // NATS not ready — local eviction only, TTL covers the rest
   try {
     nc.publish(
       INVALIDATE_SUBJECT,
-      encoder.encode(JSON.stringify({ connectionId, originId })),
+      encoder.encode(JSON.stringify({ connectionId, originId, readAlias })),
     );
   } catch (err) {
     console.warn("[McpCacheInvalidation] publish failed (non-critical):", err);
@@ -81,11 +84,16 @@ export function startMcpCacheInvalidation(
     for await (const msg of sub!) {
       try {
         const parsed = JSON.parse(decoder.decode(msg.data)) as {
-          connectionId: string;
-          originId?: string;
+          connectionId?: unknown;
+          originId?: unknown;
+          readAlias?: unknown;
         };
+        if (typeof parsed.connectionId !== "string") continue;
         if (parsed.originId === originId) continue; // our own broadcast
-        evictLocal(parsed.connectionId);
+        evictLocal(
+          parsed.connectionId,
+          typeof parsed.readAlias === "string" ? parsed.readAlias : undefined,
+        );
       } catch {
         // Ignore malformed messages
       }
