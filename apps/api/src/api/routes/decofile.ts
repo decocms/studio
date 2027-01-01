@@ -38,6 +38,11 @@ import {
   PlaintextSecretError,
   sanitizeSecretsForPersistence,
 } from "@decocms/shared/decofile";
+import { ForbiddenError, UnauthorizedError } from "@/core/access-control";
+import {
+  CMS_PERMISSIONS,
+  type CmsPermission,
+} from "@decocms/shared/tools/registry-metadata";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
@@ -230,10 +235,34 @@ const admitCaller = createMiddleware<DecofileEnv>(async (c, next) => {
     ) {
       return c.json({ error: "Unauthorized" }, 401);
     }
+    return next();
+  }
+
+  // Membership alone admits; the permission is what bounds an API key to its
+  // allowlist (members hold every CMS key as basic usage), as the hosted CMS
+  // routes do.
+  try {
+    await ctx.access.check(cmsPermissionFor(c.req.method, c.req.path));
+  } catch (err) {
+    if (err instanceof UnauthorizedError) {
+      return c.json({ error: err.message }, 401);
+    }
+    if (err instanceof ForbiddenError) {
+      return c.json({ error: err.message, code: "forbidden" }, 403);
+    }
+    throw err;
   }
 
   return next();
 });
+
+/** The CMS permission a decofile request needs: publish merges into the
+ *  default branch, any other non-GET writes a draft, a GET reads. */
+function cmsPermissionFor(method: string, path: string): CmsPermission {
+  if (/\/publish$/.test(path)) return CMS_PERMISSIONS.publish;
+  if (method === "GET" || method === "HEAD") return CMS_PERMISSIONS.read;
+  return CMS_PERMISSIONS.write;
+}
 
 /**
  * The `cms` plan gate. These routes are the sandbox-less CMS data plane and
