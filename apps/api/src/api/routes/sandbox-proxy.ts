@@ -233,6 +233,13 @@ const resolveVmClaim = createMiddleware<VmEnv>(async (c, next) => {
     return c.json({ error: message }, 400);
   }
 
+  // A run's key reaches its own thread's sandbox and nothing else, as on the
+  // board and thread MCP routes.
+  const boundThreadId = ctx.auth.boundThreadId;
+  if (boundThreadId && threadIdFromBranch(branch) !== boundThreadId) {
+    return c.json({ error: "This key is bound to a thread" }, 403);
+  }
+
   const virtualMcp = await ctx.storage.virtualMcps.findById(virtualMcpId);
   if (!virtualMcp || virtualMcp.organization_id !== organization.id) {
     return c.json({ error: "Virtual MCP not found" }, 404);
