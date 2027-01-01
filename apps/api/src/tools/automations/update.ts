@@ -20,6 +20,16 @@ import { normalizeMessages } from "./normalize-messages";
 import { serializeToolCall } from "./tool-call";
 import { ToolCallSchema, ToolsAllowlistSchema } from "./trigger-schema";
 
+/** Fields that change what a run does, which runs as the creator. */
+const RUN_FIELDS = [
+  "messages",
+  "models",
+  "tools",
+  "temperature",
+  "maxAgentSteps",
+  "tool_call",
+] as const;
+
 export const AUTOMATION_UPDATE = defineTool({
   name: "AUTOMATION_UPDATE",
   description:
@@ -103,12 +113,14 @@ export const AUTOMATION_UPDATE = defineTool({
       );
     }
 
-    // The tool runs as the creator: only they may point it elsewhere.
-    if (
-      input.tool_call !== undefined &&
-      getUserId(ctx) !== existing.created_by
-    ) {
-      throw new Error("Only the creator can change an automation's tool_call.");
+    // A run acts as the creator (their identity, role and model credential),
+    // so only they may change what it does. Anyone else with access may still
+    // rename it or turn it on and off.
+    const runEdits = RUN_FIELDS.filter((field) => input[field] !== undefined);
+    if (runEdits.length > 0 && getUserId(ctx) !== existing.created_by) {
+      throw new Error(
+        `Only the creator can change an automation's ${runEdits.join(", ")}.`,
+      );
     }
 
     // The Reviewer's switch is still the org's review flag.
