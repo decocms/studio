@@ -7,6 +7,7 @@ import {
   emailDomainOf,
   isCorporateEmailDomain,
   isDiscoverableDomainRecord,
+  isDisposableEmail,
   isVerifiedCorporateUser,
 } from "./org-assurance-policy";
 
@@ -16,6 +17,16 @@ describe("org assurance policy", () => {
     expect(emailDomainOf("ada")).toBeNull();
     expect(emailDomainOf("ada@")).toBeNull();
     expect(emailDomainOf("@deco.cx")).toBeNull();
+  });
+
+  test("flags disposable emails, including subdomains and any case", () => {
+    expect(isDisposableEmail("x@sharklasers.com")).toBe(true);
+    expect(isDisposableEmail("x@guerrillamailblock.com")).toBe(true);
+    expect(isDisposableEmail("x@mail.sharklasers.com")).toBe(true);
+    expect(isDisposableEmail(" X@SharkLasers.COM ")).toBe(true);
+    expect(isDisposableEmail("ada@gmail.com")).toBe(false);
+    expect(isDisposableEmail("ada@deco.cx")).toBe(false);
+    expect(isDisposableEmail("not-an-email")).toBe(false);
   });
 
   test("classifies corporate domains by excluding generic providers", () => {

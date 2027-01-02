@@ -72,7 +72,10 @@ import { API_KEY_MAX_EXPIRES_IN_DAYS } from "./api-key-expiry";
 import { apiKeyForSessionCall } from "./api-key-permissions";
 import { getBuiltinRoleStatements } from "./builtin-role-permission";
 import { createSSOConfig } from "./sso";
-import { displayNameFromEmail } from "./org-assurance-policy";
+import {
+  displayNameFromEmail,
+  isDisposableEmail,
+} from "./org-assurance-policy";
 import {
   ensureUserOrganization,
   type AuthOrganizationApi,
@@ -687,6 +690,12 @@ export const auth = betterAuth({
           if (isReservedBotEmail(user.email)) {
             throw new APIError("FORBIDDEN", {
               message: "This address can't be used to sign up.",
+            });
+          }
+          if (isDisposableEmail(user.email)) {
+            throw new APIError("BAD_REQUEST", {
+              message:
+                "Disposable email addresses are not allowed. Please use a work or personal email.",
             });
           }
           const name = (user as { name?: unknown }).name;
