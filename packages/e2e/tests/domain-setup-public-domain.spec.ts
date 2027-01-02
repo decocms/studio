@@ -1,7 +1,8 @@
 /**
  * /domain-lookup tells onboarding whether the email domain is a company
- * domain, and /domain-setup refuses only the domain claim for a public or
- * disposable domain, so those users can still create an org.
+ * domain, and /domain-setup refuses only the domain claim for a public
+ * domain, so those users can still create an org. Disposable domains cannot
+ * sign up at all.
  */
 
 import type { Client } from "pg";
@@ -28,12 +29,26 @@ test.describe("domain setup for public and disposable email domains", () => {
     ]);
   }
 
-  test("a disposable-domain user creates an org without a domain claim", async ({
+  test("sign-up refuses a disposable email domain", async ({ playwright }) => {
+    const ctx = await newApiContext(playwright);
+    const res = await ctx.post("/api/auth/sign-up/email", {
+      data: {
+        email: `pub-${RUN_ID}@yopmail.com`,
+        password: `Pw-${RUN_ID}-e2e!`,
+        name: "Disposable",
+      },
+    });
+    expect(res.status()).toBe(400);
+    expect(await res.text()).toContain("Disposable email addresses");
+    await ctx.dispose();
+  });
+
+  test("a public-domain user creates an org without a domain claim", async ({
     playwright,
   }) => {
     const ctx = await newApiContext(playwright);
     const user = await signUpViaApi(ctx, {
-      email: `pub-${RUN_ID}@yopmail.com`,
+      email: `pub-${RUN_ID}@gmail.com`,
     });
     await verifyEmail(user.userId);
 

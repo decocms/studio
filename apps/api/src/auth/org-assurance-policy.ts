@@ -91,6 +91,12 @@ export function emailDomainOf(email: string): string | null {
   return domain.toLowerCase();
 }
 
+export function isDisposableEmail(email: string): boolean {
+  const domain = emailDomainOf(email);
+  // The package also matches subdomains of listed domains.
+  return !!domain && isDisposableEmailDomain(domain);
+}
+
 export function isCorporateEmailDomain(domain: string): boolean {
   const normalizedDomain = domain.trim().toLowerCase();
 
